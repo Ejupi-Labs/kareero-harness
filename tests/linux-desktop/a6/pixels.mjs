@@ -90,8 +90,10 @@ export function deriveArtwork(bytes,view,art) {
 }
 
 // Check the actually painted focus color around the control, not only CSS state.
-export function paintedFocus(bytes, view, box, outline) {
+export function paintedFocus(bytes, view, box, outline, beforeBytes) {
   const p = decodePng(bytes), sx = p.width / view.width, sy = p.height / view.height;
+  const prior=beforeBytes===undefined?null:decodePng(beforeBytes);
+  if(prior && (prior.width!==p.width || prior.height!==p.height))throw Error('Focus capture mapping unavailable');
   const rgb=outline?.color;
   if (!box || !['x','y','width','height'].every(k=>Number.isFinite(box[k])) || !Number.isFinite(sx) || !Number.isFinite(sy) || Math.abs(sx-sy)>.02 || sx<.5 || sx>4 || outline?.style!=='solid' || !Number.isFinite(outline.width) || outline.width<2 || outline.width>12 || !Number.isFinite(outline.offset) || outline.offset<=0 || outline.offset>16 || !Array.isArray(rgb) || rgb.length!==3 || !rgb.every(v=>Number.isInteger(v)&&v>=0&&v<=255) || box.width*sx<36 || box.height*sy<36) throw Error('Focus capture mapping unavailable');
   const outer=outline.offset+outline.width;
@@ -108,7 +110,9 @@ export function paintedFocus(bytes, view, box, outline) {
         const x=horizontal?tangent:n,y=horizontal?n:tangent;
         if(x<0||y<0||x>=p.width||y>=p.height)continue;
         const i=(y*p.width+x)*p.channels;
-        if((p.channels!==4||p.pixels[i+3]===255) && rgb.every((v,k)=>Math.abs(p.pixels[i+k]-v)<=8))return y*p.width+x;
+        const matches=(image,index)=> (image.channels!==4||image.pixels[index+3]===255) && rgb.every((v,k)=>Math.abs(image.pixels[index+k]-v)<=8);
+        const priorIndex=prior?(y*prior.width+x)*prior.channels:0;
+        if(matches(p,i) && (!prior || (prior.channels!==4||prior.pixels[priorIndex+3]===255) && !matches(prior,priorIndex)))return y*p.width+x;
       }
       return -1;
     }

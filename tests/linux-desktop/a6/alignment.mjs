@@ -3,13 +3,25 @@ import { decodePng } from './pixels.mjs';
 // Private root-crop qualification. No landmark geometry or pixel data is emitted.
 export function verifyAlignment(capture,before,after) {
   if(capture?.surfaceKind==='owned-content-child') return;
-  if(capture?.surfaceKind!=='owned-client-composited') throw Error('surface kind unavailable');
+  verifyComposited(capture,before,after,false);
+}
+
+// This exception is restricted to the targeted compact Create control.
+export function verifyCreateAlignment(capture,before,after,focusRect) {
+  if(!['owned-client-composited','owned-content-child'].includes(capture?.surfaceKind) || before?.route!=='today' || before?.width!==300 || before?.height!==240)throw Error('Create alignment scope unavailable');
+  if(!focusRect || !['x','y','width','height'].every(k=>Number.isFinite(focusRect[k]) && Number.isFinite(before?.anchors?.[0]?.box?.[k]) && Number.isFinite(after?.anchors?.[0]?.box?.[k]) && Math.abs(before.anchors[0].box[k]-focusRect[k])<.05 && Math.abs(after.anchors[0].box[k]-focusRect[k])<.05))throw Error('Create focus geometry changed');
+  verifyComposited(capture,before,after,true);
+}
+
+function verifyComposited(capture,before,after,createOnly) {
+  if(!['owned-client-composited',...(createOnly?['owned-content-child']:[])].includes(capture?.surfaceKind)) throw Error('surface kind unavailable');
   if(!before || !after || before.route!==after.route || before.timeOrigin!==after.timeOrigin || before.documentUrl!==after.documentUrl || before.width!==after.width || before.height!==after.height || before.dpr!==after.dpr || !Number.isFinite(before.dpr) || before.dpr<=0) throw Error('alignment state changed');
   const allowed=before.route==='today'?[['create','nav-today']]:before.route==='editor'?[['save','aim'],['save','back-editor']]:[];
-  const a=before.anchors,b=after.anchors;
-  if(!Array.isArray(a)||!Array.isArray(b)||a.length!==2||b.length!==2||!allowed.some(roles=>roles.every((r,i)=>a[i]?.role===r&&b[i]?.role===r))) throw Error('alignment landmarks unavailable');
+  const originalA=before.anchors,originalB=after.anchors;
+  if(!Array.isArray(originalA)||!Array.isArray(originalB)||originalA.length!==2||originalB.length!==2 || (createOnly ? originalA[0]?.role!=='create'||originalB[0]?.role!=='create' : !allowed.some(roles=>roles.every((r,i)=>originalA[i]?.role===r&&originalB[i]?.role===r)))) throw Error('alignment landmarks unavailable');
+  const a=createOnly?[originalA[0]]:originalA,b=createOnly?[originalB[0]]:originalB;
   const color=c=>Array.isArray(c)&&c.length===3&&c.every(v=>Number.isInteger(v)&&v>=0&&v<=255);
-  for(let i=0;i<2;i++) {
+  for(let i=0;i<a.length;i++) {
     const x=a[i],y=b[i];
     if(x.visible!==true||y.visible!==true||!color(x.fill)||!color(x.canvas)||!color(y.fill)||!color(y.canvas)||x.fill.some((v,j)=>v!==y.fill[j])||x.canvas.some((v,j)=>v!==y.canvas[j])) throw Error('alignment landmarks changed');
     if(!Number.isFinite(x.outset)||x.outset<0||x.outset>64||x.outset!==y.outset||!Array.isArray(x.sides)||x.sides.length!==4||!Array.isArray(y.sides)||y.sides.length!==4||x.sides.some((v,j)=>typeof v!=='boolean'||v!==y.sides[j])) throw Error('alignment paint footprint changed');
@@ -18,8 +30,8 @@ export function verifyAlignment(capture,before,after) {
     if(r.width<24||r.height<24||r.x<11||r.y<11||r.x+r.width+11>before.width||r.y+r.height+11>before.height) throw Error('alignment landmarks clipped');
     if(Math.max(...x.fill.map((v,j)=>Math.abs(v-x.canvas[j])))<8) throw Error('alignment colors ambiguous');
   }
-  const x=a[0].box,y=a[1].box;
-  if(!(x.x+x.width+6<=y.x || y.x+y.width+6<=x.x || x.y+x.height+6<=y.y || y.y+y.height+6<=x.y)) throw Error('alignment landmarks overlap');
+  if(!createOnly) {const x=a[0].box,y=a[1].box;
+    if(!(x.x+x.width+6<=y.x || y.x+y.width+6<=x.x || x.y+x.height+6<=y.y || y.y+y.height+6<=x.y)) throw Error('alignment landmarks overlap');}
   const p=decodePng(capture.png),sx=p.width/before.width,sy=p.height/before.height;
   if(Math.abs(sx-sy)>.02 || Math.abs(p.width-before.width*before.dpr)>1 || Math.abs(p.height-before.height*before.dpr)>1) throw Error('alignment scale unavailable');
   function neighborhood(cx,cy,rgb,tolerance) {
@@ -32,6 +44,7 @@ export function verifyAlignment(capture,before,after) {
     if(matches<7) throw Error('alignment pixels unavailable');
   }
   function outsideOther(point,other) {
+    if(createOnly && !other)return true;
     const r=other.box,o=other.outset,px=Math.floor(point[0]*sx),py=Math.floor(point[1]*sy);
     const left=(px-1)/sx,right=(px+2)/sx,top=(py-1)/sy,bottom=(py+2)/sy;
     return right<=r.x-o || left>=r.x+r.width+o || bottom<=r.y-o || top>=r.y+r.height+o;
@@ -59,7 +72,7 @@ export function verifyAlignment(capture,before,after) {
     return lines>=2;
   }
   for(let i=0;i<a.length;i++) {
-    const landmark=a[i],other=a[1-i],r=landmark.box,delta=Math.max(...landmark.fill.map((v,j)=>Math.abs(v-landmark.canvas[j]))),tolerance=Math.min(4,Math.floor((delta-1)/2)),distance=Math.max(8,landmark.outset+2+2/Math.min(sx,sy));
+    const landmark=a[i],other=createOnly?null:a[1-i],r=landmark.box,delta=Math.max(...landmark.fill.map((v,j)=>Math.abs(v-landmark.canvas[j]))),tolerance=Math.min(4,Math.floor((delta-1)/2)),distance=Math.max(8,landmark.outset+2+2/Math.min(sx,sy));
     function sidePass(side) {
       if(!landmark.sides[side])return false;
       try {for(const t of [.3,.7]) {

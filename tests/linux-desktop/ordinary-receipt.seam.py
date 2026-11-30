@@ -1,6 +1,12 @@
 """Synthetic tests of the exact supervisor projection, without a hosted scope."""
 import copy
+import hashlib
+import json
+import struct
+import tempfile
 import unittest
+import zlib
+from pathlib import Path
 import supervisor as subject
 
 SHA='a'*64
@@ -44,5 +50,69 @@ class OrdinaryProjection(unittest.TestCase):
         self.assertFalse(subject.artwork_publication_eligible(1,'CLOSED',isolated,cases,rows))
         cases['capability']='PASS'
         self.assertTrue(subject.artwork_publication_eligible(1,'CLOSED',isolated,cases,rows))
+
+    def test_remainder_has_four_ordered_rows_and_inflight_capability(self):
+        names=('a6-inflight','a6-reduced-startup','a6-600x480','a6-narrow')
+        rows=[{'scenario':n,'status':'blocked','cleanup':'closed','artifactSha256':SHA} for n in names]
+        cases={n:'BLOCKED' for n in names};cases.update({'capability':'PASS','a6-early':'NOT_RUN'})
+        evidence={'capabilityStartup':'VERIFIED','capability':{'liveBinding':True,'loopbackListenersOwned':True,'rendererSandboxObserved':True,'normalCloseAndFamilyZero':True},'ordinaryCloseTraces':{'a6-inflight':close_trace()}}
+        subject.validate_ordinary_evidence(cases,evidence,'a6-inflight')
+        subject.validate_a6(rows,cases,SHA,{},'remainder')
+        isolated={'outcome':'INCOMPLETE','reason':'SCENARIOS_INCOMPLETE','xsettings':'CLOSED'}
+        self.assertTrue(subject.artwork_publication_eligible(1,'CLOSED',isolated,cases,rows,'remainder'))
+        with self.assertRaises(subject.ScopeError):subject.validate_a6(list(reversed(rows)),cases,SHA,{},'remainder')
+        with self.assertRaises(subject.ScopeError):subject.validate_ordinary_evidence(cases,evidence,'a6-early')
+        with self.assertRaises(subject.ScopeError):subject.validate_a6(rows+[{'scenario':'a6-early'}],cases,SHA,{},'remainder')
+        replay=dict(cases,**{'a6-early':'PASS'})
+        self.assertFalse(subject.artwork_publication_eligible(1,'CLOSED',isolated,replay,rows,'remainder'))
+        with self.assertRaises(subject.ScopeError):subject.validate_a6(rows,replay,SHA,{},'remainder')
+
+    def test_paired_focus_requires_closed_same_document_ordered_distinct_receipt(self):
+        g={'viewportWidth':600,'viewportHeight':480,'maskWidth':128,'maskHeight':128}
+        frames=[{'kind':'FOCUS_BANDS','stage':'PAIRED_FOCUS','frameIndex':0,'sha256':'a'*64,'parentSha256':'b'*64,'geometry':g,'before':10,'after':20},{'kind':'FOCUS_BANDS','stage':'PAIRED_FOCUS','frameIndex':1,'sha256':'c'*64,'parentSha256':'d'*64,'geometry':dict(g),'before':21,'after':30}]
+        row={'scenario':'a6-600x480','status':'pass','cleanup':'closed','nativeBindingVerified':True,'evidence':{'checkpoints':{'saveFocusPair':True},'focusPixels':12},'diagnosticFramesRetained':True,'diagnosticSameDocument':True,'diagnostic':frames}
+        subject.validate_diagnostic_metadata(row)
+        for edit in (lambda x:x.pop('diagnosticSameDocument'),lambda x:x['diagnostic'][1].update(before=20),lambda x:x['diagnostic'][1].update(parentSha256='b'*64),lambda x:x.update(cleanup='unconfirmed')):
+            bad=copy.deepcopy(row);edit(bad)
+            with self.assertRaises(subject.ScopeError):subject.validate_diagnostic_metadata(bad)
+
+    def test_outer_diagnostic_export_checks_both_schematic_files(self):
+        def chunk(kind,data):return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
+        def image(blue):
+            rows=[]
+            for y in range(128):
+                row=bytearray([0])
+                for x in range(128):row.extend((21,78,117) if blue and 28<=x<44 and 12<=y<28 else (96,96,96))
+                rows.append(row)
+            return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',128,128,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(b''.join(rows)))+chunk(b'IEND',b'')
+        with tempfile.TemporaryDirectory(prefix='kar13-receipt-seam-') as temporary:
+            temp=Path(temporary).resolve();self.assertEqual(temp.parent,Path(tempfile.gettempdir()).resolve());self.assertTrue(temp.name.startswith('kar13-receipt-seam-'))
+            source=temp/'diagnostics';leaf=source/'a6-600x480';leaf.mkdir(parents=True)
+            g={'viewportWidth':600,'viewportHeight':480,'maskWidth':128,'maskHeight':128};frames=[]
+            for i in range(2):
+                data=image(bool(i));(leaf/f'diagnostic-{i}.png').write_bytes(data)
+                frames.append({'kind':'FOCUS_BANDS','stage':'PAIRED_FOCUS','frameIndex':i,'sha256':hashlib.sha256(data).hexdigest(),'parentSha256':('b' if i==0 else 'd')*64,'geometry':g,'before':10+i*20,'after':20+i*20})
+            row={'scenario':'a6-600x480','status':'pass','cleanup':'closed','nativeBindingVerified':True,'evidence':{'checkpoints':{'saveFocusPair':True},'focusPixels':12},'diagnosticFramesRetained':True,'diagnosticSameDocument':True,'diagnostic':frames}
+            (leaf/'diagnostic.json').write_text(json.dumps({'schema':'kar13-a6-diagnostic-v1','scenario':row['scenario'],'frames':frames,'sameDocument':True}),encoding='utf8')
+            result=subject.export_diagnostics(source,temp,[row]);self.assertTrue((result/row['scenario']/'diagnostic-1.png').is_file())
+            (leaf/'diagnostic-1.png').write_bytes(b'bad')
+            with self.assertRaises(subject.ScopeError):subject.export_diagnostics(source,temp,[row])
+
+    def test_startup_visible_sample_and_restore_are_bounded(self):
+        sample={'source':'x11-root-prelaunch-sampled','armedBeforeLaunch':True,'sampleCount':1,'samplePhase':'AFTER_SESSION_RETURN_BEFORE_OWNER_BIND','elapsedFromSessionRequestMs':400,'staticPainted':True}
+        subject.validate_optional_a6({'checkpoints':{'startupVisibleSample':sample}},'a6-reduced-startup')
+        invalid=copy.deepcopy(sample);invalid['elapsedFromSessionRequestMs']=30001
+        with self.assertRaises(subject.ScopeError):subject.validate_optional_a6({'checkpoints':{'startupVisibleSample':invalid}},'a6-reduced-startup')
+        restore={'source':'gtk-xsettings','elapsedMs':500,'preference':'NO_PREFERENCE','motion':'STATIC_NO_RESTART'}
+        subject.validate_optional_a6({'checkpoints':{'restoreObservation':restore}},'a6-inflight')
+        restore['elapsedMs']=1501
+        with self.assertRaises(subject.ScopeError):subject.validate_optional_a6({'checkpoints':{'restoreObservation':restore}},'a6-inflight')
+
+    def test_layout_checkpoints_are_scoped_and_true_only(self):
+        checkpoints={'createInitial':'BELOW_FOLD','createPointerAfterScroll':'VISIBLE_HIT','createKeyboardFocus':True,'createKeyboardScroll':True,'createFocusPainted':True,'createTrustedEnter':True,'editorTitleFocus':True,'saveFocusPair':True}
+        subject.validate_optional_a6({'checkpoints':checkpoints},'a6-narrow')
+        with self.assertRaises(subject.ScopeError):subject.validate_optional_a6({'checkpoints':checkpoints},'a6-inflight')
+        invalid=dict(checkpoints,createKeyboardFocus=False)
+        with self.assertRaises(subject.ScopeError):subject.validate_optional_a6({'checkpoints':invalid},'a6-narrow')
 
 if __name__=='__main__':unittest.main()

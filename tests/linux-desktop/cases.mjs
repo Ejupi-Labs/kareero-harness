@@ -25,38 +25,40 @@ export function ordinaryLifecycleReason(scopeUnknown,settingsCloseFailed){return
 
 // Ordinary capability is measured on the same fresh early A6 session, and
 // remains independent of that scenario's visual or interaction verdict.
-export function createOrdinaryCapability(startSession,expectedArtifact){
-  if(typeof startSession!=='function'||typeof expectedArtifact!=='string'||!/^[a-f0-9]{64}$/.test(expectedArtifact))fail('CAPABILITY_CONFIGURATION_INVALID','not-launched');
-  const result={status:'NOT_RUN',evidence:{},scopeUnknown:false};let started=false;
+export function createOrdinaryCapability(startSession,expectedArtifact,firstScenario='a6-early'){
+  if(typeof startSession!=='function'||typeof expectedArtifact!=='string'||!/^[a-f0-9]{64}$/.test(expectedArtifact)||!['a6-early','a6-inflight'].includes(firstScenario))fail('CAPABILITY_CONFIGURATION_INVALID','not-launched');
+  const result={status:'NOT_RUN',evidence:{},scopeUnknown:false};let started=false,nextRemainder=0,selectionInvalid=false;
+  const remainder=['a6-inflight','a6-reduced-startup','a6-600x480','a6-narrow'];
   const fixtureClosed=t=>{const d=t?.driver,terminal=d?.driverExitObserved===true&&((Number.isInteger(d.driverExitCode)&&d.driverExitCode>=0&&d.driverExitCode<=255&&d.driverExitSignal===null)||(d.driverExitCode===null&&['SIGTERM','SIGKILL','SIGINT','SIGQUIT','SIGABRT','SIGSEGV','SIGPIPE','SIGHUP','OTHER'].includes(d.driverExitSignal)));return t?.fixtureSettlement==='CLOSED'&&['NOT_REQUIRED','RESTORED'].includes(t?.settingsRestore)&&t?.finalAppState==='ABSENT'&&d?.appAbsent===true&&terminal&&d?.driverClose===true&&d?.stdoutEof===true&&d?.stderrEof===true&&d?.native==='ABSENT'&&['SENT','ALREADY_EXITED','NOT_SENT'].includes(d?.signal)&&['NOT_NEEDED','ALREADY_ABSENT','ALREADY_EXITED','SIGNALED_EXITED','SIGNALED_PENDING'].includes(d?.recovery)&&d?.familyZero===true&&d?.postflight==='PASS'&&['NORMAL','DRIVER_RECOVERY'].includes(d?.settlement)};
   const retain=(scenario,trace)=>{if(trace&&['a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow'].includes(scenario)){result.evidence.ordinaryCloseTraces??={};if(Object.hasOwn(result.evidence.ordinaryCloseTraces,scenario))fail('CAPABILITY_CLOSE_REUSED');result.evidence.ordinaryCloseTraces[scenario]=trace}};
   function closeFailure(error,session){if(!fixtureClosed(error?.ordinaryCloseTrace)){result.scopeUnknown=true;result.unsettledSession=session}}
   function startFailure(error){if(!['not-launched','closed'].includes(error?.ownedLaunchState))result.scopeUnknown=true}
   async function start(args){
-    if(args?.scenario!=='a6-early'){
+    if(firstScenario==='a6-inflight'){if(selectionInvalid||args?.scenario!==remainder[nextRemainder]){selectionInvalid=true;fail('A6_SELECTION_INVALID','not-launched')}nextRemainder++}
+    if(args?.scenario!==firstScenario){
       let session;try{session=await startSession(args)}catch(error){startFailure(error);throw error}
       return Object.freeze({...session,async close(){try{const receipt=await session.close();retain(args.scenario,receipt?.ordinaryCloseTrace);if(!fixtureClosed(receipt?.ordinaryCloseTrace))fail('ORDINARY_CLOSE_RECEIPT_UNAVAILABLE');return receipt}catch(error){if(!result.evidence.ordinaryCloseTraces?.[args.scenario])retain(args.scenario,error?.ordinaryCloseTrace);closeFailure(error,session);throw error}}});
     }
     if(started)fail('CAPABILITY_SESSION_REUSED','not-launched');started=true;result.status='BLOCKED';
-    let session;try{session=await startSession(args)}catch(error){startFailure(error);retain('a6-early',error?.ordinaryCloseTrace);throw error}
+    let session;try{session=await startSession(args)}catch(error){startFailure(error);retain(firstScenario,error?.ordinaryCloseTrace);throw error}
     let firstBind=false,bound=false;
     return Object.freeze({...session,
       async bind(){
         if(firstBind)return session.bind();firstBind=true;
         const binding=await session.bind();validateBinding(binding,expectedArtifact);
-        if(binding.profileId!=='a6-early')fail('CAPABILITY_BINDING_UNAVAILABLE');
+        if(binding.profileId!==firstScenario)fail('CAPABILITY_BINDING_UNAVAILABLE');
         bound=true;result.evidence.capabilityStartup='VERIFIED';result.evidence.capability={liveBinding:true,loopbackListenersOwned:true,rendererSandboxObserved:true};return binding;
       },
       async close(){
         try{
           const receipt=await session.close(),trace=receipt?.ordinaryCloseTrace;
-          retain('a6-early',trace);
+          retain(firstScenario,trace);
           if(!fixtureClosed(trace))fail('ORDINARY_CLOSE_RECEIPT_UNAVAILABLE');
           if(bound&&receipt?.rootExited===true&&receipt?.ownedProcessesZero===true&&trace?.identity==='VERIFIED'&&trace?.gesture==='RETURNED'&&trace?.normalAppState==='ABSENT'&&trace?.normalClose==='PROVED'&&trace?.appRecovery==='NOT_ATTEMPTED'&&fixtureClosed(trace)){
             result.status='PASS';result.evidence.capability={liveBinding:true,loopbackListenersOwned:true,rendererSandboxObserved:true,normalCloseAndFamilyZero:true};
           }
           return receipt;
-        }catch(error){if(!result.evidence.ordinaryCloseTraces?.['a6-early'])retain('a6-early',error?.ordinaryCloseTrace);closeFailure(error,session);throw error}
+        }catch(error){if(!result.evidence.ordinaryCloseTraces?.[firstScenario])retain(firstScenario,error?.ordinaryCloseTrace);closeFailure(error,session);throw error}
       }
     });
   }

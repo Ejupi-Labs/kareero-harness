@@ -125,21 +125,44 @@ export function createDriver({openOwner}) {
         }catch(error){const guardedError=guardError(error,'REQUEST');guardedError.bindingBefore=r.before;guardedError.bindingAfter=r.after;throw guardedError}
         }finally{timing.captureMs+=performance.now()-start}
       },
+      async startupPaintSample(){
+        if(scenario!=='a6-reduced-startup'||!anchor)fail('STARTUP_SAMPLE_GUARD_FAILED');
+        let r;try{r=await guarded(async()=>{if(typeof owner.startupPaintSample!=='function')fail('STARTUP_SAMPLE_UNAVAILABLE');const physical=await owner.startupPaintSample();const metrics=await call('POST','/execute/sync',{script:'return {width:window.innerWidth,height:window.innerHeight,dpr:window.devicePixelRatio};',args:[]});return {physical,metrics}})}
+        catch(error){if(error?.code==='STARTUP_SAMPLE_UNAVAILABLE'&&['BEFORE_BIND','AFTER_BIND'].includes(error.guardStage))error.code='STARTUP_SAMPLE_GUARD_FAILED';throw error}
+        try{
+        const {physical,metrics}=r.value,png=physical?.png,c=physical?.coverage;
+        if(!Buffer.isBuffer(png)||png.length<24||!png.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))||!Number.isFinite(metrics?.width)||metrics.width<=0||!Number.isFinite(metrics?.height)||metrics.height<=0||!Number.isFinite(metrics?.dpr)||metrics.dpr<=0)fail('STARTUP_SAMPLE_UNAVAILABLE');
+        const pixelWidth=png.readUInt32BE(16),pixelHeight=png.readUInt32BE(20);
+        if(pixelWidth!==physical?.geometry?.width||pixelHeight!==physical?.geometry?.height||Math.abs(pixelWidth-metrics.width*metrics.dpr)>1||Math.abs(pixelHeight-metrics.height*metrics.dpr)>1||!['owned-client-composited','owned-content-child'].includes(physical?.compositor)||!c||Object.keys(c).sort().join()!=='armedBeforeLaunch,elapsedFromSessionRequestMs,sampleCount,samplePhase,source'||c.source!=='x11-root-prelaunch-sampled'||c.armedBeforeLaunch!==true||!Number.isSafeInteger(c.sampleCount)||c.sampleCount<1||c.sampleCount>8||!Number.isFinite(c.elapsedFromSessionRequestMs)||c.elapsedFromSessionRequestMs<0||c.elapsedFromSessionRequestMs>30000||!['BEFORE_SESSION_RETURN','AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'].includes(c.samplePhase))fail('STARTUP_SAMPLE_UNAVAILABLE');
+        return {png,bindingBefore:r.before,bindingAfter:r.after,geometry:{cssWidth:metrics.width,cssHeight:metrics.height,pixelWidth,pixelHeight,surfaceKind:physical.compositor},coverage:c};
+        }catch(error){const guardedError=guardError(error,'REQUEST');guardedError.bindingBefore=r.before;guardedError.bindingAfter=r.after;throw guardedError}
+      },
       async input(actions,options) {
         const start=performance.now();
         try{
-        if(!Array.isArray(actions)||!actions.length||actions.length>4||actions.some(s=>!s||!['pointer','key'].includes(s.type)||!Array.isArray(s.actions)||s.actions.length>64))fail('INPUT_INVALID');
+        if(!Array.isArray(actions)||!actions.length||actions.length>4)fail('INPUT_INVALID');
+        const wheel=actions.some(s=>s?.type==='wheel');
+        if(wheel){
+          const s=actions[0],a=s?.actions?.[0];
+          if(options!==undefined||!['a6-600x480','a6-narrow'].includes(scenario)||actions.length!==1||!s||Object.keys(s).sort().join()!=='actions,id,type'||s.type!=='wheel'||s.id!=='a6-scroll'||!Array.isArray(s.actions)||s.actions.length!==1||!a||Object.keys(a).sort().join()!=='deltaX,deltaY,duration,origin,type,x,y'||a.type!=='scroll'||a.origin!=='viewport'||a.deltaX!==0||a.duration!==0||![a.x,a.y,a.deltaY].every(Number.isSafeInteger)||a.x<0||a.y<0||Math.abs(a.deltaY)<1||Math.abs(a.deltaY)>480)fail('INPUT_INVALID');
+          const r=await guarded(async()=>{const viewport=await call('POST','/execute/sync',{script:'return {width:window.innerWidth,height:window.innerHeight};',args:[]});if(!Number.isFinite(viewport?.width)||!Number.isFinite(viewport?.height)||a.x>=viewport.width||a.y>=viewport.height)fail('INPUT_INVALID');try{return await call('POST','/actions',{actions})}catch(error){if(error?.protocol?.classification==='HTTP_ERROR'&&['UNSUPPORTED_OPERATION','UNKNOWN_COMMAND'].includes(error.protocol.webdriverError)){const classified=new CapabilityUnavailable(error.protocol.webdriverError);classified.protocol=error.protocol;throw classified}throw error}});
+          return {bindingBefore:r.before,bindingAfter:r.after};
+        }
+        if(actions.some(s=>!s||!['pointer','key'].includes(s.type)||!Array.isArray(s.actions)||s.actions.length>64))fail('INPUT_INVALID');
         const r=await guarded(()=>call('POST','/actions',{actions}),options);return {bindingBefore:r.before,bindingAfter:r.after};
         }finally{timing.inputMs+=performance.now()-start}
       },
       async setMedia(feature,value) {
         if(typeof owner.setMedia!=='function')fail('MEDIA_UNAVAILABLE');
-        return (await guarded(()=>owner.setMedia(feature,value))).value;
+        const r=await guarded(()=>owner.setMedia(feature,value));
+        if(r.value?.source!=='gtk-xsettings'||!Number.isFinite(r.value.appliedMonotonicMs)||r.value.appliedMonotonicMs<r.before.monotonicMs||r.value.appliedMonotonicMs>r.after.monotonicMs)fail('MEDIA_RECEIPT_INVALID');
+        return r.value;
       },
       async setMediaBound(feature,value,options) {
         if(typeof owner.setMedia!=='function')fail('MEDIA_UNAVAILABLE');
         if(options!==undefined&&scenario!=='a6-inflight')fail('TIMED_BINDING_UNAVAILABLE');
         const r=await guarded(()=>owner.setMedia(feature,value),options);
+        if(r.value?.source!=='gtk-xsettings'||!Number.isFinite(r.value.appliedMonotonicMs)||r.value.appliedMonotonicMs<r.before.monotonicMs||r.value.appliedMonotonicMs>r.after.monotonicMs){if(options!==undefined)timedInvalid=true;fail('MEDIA_RECEIPT_INVALID')}
         return {value:r.value,bindingBefore:r.before,bindingAfter:r.after};
       },
       async registerLockHelper(child) {

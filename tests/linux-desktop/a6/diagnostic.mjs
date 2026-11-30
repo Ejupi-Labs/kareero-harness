@@ -18,9 +18,11 @@ function prepared(shot,before,after) {
 }
 function rectValid(r,before) {return r&&['x','y','width','height'].every(k=>Number.isFinite(r[k]))&&r.x>=0&&r.y>=0&&r.width>0&&r.height>0&&r.x+r.width<=before.width&&r.y+r.height<=before.height;}
 function stableRect(a,b) {return ['x','y','width','height'].every(k=>Number.isFinite(a?.[k])&&Number.isFinite(b?.[k])&&Math.abs(a[k]-b[k])<.05);}
-export function diagnosticFocus(shot,before,after) {
-  const {p,sx,sy}=prepared(shot,before,after),r=before.focusRect,o=before.outlineOffset,w=before.outlineWidth,rgb=before.outlineColor;
-  if(!rectValid(r,before)||!stableRect(r,after.focusRect)||before.saveFocused!==true||after.saveFocused!==true||before.outlineStyle!=='solid'||after.outlineStyle!=='solid'||!Number.isFinite(o)||o<=0||o!==after.outlineOffset||!Number.isFinite(w)||w<2||w!==after.outlineWidth||!Array.isArray(rgb)||rgb.length!==3||!rgb.every((v,i)=>Number.isInteger(v)&&v>=0&&v<=255&&v===after.outlineColor?.[i]))throw Error('diagnostic focus unavailable');
+export function diagnosticFocus(shot,before,after,focusedReference) {
+  const {p,sx,sy}=prepared(shot,before,after),r=before.focusRect;
+  const f=focusedReference?.before??before,g=focusedReference?.after??after,o=f.outlineOffset,w=f.outlineWidth,rgb=f.outlineColor;
+  if(focusedReference && (before.saveFocused!==false||after.saveFocused!==false||f.saveFocused!==true||g.saveFocused!==true||!stableRect(r,f.focusRect)||!stableRect(r,g.focusRect)||before.scrollY!==after.scrollY||before.scrollY!==f.scrollY||f.scrollY!==g.scrollY||before.timeOrigin!==f.timeOrigin||before.documentUrl!==f.documentUrl||after.now>=f.now))throw Error('diagnostic focus pair unavailable');
+  if(!rectValid(r,before)||!stableRect(r,after.focusRect)||f.saveFocused!==true||g.saveFocused!==true||f.outlineStyle!=='solid'||g.outlineStyle!=='solid'||!Number.isFinite(o)||o<=0||o!==g.outlineOffset||!Number.isFinite(w)||w<2||w!==g.outlineWidth||!Array.isArray(rgb)||rgb.length!==3||!rgb.every((v,i)=>Number.isInteger(v)&&v>=0&&v<=255&&v===g.outlineColor?.[i]))throw Error('diagnostic focus unavailable');
   const a=before.anchors,b=after.anchors,neighbor=a?.[1];
   if(!Array.isArray(a)||!Array.isArray(b)||a.length!==2||b.length!==2||a[0]?.role!=='save'||b[0]?.role!=='save'||a[0].visible!==true||b[0].visible!==true||!stableRect(a[0].box,r)||!stableRect(a[0].box,b[0].box)||!['aim','back-editor'].includes(neighbor?.role)||neighbor.role!==b[1]?.role||neighbor.visible!==true||b[1].visible!==true||!rectValid(neighbor.box,before)||!stableRect(neighbor.box,b[1].box)||!Number.isFinite(neighbor.outset)||neighbor.outset<0||neighbor.outset!==b[1].outset)throw Error('diagnostic neighbor unavailable');
   const n=neighbor.box,pad=neighbor.outset,extent=o+w;

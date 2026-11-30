@@ -8,11 +8,11 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { runA6 as runAssertions } from './index.mjs';
 import { buildReference, matchIntermediate } from './reference.mjs';
-import { verifyAlignment } from './alignment.mjs';
+import { verifyAlignment, verifyCreateAlignment } from './alignment.mjs';
 import { diagnosticFocus } from './diagnostic.mjs';
 import { compareArt, compareStatic, crc32, decodePng, paintedFocus } from './pixels.mjs';
 import { createDriver } from '../driver.mjs';
-import { createRecorder, validateDiagnosticPng } from '../recorder.mjs';
+import { createRecorder, validateDiagnosticPng, validatePairedFocusBindings } from '../recorder.mjs';
 import { CapabilityUnavailable } from '../binding.mjs';
 
 // Adapt the synthetic sessions to the common bound-observation ABI.
@@ -33,7 +33,7 @@ const adaptedStart=startSession=>async options=>{
   };
   return session;
 };
-const runA6=({startSession,record})=>runAssertions({record,startSession:adaptedStart(startSession)});
+const runA6=({startSession,record,selection})=>runAssertions({record,startSession:adaptedStart(startSession),selection});
 
 // Synthetic PNGs exercise the gate only; they are not app or compositor evidence.
 function png(shift=0, master=null, blueOverlay=false, creamPatch=false, mask=null) {
@@ -65,6 +65,12 @@ const frames=[png(0),png(12)];
 const closed = () => ({rootExited:true,ownedProcessesZero:true,timedEvidence:'VALID'});
 const recorder = records => async (result,attachments) => { records.push({...result}); if(attachments) return {artworkFramesRetained:true}; };
 const unsupported = () => Object.assign(new Error('synthetic unsupported'),{code:'UNSUPPORTED',ownedLaunchState:'not-launched'});
+test('remainder selects only the four requested rows in fixed order',async()=>{
+  const started=[],rows=[];
+  await runA6({selection:'remainder',startSession:async({scenario})=>{started.push(scenario);throw unsupported();},record:recorder(rows)});
+  assert.deepEqual(started,['a6-inflight','a6-reduced-startup','a6-600x480','a6-narrow']);assert.deepEqual(rows.map(r=>r.scenario),started);
+  await assert.rejects(()=>runA6({selection:'other',startSession:async()=>{},record:async()=>{}}),/unknown A6 selection/);
+});
 const masterBytes=readFileSync(new URL('../../../src/assets/vortex-static.png',import.meta.url));
 const staticFrame=png(0,decodePng(masterBytes));
 const art={x:500,y:100,width:200,height:200};
@@ -74,8 +80,8 @@ const alignmentAnchors=(route='today')=>[
   {role:route==='today'?'create':'save',box:{x:40,y:40,width:100,height:40},fill:[150,61,34],canvas:[246,240,234],visible:true,outset:0,sides:[true,true,true,true]},
   {role:route==='today'?'nav-today':'back-editor',box:{x:220,y:160,width:110,height:50},fill:[243,229,219],canvas:[246,240,234],visible:true,outset:0,sides:[true,true,true,true]}
 ];
-function alignmentPng(anchors,{sx=1,sy=1,blank=false,shift=0,foreign=false,singleAxis=false,obscured=false,focusRing=false}={}) {
-  const width=400*sx,height=300*sy,row=width*3+1,raw=Buffer.alloc(row*height);
+function alignmentPng(anchors,{sx=1,sy=1,blank=false,shift=0,foreign=false,singleAxis=false,obscured=false,focusRing=false,cssWidth=400,cssHeight=300}={}) {
+  const width=cssWidth*sx,height=cssHeight*sy,row=width*3+1,raw=Buffer.alloc(row*height);
   for(let y=0;y<height;y++)for(let x=0;x<width;x++) {
     let c=[246,240,234];const cx=x/sx,cy=y/sy;
     if(focusRing){const r=anchors[0].box,outer=cx>=r.x-6&&cx<r.x+r.width+6&&cy>=r.y-6&&cy<r.y+r.height+6,inner=cx>=r.x-3&&cx<r.x+r.width+3&&cy>=r.y-3&&cy<r.y+r.height+3;if(outer&&!inner)c=[21,78,117];}
@@ -101,6 +107,21 @@ test('client root alignment needs stable two-axis painted landmarks and scale',(
   const overlap=structuredClone(state);overlap.anchors[1].box={...overlap.anchors[0].box};assert.throws(()=>verifyAlignment(capture(alignmentPng(anchors)),overlap,overlap));
   assert.throws(()=>verifyAlignment({png:alignmentPng(anchors)},state,state));
   assert.doesNotThrow(()=>verifyAlignment({surfaceKind:'owned-content-child'},null,null));
+});
+test('300x240 Create alignment tolerates offscreen nav but rejects wrong registration and pixels',()=>{
+  const create=alignmentAnchors()[0];create.box={x:40,y:50,width:100,height:40};create.outset=6;
+  const state={route:'today',timeOrigin:5000,documentUrl:'tauri://localhost/index.html',width:300,height:240,dpr:1,anchors:[create,null]};
+  const screenshot=opts=>({surfaceKind:'owned-client-composited',png:alignmentPng([create],{cssWidth:300,cssHeight:240,focusRing:true,...opts})});
+  const normal=screenshot({});assert.doesNotThrow(()=>verifyCreateAlignment(normal,state,structuredClone(state),create.box));
+  assert.ok(paintedFocus(normal.png,{width:300,height:240},create.box,{style:'solid',width:3,offset:3,color:[21,78,117]}).count>0);
+  const staleNav=structuredClone(state);staleNav.anchors[1]={role:'nav-today',box:{x:1,y:-200,width:40,height:40}};assert.doesNotThrow(()=>verifyCreateAlignment(normal,state,staleNav,create.box));
+  assert.throws(()=>verifyAlignment(normal,state,structuredClone(state)));
+  for(const options of [{blank:true},{shift:6},{foreign:true},{singleAxis:true},{obscured:true},{sx:2,sy:1}])assert.throws(()=>verifyCreateAlignment(screenshot(options),state,structuredClone(state),create.box));
+  const stale=structuredClone(state);stale.anchors[0].box.x++;assert.throws(()=>verifyCreateAlignment(normal,state,stale,create.box));
+  const wrong=structuredClone(state);wrong.anchors[0].role='other';assert.throws(()=>verifyCreateAlignment(normal,wrong,wrong,create.box));
+  const clipped=structuredClone(state);clipped.anchors[0].box.x=2;assert.throws(()=>verifyCreateAlignment(normal,clipped,clipped,clipped.anchors[0].box));
+  assert.throws(()=>verifyCreateAlignment({...normal,surfaceKind:'unknown'},state,state,create.box));
+  assert.throws(()=>verifyCreateAlignment(normal,state,state,{...create.box,x:46}));
 });
 test('editor alignment accepts only a visible, separate aim or Back landmark',()=>{
   const back=alignmentAnchors('editor'),state=alignmentState(back,1,'editor'),capture={surfaceKind:'owned-client-composited',png:alignmentPng(back)};
@@ -145,6 +166,7 @@ function focusPng(width=400,height=300,{mode='valid',dx=0,dy=0,scale=1}={}) {
     const px=x/scale-dx,py=y/scale-dy,outer=px>=24&&px<166&&py>=224&&py<276,inner=px>=27&&px<163&&py>=227&&py<273;
     const horizontal=py<227||py>=273,vertical=px<27||px>=163;
     let paint=outer&&!inner;
+    if(mode==='blank')paint=false;
     if(mode==='horizontal')paint&&=horizontal;if(mode==='vertical')paint&&=vertical;
     if(mode==='fragments')paint&&=(px+py)%7===0;
     if(mode==='islands')paint&&=(horizontal&&[62,95,127].some(c=>Math.abs(px-c)<=3))||(vertical&&[240,250,260].some(c=>Math.abs(py-c)<=3));
@@ -166,6 +188,15 @@ test('pixel gate requires actual changing bounded branded pixels',()=>{
   assert.throws(()=>paintedFocus(frames[0],{width:960,height:700},{x:0,y:0,width:130,height:40},{style:'solid',width:3,offset:3,color:[21,78,117]}),/clipped/);
   assert.ok(compareStatic(staticFrame,masterBytes,{width:960,height:700},art).foregroundMatch>0);
   assert.throws(()=>compareStatic(frames[0],masterBytes,{width:960,height:700},art),/does not match/);
+});
+test('paired focus requires new outline support on both axes at fixed geometry',()=>{
+  const view={width:400,height:300},box={x:30,y:230,width:130,height:40},outline={style:'solid',width:3,offset:3,color:[21,78,117]};
+  const before=focusPng(400,300,{mode:'blank'}),after=focusPng();
+  assert.ok(paintedFocus(after,view,box,outline,before).count>0);
+  assert.throws(()=>paintedFocus(after,view,box,outline,after));
+  assert.throws(()=>paintedFocus(focusPng(400,300,{mode:'horizontal'}),view,box,outline,before));
+  assert.throws(()=>paintedFocus(focusPng(400,300,{mode:'vertical'}),view,box,outline,before));
+  assert.throws(()=>paintedFocus(focusPng(400,300,{dx:6,dy:6}),view,box,outline,before));
 });
 test('focus proof requires the measured solid outline on separated horizontal and vertical runs',()=>{
   const view={width:400,height:300},box={x:30,y:230,width:130,height:40},outline={style:'solid',width:3,offset:3,color:[21,78,117]};
@@ -590,6 +621,20 @@ function startupSession(sha='b') {
     capture:async()=>({png:staticFrame,geometry:{cssWidth:960,cssHeight:700,pixelWidth:960,pixelHeight:700},bindingBefore:bind(),bindingAfter:bind()}),
     input:async a=>{assert.equal(a[0].type,'key');focused=true;witness=[{type:'keydown',trusted:true,timeOrigin:5000}];return {bindingBefore:bind(),bindingAfter:bind()};},close:async()=>closed()};
 }
+test('startup sample is a separate partial and cannot supply missing initial-document proof',async()=>{
+  for(const kind of ['valid','multiple','unavailable','mismatch']) {
+    const s=startupSession(),rows=[];delete s.startupMotionEvidence;
+    s.startupPaintSample=async()=>{
+      if(kind==='unavailable')throw Object.assign(Error('unsupported'),{code:'STARTUP_SAMPLE_UNAVAILABLE'});
+      return {png:kind==='mismatch'?frames[0]:staticFrame,bindingBefore:await s.bind(),bindingAfter:await s.bind(),geometry:{cssWidth:960,cssHeight:700,pixelWidth:960,pixelHeight:700,surfaceKind:'owned-content-child'},coverage:{source:'x11-root-prelaunch-sampled',armedBeforeLaunch:true,sampleCount:kind==='multiple'?3:1,samplePhase:'BEFORE_SESSION_RETURN',elapsedFromSessionRequestMs:5}};
+    };
+    const sink=createRecorder({artifactSha256:'b'.repeat(64),emit:line=>rows.push(JSON.parse(line))});
+    await runA6({startSession:async({scenario})=>{if(scenario==='a6-reduced-startup')return s;throw unsupported();},record:sink});
+    const row=rows[1];assert.equal(row.status,'blocked');assert.match(row.reason,/before-mount/);assert.equal(row.evidence.checkpoints.startupRendererReduced,true);
+    if(kind==='valid'||kind==='multiple')assert.deepEqual(row.evidence.checkpoints.startupVisibleSample,{source:'x11-root-prelaunch-sampled',armedBeforeLaunch:true,sampleCount:kind==='multiple'?3:1,samplePhase:'BEFORE_SESSION_RETURN',elapsedFromSessionRequestMs:5,staticPainted:true});
+    else assert.equal(row.evidence.checkpoints.startupVisibleSample,undefined);
+  }
+});
 test('reduced startup requires pre-mount receipt, painted static master and trusted keyboard reachability',async()=>{
   const records=[],session=startupSession();
   await runA6({startSession:async({scenario})=>{if(scenario==='a6-reduced-startup')return session;throw unsupported();},record:recorder(records)});
@@ -656,10 +701,10 @@ test('in-flight media change requires two frames then matched static art and no 
   const bind=()=>({sessionId:'motion-session',appSha256:'c'.repeat(64),appPid:102,displayId:':99',windowId:'125',targetId:'motion-target',profileId:'motion-profile',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
   const session={bind:async()=>bind(),observeRenderer:async()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,resourceStart:50,navStart:0,width:960,height:700,reduced,constrained:false,route:'today',animated:!stopped,animationVisible:!stopped,animationSrc:!stopped?'tauri://localhost/assets/vortex-test.png':null,animationRect:art,staticVisible:true,staticSrc:'tauri://localhost/assets/vortex-static-test.png',staticRect:art,actionHit:true}),
     capture:async options=>{if(stopped)assert.equal(options,undefined);else assert.deepEqual(options,{guard:'timed'});return {png:stopped?staticFrame:frames[Math.min(shots++,1)],geometry:{cssWidth:960,cssHeight:700,pixelWidth:960,pixelHeight:700},bindingBefore:bind(),bindingAfter:bind()};},
-    setMedia:async(_feature,value)=>{reduced=value==='reduce';if(reduced)stopped=true;return {source:'webview-emulation'};},close:async()=>closed()};
+    setMedia:async(_feature,value)=>{reduced=value==='reduce';if(reduced)stopped=true;return {source:'gtk-xsettings',appliedMonotonicMs:performance.now()};},close:async()=>closed()};
   session.setMediaBound=async(feature,value,options)=>{mediaGuards.push(options);const bindingBefore=bind(),result=await session.setMedia(feature,value),bindingAfter=bind();return {value:result,bindingBefore,bindingAfter};};
   await runA6({startSession:async({scenario})=>{if(scenario==='a6-inflight')return session;throw unsupported();},record:recorder(records)});
-  assert.equal(records[2].status,'pass');assert.equal(records[2].evidence.preferenceSource,'webview-emulation');
+  assert.equal(records[2].status,'pass');assert.equal(records[2].evidence.preferenceSource,'gtk-xsettings');
   assert.deepEqual(mediaGuards,[{guard:'timed'}]);
 });
 test('qualified optional in-flight capture failure preserves live-schema reduction, static and restore checkpoints',async()=>{
@@ -669,7 +714,7 @@ test('qualified optional in-flight capture failure preserves live-schema reducti
     const bind=()=>({sessionId:'diagnostic-motion',appSha256:'c'.repeat(64),appPid:102,displayId:':99',windowId:'125',targetId:'motion-target',profileId:'motion-profile',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
     const session={bind:async()=>bind(),observeRenderer:async()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,resourceStart:50,navStart:0,width:960,height:700,reduced,constrained:false,route:'today',animated:!stopped,animationVisible:!stopped,animationSrc:!stopped?'tauri://localhost/assets/vortex-test.png':null,animationRect:art,staticVisible:true,staticSrc:'tauri://localhost/assets/vortex-static-test.png',staticRect:art,actionHit:true}),
       capture:async()=>{if(!stopped&&++shots===2)throw Object.assign(Error('private'),{code:'CAPTURE_INVALID',guardStage:'REQUEST',bindingBefore:bind(),bindingAfter:bind()});return {png:staticFrame,geometry:{cssWidth:960,cssHeight:700,pixelWidth:960,pixelHeight:700},bindingBefore:bind(),bindingAfter:bind()};},
-      setMedia:async(_feature,value)=>{reduced=value==='reduce';if(reduced)stopped=true;return {source:'gtk-xsettings'};},close:async()=>closeMode==='UNKNOWN'?undefined:{rootExited:true,ownedProcessesZero:true,timedEvidence:closeMode}};
+      setMedia:async(_feature,value)=>{reduced=value==='reduce';if(reduced)stopped=true;return {source:'gtk-xsettings',appliedMonotonicMs:performance.now()};},close:async()=>closeMode==='UNKNOWN'?undefined:{rootExited:true,ownedProcessesZero:true,timedEvidence:closeMode}};
     const record=createRecorder({artifactSha256:'c'.repeat(64),emit:line=>rows.push(JSON.parse(line))});
     await runA6({startSession:async({scenario})=>{if(scenario==='a6-inflight')return session;throw unsupported();},record});
     const row=rows[2];assert.equal(row.status,'blocked');assert.ok(row.evidence.visualFailures.includes('INTERMEDIATE_MATCH'));
@@ -680,7 +725,7 @@ test('qualified optional in-flight capture failure preserves live-schema reducti
 test('local static-master failure still attempts the independently safe preference restore',async()=>{
   const old=process.env.KAR13_A6_STATIC_ART;let tick=0,renderer=100,shots=0,reduced=false,stopped=false;const rows=[],settings=[];
   const bind=()=>({sessionId:'static-failure',appSha256:'c'.repeat(64),appPid:102,displayId:':99',windowId:'125',targetId:'motion-target',profileId:'motion-profile',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
-  const session={bind:async()=>bind(),observeRenderer:async()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,resourceStart:50,navStart:0,width:960,height:700,reduced,constrained:false,route:'today',animated:!stopped,animationVisible:!stopped,animationSrc:!stopped?'tauri://localhost/assets/vortex-test.png':null,animationRect:art,staticVisible:true,staticSrc:'tauri://localhost/assets/vortex-static-test.png',staticRect:art,actionHit:true}),capture:async()=>({png:frames[Math.min(shots++,1)],geometry:{cssWidth:960,cssHeight:700,pixelWidth:960,pixelHeight:700},bindingBefore:bind(),bindingAfter:bind()}),setMedia:async(_feature,value)=>{settings.push(value);reduced=value==='reduce';if(reduced)stopped=true;return {source:'gtk-xsettings'};},close:async()=>closed()};
+  const session={bind:async()=>bind(),observeRenderer:async()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,resourceStart:50,navStart:0,width:960,height:700,reduced,constrained:false,route:'today',animated:!stopped,animationVisible:!stopped,animationSrc:!stopped?'tauri://localhost/assets/vortex-test.png':null,animationRect:art,staticVisible:true,staticSrc:'tauri://localhost/assets/vortex-static-test.png',staticRect:art,actionHit:true}),capture:async()=>({png:frames[Math.min(shots++,1)],geometry:{cssWidth:960,cssHeight:700,pixelWidth:960,pixelHeight:700},bindingBefore:bind(),bindingAfter:bind()}),setMedia:async(_feature,value)=>{settings.push(value);reduced=value==='reduce';if(reduced)stopped=true;return {source:'gtk-xsettings',appliedMonotonicMs:performance.now()};},close:async()=>closed()};
   try {process.env.KAR13_A6_STATIC_ART='relative-invalid.png';await runA6({startSession:async({scenario})=>{if(scenario==='a6-inflight')return session;throw unsupported();},record:recorder(rows)});
     assert.equal(rows[2].status,'blocked');assert.ok(rows[2].evidence.visualFailures.includes('STATIC_MATCH'));assert.equal(rows[2].evidence.checkpoints.restoredNoRestart,true);assert.equal(rows[2].evidence.checkpoints.effectiveReducedMotion.source,'gtk-xsettings');assert.deepEqual(settings,['reduce','no-preference']);
   }finally{if(old===undefined)delete process.env.KAR13_A6_STATIC_ART;else process.env.KAR13_A6_STATIC_ART=old;}
@@ -695,7 +740,7 @@ test('in-flight single-frame proof requires retained matching art and preserves 
       const bind=()=>({sessionId:'synthetic-motion',appSha256:'c'.repeat(64),appPid:102,displayId:':99',windowId:'125',targetId:'motion-target',profileId:'motion-profile',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
       const session={bind:async()=>bind(),observeRenderer:async()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,resourceStart:50,navStart:0,width:960,height:700,reduced,constrained:false,route:'today',animated:!stopped,animationVisible:!stopped,animationSrc:!stopped?'tauri://localhost/assets/vortex-test.png':null,animationRect:art,staticVisible:true,staticSrc:'tauri://localhost/assets/vortex-static-test.png',staticRect:art,actionHit:true}),
         capture:async()=>({png:stopped||mode==='endpoint'?staticFrame:sample,geometry:{cssWidth:960,cssHeight:700,pixelWidth:960,pixelHeight:700},bindingBefore:bind(),bindingAfter:bind()}),
-        setMedia:async(_feature,value)=>{reduced=value==='reduce';if(reduced)stopped=true;return {source:'webview-emulation'};},close:async()=>closed()};
+        setMedia:async(_feature,value)=>{reduced=value==='reduce';if(reduced)stopped=true;return {source:'gtk-xsettings',appliedMonotonicMs:performance.now()};},close:async()=>closed()};
       await runA6({startSession:async({scenario})=>{if(scenario==='a6-inflight')return session;throw unsupported();},record:async(result,attachment)=>{records.push({...result});return attachment?{artworkFramesRetained:mode==='retained'}:undefined;}});
       const result=records.at(-3);
       if(mode==='retained'){assert.equal(result.status,'pass');assert.equal(result.evidence.motionComposite.kind,'asset-matched-intermediate');assert.equal(result.evidence.timing.capturesCompleted,2);assert.equal(result.evidence.motionComposite.preferenceTimeOrigin,5000);}
@@ -709,30 +754,79 @@ test('media propagation is observed in bounded reads without repeating the setti
   const bind=()=>({sessionId:'propagation-session',appSha256:'f'.repeat(64),appPid:105,displayId:':99',windowId:'128',targetId:'propagation-target',profileId:'propagation-profile',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
   const session={bind:async()=>bind(),observeRenderer:async()=>{if(pending && ++reads>=3){reduced=pending==='reduce';if(reduced)stopped=true;pending=null;}return {origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,resourceStart:50,navStart:0,width:960,height:700,reduced,constrained:false,route:'today',animated:!stopped,animationVisible:!stopped,animationSrc:!stopped?'tauri://localhost/assets/vortex-test.png':null,animationRect:art,staticVisible:true,staticSrc:'tauri://localhost/assets/vortex-static-test.png',staticRect:art,actionHit:true};},
     capture:async()=>({png:stopped?staticFrame:frames[Math.min(shots++,1)],geometry:{cssWidth:960,cssHeight:700,pixelWidth:960,pixelHeight:700},bindingBefore:bind(),bindingAfter:bind()}),
-    setMedia:async(_feature,value)=>{settings.push(value);pending=value;reads=0;return {source:'gtk-xsettings'};},close:async()=>closed()};
+    setMedia:async(_feature,value)=>{settings.push(value);pending=value;reads=0;return {source:'gtk-xsettings',appliedMonotonicMs:performance.now()};},close:async()=>closed()};
   await runA6({startSession:async({scenario})=>{if(scenario==='a6-inflight')return session;throw unsupported();},record:recorder(records)});
   assert.equal(records[2].status,'pass');assert.deepEqual(settings,['reduce','no-preference']);
 });
 test('media that never propagates blocks within bounded reads without a repeated setting action',async()=>{
   const f=fake(),records=[],settings=[];let reads=0;const observe=f.session.observeRenderer;
   f.session.observeRenderer=async(...args)=>{reads++;return observe(...args);};
-  f.session.setMedia=async(_feature,value)=>{settings.push(value);return {source:'gtk-xsettings'};};
+  f.session.setMedia=async(_feature,value)=>{settings.push(value);return {source:'gtk-xsettings',appliedMonotonicMs:performance.now()};};
   await runA6({startSession:async({scenario})=>{if(scenario==='a6-inflight')return f.session;throw unsupported();},record:recorder(records)});
   assert.equal(records[2].status,'blocked');assert.match(records[2].reason,/bounded reads/);assert.deepEqual(settings,['reduce']);assert.ok(reads<32);
 });
-function fakeLayout(mode,{native=true,sha='d',devicePixelRatio,scaleEffect='narrow'}={}) {
-  let tick=0,renderer=100,route='today',focus=null,tabs=0,keyboard=false,overridden=false,scaled=false;
-  const width=()=>overridden?(mode==='narrow'&&scaled&&scaleEffect==='narrow'?400:600):960,height=()=>overridden?(mode==='narrow'&&scaled&&scaleEffect==='narrow'?300:480):700;
-  const bind=()=>({sessionId:`${mode}-session`,appSha256:sha.repeat(64),appPid:103,displayId:':99',windowId:'126',targetId:`${mode}-target`,profileId:`${mode}-profile`,origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
+test('restore latches measured preference even when later static presentation is unavailable',async()=>{
+  let tick=0,renderer=100,shots=0,reduced=false,stopped=false,restoring=false;const rows=[];
+  const bind=()=>({sessionId:'restore-latch',appSha256:'c'.repeat(64),appPid:102,displayId:':99',windowId:'125',targetId:'restore-target',profileId:'restore-profile',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
+  const s={bind:async()=>bind(),observeRenderer:async()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,resourceStart:50,navStart:0,width:960,height:700,reduced,constrained:false,route:'today',animated:!stopped,animationVisible:!stopped,animationSrc:!stopped?'tauri://localhost/assets/vortex-test.png':null,animationRect:art,staticVisible:!restoring,staticSrc:'tauri://localhost/assets/vortex-static-test.png',staticRect:art,actionHit:true}),
+    capture:async()=>({png:stopped?staticFrame:frames[Math.min(shots++,1)],geometry:{cssWidth:960,cssHeight:700,pixelWidth:960,pixelHeight:700},bindingBefore:bind(),bindingAfter:bind()}),
+    setMedia:async(_feature,value)=>{reduced=value==='reduce';if(reduced)stopped=true;else restoring=true;return {source:'gtk-xsettings',appliedMonotonicMs:performance.now()};},close:async()=>closed()};
+  const sink=createRecorder({artifactSha256:'c'.repeat(64),emit:line=>rows.push(JSON.parse(line))});
+  await runA6({startSession:async({scenario})=>{if(scenario==='a6-inflight')return s;throw unsupported();},record:sink});
+  const row=rows[2],r=row.evidence.checkpoints.restoreObservation;assert.equal(row.status,'blocked');assert.equal(r.preference,'NO_PREFERENCE');assert.equal(r.motion,'NOT_OBSERVED');assert.ok(r.elapsedMs>=0&&r.elapsedMs<1500);assert.equal(row.evidence.checkpoints.restoredNoRestart,undefined);
+});
+function fakeLayout(mode,{native=true,sha='d',devicePixelRatio,scaleEffect='narrow',targeted=false,shiftAfterFocus=false,initialGeometry='BELOW_FOLD'}={}) {
+  let tick=0,renderer=100,route='today',focus=null,tabs=0,keyboard=false,overridden=false,scaled=false,scroll=0,createWitness=[];
+  const width=()=>overridden?(mode==='narrow'&&scaled&&scaleEffect==='narrow'?(targeted?300:400):600):960,height=()=>overridden?(mode==='narrow'&&scaled&&scaleEffect==='narrow'?(targeted?240:300):480):700;
+  const createAnchor=()=>({...alignmentAnchors()[0],box:{x:30,y:70,width:130,height:40},outset:6});
+  const bind=()=>({sessionId:`${mode}-session`,appSha256:sha.repeat(64),appPid:103,displayId:':99',windowId:'126',targetId:`${mode}-target`,profileId:targeted?`a6-${mode}`:`${mode}-profile`,origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
   const common=()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,width:width(),height:height(),visualWidth:width(),visualHeight:height(),dpr:1});
   return {bind:async()=>bind(),setViewport:async(w,h)=>{assert.equal(w,600);assert.equal(h,480);overridden=true;return native?{source:'os',method:'webkit-zoom',clientWidth:600,clientHeight:480,...(devicePixelRatio===undefined?{}:{devicePixelRatio})}:{source:'os',method:'webkit-zoom'};},setTextScale:async value=>{assert.equal(value,'gtk-xft-192');scaled=true;return {source:'gtk-xsettings',setting:'Xft/DPI',requested:196608,observed:196608,units:'dpi-times-1024',clientWidth:600,clientHeight:480,devicePixelRatio:1};},observeRenderer:async script=>{
+    if(script.includes('A6_CREATE_WITNESS')){createWitness=[];return {timeOrigin:5000,now:renderer+=10};}
+    if(script.includes('A6_CREATE_STATE'))return {...common(),route,geometry:focus==='create'?'VISIBLE_HIT':initialGeometry,scrollY:scroll,focus,focusVisible:focus==='create',focusRect:{x:30,y:70,width:130,height:40},outlineStyle:'solid',outlineWidth:3,outlineOffset:3,outlineColor:[21,78,117],witness:createWitness};
     if(script.includes('A6_WITNESS'))return {timeOrigin:5000,now:renderer+=10};
     if(script.includes('A6_SCALE')){const factor=scaled&&scaleEffect==='text200'?2:1;return {...common(),rootFontPx:16*factor,controlFontPx:16*factor,glyphWidthPx:200*factor,glyphHeightPx:12*factor};}
-    if(script.includes('A6_REFLOW'))return {...common(),route,focus,saveFocused:focus==='save',focusVisible:true,outlineStyle:'solid',outlineWidth:3,outlineOffset:3,outlineColor:[21,78,117],focusRect:{x:30,y:230,width:130,height:40},clientWidth:width(),scrollWidth:width(),scrollY:focus==='save'?220:0,textareaWidth:350,textareaScrollHeight:400,textareaClientHeight:112,textWidth:1000,aimLength:'Synthetic project evidence '.repeat(12).length,titleLength:'Research operations'.length};
-    return {...common(),route,editor:route==='editor',focus,point:{x:100,y:100},actionHit:true,witness:keyboard?[{type:'keydown',trusted:true,timeOrigin:5000}]:[]};},
-    input:async a=>{assert.ok(a[0].actions.length<=64);const before=bind();if(a[0].type==='pointer'){route='editor';focus='title';}else {keyboard=true;if(a[0].actions[0].value==='\uE004'){tabs++;focus=tabs===1?'aim':'save';}}return {bindingBefore:before,bindingAfter:bind()};},
-    capture:async()=>({png:focusPng(width(),height()),geometry:{cssWidth:width(),cssHeight:height(),pixelWidth:width(),pixelHeight:height()},bindingBefore:bind(),bindingAfter:bind()}),close:async()=>closed()};
+    if(script.includes('A6_REFLOW')){const y=targeted&&mode==='narrow'?70:230,anchors=diagnosticFocusState().anchors;anchors[0].box.y=y;anchors[1].box.y=y;return {...common(),route,focus,saveFocused:focus==='save',focusVisible:true,outlineStyle:'solid',outlineWidth:3,outlineOffset:3,outlineColor:[21,78,117],focusRect:{x:30,y,width:130,height:40},...(targeted?{anchors}:{}),clientWidth:width(),scrollWidth:width(),scrollY:targeted?scroll:focus==='save'?220:0,wheelPoint:{x:100,y:4},textareaWidth:350,textareaScrollHeight:400,textareaClientHeight:112,textWidth:1000,aimLength:'Synthetic project evidence '.repeat(12).length,titleLength:'Research operations'.length};}
+    return {...common(),route,editor:route==='editor',focus,point:{x:100,y:100},actionHit:true,...(targeted&&mode==='narrow'&&route==='today'?{anchors:[createAnchor(),null]}:{}),createWitness,witness:keyboard?[{type:'keydown',trusted:true,timeOrigin:5000}]:[]};},
+    input:async a=>{assert.ok(a[0].actions.length<=64);const before=bind();if(a[0].type==='wheel'){assert.equal(focus,'aim');scroll+=220;}else if(a[0].type==='pointer'){route='editor';focus='title';}else {keyboard=true;const key=a[0].actions[0].value;if(targeted&&mode==='narrow'&&route==='today'&&key==='\uE004'){focus='create';scroll=100;createWitness.push({type:'keydown',key:'Tab',trusted:true,timeOrigin:5000});}else if(targeted&&mode==='narrow'&&route==='today'&&key==='\uE007'){createWitness.push({type:'keydown',key:'Enter',trusted:true,action:'create',timeOrigin:5000},{type:'click',trusted:true,action:'create',timeOrigin:5000});route='editor';focus='title';tabs=0;}else if(key==='\uE004'){tabs++;focus=tabs===1?'aim':'save';if(targeted&&focus==='save'&&shiftAfterFocus)scroll++;}}return {bindingBefore:before,bindingAfter:bind()};},
+    capture:async()=>({png:targeted&&mode==='narrow'&&focus==='create'?alignmentPng([createAnchor()],{cssWidth:width(),cssHeight:height(),focusRing:true}):focusPng(width(),height(),{mode:targeted&&focus!=='save'?'blank':'valid',dy:targeted&&mode==='narrow'?-160:0}),geometry:{cssWidth:width(),cssHeight:height(),pixelWidth:width(),pixelHeight:height()},bindingBefore:bind(),bindingAfter:bind()}),close:async()=>closed()};
 }
+test('targeted compact journey keeps initial Create classification and uses real-shaped keyboard and wheel actions',async()=>{
+  for(const initialGeometry of ['BELOW_FOLD','VISIBLE_OBSTRUCTED']) {
+    const rows=[],s=fakeLayout('narrow',{targeted:true,initialGeometry});
+    const sink=createRecorder({artifactSha256:'d'.repeat(64),emit:line=>rows.push(JSON.parse(line))});
+    await runA6({selection:'remainder',startSession:async({scenario})=>{if(scenario==='a6-narrow')return s;throw unsupported();},record:sink});
+    const row=rows[3],c=row.evidence.checkpoints;assert.equal(row.status,'pass');assert.equal(c.createInitial,initialGeometry);assert.equal(c.createPointerAfterScroll,'VISIBLE_HIT');
+    for(const k of ['createKeyboardFocus','createKeyboardScroll','createFocusPainted','createTrustedEnter','editorTitleFocus','verticalScroll','saveFocusPair'])assert.equal(c[k],true);
+  }
+});
+test('compact Create root binding mismatch cannot qualify paint or continue to Enter',async()=>{
+  const rows=[],s=fakeLayout('narrow',{targeted:true}),capture=s.capture,input=s.input,keysSeen=[];
+  s.capture=async()=>{const shot=await capture();shot.bindingAfter.targetId='foreign';return shot;};
+  s.input=async actions=>{keysSeen.push(...actions.flatMap(source=>source.actions.map(action=>action.value)));return input(actions);};
+  await runA6({selection:'remainder',startSession:async({scenario})=>{if(scenario==='a6-narrow')return s;throw unsupported();},record:recorder(rows)});
+  const row=rows[3];assert.notEqual(row.status,'pass');assert.equal(row.nativeBindingVerified,undefined);assert.equal(row.evidence?.checkpoints,undefined);assert.ok(!keysSeen.includes('\uE007'));
+});
+test('targeted focus pair rejects scroll or registration change',async()=>{
+  const rows=[],s=fakeLayout('600x480',{targeted:true,shiftAfterFocus:true});
+  await runA6({selection:'remainder',startSession:async({scenario})=>{if(scenario==='a6-600x480')return s;throw unsupported();},record:recorder(rows)});
+  const row=rows[2];assert.equal(row.status,'blocked');assert.match(row.reason,/paired focus capture unavailable/);assert.equal(row.evidence.checkpoints.verticalScroll,true);assert.equal(row.evidence.checkpoints.saveFocusPair,undefined);
+});
+test('paired review frames satisfy common private binding validator and reject tampering',async()=>{
+  const rows=[],s=fakeLayout('600x480',{targeted:true});
+  await runA6({selection:'remainder',startSession:async({scenario})=>{if(scenario==='a6-600x480')return s;throw unsupported();},record:async(result,extra)=>{rows.push({result,extra});return {diagnosticFramesRetained:true};}});
+  const {result,extra}=rows[2],frames=extra.diagnosticFrames;assert.equal(result.status,'pass');assert.equal(result.evidence.checkpoints.saveFocusPair,true);assert.equal(frames.length,2);
+  for(const frame of frames){assert.equal(frame.stage,'PAIRED_FOCUS');validateDiagnosticPng(frame.png,frame.kind);}
+  assert.doesNotThrow(()=>validatePairedFocusBindings(frames,'d'.repeat(64),'a6-600x480'));
+  const changed=structuredClone(frames);changed[1].bindingAfter.targetId='foreign';assert.throws(()=>validatePairedFocusBindings(changed,'d'.repeat(64),'a6-600x480'));
+  const unordered=structuredClone(frames);unordered[1].bracket.before=unordered[0].bracket.after;assert.throws(()=>validatePairedFocusBindings(unordered,'d'.repeat(64),'a6-600x480'));
+});
+test('qualified unsupported wheel blocks without a fake scroll or poisoned owner',async()=>{
+  const rows=[],s=fakeLayout('600x480',{targeted:true}),input=s.input;
+  s.input=async actions=>{if(actions[0].type==='wheel')throw Object.assign(Error('unsupported'),{code:'UNSUPPORTED_OPERATION',guardStage:'REQUEST',bindingBefore:await s.bind(),bindingAfter:await s.bind()});return input(actions);};
+  await runA6({selection:'remainder',startSession:async({scenario})=>{if(scenario==='a6-600x480')return s;throw unsupported();},record:recorder(rows)});
+  const row=rows[2];assert.equal(row.status,'blocked');assert.match(row.reason,/wheel input/);assert.equal(row.cleanup,'closed');assert.equal(row.nativeBindingVerified,true);assert.equal(row.evidence.checkpoints.verticalScroll,undefined);assert.equal(row.evidence.checkpoints.saveFocusPair,undefined);
+});
 test('ordinary layout path never requests the timed guard',async()=>{
   const s=fakeLayout('600x480'),stamp=s.bind,observe=s.observeRenderer,capture=s.capture,input=s.input,records=[];
   s.observeRendererBound=async(script,args,options)=>{assert.equal(options,undefined);const bindingBefore=await stamp(),value=await observe(script,args),bindingAfter=await stamp();if(value.dpr===undefined)value.dpr=1;return {value,bindingBefore,bindingAfter};};

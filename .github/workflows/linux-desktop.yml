@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [ordinary-a6]
+        scope: [ordinary-a6-remainder]
     timeout-minutes: 60
     env:
       PYTHONDONTWRITEBYTECODE: '1'
@@ -37,7 +37,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential curl pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf webkitgtk-webdriver xvfb xauth xdotool x11-utils libxres1 imagemagick dbus-x11 bubblewrap xdg-dbus-proxy tini openbox iproute2 libglib2.0-bin gsettings-desktop-schemas
       - name: Install scoped XSettings controller dependency
-        if: ${{ matrix.scope == 'ordinary-a6' }}
+        if: ${{ matrix.scope == 'ordinary-a6-remainder' }}
         continue-on-error: true
         timeout-minutes: 3
         run: sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends xsettingsd
@@ -56,18 +56,18 @@ jobs:
           KAR13_NATIVE_DRIVER_SHA: ${{ steps.build.outputs.native_driver_sha }}
         run: python3 tests/linux-desktop/supervisor.py
       - name: Retain validated synthetic artwork for QA
-        if: ${{ always() && matrix.scope == 'ordinary-a6' && steps.scope.outputs.artwork != '' }}
+        if: ${{ always() && matrix.scope == 'ordinary-a6-remainder' && steps.scope.outputs.artwork != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: kar13-synthetic-artwork
+          name: kar13-a6-remainder-artwork
           path: ${{ steps.scope.outputs.artwork }}
           retention-days: 1
           if-no-files-found: error
       - name: Retain review-only A6 diagnostic derivatives
-        if: ${{ always() && matrix.scope == 'ordinary-a6' && steps.scope.outputs.diagnostic_artwork != '' }}
+        if: ${{ always() && matrix.scope == 'ordinary-a6-remainder' && steps.scope.outputs.diagnostic_artwork != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: kar13-a6-review-only
+          name: kar13-a6-remainder-review-only
           path: ${{ steps.scope.outputs.diagnostic_artwork }}
           retention-days: 1
           if-no-files-found: error
@@ -100,6 +100,8 @@ jobs:
               "sonar": "SEPARATE",
               "windows": "SEPARATE",
           }
+          if mode == "ordinary-a6-remainder":
+              result["a6Early"] = "SEPARATE_PREVIOUS_RUN"
           print(json.dumps(result, sort_keys=True))
           passes = result["build"] == result["scope"] == "success"
           sys.exit(0 if passes and (mode != "offline-acceptance" or a3 == "PASS") else 1)

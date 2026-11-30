@@ -56,12 +56,13 @@ export async function createMediaController(work){
       if(!after.isFile()||after.isSymbolicLink()||after.dev!==identity.dev||after.ino!==identity.ino||after.nlink!==1)fail('XSETTINGS_CONFIG_CHANGED');
       if(!child.kill('SIGHUP')||!await observed(selected,selectedDpi))fail('XSETTINGS_READBACK_UNAVAILABLE');
       animations=selected;dpi=selectedDpi;
+      return performance.now();
   }
   return {
     async set(feature,value){
       if(feature!=='prefers-reduced-motion'||!['reduce','no-preference'].includes(value))fail('MEDIA_UNAVAILABLE');
-      await update(value==='reduce'?0:1,dpi);
-      return {source:'gtk-xsettings'};
+      const appliedMonotonicMs=await update(value==='reduce'?0:1,dpi);
+      return {source:'gtk-xsettings',appliedMonotonicMs};
     },
     async setTextScale(value){
       if(value!=='gtk-xft-192')fail('TEXT_SCALE_UNAVAILABLE');
