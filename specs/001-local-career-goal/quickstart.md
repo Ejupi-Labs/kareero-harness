@@ -8,6 +8,8 @@ Expected working commands after bootstrap include `npm ci`, the checked-in `npm 
 
 The [hosted Windows ARM64 verification method](hosted-desktop-verification.md) defines optional disposable-runner evidence for A3 and A6 with one normal release build. Each result remains artifact-bound.
 
+The [hosted Linux WebKitGTK method](linux-webkit-verification.md) records Linux build, offline boundary and acceptance evidence separately.
+
 ## Run acceptance
 
 | ID | Action and observable evidence |
