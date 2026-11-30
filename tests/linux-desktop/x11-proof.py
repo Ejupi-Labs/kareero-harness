@@ -23,8 +23,16 @@ def info(window):
             'width':field('Width'),'height':field('Height'),'mapped':state.group(1)=='IsViewable','kind':kind.group(1)}
 
 def main():
-    if len(sys.argv)!=2 or not re.fullmatch(r'[1-9][0-9]{0,12}',sys.argv[1]): fail()
-    target=int(sys.argv[1]);x=ctypes.CDLL('libX11.so.6')
+    if len(sys.argv)!=3 or any(not re.fullmatch(r'[1-9][0-9]{0,12}',arg) for arg in sys.argv[1:]): fail()
+    target=int(sys.argv[1]);expected_pid=int(sys.argv[2]);x=ctypes.CDLL('libX11.so.6');res=ctypes.CDLL('libXRes.so.1')
+    class IdSpec(ctypes.Structure):
+        _fields_=[('client',ctypes.c_ulong),('mask',ctypes.c_uint)]
+    class IdValue(ctypes.Structure):
+        _fields_=[('spec',IdSpec),('length',ctypes.c_long),('value',ctypes.c_void_p)]
+    res.XResQueryClientIds.argtypes=[ctypes.c_void_p,ctypes.c_long,ctypes.POINTER(IdSpec),ctypes.POINTER(ctypes.c_long),ctypes.POINTER(ctypes.POINTER(IdValue))]
+    res.XResQueryClientIds.restype=ctypes.c_int
+    res.XResGetClientPid.argtypes=[ctypes.POINTER(IdValue)];res.XResGetClientPid.restype=ctypes.c_int
+    res.XResClientIdsDestroy.argtypes=[ctypes.c_long,ctypes.POINTER(IdValue)]
     x.XOpenDisplay.argtypes=[ctypes.c_char_p];x.XOpenDisplay.restype=ctypes.c_void_p
     x.XDefaultRootWindow.argtypes=[ctypes.c_void_p];x.XDefaultRootWindow.restype=ctypes.c_ulong
     x.XQueryTree.argtypes=[ctypes.c_void_p,ctypes.c_ulong,ctypes.POINTER(ctypes.c_ulong),ctypes.POINTER(ctypes.c_ulong),ctypes.POINTER(ctypes.POINTER(ctypes.c_ulong)),ctypes.POINTER(ctypes.c_uint)]
@@ -33,6 +41,18 @@ def main():
     if not display: fail()
     try:
         root=x.XDefaultRootWindow(display)
+        def client_identity(window):
+            spec=IdSpec(window,3);count=ctypes.c_long();values=ctypes.POINTER(IdValue)()
+            if res.XResQueryClientIds(display,1,ctypes.byref(spec),ctypes.byref(count),ctypes.byref(values))!=0: fail()
+            try:
+                if count.value!=2 or not values: fail()
+                xid=[values[i].spec.client for i in range(count.value) if values[i].spec.mask==1]
+                pid_values=[values[i] for i in range(count.value) if values[i].spec.mask==2]
+                if len(xid)!=1 or xid[0]==0 or len(pid_values)!=1 or pid_values[0].spec.client!=xid[0] or res.XResGetClientPid(ctypes.byref(pid_values[0]))!=expected_pid: fail()
+                return xid[0]
+            finally:
+                if values:res.XResClientIdsDestroy(count,values)
+        target_client=client_identity(target)
         def tree(window):
             found_root=ctypes.c_ulong();parent=ctypes.c_ulong();children=ctypes.POINTER(ctypes.c_ulong)();count=ctypes.c_uint()
             if not x.XQueryTree(display,window,ctypes.byref(found_root),ctypes.byref(parent),ctypes.byref(children),ctypes.byref(count)): fail()
@@ -60,15 +80,21 @@ def main():
             if parent==root: break
             current=parent
         else: fail()
-        # No unclassified viewable InputOutput child may cover client pixels.
-        # Some legitimate WebKit hierarchies may therefore be unqualified.
+        # Permit exactly one full-client content child only when XRes binds
+        # both its client resource base and its local PID to the app target.
+        # Any other overlapping child remains an obstruction.
         _,_,children=tree(target);pending=list(children);seen=0
+        content=None
         while pending:
             window=pending.pop();seen+=1
             if seen>256: fail()
-            reject_overlap(window)
+            child=info(window)
+            if child['mapped'] and child['kind']=='InputOutput' and client['x']<child['x']+child['width'] and child['x']<client['x']+client['width'] and client['y']<child['y']+child['height'] and child['y']<client['y']+client['height']:
+                if content is not None or any(child[k]!=client[k] for k in ('x','y','width','height')) or client_identity(window)!=target_client: fail()
+                content=window
             _,_,children=tree(window);pending.extend(children)
-        print(json.dumps({k:client[k] for k in ('x','y','width','height')}))
+        if content is None: fail()
+        print(json.dumps({**{k:client[k] for k in ('x','y','width','height')},'content':content,'client':target_client}))
     finally:
         x.XCloseDisplay(display)
 

@@ -28,24 +28,18 @@ jobs:
       - name: Install Ubuntu build and WebKit dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential curl file libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf webkit2gtk-driver xvfb xauth xdotool x11-utils imagemagick dbus-x11 iproute2 util-linux bubblewrap tini openbox xsettingsd
+          sudo apt-get install -y --no-install-recommends build-essential curl file libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf webkit2gtk-driver xvfb xauth xdotool x11-utils libxres1 imagemagick dbus-x11 iproute2 util-linux bubblewrap tini openbox xsettingsd
       - name: Create immutable baseline and build once
         id: build
         run: python3 tests/linux-desktop/build.py
-      - name: Run independent A5 seam checks
-        id: a5
-        continue-on-error: true
-        env:
-          KAR13_SOURCE: ${{ steps.build.outputs.source }}
-          KAR13_ARTIFACT: ${{ steps.build.outputs.artifact }}
-        run: python3 tests/linux-desktop/a5.py
-      - name: Run owned Linux verification
+      - name: Run ordinary Linux A6 verification
         id: scope
         env:
           KAR13_ARTIFACT: ${{ steps.build.outputs.artifact }}
           KAR13_ARTIFACT_SHA: ${{ steps.build.outputs.artifact_sha }}
           KAR13_DRIVER: ${{ steps.build.outputs.driver }}
           KAR13_DRIVER_SHA: ${{ steps.build.outputs.driver_sha }}
+          KAR13_NATIVE_DRIVER_SHA: ${{ steps.build.outputs.native_driver_sha }}
           KAR13_SOURCE: ${{ steps.build.outputs.source }}
         run: python3 tests/linux-desktop/supervisor.py
       - name: Retain validated synthetic artwork for QA
@@ -60,7 +54,6 @@ jobs:
         if: always()
         env:
           BUILD_OUTCOME: ${{ steps.build.outcome }}
-          A5_OUTCOME: ${{ steps.a5.outcome }}
           SCOPE_OUTCOME: ${{ steps.scope.outcome }}
         run: |
-          python3 -c 'import json,os,sys; d={"schema":"kar13-linux-disposition-v1","build":os.environ["BUILD_OUTCOME"],"a5":os.environ["A5_OUTCOME"],"scope":os.environ["SCOPE_OUTCOME"],"independentQa":"PENDING","sonar":"SEPARATE","windows":"SEPARATE"}; print(json.dumps(d,sort_keys=True)); sys.exit(0 if all(d[x]=="success" for x in ("build","a5","scope")) else 1)'
+          python3 -c 'import json,os,sys; d={"schema":"kar13-linux-disposition-v1","mode":"ordinary-a6","build":os.environ["BUILD_OUTCOME"],"scope":os.environ["SCOPE_OUTCOME"],"a3":"NOT_RUN","a5":"SEPARATE_PREVIOUS_RUN","independentQa":"PENDING","sonar":"SEPARATE","windows":"SEPARATE"}; print(json.dumps(d,sort_keys=True)); sys.exit(0 if all(d[x]=="success" for x in ("build","scope")) else 1)'

@@ -39,10 +39,10 @@ async function lock(path){
   return {child,first,isAlive:()=>!closed&&child.exitCode===null,async release(){if(closed)fail('LOCK_CLOSE_UNKNOWN');child.stdin.end('release\n');await Promise.race([terminal,sleep(5000)]);assert(closed&&stdoutEof&&stderrEof&&stderrBytes<=8192&&exit===0&&stdout.split('\n').filter(Boolean).some(x=>{try{return JSON.parse(x).state==='released'}catch{return false}}),'LOCK_CLOSE_UNKNOWN')}};
 }
 
-export async function runCases({startSession,record}){
+export async function runCases({startSession,record,capabilityOnly=false}){
   const status={capability:'NOT_RUN',A1:'NOT_RUN',A2:'NOT_RUN',A3:'NOT_RUN',A4:'NOT_RUN'};
   const evidence={};
-  let session=null,held=null,auxRegistered=false,ownership='known',stage='capability',reason=null;
+  let session=null,held=null,auxRegistered=false,ownership='known',stage='capability',reason=null,socketDiagnostic=null;
   const path=join(process.env.KAR13_WORK,'profiles','core','data','com.ejupilabs.kareero','goals.sqlite3');
   const emit=(name,value)=>{status[name]=value;record({scenario:name,status:value})};
   const closeSession=async()=>{const current=session;session=null;try{await normalClose(current)}catch(e){ownership='unknown';throw e}};
@@ -52,6 +52,7 @@ export async function runCases({startSession,record}){
     await wait(session,v=>v.route==='today','TODAY_UNAVAILABLE');await activate(session,'create');
     await wait(session,v=>v.route==='editor'&&v.focus==='title','CAPABILITY_CREATE_UNAVAILABLE');
     await closeSession();emit('capability','PASS');await progress('case-capability-pass');
+    if(capabilityOnly){evidence.capability={loopbackListenersOwned:true,rendererSandboxObserved:true,normalCloseAndFamilyZero:true};return {status,evidence,ownership,reason,socketDiagnostic}}
 
     stage='A1';await progress('case-A1-start');session=await startSession({scenario:'core',startupMotion:'system'});
     await wait(session,v=>v.route==='today','TODAY_UNAVAILABLE');await activate(session,'create');
@@ -103,6 +104,7 @@ export async function runCases({startSession,record}){
     await closeSession();evidence.A4={holdMs,lockLiveThroughReadback:true,unchangedWhileLocked:true,oneRetryRow:true};emit('A4','PASS');await progress('case-A4-pass');
   } catch(error){
     reason=error instanceof CapabilityUnavailable&&/^[A-Z0-9_]{1,64}$/.test(error.code||'')?error.code:'CASE_UNAVAILABLE';
+    if(reason==='SOCKET_IDENTITY_UNAVAILABLE')socketDiagnostic=error?.socketDiagnostic??null;
     const hadSession=!!session;
     if(held){try{await releaseLock()}catch{ownership='unknown'}}
     if(session){try{await closeSession()}catch{ownership='unknown'}}
@@ -111,5 +113,5 @@ export async function runCases({startSession,record}){
     status[stage]=/MISMATCH|WROTE_ROW|CHANGED_STORE/.test(reason)?'FAIL':'BLOCKED';
     record({scenario:'case-limit',status:'INCOMPLETE',reason,ownership});
   }
-  return {status,evidence,ownership,reason};
+  return {status,evidence,ownership,reason,socketDiagnostic};
 }

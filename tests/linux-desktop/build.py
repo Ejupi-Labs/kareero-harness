@@ -58,7 +58,7 @@ def main():
                           ('rustc',['rustc','--version']),('cargo',['cargo','--version']),
                           ('arch',['uname','-m']),('node-arch',['node','-p','process.arch']),
                           ('webkit',['pkg-config','--modversion','webkit2gtk-4.1']),
-                          ('packages',['dpkg-query','-W','-f=${Package}=${Version}\n','webkit2gtk-driver','libwebkit2gtk-4.1-0','libwebkit2gtk-4.1-dev','xvfb','openbox','bubblewrap','xsettingsd','x11-utils','imagemagick'])]:
+                          ('packages',['dpkg-query','-W','-f=${Package}=${Version}\n','webkit2gtk-driver','libwebkit2gtk-4.1-0','libwebkit2gtk-4.1-dev','xvfb','openbox','bubblewrap','xsettingsd','x11-utils','libxres1','imagemagick'])]:
             versions[name] = run(name,argv).read_text(encoding='utf8',errors='strict').strip()
         if versions['node'] != 'v24.18.1' or not versions['rustc'].startswith('rustc 1.96.0 ') or versions['arch']!='x86_64' or versions['node-arch']!='x64':
             raise StageError('TOOLCHAIN_VERSION_MISMATCH')
@@ -117,6 +117,8 @@ def main():
         if len(header) < 20 or header[:4] != b'\x7fELF' or header[4:6] != b'\x02\x01' or struct.unpack('<H',header[18:20])[0] != 62:
             raise StageError('ARTIFACT_NOT_ELF_X86_64')
         facts['artifactSha256'] = hashlib.sha256(artifact.read_bytes()).hexdigest()
+        if facts['artifactSha256']!='8aa3091ae3e8c3678480163ae186d43481a59e97a5968d5bd440a4755ddb550b':
+            raise StageError('RELEASE_ARTIFACT_PIN_MISMATCH')
         facts['artifactBytes'] = artifact.stat().st_size
         facts['elfMachine'] = 'x86_64'
         crate = work / 'tauri-driver-2.2.0.crate'
@@ -143,7 +145,7 @@ def main():
         baseline.guard_checkout(repo)
         baseline.guard_verification(repo)
         with open(os.environ['GITHUB_OUTPUT'],'a',encoding='utf8') as out:
-            out.write('artifact={}\nartifact_sha={}\nsource={}\ndriver={}\ndriver_sha={}\n'.format(artifact,facts['artifactSha256'],source,driver,facts['driverSha256']))
+            out.write('artifact={}\nartifact_sha={}\nsource={}\ndriver={}\ndriver_sha={}\nnative_driver_sha={}\n'.format(artifact,facts['artifactSha256'],source,driver,facts['driverSha256'],native_sha))
         facts['stage']='complete';facts['outcome']='PASS'
     except (StageError,baseline.GuardError,OSError,ValueError,KeyError,subprocess.SubprocessError,tarfile.TarError) as error:
         facts['reason'] = str(error) if isinstance(error,(StageError,baseline.GuardError)) else 'BUILD_IO_OR_PROCESS_ERROR'
