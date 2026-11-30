@@ -1,0 +1,107 @@
+import http from 'node:http';
+import { CapabilityUnavailable, fail, validateBinding, sameBinding, requireClose } from './binding.mjs';
+
+// The owner must provide an actual driver session, foreground/XID evidence,
+// artifact and profile identity, and tracked normal shutdown. It is not a mock.
+export function createDriver({openOwner}) {
+  if (typeof openOwner !== 'function') fail('OWNER_UNAVAILABLE','not-launched');
+  return async function startSession({scenario,startupMotion='system'} = {}) {
+    if (typeof scenario !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(scenario)) fail('SCENARIO_INVALID','not-launched');
+    if (!['system','reduce'].includes(startupMotion)) fail('STARTUP_MOTION_UNSUPPORTED','not-launched');
+    const owner = await openOwner({scenario,startupMotion});
+    if (!owner || typeof owner.bind !== 'function' || typeof owner.close !== 'function') fail('OWNER_INVALID');
+    let closed = false;
+    const base = `/session/${encodeURIComponent(owner.sessionId)}`;
+    const agent = new http.Agent({keepAlive:false, proxyEnv:{}});
+    async function call(method,path,body) {
+      if (closed) fail('SESSION_CLOSED');
+      return new Promise((resolve,reject) => {
+        const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
+        const req = http.request({hostname:'127.0.0.1',port:owner.port,method,path:base+path,agent,
+          headers:payload?{'content-type':'application/json','content-length':payload.length}:{}}, response => {
+          let bytes=0;const chunks=[];
+          response.on('data',part => { bytes += part.length; if(bytes>12*1024*1024) req.destroy(); else chunks.push(part); });
+          response.on('end',() => {
+            try {
+              const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+              if(response.statusCode<200 || response.statusCode>=300 || data?.value?.error || !Object.hasOwn(data,'value')) throw new Error();
+              resolve(data.value);
+            } catch { reject(new CapabilityUnavailable('DRIVER_RESPONSE_INVALID')); }
+          });
+        });
+        req.setTimeout(5000,()=>req.destroy());req.on('error',()=>reject(new CapabilityUnavailable('DRIVER_TRANSPORT_FAILED')));
+        if(payload)req.write(payload);req.end();
+      });
+    }
+    async function bind() {
+      if(closed)fail('SESSION_CLOSED');
+      const b=validateBinding(await owner.bind(),owner.appSha256);
+      if(b.sessionId!==owner.sessionId)fail('SESSION_CHANGED');
+      return b;
+    }
+    async function guarded(fn) {
+      const before=await bind();let value,error;
+      try{value=await fn();}catch(e){error=e;}
+      const after=await bind();if(!sameBinding(before,after))fail('BINDING_CHANGED');
+      if(error)throw error;return {value,before,after};
+    }
+    return Object.freeze({
+      startupMotionEvidence:owner.startupMotionEvidence,
+      bind,
+      // Only reviewed read-only observations and passive event witnesses belong here.
+      async observeRenderer(script,args=[]) {
+        if(typeof script!=='string'||script.length>32768||!Array.isArray(args))fail('OBSERVATION_INVALID');
+        return (await guarded(()=>call('POST','/execute/sync',{script,args}))).value;
+      },
+      async capture() {
+        const metricScript='return {width:window.innerWidth,height:window.innerHeight,dpr:window.devicePixelRatio};';
+        const r=await guarded(async()=>{
+          const metrics=await call('POST','/execute/sync',{script:metricScript,args:[]});
+          if(typeof owner.capturePhysical!=='function')fail('X11_CAPTURE_UNAVAILABLE');
+          const physical=await owner.capturePhysical();
+          const after=await call('POST','/execute/sync',{script:metricScript,args:[]});
+          return {metrics,physical,after};
+        });
+        const {metrics,physical,after}=r.value;
+        const png=physical?.png;
+        if(!Buffer.isBuffer(png))fail('CAPTURE_INVALID');
+        if(png.length<24||!png.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')))fail('CAPTURE_INVALID');
+        const pixelWidth=png.readUInt32BE(16),pixelHeight=png.readUInt32BE(20);
+        if(!Number.isFinite(metrics?.width)||!Number.isFinite(metrics?.height)||!Number.isFinite(metrics?.dpr)||
+           metrics.width<=0||metrics.height<=0||metrics.width!==after?.width||metrics.height!==after?.height||metrics.dpr!==after?.dpr||
+           pixelWidth!==physical?.geometry?.width||pixelHeight!==physical?.geometry?.height||
+           Math.abs(pixelWidth-metrics.width*metrics.dpr)>1||Math.abs(pixelHeight-metrics.height*metrics.dpr)>1)fail('CAPTURE_GEOMETRY_UNAVAILABLE');
+        return {png,bindingBefore:r.before,bindingAfter:r.after,geometry:{cssWidth:metrics.width,cssHeight:metrics.height,pixelWidth,pixelHeight}};
+      },
+      async input(actions) {
+        if(!Array.isArray(actions)||!actions.length||actions.length>4||actions.some(s=>!s||!['pointer','key'].includes(s.type)||!Array.isArray(s.actions)||s.actions.length>64))fail('INPUT_INVALID');
+        const r=await guarded(()=>call('POST','/actions',{actions}));return {bindingBefore:r.before,bindingAfter:r.after};
+      },
+      async setMedia(feature,value) {
+        if(typeof owner.setMedia!=='function')fail('MEDIA_UNAVAILABLE');
+        return (await guarded(()=>owner.setMedia(feature,value))).value;
+      },
+      async registerLockHelper(child) {
+        if(closed||typeof owner.registerLockHelper!=='function')fail('LOCK_HELPER_IDENTITY_UNKNOWN');
+        return owner.registerLockHelper(child);
+      },
+      async releaseLockHelper(child) {
+        if(closed||typeof owner.releaseLockHelper!=='function')fail('LOCK_HELPER_CLOSE_UNKNOWN');
+        return owner.releaseLockHelper(child);
+      },
+      async setViewport(width,height) {
+        if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1||width>10000||height>10000)fail('VIEWPORT_INVALID');
+        if(typeof owner.setViewport!=='function')fail('VIEWPORT_UNAVAILABLE');
+        const r=await guarded(()=>owner.setViewport(width,height));
+        if(!r.value||typeof r.value.source!=='string'||typeof r.value.method!=='string'||
+           !Number.isFinite(r.value.clientWidth)||!Number.isFinite(r.value.clientHeight))fail('VIEWPORT_UNAVAILABLE');
+        return r.value;
+      },
+      async close() {
+        if(closed)fail('SESSION_CLOSED');
+        // The owner closes the actual app normally before ending driver/session.
+        const receipt=await owner.close();closed=true;agent.destroy();return requireClose(receipt);
+      }
+    });
+  };
+}

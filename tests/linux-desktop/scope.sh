@@ -1,0 +1,27 @@
+#!/bin/sh
+# Entered as root only after creation of a disposable net/PID/mount scope.
+# All application, browser, display and fixture processes run unprivileged.
+set -eu
+[ "$#" -eq 9 ] || exit 80
+uid=$1; gid=$2; work=$3; target=$4; expected_net=$5; host_pid=$6; host_mnt=$7; artifact_sha=$8; driver_sha=$9
+[ "$(readlink /proc/self/ns/net)" = "$expected_net" ] || exit 83
+[ "$(readlink /proc/self/ns/pid)" != "$host_pid" ] || exit 84
+[ "$(readlink /proc/self/ns/mnt)" != "$host_mnt" ] || exit 85
+mount --make-rprivate /
+mount -t proc proc /proc
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+mkdir /tmp/kar13-run
+mount --bind "$work" /tmp/kar13-run
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /home
+if [ -L /var/tmp ]; then [ "$(readlink -f /var/tmp)" = /tmp ] || exit 82; else mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /var/tmp; fi
+# /var/run is normally a symlink to /run; any nonstandard layout is unqualified.
+[ "$(readlink -f /var/run)" = /run ] || exit 81
+mkdir -p /tmp/kar13-run/home /tmp/kar13-run/data /tmp/kar13-run/config /tmp/kar13-run/cache /tmp/kar13-run/runtime
+chown "$uid:$gid" /tmp/kar13-run/home /tmp/kar13-run/data /tmp/kar13-run/config /tmp/kar13-run/cache /tmp/kar13-run/runtime
+chmod 700 /tmp/kar13-run/home /tmp/kar13-run/data /tmp/kar13-run/config /tmp/kar13-run/cache /tmp/kar13-run/runtime
+cd /tmp/kar13-run
+exec setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all \
+  env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/kar13-run/home XDG_DATA_HOME=/tmp/kar13-run/data XDG_CONFIG_HOME=/tmp/kar13-run/config XDG_CACHE_HOME=/tmp/kar13-run/cache XDG_RUNTIME_DIR=/tmp/kar13-run/runtime \
+  KAR13_ARTIFACT=/tmp/kar13-run/kareero KAR13_DRIVER=/tmp/kar13-run/tauri-driver KAR13_WORK=/tmp/kar13-run KAR13_TARGET="$target" KAR13_NET="$expected_net" KAR13_ARTIFACT_SHA="$artifact_sha" KAR13_DRIVER_SHA="$driver_sha" KAR13_A6_STATIC_ART=/tmp/kar13-run/vortex-static.png \
+  tini -- dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' /bin/sh -c 'openbox >/dev/null 2>&1 & exec "$@"' sh /tmp/kar13-run/node /tmp/kar13-run/fixture/isolated.mjs

@@ -1,0 +1,128 @@
+// Bounded PNG decoder for the early-action gate. Unsupported PNGs fail closed.
+import { deflateSync, inflateSync } from 'node:zlib';
+
+const crcTable=Array.from({length:256},(_,n)=>{let c=n;for(let k=0;k<8;k++)c=(c&1)?0xedb88320^(c>>>1):c>>>1;return c>>>0;});
+export function crc32(bytes) { let c=0xffffffff;for(const b of bytes)c=crcTable[(c^b)&255]^(c>>>8);return (c^0xffffffff)>>>0; }
+
+export function decodePng(bytes) {
+  if (bytes.length > 32_000_000 || bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') throw Error('Unsupported PNG');
+  let pos = 8, width = 0, height = 0, channels = 0, ended = false;
+  const data = [];
+  while (pos + 12 <= bytes.length) {
+    const n = bytes.readUInt32BE(pos), name = bytes.toString('ascii', pos + 4, pos + 8);
+    if (pos + 12 + n > bytes.length) throw Error('Truncated PNG');
+    if (crc32(bytes.subarray(pos+4,pos+8+n))!==bytes.readUInt32BE(pos+8+n)) throw Error('Invalid PNG CRC');
+    const part = bytes.subarray(pos + 8, pos + 8 + n);
+    if (name === 'IHDR') {
+      if (n !== 13 || pos!==8 || width!==0) throw Error('Bad IHDR');
+      width = part.readUInt32BE(0); height = part.readUInt32BE(4);
+      channels = part[9] === 2 ? 3 : part[9] === 6 ? 4 : 0;
+      if (!width || !height || width * height > 12_000_000 || part[8] !== 8 || !channels || part[10] || part[11] || part[12]) throw Error('PNG format unsupported');
+    } else if (name === 'IDAT') data.push(part);
+    else if (name === 'IEND') { ended = true; break; }
+    pos += n + 12;
+  }
+  if (!ended || !channels || !data.length) throw Error('Incomplete PNG');
+  const row = width * channels, raw = inflateSync(Buffer.concat(data), { maxOutputLength: (row + 1) * height });
+  if (raw.length !== (row + 1) * height) throw Error('Invalid PNG size');
+  const pixels = Buffer.alloc(row * height);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (row + 1)];
+    if (filter > 4) throw Error('Invalid PNG filter');
+    for (let x = 0; x < row; x++) {
+      const a = x >= channels ? pixels[y * row + x - channels] : 0;
+      const b = y ? pixels[(y - 1) * row + x] : 0;
+      const c = y && x >= channels ? pixels[(y - 1) * row + x - channels] : 0;
+      const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+      const correction = filter === 0 ? 0 : filter === 1 ? a : filter === 2 ? b : filter === 3 ? Math.floor((a + b) / 2) : pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      pixels[y * row + x] = (raw[y * (row + 1) + 1 + x] + correction) & 255;
+    }
+  }
+  return { width, height, channels, pixels };
+}
+
+export function compareArt(firstBytes, secondBytes, view, art) {
+  const a = decodePng(firstBytes), b = decodePng(secondBytes);
+  if (a.width !== b.width || a.height !== b.height || a.channels !== b.channels) throw Error('PNG dimensions changed');
+  const sx = a.width / view.width, sy = a.height / view.height;
+  if (Math.abs(sx - sy) > 0.02 || sx < 0.5 || sx > 4) throw Error('Screenshot/CSS mapping unverified');
+  const left = Math.ceil((art.x + art.width * .1) * sx), right = Math.floor((art.x + art.width * .9) * sx);
+  const top = Math.ceil((art.y + art.height * .1) * sy), bottom = Math.floor((art.y + art.height * .9) * sy);
+  if (left < 0 || top < 0 || right > a.width || bottom > a.height || right - left < 50 || bottom - top < 50) throw Error('Artwork crop not wholly visible');
+  let changed = 0, orangeA = 0, orangeB = 0, paleA = 0, paleB = 0;
+  const orange = (r,g,b) => Math.abs(r-212)<12 && Math.abs(g-92)<12 && Math.abs(b-47)<12;
+  const pale = (r,g,b) => Math.abs(r-255)<20 && Math.abs(g-225)<20 && Math.abs(b-203)<20;
+  for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
+    const i = (y*a.width+x)*a.channels, j = (y*b.width+x)*b.channels;
+    const aa = a.channels === 4 ? a.pixels[i+3] : 255, ba = b.channels === 4 ? b.pixels[j+3] : 255;
+    if (aa !== 255 || ba !== 255) throw Error('Unexpected transparent screenshot');
+    const ar=a.pixels[i],ag=a.pixels[i+1],ab=a.pixels[i+2],br=b.pixels[j],bg=b.pixels[j+1],bb=b.pixels[j+2];
+    if ((orange(ar,ag,ab) && pale(br,bg,bb)) || (pale(ar,ag,ab) && orange(br,bg,bb))) changed++;
+    if (orange(ar,ag,ab)) orangeA++; if (orange(br,bg,bb)) orangeB++;
+    if (pale(ar,ag,ab)) paleA++; if (pale(br,bg,bb)) paleB++;
+  }
+  const area=(right-left)*(bottom-top);
+  if (changed < 32 || orangeA < area*.1 || orangeB < area*.1 || paleA < 8 || paleB < 8) throw Error('No independently changing branded artwork pixels');
+  return {width:a.width,height:a.height,crop:{left,top,right,bottom},changed,orangeA,orangeB,paleA,paleB};
+}
+
+// An artwork-only, two-color classification: no raw window or arbitrary colors leave A6.
+export function deriveArtwork(bytes,view,art) {
+  const p=decodePng(bytes),sx=p.width/view.width,sy=p.height/view.height;
+  if(!art || Math.abs(sx-sy)>.02 || sx<.5 || sx>4 || art.x<0 || art.y<0 || art.width<=0 || art.height<=0 || art.x+art.width>view.width || art.y+art.height>view.height) throw Error('Artwork proof mapping unavailable');
+  const size=128, row=size*3+1, raw=Buffer.alloc(row*size);let recognized=0,cream=0;
+  for(let y=0;y<size;y++) for(let x=0;x<size;x++) {
+    const px=Math.floor((art.x+(x+.5)*art.width/size)*sx),py=Math.floor((art.y+(y+.5)*art.height/size)*sy);
+    const i=(py*p.width+px)*p.channels,j=y*row+1+x*3;
+    if(p.channels===4 && p.pixels[i+3]!==255) throw Error('Unexpected transparent artwork');
+    const r=p.pixels[i],g=p.pixels[i+1],b=p.pixels[i+2];
+    const isCream=Math.abs(r-255)<20 && Math.abs(g-225)<20 && Math.abs(b-203)<20;
+    const isOrange=Math.abs(r-212)<12 && Math.abs(g-92)<12 && Math.abs(b-47)<12;
+    if(isCream||isOrange) recognized++;if(isCream)cream++;
+    raw[j]=isCream?255:212;raw[j+1]=isCream?225:92;raw[j+2]=isCream?203:47;
+  }
+  if(recognized<size*size*.75 || cream<8) throw Error('Artwork proof classification unavailable');
+  const chunk=(name,data)=>{const b=Buffer.alloc(data.length+12);b.writeUInt32BE(data.length);b.write(name,4,4,'ascii');data.copy(b,8);b.writeUInt32BE(crc32(b.subarray(4,8+data.length)),8+data.length);return b;};
+  const header=Buffer.alloc(13);header.writeUInt32BE(size);header.writeUInt32BE(size,4);header[8]=8;header[9]=2;
+  const png=Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),chunk('IDAT',deflateSync(raw,{level:9})),chunk('IEND',Buffer.alloc(0))]);
+  if(png.length>16384) throw Error('Artwork proof too large');
+  return {png,width:size,height:size,recognized,cream};
+}
+
+// Check the actually painted focus color around the control, not only CSS state.
+export function paintedFocus(bytes, view, box, rgb) {
+  const p = decodePng(bytes), sx = p.width / view.width, sy = p.height / view.height;
+  if (!Array.isArray(rgb) || rgb.length !== 3 || Math.abs(sx-sy) > .02 || sx < .5 || sx > 4) throw Error('Focus capture mapping unavailable');
+  const x0=Math.floor((box.x-9)*sx), x1=Math.ceil((box.x+box.width+9)*sx), y0=Math.floor((box.y-9)*sy), y1=Math.ceil((box.y+box.height+9)*sy);
+  if (x0 < 0 || y0 < 0 || x1 >= p.width || y1 >= p.height) throw Error('Focus outline is clipped');
+  let count=0;
+  for(let y=y0;y<=y1;y++) for(let x=x0;x<=x1;x++) {
+    const cssX=x/sx,cssY=y/sy;
+    if(cssX>box.x && cssX<box.x+box.width && cssY>box.y && cssY<box.y+box.height) continue;
+    const i=(y*p.width+x)*p.channels;
+    if(Math.abs(p.pixels[i]-rgb[0])<12 && Math.abs(p.pixels[i+1]-rgb[1])<12 && Math.abs(p.pixels[i+2]-rgb[2])<12) count++;
+  }
+  if(count<8) throw Error('Focus color not visible in capture');
+  return {count};
+}
+
+// Compare the composited artwork with the approved static master at matched scale.
+export function compareStatic(bytes, masterBytes, view, art) {
+  const p=decodePng(bytes), m=decodePng(masterBytes), sx=p.width/view.width, sy=p.height/view.height;
+  if(Math.abs(sx-sy)>.02 || sx<.5 || sx>4 || !art || art.width<=0 || art.height<=0) throw Error('Static capture mapping unavailable');
+  if(art.x<0 || art.y<0 || art.x+art.width>view.width || art.y+art.height>view.height) throw Error('Static artwork clipped');
+  let foreground=0,foregroundMatch=0,background=0,backgroundMatch=0;
+  for(let yy=0;yy<80;yy++) for(let xx=0;xx<80;xx++) {
+    const u=(xx+.5)/80,v=(yy+.5)/80;
+    const mx=Math.min(m.width-1,Math.floor(u*m.width)),my=Math.min(m.height-1,Math.floor(v*m.height));
+    const px=Math.floor((art.x+u*art.width)*sx),py=Math.floor((art.y+v*art.height)*sy);
+    const i=(my*m.width+mx)*m.channels,j=(py*p.width+px)*p.channels;
+    if((m.channels===4&&m.pixels[i+3]!==255)||(p.channels===4&&p.pixels[j+3]!==255)) throw Error('Unexpected transparent artwork');
+    const mr=m.pixels[i],mg=m.pixels[i+1],mb=m.pixels[i+2];
+    const near=Math.max(Math.abs(mr-p.pixels[j]),Math.abs(mg-p.pixels[j+1]),Math.abs(mb-p.pixels[j+2]))<40;
+    if(mr>235&&mg>190&&mb>165) {foreground++;if(near)foregroundMatch++;}
+    else if(Math.abs(mr-212)<12&&Math.abs(mg-92)<12&&Math.abs(mb-47)<12) {background++;if(near)backgroundMatch++;}
+  }
+  if(foreground<30 || background<100 || foregroundMatch/foreground<.75 || backgroundMatch/background<.9) throw Error('Composited static artwork does not match master');
+  return {foreground,foregroundMatch,background,backgroundMatch};
+}

@@ -1,0 +1,267 @@
+"""Outer Actions supervisor. No product process runs with setup privilege."""
+import hashlib
+import json
+import math
+import os
+import re
+from pathlib import Path
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import uuid
+import struct
+import zlib
+import baseline
+
+class ScopeError(Exception):
+    pass
+
+def sha(path):
+    h=hashlib.sha256()
+    with path.open('rb') as f:
+        for b in iter(lambda:f.read(65536),b''):
+            h.update(b)
+    return h.hexdigest()
+
+def owned_copy(source,destination):
+    if source.is_symlink() or not source.is_file():
+        raise ScopeError('INPUT_UNSAFE')
+    with source.open('rb') as inp, destination.open('xb') as out:
+        shutil.copyfileobj(inp,out)
+    if sha(source)!=sha(destination):
+        raise ScopeError('COPY_MISMATCH')
+    destination.chmod(0o700)
+
+def command(args):
+    p=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=False)
+    if p.returncode:
+        raise ScopeError('SCOPE_SETUP_EXIT_'+str(abs(p.returncode)))
+    return p.stdout
+
+def online(ip):
+    try:
+        with socket.create_connection((ip,443),timeout=5): return True
+    except OSError: return False
+
+def export_artwork(source, temp, statuses, a6_rows):
+    if not source.is_dir() or source.is_symlink(): return None
+    leaves=sorted(p.name for p in source.iterdir())
+    if not leaves: return None
+    if len(leaves)>2 or any(x not in ('a6-early','a6-inflight') or statuses.get(x)!='PASS' for x in leaves):
+        raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+    out=Path(tempfile.mkdtemp(prefix='kar13-artwork-',dir=temp));out.chmod(0o700)
+    for name in leaves:
+        src=source/name;dst=out/name
+        if src.is_symlink() or not src.is_dir() or sorted(x.name for x in src.iterdir())!=['a6-artwork-0.png','a6-artwork-1.png','a6-artwork.json']:
+            raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+        meta_path=src/'a6-artwork.json'
+        if meta_path.is_symlink() or meta_path.stat().st_size>4096: raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+        meta=json.loads(meta_path.read_text(encoding='utf8'))
+        if set(meta)!= {'schema','scenario','frames'} or meta['schema']!='kar13-artwork-v1' or meta['scenario']!=name or len(meta['frames'])!=2:
+            raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+        row=next((x for x in a6_rows if x['scenario']==name),None)
+        if not row or row.get('artworkFramesRetained') is not True or row.get('artwork')!=meta['frames']:
+            raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+        dst.mkdir(mode=0o700)
+        for i in range(2):
+            f=meta['frames'][i];p=src/f'a6-artwork-{i}.png'
+            if set(f)!= {'frameIndex','sha256','parentSha256','before','after','timeOrigin'} or f['frameIndex']!=i or not all(re.fullmatch('[0-9a-f]{64}',f[k]) for k in ('sha256','parentSha256')):
+                raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+            if any(not isinstance(f[k],(int,float)) or isinstance(f[k],bool) or not math.isfinite(f[k]) for k in ('before','after','timeOrigin')) or f['before']>f['after']:
+                raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+            if p.is_symlink() or p.stat().st_size>16384 or sha(p)!=f['sha256']: raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+            data=p.read_bytes();at=8;chunks=[];header=False;ended=False
+            if data[:8]!=b'\x89PNG\r\n\x1a\n': raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+            while at+12<=len(data):
+                size=struct.unpack_from('>I',data,at)[0];end=at+size+12
+                if end>len(data): raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+                typ=data[at+4:at+8];value=data[at+8:at+8+size]
+                if zlib.crc32(typ+value)&0xffffffff!=struct.unpack_from('>I',data,at+8+size)[0]: raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+                if typ==b'IHDR' and not header and not chunks:
+                    if value!=struct.pack('>IIBBBBB',128,128,8,2,0,0,0): raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+                    header=True
+                elif typ==b'IDAT' and header and not ended: chunks.append(value)
+                elif typ==b'IEND' and header and chunks and not value and end==len(data): ended=True
+                else: raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+                at=end
+            if not ended or at!=len(data): raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+            decoder=zlib.decompressobj();raw=decoder.decompress(b''.join(chunks),128*(128*3+1)+1)
+            if len(raw)!=128*(128*3+1) or not decoder.eof or decoder.unused_data: raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+            colors=set()
+            for y in range(128):
+                row=raw[y*385:(y+1)*385]
+                if row[0]!=0: raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+                colors.update(row[j:j+3] for j in range(1,385,3))
+            if colors!={bytes((255,225,203)),bytes((212,92,47))}: raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+            owned_copy(p,dst/p.name)
+        if meta['frames'][0]['timeOrigin']!=meta['frames'][1]['timeOrigin'] or meta['frames'][0]['after']>meta['frames'][1]['before']:
+            raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+        owned_copy(meta_path,dst/meta_path.name)
+    return out
+
+def validate_a6(rows, cases, artifact_sha):
+    scenarios={'a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow'}
+    fields={'clock','source','start','witnessInstalled','beforeInput','pointerEvent','pointerListener','clickEvent','clickListener','afterInput','timeOrigin','elapsedMs','composite','motionComposite','staticComposite','frames','before','after','sha256','geometry','viewport','width','height','x','y','crop','left','right','top','bottom','changed','orangeA','orangeB','paleA','paleB','preferenceSource','kind','method','nativeClient','baseline','visualWidth','visualHeight','clientWidth','scrollWidth','scrollBefore','scrollAfter','focusPixels','captureSha256','foreground','foregroundMatch','background','backgroundMatch','frameIndex','parentSha256','devicePixelRatio'}
+    def value(v,depth=0):
+        if depth>9: raise ScopeError('A6_RECEIPT_INVALID')
+        if v is None or isinstance(v,bool): return
+        if isinstance(v,(int,float)):
+            if not math.isfinite(v): raise ScopeError('A6_RECEIPT_INVALID')
+            return
+        if isinstance(v,str):
+            if len(v)>160 or not re.fullmatch(r"[A-Za-z0-9 _.,:'-]+",v): raise ScopeError('A6_RECEIPT_INVALID')
+            return
+        if isinstance(v,list):
+            if len(v)>8: raise ScopeError('A6_RECEIPT_INVALID')
+            for x in v: value(x,depth+1)
+            return
+        if not isinstance(v,dict) or set(v)-fields: raise ScopeError('A6_RECEIPT_INVALID')
+        for x in v.values(): value(x,depth+1)
+    if not isinstance(rows,list) or len(rows)!=5: raise ScopeError('A6_RECEIPT_INVALID')
+    for row in rows:
+        if not isinstance(row,dict) or set(row)-{'scenario','status','cleanup','artifactSha256','reason','evidence','artworkFramesRetained','artwork','nativeBindingVerified'}:
+            raise ScopeError('A6_RECEIPT_INVALID')
+        scenario=row.get('scenario');status=row.get('status')
+        if scenario not in scenarios or status not in ('pass','fail','blocked') or cases.get(scenario)!=status.upper(): raise ScopeError('A6_RECEIPT_INVALID')
+        scenarios.remove(scenario)
+        if row.get('artifactSha256')!=artifact_sha or row.get('cleanup') not in ('closed','not-opened','closed-during-start','unconfirmed','withheld','unknown'): raise ScopeError('A6_RECEIPT_INVALID')
+        if status=='pass' and row.get('nativeBindingVerified') is not True: raise ScopeError('A6_RECEIPT_INVALID')
+        for k in ('reason','evidence','artwork'): 
+            if k in row: value(row[k])
+        if scenario in ('a6-early','a6-inflight') and status=='pass' and row.get('artworkFramesRetained') is not True: raise ScopeError('A6_RECEIPT_INVALID')
+    return rows
+
+def main():
+    facts={'schema':'kar13-linux-scope-v1','outcome':'INCOMPLETE','phase':'initial',
+           'ordinaryBefore':False,'ordinaryAfter':False,'scopeExit':None,'networkNamespaceMembersZero':False,
+           'namespaceRemoved':False,'cases':'NOT_RUN'}
+    namespace=None;proc=None;work=None;created=False;target_ip=None
+    try:
+        if os.getuid()==0: raise ScopeError('RUNNER_IS_ROOT')
+        artifact=Path(os.environ['KAR13_ARTIFACT']).resolve(strict=True)
+        driver=Path(os.environ['KAR13_DRIVER']).resolve(strict=True)
+        node=Path(shutil.which('node') or '').resolve(strict=True)
+        repo=Path.cwd();fixture=repo/'tests/linux-desktop'
+        baseline.guard_checkout(repo);baseline.guard_verification(repo)
+        temp=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+        if any(str(x).startswith(('/tmp/','/run/')) for x in (temp,repo,artifact,driver,node)):
+            raise ScopeError('MASKED_INPUT_LOCATION')
+        work=Path(tempfile.mkdtemp(prefix='kar13-scope-',dir=temp));work.chmod(0o700)
+        expected_artifact=os.environ['KAR13_ARTIFACT_SHA']
+        expected_driver=os.environ['KAR13_DRIVER_SHA']
+        if len(expected_artifact)!=64 or len(expected_driver)!=64 or sha(artifact)!=expected_artifact or sha(driver)!=expected_driver:
+            raise ScopeError('BUILD_PROVENANCE_MISMATCH')
+        static=Path(os.environ['KAR13_SOURCE'])/'src/assets/vortex-static.png'
+        if sha(static)!='ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20': raise ScopeError('STATIC_ART_IDENTITY_MISMATCH')
+        for source,name in [(artifact,'kareero'),(driver,'tauri-driver'),(node,'node'),(static,'vortex-static.png')]:
+            owned_copy(source,work/name)
+        target=work/'fixture';target.mkdir(mode=0o700)
+        for source in fixture.rglob('*'):
+            relative=source.relative_to(fixture)
+            if source.is_symlink(): raise ScopeError('FIXTURE_SYMLINK')
+            if source.is_dir(): (target/relative).mkdir(mode=0o700,exist_ok=True)
+            elif source.is_file():
+                (target/relative).parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+                owned_copy(source,target/relative)
+            else: raise ScopeError('FIXTURE_ENTRY_UNSAFE')
+        scope=target/'scope.sh'
+        if not scope.is_file(): raise ScopeError('SCOPE_SOURCE_MISSING')
+        facts['artifactSha256']=sha(work/'kareero');facts['driverSha256']=sha(work/'tauri-driver')
+        infos=socket.getaddrinfo('github.com',443,socket.AF_INET,socket.SOCK_STREAM)
+        if not infos: raise ScopeError('CONTROL_ADDRESS_UNAVAILABLE')
+        target_ip=infos[0][4][0]
+        facts['phase']='online-before';facts['ordinaryBefore']=online(target_ip)
+        if not facts['ordinaryBefore']: raise ScopeError('ORDINARY_EGRESS_UNAVAILABLE')
+        namespace='kar13-'+uuid.uuid4().hex[:16]
+        facts['phase']='namespace-create';command(['sudo','-n','ip','netns','add',namespace]);created=True
+        facts['phase']='namespace-links'
+        links=json.loads(command(['sudo','-n','ip','-n',namespace,'-j','link','show']))
+        if len(links)!=1 or links[0].get('ifname')!='lo': raise ScopeError('NAMESPACE_LINKS_UNEXPECTED')
+        facts['phase']='loopback-enable';command(['sudo','-n','ip','-n',namespace,'link','set','lo','up'])
+        links=json.loads(command(['sudo','-n','ip','-n',namespace,'-j','link','show']))
+        if len(links)!=1 or links[0].get('ifname')!='lo' or 'UP' not in links[0].get('flags',[]): raise ScopeError('LOOPBACK_NOT_UP')
+        facts['phase']='namespace-routes'
+        for family in ('-4','-6'):
+            routes=json.loads(command(['sudo','-n','ip','-n',namespace,'-j',family,'route','show','table','all']))
+            if any(r.get('dev') not in (None,'lo') or r.get('dst')=='default' for r in routes): raise ScopeError('NAMESPACE_ROUTE_UNSAFE')
+        net=command(['sudo','-n','ip','netns','exec',namespace,'readlink','/proc/self/ns/net']).decode('ascii').strip()
+        host_net=os.readlink('/proc/self/ns/net');host_pid=os.readlink('/proc/self/ns/pid');host_mnt=os.readlink('/proc/self/ns/mnt')
+        if not net.startswith('net:[') or net==host_net: raise ScopeError('NAMESPACE_IDENTITY_INVALID')
+        facts['phase']='isolated-scope'
+        args=['sudo','-n','ip','netns','exec',namespace,'unshare','--mount','--pid','--fork',
+              '/bin/sh',str(scope),str(os.getuid()),str(os.getgid()),str(work),target_ip,net,host_pid,host_mnt,expected_artifact,expected_driver]
+        with (work/'scope.stdout').open('xb') as out,(work/'scope.stderr').open('xb') as err:
+            proc=subprocess.Popen(args,stdout=out,stderr=err)
+            try: facts['scopeExit']=proc.wait(timeout=600)
+            except subprocess.TimeoutExpired: raise ScopeError('SCOPE_TERMINAL_UNKNOWN')
+        result=work/'result.json'
+        isolated=None
+        if result.is_file() and not result.is_symlink() and result.stat().st_size<=32768:
+            isolated=json.loads(result.read_text(encoding='utf8'))
+        if not isinstance(isolated,dict) or isolated.get('schema')!='kar13-linux-isolated-v1':
+            raise ScopeError('SCOPE_EXIT_'+str(facts['scopeExit'])+'_RECEIPT_MISSING')
+        allowed={'capability','A1','A2','A3','A4','a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow'}
+        cases=isolated.get('caseStatus')
+        if not isinstance(cases,dict) or any(k not in allowed or v not in ('PASS','FAIL','BLOCKED','NOT_RUN') for k,v in cases.items()):
+            raise ScopeError('SCOPE_RECEIPT_INVALID')
+        reason=isolated.get('reason')
+        if not isinstance(reason,str) or not re.fullmatch('[A-Z0-9_]{1,64}',reason): raise ScopeError('SCOPE_RECEIPT_INVALID')
+        if isolated.get('outcome') not in ('PASS','INCOMPLETE') or not isinstance(isolated.get('loopbackOnly'),bool) or isolated.get('restrictedControl') not in ('NOT_RUN','ENETUNREACH','UNEXPECTED_CONNECTION','TIMEOUT','OTHER_FAILURE'):
+            raise ScopeError('SCOPE_RECEIPT_INVALID')
+        evidence=isolated.get('caseEvidence',{})
+        if not isinstance(evidence,dict) or set(evidence)-{'A3','A4'}: raise ScopeError('SCOPE_RECEIPT_INVALID')
+        if 'A3' in evidence and evidence['A3']!={'sameStore':True,'stableIdsAndFields':True,'coldExits':2}: raise ScopeError('SCOPE_RECEIPT_INVALID')
+        if 'A4' in evidence:
+            e=evidence['A4']
+            if not isinstance(e,dict) or set(e)!={'holdMs','lockLiveThroughReadback','unchangedWhileLocked','oneRetryRow'} or any(e[k] is not True for k in ('lockLiveThroughReadback','unchangedWhileLocked','oneRetryRow')) or not isinstance(e['holdMs'],(int,float)) or isinstance(e['holdMs'],bool) or not math.isfinite(e['holdMs']) or e['holdMs']<500:
+                raise ScopeError('SCOPE_RECEIPT_INVALID')
+        if (cases.get('A3')=='PASS' and 'A3' not in evidence) or (cases.get('A4')=='PASS' and 'A4' not in evidence): raise ScopeError('SCOPE_RECEIPT_INVALID')
+        limit=isolated.get('caseLimit')
+        if limit is not None and (not isinstance(limit,str) or not re.fullmatch('[A-Z0-9_]{1,64}',limit)): raise ScopeError('SCOPE_RECEIPT_INVALID')
+        facts['isolated']={k:isolated.get(k) for k in ('schema','outcome','reason','loopbackOnly','restrictedControl','caseStatus')}
+        if 'xsettings' in isolated:
+            if isolated['xsettings'] not in ('UNAVAILABLE','CLOSED','UNKNOWN') or (isolated['xsettings']=='UNKNOWN' and isolated.get('outcome')=='PASS'): raise ScopeError('XSETTINGS_LIFECYCLE_UNKNOWN')
+            facts['isolated']['xsettings']=isolated['xsettings']
+        facts['isolated']['caseEvidence']=evidence
+        if limit: facts['isolated']['caseLimit']=limit
+        a6_rows=isolated.get('a6Rows')
+        if a6_rows is not None:
+            a6_rows=validate_a6(a6_rows,cases,expected_artifact)
+            facts['isolated']['a6Rows']=a6_rows
+        facts['cases']='SEE_ISOLATED_RECEIPT'
+        artwork=export_artwork(work/'artwork',temp,cases,a6_rows or [])
+        if artwork:
+            with Path(os.environ['GITHUB_OUTPUT']).open('a',encoding='utf8') as output: output.write(f'artwork={artwork}\n')
+            facts['artworkReady']=True
+        facts['ordinaryAfter']=online(target_ip)
+        baseline.guard_checkout(repo);baseline.guard_verification(repo)
+        facts['phase']='scope-complete'
+        if facts['scopeExit'] != 0 or not facts['ordinaryAfter'] or isolated.get('outcome')!='PASS':
+            raise ScopeError('SCOPE_OR_CONTROL_INCOMPLETE')
+        facts['outcome']='PASS'
+    except (ScopeError,baseline.GuardError,OSError,KeyError,ValueError,TypeError,OverflowError,UnicodeError,zlib.error,struct.error,subprocess.SubprocessError) as error:
+        facts['reason']=str(error) if isinstance(error,(ScopeError,baseline.GuardError)) else 'SCOPE_IO_OR_PROCESS_ERROR'
+    finally:
+        if target_ip and not facts['ordinaryAfter']: facts['ordinaryAfter']=online(target_ip)
+        if created and proc is not None and facts['scopeExit'] is not None:
+            p=subprocess.run(['sudo','-n','ip','netns','pids',namespace],stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=False)
+            facts['networkNamespaceMembersZero']=(p.returncode==0 and not p.stdout.strip())
+            if facts['networkNamespaceMembersZero']:
+                p=subprocess.run(['sudo','-n','ip','netns','delete',namespace],stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=False)
+                facts['namespaceRemoved']=(p.returncode==0)
+        elif created and proc is None:
+            p=subprocess.run(['sudo','-n','ip','netns','pids',namespace],stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=False)
+            facts['networkNamespaceMembersZero']=(p.returncode==0 and not p.stdout.strip())
+            if facts['networkNamespaceMembersZero']:
+                p=subprocess.run(['sudo','-n','ip','netns','delete',namespace],stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=False)
+                facts['namespaceRemoved']=(p.returncode==0)
+        if created and not (facts['networkNamespaceMembersZero'] and facts['namespaceRemoved']):
+            facts['outcome']='INCOMPLETE';facts['reason']='NAMESPACE_CLEANUP_UNKNOWN'
+        print(json.dumps(facts,sort_keys=True))
+    return 0 if facts['outcome']=='PASS' else 1
+
+if __name__=='__main__':
+    sys.exit(main())
