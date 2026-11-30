@@ -6,24 +6,26 @@ import {promisify} from 'node:util';
 import http from 'node:http';
 import {createServer} from 'node:net';
 import {join,basename,dirname} from 'node:path';
-import {CapabilityUnavailable,fail,sameBinding} from './binding.mjs';
+import {CapabilityUnavailable,fail,sameBinding,decodeWebDriverEnvelope,protocolError} from './binding.mjs';
 import {progress} from './progress.mjs';
 const exec=promisify(execFile),delay=ms=>new Promise(r=>setTimeout(r,ms));
 const hash=async p=>createHash('sha256').update(await readFile(p)).digest('hex');
 const allowedScenario=/^[a-zA-Z0-9_-]{1,64}$/;
-async function request(port,method,path,body,timeout=5000){
+export async function request(port,method,path,body,timeout=5000){
   return new Promise((resolve,reject)=>{
     const bytes=body===undefined?null:Buffer.from(JSON.stringify(body)),chunks=[];let size=0;
     const agent=new http.Agent({keepAlive:false,proxyEnv:{}});
-    let settled=false,timer;
-    const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);agent.destroy();if(error)reject(new CapabilityUnavailable(error));else resolve(value)};
+    const operation=path==='/status'?'STATUS':path==='/session'?'SESSION_CREATE':path.endsWith('/execute/sync')?'EXECUTE_SYNC':path.endsWith('/window')?'WINDOW':method==='DELETE'?'SESSION_DELETE':'OTHER';
+    let settled=false,timer,status=null,requestFinished=false,responseReceived=false,responseComplete=false;
+    const finish=(code,value,classification,webdriverError)=>{if(settled)return;settled=true;clearTimeout(timer);agent.destroy();if(code)reject(protocolError(code,{client:'OWNER',operation,classification,status,webdriverError,requestFinished,responseReceived,responseComplete}));else resolve(value)};
     const q=http.request({hostname:'127.0.0.1',port,method,path,agent,headers:bytes?{'content-type':'application/json','content-length':bytes.length}:{}},r=>{
-      r.on('data',b=>{size+=b.length;if(size>12*1024*1024){q.destroy();finish('DRIVER_RESPONSE_INVALID')}else chunks.push(b)});
-      r.on('error',()=>finish('DRIVER_RESPONSE_INCOMPLETE'));
-      r.on('close',()=>{if(!r.complete)finish('DRIVER_RESPONSE_INCOMPLETE')});
-      r.on('end',()=>{if(!r.complete){finish('DRIVER_RESPONSE_INCOMPLETE');return}try{const j=JSON.parse(Buffer.concat(chunks));if(r.statusCode<200||r.statusCode>=300||j?.value?.error||!Object.hasOwn(j,'value'))throw Error();finish(null,j.value)}catch{finish('DRIVER_RESPONSE_INVALID')}});
-    });timer=setTimeout(()=>{q.destroy();finish('DRIVER_RESPONSE_TIMEOUT')},timeout);
-    q.setTimeout(timeout,()=>{q.destroy();finish('DRIVER_RESPONSE_TIMEOUT')});q.on('error',()=>finish('DRIVER_TRANSPORT_FAILED'));if(bytes)q.write(bytes);q.end();
+      responseReceived=true;status=r.statusCode;
+      r.on('data',b=>{size+=b.length;if(size>12*1024*1024){q.destroy();finish('DRIVER_RESPONSE_INVALID',null,'OVERSIZE')}else chunks.push(b)});
+      r.on('error',()=>finish('DRIVER_RESPONSE_INCOMPLETE',null,'INCOMPLETE'));
+      r.on('close',()=>{if(!r.complete)finish('DRIVER_RESPONSE_INCOMPLETE',null,'INCOMPLETE')});
+      r.on('end',()=>{if(!r.complete){finish('DRIVER_RESPONSE_INCOMPLETE',null,'INCOMPLETE');return}responseComplete=true;try{finish(null,decodeWebDriverEnvelope(status,Buffer.concat(chunks)))}catch(error){finish('DRIVER_RESPONSE_INVALID',null,error?.responseClass||'INVALID_ENVELOPE',error?.webdriverError)}});
+    });q.once('finish',()=>requestFinished=true);timer=setTimeout(()=>{q.destroy();finish('DRIVER_RESPONSE_TIMEOUT',null,'TIMEOUT')},timeout);
+    q.setTimeout(timeout,()=>{q.destroy();finish('DRIVER_RESPONSE_TIMEOUT',null,'TIMEOUT')});q.on('error',()=>finish('DRIVER_TRANSPORT_FAILED',null,'TRANSPORT'));if(bytes)q.write(bytes);q.end();
   });
 }
 async function exists(pid){try{await readFile(`/proc/${pid}/stat`);return true}catch(e){if(e.code==='ENOENT')return false;throw e}}

@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { CapabilityUnavailable, fail, validateBinding, sameBinding, requireClose } from './binding.mjs';
+import { CapabilityUnavailable, fail, validateBinding, sameBinding, requireClose, decodeWebDriverEnvelope, protocolError } from './binding.mjs';
 
 // The owner must provide an actual driver session, foreground/XID evidence,
 // artifact and profile identity, and tracked normal shutdown. It is not a mock.
@@ -23,25 +23,26 @@ export function createDriver({openOwner}) {
       if (closed) fail('SESSION_CLOSED');
       return new Promise((resolve,reject) => {
         const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
-        let settled=false,timer;
-        const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);if(error)reject(new CapabilityUnavailable(error));else resolve(value)};
+        const operation=path==='/execute/sync'?'EXECUTE_SYNC':path==='/actions'?'ACTIONS':'OTHER';
+        let settled=false,timer,status=null,requestFinished=false,responseReceived=false,responseComplete=false;
+        const finish=(code,value,classification,webdriverError)=>{if(settled)return;settled=true;clearTimeout(timer);if(code)reject(protocolError(code,{client:'DRIVER',operation,classification,status,webdriverError,requestFinished,responseReceived,responseComplete}));else resolve(value)};
         const req = http.request({hostname:'127.0.0.1',port:owner.port,method,path:base+path,agent,
           headers:payload?{'content-type':'application/json','content-length':payload.length}:{}}, response => {
+          responseReceived=true;status=response.statusCode;
           let bytes=0;const chunks=[];
-          response.on('data',part => { bytes += part.length; if(bytes>12*1024*1024){req.destroy();finish('DRIVER_RESPONSE_INVALID')} else chunks.push(part); });
-          response.on('error',()=>finish('DRIVER_RESPONSE_INCOMPLETE'));
-          response.on('close',()=>{if(!response.complete)finish('DRIVER_RESPONSE_INCOMPLETE')});
+          response.on('data',part => { bytes += part.length; if(bytes>12*1024*1024){req.destroy();finish('DRIVER_RESPONSE_INVALID',null,'OVERSIZE')} else chunks.push(part); });
+          response.on('error',()=>finish('DRIVER_RESPONSE_INCOMPLETE',null,'INCOMPLETE'));
+          response.on('close',()=>{if(!response.complete)finish('DRIVER_RESPONSE_INCOMPLETE',null,'INCOMPLETE')});
           response.on('end',() => {
-            if(!response.complete){finish('DRIVER_RESPONSE_INCOMPLETE');return}
-            try {
-              const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));
-              if(response.statusCode<200 || response.statusCode>=300 || data?.value?.error || !Object.hasOwn(data,'value')) throw new Error();
-              finish(null,data.value);
-            } catch { finish('DRIVER_RESPONSE_INVALID'); }
+            if(!response.complete){finish('DRIVER_RESPONSE_INCOMPLETE',null,'INCOMPLETE');return}
+            responseComplete=true;
+            try{finish(null,decodeWebDriverEnvelope(status,Buffer.concat(chunks)))}
+            catch(error){finish('DRIVER_RESPONSE_INVALID',null,error?.responseClass||'INVALID_ENVELOPE',error?.webdriverError)}
           });
         });
-        timer=setTimeout(()=>{req.destroy();finish('DRIVER_RESPONSE_TIMEOUT')},5000);
-        req.setTimeout(5000,()=>{req.destroy();finish('DRIVER_RESPONSE_TIMEOUT')});req.on('error',()=>finish('DRIVER_TRANSPORT_FAILED'));
+        req.once('finish',()=>requestFinished=true);
+        timer=setTimeout(()=>{req.destroy();finish('DRIVER_RESPONSE_TIMEOUT',null,'TIMEOUT')},5000);
+        req.setTimeout(5000,()=>{req.destroy();finish('DRIVER_RESPONSE_TIMEOUT',null,'TIMEOUT')});req.on('error',()=>finish('DRIVER_TRANSPORT_FAILED',null,'TRANSPORT'));
         if(payload)req.write(payload);req.end();
       });
     }
@@ -62,15 +63,23 @@ export function createDriver({openOwner}) {
         else{timing.bindTotalMs+=elapsed;timing.bindMaxMs=Math.max(timing.bindMaxMs,elapsed)}
       }
     }
+    function guardError(error,stage,primary,operationReturned=false){
+      const result=error instanceof CapabilityUnavailable?error:new CapabilityUnavailable('GUARD_UNAVAILABLE');
+      result.guardStage=stage;
+      if(operationReturned)result.operationReturned=true;
+      if(primary instanceof CapabilityUnavailable){result.primaryCode=primary.code;if(primary.protocol)result.primaryProtocol=primary.protocol}
+      return result;
+    }
     async function guarded(fn,options) {
       const fast=options!==undefined;
       if(fast&&(!options||Object.keys(options).join()!=='guard'||options.guard!=='timed'||!['a6-early','a6-inflight'].includes(scenario)||typeof owner.bindTimed!=='function'||timedInvalid))fail('TIMED_BINDING_UNAVAILABLE');
       if(fast)timedPending=true;
-      const before=await bind(fast);let value,error;
+      let before;try{before=await bind(fast)}catch(error){throw guardError(error,'BEFORE_BIND')}
+      let value,error;
       try{value=await fn();}catch(e){error=e;}
-      const after=await bind(fast);
-      if(!sameBinding(before,after)){if(fast)timedInvalid=true;fail('BINDING_CHANGED')}
-      if(error)throw error;return {value,before,after};
+      let after;try{after=await bind(fast)}catch(guard){throw guardError(guard,'AFTER_BIND',error,!error)}
+      if(!sameBinding(before,after)){if(fast)timedInvalid=true;throw guardError(new CapabilityUnavailable('BINDING_CHANGED'),'AFTER_BIND',error,!error)}
+      if(error)throw guardError(error,'REQUEST');return {value,before,after};
     }
     return Object.freeze({
       startupMotionEvidence:owner.startupMotionEvidence,

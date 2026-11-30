@@ -6,6 +6,31 @@ export class CapabilityUnavailable extends Error {
   }
 }
 export function fail(code, state = 'unknown') { throw new CapabilityUnavailable(code, state); }
+const webdriverErrors=new Map([
+  ['invalid argument','INVALID_ARGUMENT'],['invalid session id','INVALID_SESSION_ID'],['javascript error','JAVASCRIPT_ERROR'],
+  ['no such window','NO_SUCH_WINDOW'],['no such element','NO_SUCH_ELEMENT'],['stale element reference','STALE_ELEMENT_REFERENCE'],
+  ['element not interactable','ELEMENT_NOT_INTERACTABLE'],['move target out of bounds','MOVE_TARGET_OUT_OF_BOUNDS'],
+  ['script timeout','SCRIPT_TIMEOUT'],['timeout','TIMEOUT'],['unknown command','UNKNOWN_COMMAND'],
+  ['unknown error','UNKNOWN_ERROR'],['unsupported operation','UNSUPPORTED_OPERATION']
+]);
+function envelopeError(kind,name='NONE'){
+  const error=new CapabilityUnavailable('DRIVER_RESPONSE_INVALID');error.responseClass=kind;error.webdriverError=name;return error;
+}
+// A successful command's value is arbitrary JSON; its own `error` member is
+// application data. W3C error names are read only on a non-success response.
+export function decodeWebDriverEnvelope(status,bytes){
+  let payload;try{payload=JSON.parse(bytes.toString('utf8'))}catch{throw envelopeError('MALFORMED_JSON')}
+  if(!payload||typeof payload!=='object'||Array.isArray(payload)||!Object.hasOwn(payload,'value'))throw envelopeError('INVALID_ENVELOPE');
+  if(!Number.isInteger(status)||status<100||status>599)throw envelopeError('INVALID_STATUS');
+  if(status>=200&&status<300)return payload.value;
+  const raw=payload.value&&typeof payload.value==='object'&&!Array.isArray(payload.value)?payload.value.error:undefined;
+  throw envelopeError('HTTP_ERROR',typeof raw==='string'?(webdriverErrors.get(raw)||'OTHER'):'NONE');
+}
+export function protocolError(code,{client,operation,classification,status,webdriverError,requestFinished,responseReceived,responseComplete}){
+  const error=new CapabilityUnavailable(code);
+  error.protocol={client,operation,classification,status:Number.isInteger(status)&&status>=100&&status<=599?status:null,webdriverError:webdriverError||'NONE',requestFinished:requestFinished===true,responseReceived:responseReceived===true,responseComplete:responseComplete===true};
+  return error;
+}
 export function validateBinding(b, expectedSha) {
   if (!b || typeof b.sessionId !== 'string' || !b.sessionId ||
       typeof b.appSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(b.appSha256) || b.appSha256 !== expectedSha ||

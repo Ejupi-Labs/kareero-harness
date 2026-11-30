@@ -14,8 +14,8 @@ const stateScript=`return {route:document.querySelector('.app-shell')?.dataset.r
 async function state(s){return s.observeRenderer(stateScript)}
 async function wait(s,predicate,code){for(let i=0;i<60;i++){const v=await state(s);if(predicate(v))return v;await sleep(100)}fail(code)}
 async function keys(s,text){const actions=[];for(const value of text){actions.push({type:'keyDown',value},{type:'keyUp',value})}await s.input([{type:'key',id:'keyboard',actions}])}
-async function focus(s,name){for(let n=0;n<24;n++){if((await state(s)).focus===name)return;await keys(s,TAB)}fail('KEYBOARD_TARGET_UNAVAILABLE')}
-async function activate(s,name){await focus(s,name);await keys(s,ENTER)}
+async function focus(s,name,trace){for(let n=0;n<24;n++){if(trace)trace.phase='FOCUS_OBSERVE';if((await state(s)).focus===name){if(trace){trace.phase='FOCUS_READY';trace.focusReady=true}return}if(trace)trace.phase='FOCUS_TAB';await keys(s,TAB)}fail('KEYBOARD_TARGET_UNAVAILABLE')}
+export async function activate(s,name,trace){await focus(s,name,trace);if(trace)trace.phase='SUBMIT_ACTION';await keys(s,ENTER);if(trace){trace.phase='SUBMIT_RETURNED';trace.actionReturned=true}}
 async function db(path){const {stdout}=await exec('/usr/bin/python3',[join(process.env.KAR13_WORK,'fixture','db.py'),'read',path],{timeout:5000,maxBuffer:16384});return JSON.parse(stdout)}
 function assert(value,code){if(!value)fail(code)}
 function sameStore(a,b){return a.dev===b.dev&&a.ino===b.ino}
@@ -55,7 +55,7 @@ async function lock(path){
 export async function runCases({startSession,record,capabilityOnly=false,offlineAcceptance=false}){
   const status={capability:'NOT_RUN',A1:'NOT_RUN',A2:'NOT_RUN',A3:'NOT_RUN',A4:'NOT_RUN'};
   const evidence={};if(offlineAcceptance)evidence.offlineChecks={};
-  let session=null,held=null,auxRegistered=false,ownership='known',stage='capability',reason=null,socketDiagnostic=null;
+  let session=null,held=null,auxRegistered=false,ownership='known',stage='capability',reason=null,socketDiagnostic=null;const validationTrace={phase:'NOT_REACHED',focusReady:false,actionReturned:false,validationObserved:false};
   const path=join(process.env.KAR13_WORK,'profiles','core','data','com.ejupilabs.kareero','goals.sqlite3');
   const emit=(name,value)=>{status[name]=value;record({scenario:name,status:value})};
   const closeSession=async()=>{const current=session;session=null;try{await normalClose(current)}catch(e){ownership='unknown';throw e}};
@@ -78,9 +78,13 @@ export async function runCases({startSession,record,capabilityOnly=false,offline
     await checkpoint('initialLaunch');
     await wait(session,v=>v.route==='today','TODAY_UNAVAILABLE');await activate(session,'create');
     await wait(session,v=>v.route==='editor'&&v.focus==='title','EDITOR_UNAVAILABLE');
-    await keys(session,TAB);await keys(session,'Synthetic aim');await checkpoint('validationSaveBefore');await activate(session,'save');
+    await keys(session,TAB);await keys(session,'Synthetic aim');await checkpoint('validationSaveBefore');await activate(session,'save',validationTrace);
+    validationTrace.phase='VALIDATION_OBSERVE';
     await wait(session,v=>v.error&&v.focus==='title'&&v.aim==='Synthetic aim','VALIDATION_UNAVAILABLE');
+    validationTrace.phase='VALIDATION_CONFIRMED';validationTrace.validationObserved=true;
+    validationTrace.phase='POST_SAVE_CONTROL';
     await checkpoint('validationSaveAfter');
+    validationTrace.phase='STORE_READ';
     let initial=await db(path);assert(initial.rows.length===0,'VALIDATION_WROTE_ROW');emit('A1','PASS');await progress('case-A1-pass');
 
     stage='A2';await progress('case-A2-start');await keys(session,'Title only');await focus(session,'aim');
@@ -133,6 +137,15 @@ export async function runCases({startSession,record,capabilityOnly=false,offline
   } catch(error){
     reason=error instanceof CapabilityUnavailable&&/^[A-Z0-9_]{1,64}$/.test(error.code||'')?error.code:'CASE_UNAVAILABLE';
     if(reason==='SOCKET_IDENTITY_UNAVAILABLE')socketDiagnostic=error?.socketDiagnostic??null;
+    if(stage==='A1'&&validationTrace.phase!=='NOT_REACHED'){
+      const trace={...validationTrace};
+      if(['BEFORE_BIND','REQUEST','AFTER_BIND'].includes(error?.guardStage))trace.guardStage=error.guardStage;
+      if(error?.protocol)trace.protocol=error.protocol;
+      if(error?.primaryProtocol)trace.primaryProtocol=error.primaryProtocol;
+      if(typeof error?.primaryCode==='string'&&/^DRIVER_(?:RESPONSE_(?:INVALID|INCOMPLETE|TIMEOUT)|TRANSPORT_FAILED)$/.test(error.primaryCode))trace.primaryCode=error.primaryCode;
+      if(error?.operationReturned===true)trace.operationReturned=true;
+      evidence.validationTrace=trace;
+    }
     const hadSession=!!session;
     if(held){try{await releaseLock()}catch{ownership='unknown'}}
     if(session){try{await closeSession()}catch{ownership='unknown'}}

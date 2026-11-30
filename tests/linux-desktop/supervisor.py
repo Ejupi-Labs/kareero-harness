@@ -83,9 +83,26 @@ def validate_offline_control(loopback,control,owned):
     if (loopback is not None and loopback is not True) or control not in ('NOT_RUN','NO_ROUTE','REACHABLE','UNKNOWN') or owned not in ('not-launched','closed','unknown') or (control!='NOT_RUN' and loopback is not True):
         raise ScopeError('OFFLINE_RECEIPT_INVALID')
 
+def validate_protocol_trace(trace):
+    required={'phase','focusReady','actionReturned','validationObserved'};optional={'guardStage','protocol','primaryProtocol','primaryCode','operationReturned'}
+    phases={'FOCUS_OBSERVE','FOCUS_READY','FOCUS_TAB','SUBMIT_ACTION','SUBMIT_RETURNED','VALIDATION_OBSERVE','VALIDATION_CONFIRMED','POST_SAVE_CONTROL','STORE_READ'}
+    if not isinstance(trace,dict) or not required<=set(trace) or set(trace)-(required|optional) or trace['phase'] not in phases or any(type(trace[k]) is not bool for k in ('focusReady','actionReturned','validationObserved')) or (trace['actionReturned'] and not trace['focusReady']) or (trace['validationObserved'] and not trace['actionReturned']):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    if 'guardStage' in trace and trace['guardStage'] not in ('BEFORE_BIND','REQUEST','AFTER_BIND'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    if 'operationReturned' in trace and (trace['operationReturned'] is not True or trace.get('guardStage')!='AFTER_BIND'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    if 'primaryCode' in trace and trace['primaryCode'] not in ('DRIVER_RESPONSE_INVALID','DRIVER_RESPONSE_INCOMPLETE','DRIVER_RESPONSE_TIMEOUT','DRIVER_TRANSPORT_FAILED'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    if 'primaryProtocol' in trace and ('primaryCode' not in trace or trace.get('guardStage')!='AFTER_BIND'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    errors={'NONE','OTHER','INVALID_ARGUMENT','INVALID_SESSION_ID','JAVASCRIPT_ERROR','NO_SUCH_WINDOW','NO_SUCH_ELEMENT','STALE_ELEMENT_REFERENCE','ELEMENT_NOT_INTERACTABLE','MOVE_TARGET_OUT_OF_BOUNDS','SCRIPT_TIMEOUT','TIMEOUT','UNKNOWN_COMMAND','UNKNOWN_ERROR','UNSUPPORTED_OPERATION'}
+    for key in ('protocol','primaryProtocol'):
+        if key not in trace:continue
+        p=trace[key];fields={'client','operation','classification','status','webdriverError','requestFinished','responseReceived','responseComplete'}
+        if not isinstance(p,dict) or set(p)!=fields or p['client'] not in ('DRIVER','OWNER') or p['operation'] not in ('EXECUTE_SYNC','ACTIONS','STATUS','SESSION_CREATE','WINDOW','SESSION_DELETE','OTHER') or p['classification'] not in ('HTTP_ERROR','MALFORMED_JSON','INVALID_ENVELOPE','INVALID_STATUS','OVERSIZE','INCOMPLETE','TIMEOUT','TRANSPORT') or p['webdriverError'] not in errors or any(type(p[k]) is not bool for k in ('requestFinished','responseReceived','responseComplete')) or (p['status'] is not None and (type(p['status']) is not int or not 100<=p['status']<=599)) or (p['responseComplete'] and not p['responseReceived']) or (p['responseReceived'] and p['status'] is None):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+
 def validate_acceptance_receipt(isolated):
     names=('capability','A1','A2','A3','A4');cases=isolated.get('caseStatus');evidence=isolated.get('caseEvidence')
-    if not isinstance(cases,dict) or set(cases)!=set(names) or any(v not in ('PASS','FAIL','BLOCKED','NOT_RUN') for v in cases.values()) or not isinstance(evidence,dict) or set(evidence)-{'offlineChecks','A3','A4'}:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    if not isinstance(cases,dict) or set(cases)!=set(names) or any(v not in ('PASS','FAIL','BLOCKED','NOT_RUN') for v in cases.values()) or not isinstance(evidence,dict) or set(evidence)-{'offlineChecks','A3','A4','validationTrace'}:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    if 'validationTrace' in evidence:
+        if cases['A1'] in ('PASS','NOT_RUN'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+        validate_protocol_trace(evidence['validationTrace'])
     if ('A3' in evidence)!=(cases['A3']=='PASS') or ('A4' in evidence)!=(cases['A4']=='PASS'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
     checks=evidence.get('offlineChecks',{})
     expected={'capabilityLaunch','initialLaunch','validationSaveBefore','validationSaveAfter','titleSaveBefore','titleSaveAfter','titleReopenLaunch','titleReopenConfirmed','multilineSaveBefore','multilineSaveAfter','multilineReopenLaunch','multilineReopenConfirmed','retryLaunch','lockedSaveBefore','lockedSaveAfter','retryBefore','retryAfter'}
