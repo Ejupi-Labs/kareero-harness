@@ -5,6 +5,8 @@ import re
 import subprocess
 import sys
 
+phase='UNAVAILABLE'
+
 def fail():
     raise ValueError('X11_VISIBILITY_UNAVAILABLE')
 
@@ -23,7 +25,8 @@ def info(window):
             'width':field('Width'),'height':field('Height'),'mapped':state.group(1)=='IsViewable','kind':kind.group(1)}
 
 def main():
-    if len(sys.argv)!=3 or any(not re.fullmatch(r'[1-9][0-9]{0,12}',arg) for arg in sys.argv[1:]): fail()
+    global phase
+    if len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3]!='--diagnostic') or any(not re.fullmatch(r'[1-9][0-9]{0,12}',arg) for arg in sys.argv[1:3]): fail()
     target=int(sys.argv[1]);expected_pid=int(sys.argv[2]);x=ctypes.CDLL('libX11.so.6');res=ctypes.CDLL('libXRes.so.1')
     class IdSpec(ctypes.Structure):
         _fields_=[('client',ctypes.c_ulong),('mask',ctypes.c_uint)]
@@ -52,7 +55,7 @@ def main():
                 return xid[0]
             finally:
                 if values:res.XResClientIdsDestroy(count,values)
-        target_client=client_identity(target)
+        phase='OWNERSHIP';target_client=client_identity(target)
         def tree(window):
             found_root=ctypes.c_ulong();parent=ctypes.c_ulong();children=ctypes.POINTER(ctypes.c_ulong)();count=ctypes.c_uint()
             if not x.XQueryTree(display,window,ctypes.byref(found_root),ctypes.byref(parent),ctypes.byref(children),ctypes.byref(count)): fail()
@@ -61,7 +64,7 @@ def main():
                 return found_root.value,parent.value,[children[i] for i in range(count.value)]
             finally:
                 if children: x.XFree(children)
-        client=info(target);screen=info(root)
+        phase='GEOMETRY';client=info(target);screen=info(root)
         if not client['mapped'] or client['kind']!='InputOutput' or min(client['width'],client['height'])<=0: fail()
         if client['x']<0 or client['y']<0 or client['x']+client['width']>screen['width'] or client['y']+client['height']>screen['height']: fail()
         def reject_overlap(window):
@@ -70,7 +73,7 @@ def main():
                 fail()
         # XQueryTree returns siblings from bottom to top. Check every level,
         # not only the outer frame, for windows above the target's lineage.
-        current=target
+        phase='STACKING';current=target
         for _ in range(16):
             actual_root,parent,_=tree(current)
             if actual_root!=root or not parent: fail()
@@ -83,7 +86,7 @@ def main():
         # Permit exactly one full-client content child only when XRes binds
         # both its client resource base and its local PID to the app target.
         # Any other overlapping child remains an obstruction.
-        _,_,children=tree(target);pending=list(children);seen=0
+        phase='CONTENT_CHILD';_,_,children=tree(target);pending=list(children);seen=0
         content=None
         while pending:
             window=pending.pop();seen+=1
@@ -100,4 +103,7 @@ def main():
 
 if __name__=='__main__':
     try: main()
-    except (ValueError,OSError,UnicodeError,subprocess.SubprocessError): sys.exit(1)
+    except (ValueError,OSError,UnicodeError,subprocess.SubprocessError):
+        if len(sys.argv)==4 and sys.argv[3]=='--diagnostic':
+            print('X11_DIAGNOSTIC='+phase,file=sys.stderr)
+        sys.exit(1)

@@ -67,10 +67,31 @@ def family(root):
         if info(pid)['start']!=before['start']: fail('PROCESS_TREE_RACE')
         if len(found)>128: fail('PROCESS_TREE_LIMIT')
     return found
-def command(argv,env,timeout=5,input_bytes=None):
-    p=subprocess.run(argv,env=env,input=input_bytes,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
-                     timeout=timeout,check=False,preexec_fn=set_zero_core_limit,close_fds=True)
-    if len(p.stdout)>16384 or len(p.stderr)>16384: fail('HELPER_OUTPUT_LIMIT')
+def command(argv,env,timeout=5,input_bytes=None,observation=None,phase=None):
+    entry=None
+    if observation is not None:
+        if phase not in ('ACTIVATE','ACTIVE_WINDOW','FOCUS','PROOF_BEFORE','CAPTURE','PROOF_AFTER','CLOSE'):fail('HELPER_PHASE_INVALID')
+        entry={'phase':phase,'terminal':'UNKNOWN'};observation.append(entry)
+    try:
+        p=subprocess.run(argv,env=env,input=input_bytes,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                         timeout=timeout,check=False,preexec_fn=set_zero_core_limit,close_fds=True)
+    except subprocess.TimeoutExpired:
+        if entry is not None:entry['terminal']='TIMEOUT'
+        raise
+    except (OSError,subprocess.SubprocessError):
+        if entry is not None:entry['terminal']='UNAVAILABLE'
+        raise
+    if entry is not None:
+        if p.returncode>=0:entry.update(terminal='EXIT',code=p.returncode)
+        else:
+            names={int(signal.SIGTERM):'SIGTERM',int(signal.SIGKILL):'SIGKILL',int(signal.SIGABRT):'SIGABRT',int(signal.SIGSEGV):'SIGSEGV',int(signal.SIGPIPE):'SIGPIPE'}
+            entry.update(terminal='SIGNAL',signal=names.get(-p.returncode,'OTHER_SIGNAL'))
+        if phase in ('PROOF_BEFORE','PROOF_AFTER') and p.returncode!=0:
+            allowed={b'X11_DIAGNOSTIC='+x.encode()+b'\n':x for x in ('OWNERSHIP','GEOMETRY','STACKING','CONTENT_CHILD','UNAVAILABLE')}
+            entry['x11Reason']=allowed.get(p.stderr,'UNAVAILABLE')
+    if len(p.stdout)>16384 or len(p.stderr)>16384:
+        if entry is not None:entry['output']='LIMIT'
+        fail('HELPER_OUTPUT_LIMIT')
     if p.returncode!=0: fail('HELPER_FAILED')
     return p.stdout
 
@@ -155,6 +176,7 @@ def parse_control_events(events,event_eof,event_invalid):
     if any(x not in valid for x in entries):fail('CONTROL_EVENT_INVALID')
     return {'sandboxReadback':'ENABLED' if b'CONTROL_SANDBOX_ENABLED' in entries else 'UNKNOWN',
             'load':'FINISHED' if b'CONTROL_LOAD_FINISHED' in entries else 'UNKNOWN',
+            'renderReady':('CONFLICT' if b'CONTROL_RENDER_READY' in entries and b'CONTROL_RENDER_UNAVAILABLE' in entries else 'READY' if b'CONTROL_RENDER_READY' in entries else 'UNAVAILABLE' if b'CONTROL_RENDER_UNAVAILABLE' in entries else 'NOT_REPORTED'),
             'glibSites':sorted(x.decode('ascii')[5:] for x in set(entries) if x.startswith(b'SITE='))}
 
 class Owned:
@@ -269,6 +291,7 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
          'rendererPredicates':'UNKNOWN','productRender':'NOT_MEASURED','recovery':'NOT_NEEDED','recoveryNotes':[],'eventEOF':False if control else None,
          'appCoreLimit':'UNKNOWN','observedFamilyCoreLimits':'UNKNOWN',
          'stderrClasses':[],'glibSites':[],'terminal':{'kind':'UNKNOWN','value':None},
+         'renderReady':'UNKNOWN','helperPhases':[],'geometryCheck':'NOT_REACHED','geometryStability':'NOT_REACHED','pixelCheck':'NOT_REACHED','rendererStability':'NOT_REACHED',
          'closeMethod':'NONE','streamsClosed':False,'familyZero':False,'displayClosed':False,'setupStage':'INITIAL'}
     try:
         case_root=create_case_workspace(root,name,row)
@@ -395,15 +418,18 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
             if window and row['renderers'] and (not control or b'CONTROL_RENDER_READY\n' in events):break
         if window and app.proc.poll() is None:
             assert_display_owner(xvfb,display_number)
-            command(['/usr/bin/xdotool','windowactivate','--sync',window],env)
-            if command(['/usr/bin/xdotool','getactivewindow'],env).decode('ascii').strip()!=window or command(['/usr/bin/xdotool','getwindowfocus'],env).decode('ascii').strip()!=window:fail('WINDOW_FOCUS_UNKNOWN')
+            command(['/usr/bin/xdotool','windowactivate','--sync',window],env,observation=row['helperPhases'],phase='ACTIVATE')
+            if command(['/usr/bin/xdotool','getactivewindow'],env,observation=row['helperPhases'],phase='ACTIVE_WINDOW').decode('ascii').strip()!=window or command(['/usr/bin/xdotool','getwindowfocus'],env,observation=row['helperPhases'],phase='FOCUS').decode('ascii').strip()!=window:fail('WINDOW_FOCUS_UNKNOWN')
             if control and b'CONTROL_RENDER_READY\n' in events:
-                proof=['/usr/bin/python3',str(Path(__file__).with_name('x11-proof.py')),window,str(app.proc.pid)]
-                before=command(proof,env);geometry=json.loads(before)
+                proof=['/usr/bin/python3',str(Path(__file__).with_name('x11-proof.py')),window,str(app.proc.pid),'--diagnostic']
+                before=command(proof,env,observation=row['helperPhases'],phase='PROOF_BEFORE');geometry=json.loads(before)
+                row['geometryCheck']='MATCHED' if all(type(geometry.get(k)) is int for k in ('x','y','width','height')) and geometry['width']>=240 and geometry['height']>=160 else 'UNAVAILABLE'
                 if all(type(geometry.get(k)) is int for k in ('x','y','width','height')) and geometry['width']>=240 and geometry['height']>=160:
                     crop=f"1x1+{geometry['x']+80}+{geometry['y']+80}"
-                    pixel=command(['/usr/bin/import','-window','root','-crop',crop,'-depth','8','rgb:-'],env)
-                    after=command(proof,env)
+                    pixel=command(['/usr/bin/import','-window','root','-crop',crop,'-depth','8','rgb:-'],env,observation=row['helperPhases'],phase='CAPTURE')
+                    row['pixelCheck']='MATCHED' if pixel==bytes((17,43,91)) else 'MISMATCH'
+                    after=command(proof,env,observation=row['helperPhases'],phase='PROOF_AFTER')
+                    row['geometryStability']='MATCHED' if before==after else 'MISMATCH'
                     live=family(app.proc.pid)
                     actual_renderers={pid:p['start'] for pid,p in live.items() if Path(os.readlink(f'/proc/{pid}/exe')).name=='WebKitWebProcess'}
                     def stable_renderer(pid,identity):
@@ -411,8 +437,9 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
                         state=Path(f'/proc/{pid}/status').read_text(encoding='ascii')
                         return re.search(r'^Seccomp:\s*'+str(identity[1])+r'$',state,re.M) is not None
                     stable=actual_renderers=={pid:identity[0] for pid,identity in renderer_ids.items()} and all(stable_renderer(pid,identity) for pid,identity in renderer_ids.items())
+                    row['rendererStability']='MATCHED' if stable and renderer_ids else 'MISMATCH'
                     if pixel==bytes((17,43,91)) and before==after and stable and renderer_ids:row['visible']='OBSERVED'
-            assert_display_owner(xvfb,display_number);command(['/usr/bin/xdotool','key','Alt+F4'],env)
+            assert_display_owner(xvfb,display_number);command(['/usr/bin/xdotool','key','Alt+F4'],env,observation=row['helperPhases'],phase='CLOSE')
             row['closeMethod']='ALT_F4'
         elif app.proc.poll() is None:
             # Only the exact owned root, after PID/start validation; never a
@@ -441,7 +468,7 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
         if not wait_for(sel,lambda:not Path(f'/tmp/.X11-unix/X{display_number}').exists() and not Path(f'/tmp/.X{display_number}-lock').exists(),5):fail('DISPLAY_CLOSE_UNKNOWN')
         if not finish_foreign(sel,{}):fail('HELPER_FAMILY_UNKNOWN')
         row['displayClosed']=True
-        if row['sandboxReadback']!='ENABLED' or row['launchEnv']!='MATCHED' or row['stockContext']!='MATCHED' or row['webkitLibrary']!='MATCHED' or row['load']!='FINISHED' or row['visible']!='OBSERVED' or not row['renderers'] or any(x['seccomp']!=2 or not x['mountDifferent'] for x in row['renderers']) or row['terminal']!={'kind':'EXIT','value':0}:fail('CONTROL_NOT_QUALIFIED')
+        if row['sandboxReadback']!='ENABLED' or row['renderReady']!='READY' or row['launchEnv']!='MATCHED' or row['stockContext']!='MATCHED' or row['webkitLibrary']!='MATCHED' or row['load']!='FINISHED' or row['visible']!='OBSERVED' or not row['renderers'] or any(x['seccomp']!=2 or not x['mountDifferent'] for x in row['renderers']) or row['terminal']!={'kind':'EXIT','value':0}:fail('CONTROL_NOT_QUALIFIED')
         row['status']='OBSERVED';row['reason']='NONE'
     except (Incomplete,OSError,ValueError,UnicodeError,subprocess.SubprocessError) as error:
         row['reason']=str(error) if isinstance(error,Incomplete) else 'CASE_OPERATION_UNAVAILABLE'
@@ -460,7 +487,7 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
                 row['eventEOF']=event_eof
             except (Incomplete,OSError,ValueError,UnicodeError):
                 event_invalid=True
-                row['eventEOF']=False;row['sandboxReadback']='UNKNOWN';row['load']='UNKNOWN';row['glibSites']=[]
+                row['eventEOF']=False;row['sandboxReadback']='UNKNOWN';row['load']='UNKNOWN';row['renderReady']='UNKNOWN';row['glibSites']=[]
                 if row['status']=='OBSERVED':row['status']='INCOMPLETE';row['reason']='CONTROL_EVENT_INVALID'
             if not row['eventEOF'] and row['recovery']=='CLOSED':row['recovery']='UNKNOWN'
             os.close(event_read)
