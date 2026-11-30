@@ -95,6 +95,22 @@ def stderr_classes(data,truncated):
         else: result.add('UNCLASSIFIED')
     return sorted(result) if result else ['UNCLASSIFIED']
 
+def append_control_events(events,chunk,event_invalid):
+    if event_invalid or len(events)+len(chunk)>4096:return True
+    events.extend(chunk)
+    return False
+
+def parse_control_events(events,event_eof,event_invalid):
+    valid={b'CONTROL_SANDBOX_ENABLED',b'CONTROL_LOAD_FINISHED',b'CONTROL_RENDER_READY',b'CONTROL_RENDER_UNAVAILABLE',b'CONTROL_GTK_UNAVAILABLE',b'CONTROL_SANDBOX_UNAVAILABLE',b'SITE=WEBKIT_PROCESS_LAUNCHER_PID_READ',b'SITE=WEBKIT_DBUS_PROXY_LAUNCH',b'SITE=WEBKIT_DBUS_PROXY_SYNC',b'SITE=WEBKIT_DBUS_PROXY_START'}
+    if event_invalid or not event_eof or not isinstance(events,(bytes,bytearray)) or len(events)>4096:fail('CONTROL_EVENT_INVALID')
+    data=bytes(events)
+    if data and not data.endswith(b'\n'):fail('CONTROL_EVENT_INVALID')
+    entries=data[:-1].split(b'\n') if data else []
+    if any(x not in valid for x in entries):fail('CONTROL_EVENT_INVALID')
+    return {'sandboxReadback':'ENABLED' if b'CONTROL_SANDBOX_ENABLED' in entries else 'UNKNOWN',
+            'load':'FINISHED' if b'CONTROL_LOAD_FINISHED' in entries else 'UNKNOWN',
+            'glibSites':sorted(x.decode('ascii')[5:] for x in set(entries) if x.startswith(b'SITE='))}
+
 class Owned:
     def __init__(self,argv,env,cwd,sel,event_fd=None):
         self.proc=subprocess.Popen(argv,env=env,cwd=cwd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
@@ -222,7 +238,7 @@ def case(name,exe,exe_hash,root,control):
     except (Incomplete,OSError,ValueError,UnicodeError,subprocess.SubprocessError) as error:
         row['reason']=str(error) if isinstance(error,Incomplete) else 'CASE_SETUP_UNAVAILABLE'
         return row
-    sel=selectors.DefaultSelector();owned=[];helpers={};app=None;event_read=None;event_write=None;window=None;launch_attempted=False;events=bytearray();event_eof=not control
+    sel=selectors.DefaultSelector();owned=[];helpers={};app=None;event_read=None;event_write=None;window=None;launch_attempted=False;events=bytearray();event_eof=not control;event_invalid=False
     try:
         xvfb=Owned(['/usr/bin/Xvfb',display,'-auth',str(auth),'-screen','0','1280x800x24','-nolisten','tcp'],env,case_root,sel);owned.append(xvfb);helpers['xvfb']=xvfb
         if not xvfb.setup_ok:fail('XVFB_HANDLE_UNKNOWN')
@@ -268,8 +284,9 @@ def case(name,exe,exe_hash,root,control):
                 try:
                     chunk=os.read(event_read,4096)
                     if not chunk:event_eof=True
-                    elif len(events)+len(chunk)<=4096:events.extend(chunk)
-                    else:fail('CONTROL_EVENT_LIMIT')
+                    else:
+                        event_invalid=append_control_events(events,chunk,event_invalid)
+                        if event_invalid:fail('CONTROL_EVENT_LIMIT')
                 except BlockingIOError:pass
             try:
                 appinfo=info(app.proc.pid)
@@ -356,16 +373,12 @@ def case(name,exe,exe_hash,root,control):
                 try:
                     chunk=os.read(event_read,4096)
                     if not chunk:event_eof=True;break
-                    if len(events)+len(chunk)>4096:fail('CONTROL_EVENT_LIMIT')
-                    events.extend(chunk)
+                    event_invalid=append_control_events(events,chunk,event_invalid)
+                    if event_invalid:fail('CONTROL_EVENT_LIMIT')
                 except BlockingIOError:fail('CONTROL_EVENT_EOF_UNKNOWN')
-            valid={b'CONTROL_SANDBOX_ENABLED',b'CONTROL_LOAD_FINISHED',b'CONTROL_RENDER_READY',b'CONTROL_RENDER_UNAVAILABLE',b'CONTROL_GTK_UNAVAILABLE',b'CONTROL_SANDBOX_UNAVAILABLE',b'SITE=WEBKIT_PROCESS_LAUNCHER_PID_READ',b'SITE=WEBKIT_DBUS_PROXY_LAUNCH',b'SITE=WEBKIT_DBUS_PROXY_SYNC',b'SITE=WEBKIT_DBUS_PROXY_START'}
-            entries=events.splitlines()
-            if any(x not in valid for x in entries):fail('CONTROL_EVENT_INVALID')
+            try:row.update(parse_control_events(events,event_eof,event_invalid))
+            except Incomplete:event_invalid=True;raise
             row['eventEOF']=event_eof
-            if b'CONTROL_SANDBOX_ENABLED' in entries:row['sandboxReadback']='ENABLED'
-            if b'CONTROL_LOAD_FINISHED' in entries:row['load']='FINISHED'
-            row['glibSites']=sorted(x.decode('ascii')[5:] for x in set(entries) if x.startswith(b'SITE='))
         row['stderrClasses']=stderr_classes(bytes(app.buffers['stderr']),app.truncated['stderr'])
         if not finish_foreign(sel,keep):fail('APP_FAMILY_UNKNOWN')
         row['familyZero']=True
@@ -393,16 +406,13 @@ def case(name,exe,exe_hash,root,control):
                 while not event_eof:
                     chunk=os.read(event_read,4096)
                     if not chunk:event_eof=True;break
-                    if len(events)+len(chunk)>4096:raise ValueError('event limit')
-                    events.extend(chunk)
-                valid={b'CONTROL_SANDBOX_ENABLED',b'CONTROL_LOAD_FINISHED',b'CONTROL_RENDER_READY',b'CONTROL_RENDER_UNAVAILABLE',b'CONTROL_GTK_UNAVAILABLE',b'CONTROL_SANDBOX_UNAVAILABLE',b'SITE=WEBKIT_PROCESS_LAUNCHER_PID_READ',b'SITE=WEBKIT_DBUS_PROXY_LAUNCH',b'SITE=WEBKIT_DBUS_PROXY_SYNC',b'SITE=WEBKIT_DBUS_PROXY_START'}
-                entries=events.splitlines()
-                if any(x not in valid for x in entries):raise ValueError('event invalid')
+                    event_invalid=append_control_events(events,chunk,event_invalid)
+                row.update(parse_control_events(events,event_eof,event_invalid))
                 row['eventEOF']=event_eof
-                if b'CONTROL_SANDBOX_ENABLED' in entries:row['sandboxReadback']='ENABLED'
-                if b'CONTROL_LOAD_FINISHED' in entries:row['load']='FINISHED'
-                row['glibSites']=sorted(x.decode('ascii')[5:] for x in set(entries) if x.startswith(b'SITE='))
-            except (OSError,ValueError,UnicodeError):row['eventEOF']=False
+            except (Incomplete,OSError,ValueError,UnicodeError):
+                event_invalid=True
+                row['eventEOF']=False;row['sandboxReadback']='UNKNOWN';row['load']='UNKNOWN';row['glibSites']=[]
+                if row['status']=='OBSERVED':row['status']='INCOMPLETE';row['reason']='CONTROL_EVENT_INVALID'
             if not row['eventEOF'] and row['recovery']=='CLOSED':row['recovery']='UNKNOWN'
             os.close(event_read)
         sel.close()
