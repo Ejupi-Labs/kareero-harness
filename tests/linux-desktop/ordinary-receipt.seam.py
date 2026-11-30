@@ -83,6 +83,41 @@ class OrdinaryProjection(unittest.TestCase):
             self.assertFalse(subject.artwork_publication_eligible(1,'CLOSED',isolated,replay,rows,'motion-review'))
         with self.assertRaises(subject.ScopeError):subject.validate_a6(rows+[{'scenario':'a6-narrow'}],cases,SHA,{},'motion-review')
 
+    def test_create_review_only_allows_narrow_blocked_row(self):
+        cases={'capability':'PASS','a6-early':'NOT_RUN','a6-inflight':'NOT_RUN','a6-reduced-startup':'NOT_RUN','a6-600x480':'NOT_RUN','a6-narrow':'BLOCKED'}
+        rows=[{'scenario':'a6-narrow','status':'blocked','cleanup':'closed','nativeBindingVerified':True,'artifactSha256':SHA}]
+        subject.validate_a6(rows,cases,SHA,{},'create-review')
+        isolated={'outcome':'INCOMPLETE','reason':'SCENARIOS_INCOMPLETE','xsettings':'CLOSED'}
+        self.assertTrue(subject.artwork_publication_eligible(1,'CLOSED',isolated,cases,rows,'create-review'))
+        bad=dict(cases,**{'a6-early':'PASS'})
+        with self.assertRaises(subject.ScopeError):subject.validate_a6(rows,bad,SHA,{},'create-review')
+        self.assertFalse(subject.artwork_publication_eligible(1,'CLOSED',isolated,bad,rows,'create-review'))
+        passed=[dict(rows[0],status='pass')];cases['a6-narrow']='PASS'
+        with self.assertRaises(subject.ScopeError):subject.validate_a6(passed,cases,SHA,{},'create-review')
+
+    def test_create_review_metadata_and_png_are_bounded(self):
+        def chunk(kind,data):return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
+        raw=bytes((512*3+1)*200);png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',512,200,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b'')
+        subject.validate_create_png(png,512,200)
+        with self.assertRaises(subject.ScopeError):subject.validate_create_png(png+b'extra',512,200)
+        with self.assertRaises(subject.ScopeError):subject.validate_create_png(png,513,200)
+        header=chunk(b'IHDR',struct.pack('>IIBBBBB',512,200,8,2,0,0,0));compressed=zlib.compress(raw)
+        for pieces in ([compressed+b'trailing'],[compressed+compressed],[b'',compressed],[compressed]*65):
+            invalid=b'\x89PNG\r\n\x1a\n'+header+b''.join(chunk(b'IDAT',part) for part in pieces)+chunk(b'IEND',b'')
+            with self.assertRaises(subject.ScopeError):subject.validate_create_png(invalid,512,200)
+        frame={'role':'CREATE_AS_TABBED','sha256':hashlib.sha256(png).hexdigest(),'parentSha256':'b'*64,'geometry':{'viewportWidth':300,'viewportHeight':240,'dpr':2,'cropWidth':512,'cropHeight':200,'clippedEdges':['TOP','LEFT']},'timing':{'tabAtMs':1,'beforeMs':2,'afterMs':3},'naturalScroll':True}
+        checks={'createKeyboardFocus':True,'createKeyboardScroll':True,'effectiveViewport':{'width':300,'height':240},'textScale':{'nativeClient':{'width':600,'height':480},'after':{'width':300,'height':240,'dpr':2},'qualification':'NARROWER_CSS'}}
+        row={'scenario':'a6-narrow','status':'blocked','cleanup':'closed','nativeBindingVerified':True,'evidence':{'checkpoints':checks},'createReviewRetained':True,'createReview':[frame]}
+        subject.validate_create_metadata(row)
+        for edit in (lambda x:x['createReview'][0]['geometry'].update(clippedEdges=['LEFT','TOP']),lambda x:x['createReview'][0]['timing'].update(tabAtMs=4),lambda x:x['createReview'][0].update(naturalScroll=False),lambda x:x['createReview'][0].update(naturalScroll='unknown'),lambda x:x.update(cleanup='unconfirmed')):
+            bad=copy.deepcopy(row);edit(bad)
+            with self.assertRaises(subject.ScopeError):subject.validate_create_metadata(bad)
+        before={'width':600,'height':480,'dpr':1,'rootFontPx':16,'controlFontPx':16,'glyphWidthPx':20,'glyphHeightPx':20};after=dict(before,width=300,height=240,dpr=2)
+        row['artifactSha256']=SHA;row['evidence']['checkpoints']['textScale']={'source':'gtk-xsettings','setting':'Xft/DPI','requested':196608,'observed':196608,'units':'dpi-times-1024','nativeClient':{'width':600,'height':480},'before':before,'after':after,'qualification':'NARROWER_CSS'}
+        cases={'a6-early':'NOT_RUN','a6-inflight':'NOT_RUN','a6-reduced-startup':'NOT_RUN','a6-600x480':'NOT_RUN','a6-narrow':'BLOCKED'}
+        subject.validate_a6([row],cases,SHA,{},'create-review')
+        with self.assertRaises(subject.ScopeError):subject.validate_a6([row],cases,SHA,{},'narrow-focus')
+
     def test_paired_focus_requires_closed_same_document_ordered_distinct_receipt(self):
         g={'viewportWidth':600,'viewportHeight':480,'maskWidth':128,'maskHeight':128}
         frames=[{'kind':'FOCUS_BANDS','stage':'PAIRED_FOCUS','frameIndex':0,'sha256':'a'*64,'parentSha256':'b'*64,'geometry':g,'before':10,'after':20},{'kind':'FOCUS_BANDS','stage':'PAIRED_FOCUS','frameIndex':1,'sha256':'c'*64,'parentSha256':'d'*64,'geometry':dict(g),'before':21,'after':30}]

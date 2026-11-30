@@ -6,6 +6,7 @@ import { buildReference, matchIntermediate } from './reference.mjs';
 import { verifyAlignment, verifyCreateAlignment, verifyControlAlignment } from './alignment.mjs';
 import { diagnosticFocus, diagnosticNarrow } from './diagnostic.mjs';
 import { LOGO_OBSERVE, extractLogoFrame, compareStartupCandidate } from './logo-review.mjs';
+import { ARM_TAB, EDGE_STATE, createEdgeCrop } from './create-review.mjs';
 
 const LIMIT = 4500;
 const MOTION_SOURCES=['os','gtk','gtk-setting','gtk-xsettings','webview-emulation'];
@@ -691,7 +692,40 @@ async function openNarrow(session,base,first,checkpoints,focusOnly=false) {
   return {opened,visualError};
 }
 
-async function reflow(session,base,mode,checkpoints,targeted=false,focusOnly=false) {
+async function createEdge(session,base,first,checkpoints) {
+  if(first.width!==300||first.height!==240||first.dpr!==2)blocked('Create review viewport unavailable');
+  let prior=first;
+  for(let i=0;i<6;i++) {
+    const armed=state(await read(session,base,ARM_TAB),base);sameRenderer(prior,armed);
+    if(armed.route!=='today'||armed.emptyReady!==true||armed.width!==300||armed.height!==240||armed.dpr!==2||!finite(armed.scrollY)||!Number.isSafeInteger(armed.targetId)||armed.targetId<1||!Number.isSafeInteger(armed.from)||armed.from<1)blocked('Create Tab setup unavailable');
+    if(armed.from===armed.targetId)blocked('Create already focused before Tab');
+    await input(session,base,keys('\uE004'));
+    const current=state(await read(session,base,EDGE_STATE),base);sameRenderer(armed,current);
+    const e=current.event;
+    if(current.activeId===armed.targetId) {
+      if(!(current.targetId===armed.targetId&&current.focusVisible===true&&current.route==='today'&&current.width===300&&current.height===240&&current.dpr===2&&finite(current.scrollY)&&e?.key==='Tab'&&e.trusted===true&&e.shift===false&&e.ctrl===false&&e.alt===false&&e.meta===false&&e.from===armed.from&&e.active===armed.from&&e.targetId===armed.targetId&&e.timeOrigin===armed.timeOrigin&&finite(e.eventTime,e.listenerTime)&&e.eventTime>=armed.now&&e.listenerTime>=e.eventTime&&current.now>=e.listenerTime))blocked('trusted Tab to Create unavailable');
+      checkpoints.createKeyboardFocus=true;const naturalScroll=current.scrollY!==armed.scrollY;if(naturalScroll)checkpoints.createKeyboardScroll=true;
+      const r=current.rect,w=current.outlineWidth,o=current.outlineOffset;
+      if(r&&['x','y','width','height'].every(k=>finite(r[k]))&&r.width>0&&r.height>0&&finite(w,o)&&o>=0&&(current.outlineStyle==='none'&&w===0||current.outlineStyle==='solid'&&w>0)) {
+        const extent=current.outlineStyle==='none'?0:w+o,left=r.x-extent,top=r.y-extent,right=r.x+r.width+extent,bottom=r.y+r.height+extent;
+        const geometry=right<=0||bottom<=0||left>=300||top>=240?'OUTSIDE':left<0||top<0||right>300||bottom>240?'CLIPPED':'FULLY_VISIBLE';
+        checkpoints.focusObservations={create:{asTabbed:{geometry,registration:'UNAVAILABLE',paint:'UNAVAILABLE'}}};
+      }
+      if(current.safe===true) {
+        const shot=await capture(session,base,current);
+        const after=state(await read(session,base,EDGE_STATE),base);sameRenderer(current,after);
+        base.createCandidate={shot,before:current,after,tabAt:e.eventTime,naturalScroll};
+      }
+      blocked('private Create edge review pending');
+    }
+    if(current.targetId!==armed.targetId||current.route!=='today'||current.width!==300||current.height!==240||current.dpr!==2)blocked('Create Tab target changed');
+    if(!e||e.key!=='Tab'||e.trusted!==true||e.shift!==false||e.ctrl!==false||e.alt!==false||e.meta!==false||e.from!==armed.from||e.active!==armed.from||e.targetId!==armed.targetId||e.timeOrigin!==armed.timeOrigin||!finite(e.eventTime,e.listenerTime)||e.eventTime<armed.now||e.listenerTime<e.eventTime||current.now<e.listenerTime)blocked('trusted Tab witness unavailable');
+    prior=current;
+  }
+  blocked('trusted Tab did not reach Create');
+}
+
+async function reflow(session,base,mode,checkpoints,targeted=false,focusOnly=false,edgeReview=false) {
   if(typeof session.setViewport!=='function') blocked('CSS viewport override unavailable');
   const baseline=state(await read(session,base,STATE),base);
   if(!finite(baseline.visualWidth,baseline.visualHeight)) blocked('baseline visual viewport dimensions unavailable');
@@ -722,8 +756,9 @@ async function reflow(session,base,mode,checkpoints,targeted=false,focusOnly=fal
   sameRenderer(baseline,first);
   if(mode==='600x480') { if(first.width!==600 || first.height!==480) blocked('effective 600x480 viewport unavailable'); }
   else if(first.width!==checkpoints.textScale.after.width || first.height!==checkpoints.textScale.after.height || first.dpr!==checkpoints.textScale.after.dpr)blocked('scaled viewport changed');
-  else if(targeted && (first.width!==300 || first.height!==240))blocked('300x240 CSS-equivalent viewport unavailable');
+  else if((targeted||edgeReview) && (first.width!==300 || first.height!==240))blocked('300x240 CSS-equivalent viewport unavailable');
   if(Number.isInteger(first.width)&&Number.isInteger(first.height)&&first.width>0&&first.height>0&&first.width<=4096&&first.height<=4096) checkpoints.effectiveViewport={width:first.width,height:first.height};
+  if(edgeReview)return createEdge(session,base,first,checkpoints);
   let opened,createVisualError;
   if(mode==='narrow' && targeted) ({opened,visualError:createVisualError}=await openNarrow(session,base,first,checkpoints,focusOnly));
   else {
@@ -801,7 +836,7 @@ async function reflow(session,base,mode,checkpoints,targeted=false,focusOnly=fal
 
 export async function runA6({startSession,record,selection}) {
   if(typeof startSession!=='function' || typeof record!=='function') throw new TypeError('A6 requires startSession and record');
-  if(selection!==undefined && !['remainder','narrow-focus','motion-review'].includes(selection)) throw new TypeError('unknown A6 selection');
+  if(selection!==undefined && !['remainder','narrow-focus','motion-review','create-review'].includes(selection)) throw new TypeError('unknown A6 selection');
   let reference=null;
   const animatedPath=process.env.KAR13_A6_ANIMATED_ART, staticPath=process.env.KAR13_A6_STATIC_ART;
   if(animatedPath!==undefined && isAbsolute(animatedPath) && (staticPath===undefined || isAbsolute(staticPath))) {
@@ -811,7 +846,7 @@ export async function runA6({startSession,record,selection}) {
   const all=[
     ['a6-early','system',early], ['a6-reduced-startup','reduce',startup], ['a6-inflight','system',dynamic], ['a6-600x480','system',(s,b,_r,_t,c)=>reflow(s,b,'600x480',c,selection==='remainder')], ['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,selection==='remainder')]
   ];
-  const selected=selection==='motion-review'?[['a6-inflight','system',(s,b,r,t,c)=>dynamic(s,b,r,t,c,true)],['a6-reduced-startup','reduce',(s,b,r,t,c)=>startup(s,b,r,t,c,true)]]:selection==='narrow-focus'?[['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,true,true)]]:selection==='remainder'?[all[2],all[1],all[3],all[4]]:all;
+  const selected=selection==='motion-review'?[['a6-inflight','system',(s,b,r,t,c)=>dynamic(s,b,r,t,c,true)],['a6-reduced-startup','reduce',(s,b,r,t,c)=>startup(s,b,r,t,c,true)]]:selection==='create-review'?[['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,false,false,true)]]:selection==='narrow-focus'?[['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,true,true)]]:selection==='remainder'?[all[2],all[1],all[3],all[4]]:all;
   for(const [scenario,startupMotion,run] of selected) {
     if(ownershipUnconfirmed) {
       await record({scenario,status:'blocked',reason:'withheld: previous session ownership unconfirmed',cleanup:'withheld'});
@@ -872,7 +907,11 @@ export async function runA6({startSession,record,selection}) {
       if(result.status==='pass'){result.status='blocked';result.reason='session binding or closure unconfirmed';attachments=undefined;keepPartial(result);}
       withholdScene(result);
     }
-    let logoReview;
+    let logoReview,createReview;
+    if(selection==='create-review'&&scenario==='a6-narrow'&&result.status==='blocked'&&result.cleanup==='closed'&&result.nativeBindingVerified===true&&!base?.scopeInvalid&&!base?.timedInvalid&&base?.createCandidate) {
+      try {createReview=createEdgeCrop(base.createCandidate);}catch{/* Unregistered or unsafe pixels never enter review custody. */}
+    }
+    if(selection==='create-review'&&scenario==='a6-narrow'&&result.reason==='private Create edge review pending'&&!createReview)result.reason='Create crop unavailable';
     if(selection==='motion-review' && scenario==='a6-inflight' && result.status!=='pass' && result.cleanup==='closed' && result.nativeBindingVerified===true && base?.auditValid===true && base.timedCloseValid===true && !base.scopeInvalid && !base.timedInvalid && base.logoReview && reference) {
       try {
         const {motion,transition,staticFrame,start,reduced}=base.logoReview, frames=[];
@@ -948,7 +987,10 @@ export async function runA6({startSession,record,selection}) {
         diagnosticFrames.push({kind,stage,png,sha256:createHash('sha256').update(png).digest('hex'),parentSha256:createHash('sha256').update(shot.png).digest('hex'),frameIndex:diagnosticFrames.length,geometry:{viewportWidth:before.width,viewportHeight:before.height,maskWidth:128,maskHeight:128},bracket:{before:before.now,after:after.now,timeOrigin:before.timeOrigin}});
       } catch {/* No derivative is retained without a closed, bounded mask. */}
     }
-    if(logoReview) {
+    if(createReview) {
+      // The common recorder owns validation, encryption, and one-outcome custody.
+      await record(result,{createReview});
+    } else if(logoReview) {
       // The common recorder owns validation, encryption, and one-outcome custody.
       await record(result,{logoReview});
     } else if(result.status==='pass'&&attachments?.artworkFrames) {

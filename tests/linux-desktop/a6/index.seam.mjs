@@ -12,9 +12,10 @@ import { buildReference, matchIntermediate } from './reference.mjs';
 import { verifyAlignment, verifyCreateAlignment } from './alignment.mjs';
 import { diagnosticFocus, diagnosticNarrow } from './diagnostic.mjs';
 import { LOGO_OBSERVE, extractLogoFrame, compareStartupCandidate } from './logo-review.mjs';
+import { ARM_TAB, EDGE_STATE, createEdgeCrop } from './create-review.mjs';
 import { compareArt, compareStatic, crc32, decodePng, paintedFocus, outlineSurround } from './pixels.mjs';
 import { createDriver } from '../driver.mjs';
-import { createRecorder, validateDiagnosticPng, validatePairedFocusBindings, validateNarrowFocusFrame } from '../recorder.mjs';
+import { createRecorder, validateDiagnosticPng, validatePairedFocusBindings, validateNarrowFocusFrame, validateCreateReview } from '../recorder.mjs';
 import { CapabilityUnavailable } from '../binding.mjs';
 
 // Adapt the synthetic sessions to the common bound-observation ABI.
@@ -81,6 +82,67 @@ test('motion review selects only in-flight and reduced startup',async()=>{
 const masterBytes=readFileSync(new URL('../../../src/assets/vortex-static.png',import.meta.url));
 const staticFrame=png(0,decodePng(masterBytes));
 const art={x:500,y:100,width:200,height:200};
+function edgeFrame(rect={x:30,y:220,width:130,height:40},ring=true,poison=[]) {
+  const width=600,height=480,row=width*3+1,rows=Buffer.alloc(row*height),fill=[150,61,34],canvas=[246,240,234],blue=[21,78,117],r={left:rect.x*2,top:rect.y*2,right:(rect.x+rect.width)*2,bottom:(rect.y+rect.height)*2};
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){const inner=x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom,outer=x>=r.left-12&&x<r.right+12&&y>=r.top-12&&y<r.bottom+12,gap=x>=r.left-6&&x<r.right+6&&y>=r.top-6&&y<r.bottom+6,c=inner?fill:ring&&outer&&!gap?blue:canvas,i=y*row+1+x*3;rows[i]=c[0];rows[i+1]=c[1];rows[i+2]=c[2];}
+  for(const [x,y] of poison){const i=y*row+1+x*3;rows[i]=1;rows[i+1]=2;rows[i+2]=3;}
+  const chunk=(type,data)=>{const b=Buffer.alloc(data.length+12);b.writeUInt32BE(data.length);b.write(type,4);data.copy(b,8);b.writeUInt32BE(crc32(b.subarray(4,8+data.length)),8+data.length);return b;},h=Buffer.alloc(13);h.writeUInt32BE(width);h.writeUInt32BE(height,4);h[8]=8;h[9]=2;
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',h),chunk('IDAT',deflateSync(rows)),chunk('IEND',Buffer.alloc(0))]);
+}
+test('Create review crop preserves clipped viewport pixels and permits a missing outline',()=>{
+  const bind={sessionId:'s',appSha256:'c'.repeat(64),appPid:3,windowId:'123',displayId:':99',targetId:'t',profileId:'p',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:100};
+  const before={safe:true,mutationEpoch:0,origin:'null',documentUrl:bind.documentUrl,timeOrigin:5000,now:200,width:300,height:240,dpr:2,scrollY:10,route:'today',targetId:1,activeId:1,focusVisible:true,rect:{x:30,y:220,width:130,height:40},outlineStyle:'solid',outlineWidth:3,outlineOffset:3,outlineColor:[21,78,117],fill:[150,61,34],canvas:[246,240,234]};
+  const shot={png:edgeFrame(),surfaceKind:'owned-client-composited',bindingBefore:bind,bindingAfter:{...bind,monotonicMs:101}},args={shot,before,after:{...before,now:210},tabAt:190,naturalScroll:true},crop=createEdgeCrop(args);
+  assert.deepEqual(crop.geometry.clippedEdges,['BOTTOM']);assert.equal(crop.geometry.dpr,2);assert.equal(crop.geometry.cropWidth,292);assert.equal(crop.geometry.cropHeight,56);assert.equal(crop.naturalScroll,true);
+  const src=decodePng(shot.png),dst=decodePng(crop.png);for(let y=0;y<dst.height;y++)for(let x=0;x<dst.width;x++){const a=(y*dst.width+x)*3,b=((y+424)*600+x+44)*3;assert.deepEqual(dst.pixels.subarray(a,a+3),src.pixels.subarray(b,b+3));}
+  const none={...before,outlineStyle:'none',outlineWidth:0,outlineOffset:0,outlineColor:null},noRing=createEdgeCrop({...args,shot:{...shot,png:edgeFrame(before.rect,false)},before:none,after:{...none,now:210}});assert.deepEqual(noRing.geometry.clippedEdges,['BOTTOM']);
+  for(const changed of [{dpr:1},{safe:false},{targetId:2},{mutationEpoch:1},{rect:{...before.rect,x:31}},{outlineOffset:4}])assert.throws(()=>createEdgeCrop({...args,after:{...before,...changed,now:210}}));
+  assert.throws(()=>createEdgeCrop({...args,shot:{...shot,bindingAfter:{...bind,monotonicMs:101,foreground:false}}}));
+  assert.throws(()=>createEdgeCrop({...args,shot:{...shot,png:Buffer.from('wrong')}}));
+  const fractional={x:30.3,y:70.3,width:130.1,height:40.1},fp={...before,rect:fractional},left=Math.ceil((fractional.x-8)*2),top=Math.ceil((fractional.y-8)*2),right=Math.floor((fractional.x+fractional.width+8)*2),bottom=Math.floor((fractional.y+fractional.height+8)*2),mx=Math.floor((left+right)/2),my=Math.floor((top+bottom)/2),poison=[[left-1,my],[right,my],[mx,top-1],[mx,bottom]];
+  const fraction=createEdgeCrop({...args,shot:{...shot,png:edgeFrame(fractional,true,poison)},before:fp,after:{...fp,now:210}}),decoded=decodePng(fraction.png);assert.deepEqual(fraction.geometry.clippedEdges,[]);assert.equal(decoded.width,right-left);assert.equal(decoded.height,bottom-top);for(let i=0;i<decoded.pixels.length;i+=3)assert.ok(!(decoded.pixels[i]===1&&decoded.pixels[i+1]===2&&decoded.pixels[i+2]===3));
+  const fractionalClip={...fractional,y:220.3},fc={...before,rect:fractionalClip},clipped=createEdgeCrop({...args,shot:{...shot,png:edgeFrame(fractionalClip)},before:fc,after:{...fc,now:210}});assert.deepEqual(clipped.geometry.clippedEdges,['BOTTOM']);assert.equal(clipped.geometry.cropHeight,480-Math.ceil((fractionalClip.y-8)*2));
+  const twoEdges={x:290,y:-10,width:30,height:30},te={...before,rect:twoEdges},topRight=createEdgeCrop({...args,shot:{...shot,png:edgeFrame(twoEdges)},before:te,after:{...te,now:210}});assert.deepEqual(topRight.geometry.clippedEdges,['TOP','RIGHT']);assert.equal(topRight.geometry.cropWidth,600-Math.ceil((twoEdges.x-8)*2));
+});
+test('Create review renderer exclusion rejects overlapping paint, text and generated content',()=>{
+  const run=({overlay=false,pseudo=false,text=false,hover=false,letterEffect=false,selection=false}={})=>{
+    const r=(x,y,w,h)=>({x,y,width:w,height:h,left:x,top:y,right:x+w,bottom:y+h});
+    const style=(background='rgba(0, 0, 0, 0)')=>({display:'block',visibility:'visible',opacity:'1',boxShadow:'none',filter:'none',transform:'none',perspective:'none',clipPath:'none',mixBlendMode:'normal',textShadow:'none',backgroundImage:'none',backgroundColor:background,outlineStyle:'none',outlineWidth:'0px',outlineOffset:'0px',outlineColor:'rgb(21, 78, 117)',contain:'none',overflowX:'visible',overflowY:'visible',fontSize:'16px',animationName:'none',transitionDuration:'0s',getPropertyValue:k=>k.startsWith('border-')&&k.endsWith('-width')||k==='-webkit-text-stroke-width'?'0px':'none'});
+    const element=(parent,geometry,ownStyle)=>({parentElement:parent,ownStyle,getBoundingClientRect:()=>geometry,getClientRects:()=>[geometry],contains(other){for(let n=other;n;n=n.parentElement)if(n===this)return true;return false;},matches:q=>q===':focus-visible'});
+    const html=element(null,r(0,0,300,240),style('rgb(246, 240, 234)')),body=element(html,r(0,0,300,240),style()),target=element(body,r(30,220,130,40),{...style('rgb(150, 61, 34)'),outlineStyle:'solid',outlineWidth:'3px',outlineOffset:'3px',filter:hover?'brightness(.92)':'none'});
+    const label={nodeType:3,nodeValue:'Create a goal',parentElement:target};Object.assign(target,{tagName:'BUTTON',type:'button',dataset:{focus:'create'},childNodes:[label],firstChild:label,textContent:'Create a goal'});
+    const nodes=[html,body,target];if(overlay){const n=element(body,r(60,225,12,10),style());n.ownStyle.pointerEvents='none';nodes.push(n);}
+    const foreign={nodeValue:'private',parentElement:body};let visited=false;const doc={documentElement:html,activeElement:target,elementFromPoint:()=>target,querySelector:q=>q==='[data-action="create"]'?target:q==='.app-shell'?{dataset:{route:'today'}}:q==='.saved-section'?{textContent:'No saved goals yet.'}:null,querySelectorAll:q=>q==='[data-action="create"]'?[target]:nodes,createTreeWalker:()=>({nextNode:()=>text&&!visited?(visited=true,foreign):null}),createRange:()=>({selectNodeContents(){},getClientRects:()=>[r(65,226,8,8)],detach(){}})};
+    const context={window:{getSelection:()=>({isCollapsed:!selection})},document:doc,MutationObserver:class{observe(){}takeRecords(){return []}},NodeFilter:{SHOW_TEXT:4},performance:{timeOrigin:5000,now:()=>100},location:{origin:'null',href:'tauri://localhost/index.html'},innerWidth:300,innerHeight:240,devicePixelRatio:2,scrollY:0,getComputedStyle:(e,p)=>p?{...style(),textShadow:letterEffect&&e===target&&p==='::first-letter'?'1px 1px red':'none',content:pseudo&&e===body?'"X"':'none'}:e.ownStyle};
+    return runInNewContext(`(function(){${EDGE_STATE}})`,context)().safe;
+  };
+  assert.equal(run(),true);assert.equal(run({overlay:true}),false);assert.equal(run({text:true}),false);assert.equal(run({pseudo:true}),false);assert.equal(run({hover:true}),false);assert.equal(run({letterEffect:true}),false);assert.equal(run({selection:true}),false);
+});
+test('Create review arms a passive witness for the actual pre-Tab node',()=>{
+  const active={},target={tagName:'BUTTON',type:'button',dataset:{focus:'create'},childNodes:[{nodeType:3}],firstChild:{nodeType:3},textContent:'Create a goal'},handlers=[];
+  const doc={activeElement:active,querySelector:q=>q==='[data-action="create"]'?target:q==='.app-shell'?{dataset:{route:'today'}}:q==='.saved-section'?{textContent:'No saved goals yet.'}:null,querySelectorAll:()=>[target]};
+  const win={addEventListener:(type,fn,options)=>handlers.push({type,fn,options})},context={window:win,document:doc,AbortController,performance:{timeOrigin:5000,now:()=>105},location:{origin:'null',href:'tauri://localhost/index.html'},innerWidth:300,innerHeight:240,devicePixelRatio:2,scrollY:7};
+  const armed=runInNewContext(`(function(){${ARM_TAB}})`,context)();assert.equal(armed.emptyReady,true);assert.notEqual(armed.from,armed.targetId);assert.equal(handlers.length,1);assert.equal(handlers[0].options.capture,true);
+  handlers[0].fn({key:'Tab',isTrusted:true,shiftKey:false,ctrlKey:false,altKey:false,metaKey:false,target:active,timeStamp:103});assert.equal(win.__kareeroA6EdgeEvent.from,armed.from);assert.equal(win.__kareeroA6EdgeEvent.active,armed.from);assert.equal(win.__kareeroA6EdgeEvent.targetId,armed.targetId);assert.equal(win.__kareeroA6EdgeEvent.eventTime,103);
+});
+test('Create review stops on the specifically witnessed trusted Tab and withholds unsafe captures',async()=>{
+  for(const mode of ['valid','no-ring','two-tabs','untrusted','stale','replacement','already','not-empty','unsafe','blank','dpr1','bad-native','post-replacement','unconfirmed']) {
+    let tick=0,renderer=100,overridden=false,scaled=false,active=mode==='already'?1:2,scroll=0,event=null,edgeReads=0;const rows=[],inputs=[];
+    const bind=()=>({sessionId:'edge',appSha256:'d'.repeat(64),appPid:103,displayId:':99',windowId:'126',targetId:'t',profileId:'a6-narrow',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
+    const metric=()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,width:scaled?300:overridden?600:960,height:scaled?240:overridden?480:700,dpr:scaled&&mode!=='dpr1'?2:1,visualWidth:scaled?300:overridden?600:960,visualHeight:scaled?240:overridden?480:700});
+    const session={bind:async()=>bind(),setViewport:async()=>{overridden=true;return {source:'x11',method:'xdotool-windowsize',clientWidth:600,clientHeight:480};},setTextScale:async()=>{scaled=true;return {source:'gtk-xsettings',setting:'Xft/DPI',requested:196608,observed:196608,units:'dpi-times-1024',clientWidth:600,clientHeight:480,devicePixelRatio:mode==='dpr1'?1:2};},observeRenderer:async script=>{
+      const m=metric();if(script.includes('A6_SCALE'))return {...m,rootFontPx:16,controlFontPx:16,glyphWidthPx:200,glyphHeightPx:12};
+      if(script.includes('A6_EDGE_ARM'))return {...m,route:'today',scrollY:scroll,from:active,targetId:1,emptyReady:mode!=='not-empty'};
+      if(script.includes('A6_EDGE_STATE')){edgeReads++;return {...m,route:'today',scrollY:scroll,targetId:mode==='replacement'||mode==='post-replacement'&&edgeReads>1?3:1,activeId:active,focusVisible:active===1,rect:{x:30,y:220,width:130,height:40},outlineStyle:'solid',outlineWidth:3,outlineOffset:3,outlineColor:[21,78,117],fill:[150,61,34],canvas:[246,240,234],safe:mode!=='unsafe',mutationEpoch:0,event};}
+      return {...m,route:'today',actionHit:false};
+    },input:async actions=>{inputs.push(actions);const b=bind(),from=active;event={key:'Tab',trusted:mode!=='untrusted',shift:false,ctrl:false,alt:false,meta:false,from,active:from,targetId:1,timeOrigin:5000,eventTime:renderer+(mode==='stale'?-1:1),listenerTime:renderer+2};active=mode==='two-tabs'&&inputs.length===1?3:1;scroll=12;return {bindingBefore:b,bindingAfter:bind()};},capture:async()=>{const b=bind(),a=bind();if(mode==='bad-native')a.windowId='999';return {png:edgeFrame(mode==='blank'?{x:1000,y:1000,width:130,height:40}:undefined,mode!=='no-ring'),geometry:{cssWidth:300,cssHeight:240,pixelWidth:600,pixelHeight:480,surfaceKind:'owned-client-composited'},bindingBefore:b,bindingAfter:a};},close:async()=>{if(mode==='unconfirmed')throw Error('synthetic');return closed();}};
+    await runA6({selection:'create-review',startSession:async({scenario})=>{assert.equal(scenario,'a6-narrow');return session;},record:async(result,extra)=>rows.push({result,extra})});
+    const {result,extra}=rows[0];assert.equal(result.status,mode==='bad-native'?'fail':'blocked',`${mode}: ${result.reason}`);assert.ok(inputs.length<=(mode==='two-tabs'?2:1));for(const action of inputs){assert.equal(action[0].type,'key');assert.deepEqual(action[0].actions.map(x=>x.value),['\uE004','\uE004']);}
+    if(['valid','no-ring'].includes(mode)){assert.equal(result.reason,'private Create edge review pending');assert.equal(result.evidence.checkpoints.createKeyboardScroll,true);assert.equal(result.evidence.checkpoints.focusObservations.create.asTabbed.geometry,'CLIPPED');assert.equal(result.evidence.checkpoints.createFocusPainted,undefined);assert.deepEqual(extra.createReview.geometry.clippedEdges,['BOTTOM']);assert.equal(extra.createReview.naturalScroll,true);const projected=validateCreateReview(result,extra.createReview,'d'.repeat(64));assert.equal(projected.role,'CREATE_AS_TABBED');assert.throws(()=>validateCreateReview(result,{...extra.createReview,naturalScroll:false},'d'.repeat(64)));const emitted=[],sink=createRecorder({artifactSha256:'d'.repeat(64),emit:line=>emitted.push(JSON.parse(line))}),receipt=await sink(result,extra);assert.equal(receipt.createReviewRetained,false);assert.equal(emitted.length,1);assert.equal(emitted[0].createReviewUnavailable,true);assert.equal(emitted[0].evidence.checkpoints.createKeyboardFocus,true);}
+    else if(mode==='two-tabs'){assert.equal(inputs.length,2);assert.equal(extra.createReview.naturalScroll,false);assert.equal(result.evidence.checkpoints.createKeyboardScroll,undefined);assert.equal(validateCreateReview(result,extra.createReview,'d'.repeat(64)).naturalScroll,false);}
+    else {assert.equal(extra,undefined);if(['unsafe','blank','post-replacement'].includes(mode)){assert.equal(result.reason,'Create crop unavailable');assert.equal(result.evidence.checkpoints.focusObservations.create.asTabbed.geometry,'CLIPPED');}if(['already','dpr1','not-empty'].includes(mode))assert.equal(inputs.length,0);}
+  }
+});
 function staticAt(r) {
   const master=decodePng(masterBytes),width=960,height=700,rows=Buffer.alloc((width*3+1)*height,255);
   for(let y=0;y<height;y++){const start=y*(width*3+1);rows[start]=0;for(let x=r.x;x<r.x+r.width;x++)if(y>=r.y&&y<r.y+r.height){const mx=Math.floor((x-r.x)/r.width*master.width),my=Math.floor((y-r.y)/r.height*master.height),src=(my*master.width+mx)*master.channels,dst=start+1+x*3;rows[dst]=master.pixels[src];rows[dst+1]=master.pixels[src+1];rows[dst+2]=master.pixels[src+2];}}
@@ -791,12 +853,13 @@ test('complete startup witness alone without owned prelaunch setup cannot pass',
   assert.equal(records[1].status,'blocked');assert.equal(records[1].evidence.checkpoints.startupRendererReduced,true);assert.equal(records[1].evidence.checkpoints.trustedKeyboard,true);
 });
 test('staged static art accepts only absolute hash-pinned bytes and leaves later layout independent',async()=>{
-  const directory=mkdtempSync(join(tmpdir(),'kar13-a6-static-')),valid=join(directory,'approved.png'),wrong=join(directory,'wrong.png'),stagedIndex=join(directory,'index.mjs'),stagedPixels=join(directory,'pixels.mjs'),stagedReference=join(directory,'reference.mjs'),stagedAlignment=join(directory,'alignment.mjs'),stagedDiagnostic=join(directory,'diagnostic.mjs'),stagedLogo=join(directory,'logo-review.mjs');
+  const directory=mkdtempSync(join(tmpdir(),'kar13-a6-static-')),valid=join(directory,'approved.png'),wrong=join(directory,'wrong.png'),stagedIndex=join(directory,'index.mjs'),stagedPixels=join(directory,'pixels.mjs'),stagedReference=join(directory,'reference.mjs'),stagedAlignment=join(directory,'alignment.mjs'),stagedDiagnostic=join(directory,'diagnostic.mjs'),stagedLogo=join(directory,'logo-review.mjs'),stagedCreate=join(directory,'create-review.mjs');
   const original=process.env.KAR13_A6_STATIC_ART;
   try {
     writeFileSync(valid,masterBytes,{flag:'wx'});writeFileSync(wrong,Buffer.from('synthetic wrong artwork'),{flag:'wx'});
     writeFileSync(stagedIndex,readFileSync(new URL('./index.mjs',import.meta.url)),{flag:'wx'});writeFileSync(stagedPixels,readFileSync(new URL('./pixels.mjs',import.meta.url)),{flag:'wx'});writeFileSync(stagedReference,readFileSync(new URL('./reference.mjs',import.meta.url)),{flag:'wx'});writeFileSync(stagedAlignment,readFileSync(new URL('./alignment.mjs',import.meta.url)),{flag:'wx'});writeFileSync(stagedDiagnostic,readFileSync(new URL('./diagnostic.mjs',import.meta.url)),{flag:'wx'});
     writeFileSync(stagedLogo,readFileSync(new URL('./logo-review.mjs',import.meta.url)),{flag:'wx'});
+    writeFileSync(stagedCreate,readFileSync(new URL('./create-review.mjs',import.meta.url)),{flag:'wx'});
     const {runA6:packagedA6}=await import(pathToFileURL(stagedIndex).href);
     for(const [path,expected,reason] of [[valid,'pass',null],['relative-art.png','blocked',/not absolute/],['','blocked',/not absolute/],[wrong,'blocked',/hash mismatch/]]) {
       process.env.KAR13_A6_STATIC_ART=path;
@@ -811,7 +874,7 @@ test('staged static art accepts only absolute hash-pinned bytes and leaves later
     assert.equal(fallback[1].status,'pass');
   } finally {
     if(original===undefined) delete process.env.KAR13_A6_STATIC_ART; else process.env.KAR13_A6_STATIC_ART=original;
-    unlinkSync(stagedIndex);unlinkSync(stagedPixels);unlinkSync(stagedReference);unlinkSync(stagedAlignment);unlinkSync(stagedDiagnostic);unlinkSync(stagedLogo);unlinkSync(valid);unlinkSync(wrong);rmdirSync(directory);
+    unlinkSync(stagedIndex);unlinkSync(stagedPixels);unlinkSync(stagedReference);unlinkSync(stagedAlignment);unlinkSync(stagedDiagnostic);unlinkSync(stagedLogo);unlinkSync(stagedCreate);unlinkSync(valid);unlinkSync(wrong);rmdirSync(directory);
   }
 });
 test('in-flight media change requires two frames then matched static art and no restart',async()=>{

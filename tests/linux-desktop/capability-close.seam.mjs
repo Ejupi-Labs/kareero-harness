@@ -5,9 +5,10 @@ import {runCases,createOrdinaryCapability,ordinaryLifecycleReason} from './cases
 import {settleOwnedDriver,armStartupSampler,armMotionStartupSampler,matchesStartupSample,filterMotionStartupCandidates} from './owner.mjs';
 import {createDriver} from './driver.mjs';
 import http from 'node:http';
-import {validatePairedFocusBindings,validateNarrowFocusFrame,validateLogoReview,createRecorder} from './recorder.mjs';
+import {validatePairedFocusBindings,validateNarrowFocusFrame,validateLogoReview,validateCreatePng,validateCreateReview,createRecorder} from './recorder.mjs';
 import {deflateSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
+import {createEdgeCrop} from './a6/create-review.mjs';
 
 const sha='a'.repeat(64);
 test('scope ownership remains primary over a separately failed settings close',()=>{assert.equal(ordinaryLifecycleReason(true,false),'OWNED_LIFECYCLE_UNKNOWN');assert.equal(ordinaryLifecycleReason(true,true),'OWNED_LIFECYCLE_UNKNOWN');assert.equal(ordinaryLifecycleReason(false,true),'XSETTINGS_LIFECYCLE_UNKNOWN');assert.equal(ordinaryLifecycleReason(false,false),null)});
@@ -131,6 +132,24 @@ test('layout wheel is exact, viewport-bounded and guarded',async()=>{
   }finally{await new Promise(resolve=>server.close(resolve))}
 });
 
+test('create-review permits only bounded Tab input and one subsequent capture',async()=>{
+  let actions=0,rejectNext=false;const server=http.createServer((request,response)=>{request.resume();request.on('end',()=>{if(request.url.endsWith('/actions')){actions++;if(rejectNext){rejectNext=false;response.writeHead(500,{'content-type':'application/json'});response.end(JSON.stringify({value:{error:'unknown error'}}));return}}response.writeHead(200,{'content-type':'application/json'});response.end(JSON.stringify({value:request.url.endsWith('/execute/sync')?{width:300,height:240,dpr:2}:null}))})});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try{
+    let t=0;const binding=()=>({sessionId:'s',appSha256:sha,appPid:12,windowId:'123',displayId:':1',targetId:'t',profileId:'a6-narrow',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++t});
+    const png=Buffer.alloc(24);Buffer.from('89504e470d0a1a0a','hex').copy(png);png.writeUInt32BE(600,16);png.writeUInt32BE(480,20);
+    const owner={sessionId:'s',appSha256:sha,port:server.address().port,bind:async()=>binding(),capturePhysical:async()=>({png,geometry:{width:600,height:480},compositor:'owned-client-composited'}),close:async()=>({rootExited:true,ownedProcessesZero:true})};
+    const factory=createDriver({inputPolicy:'create-review',openOwner:async()=>owner});await assert.rejects(()=>factory({scenario:'a6-early'}),e=>e.code==='SCENARIO_INVALID');
+    const session=await factory({scenario:'a6-narrow'});await session.bind();await assert.rejects(()=>session.capture(),e=>e.code==='INPUT_POLICY_INVALID');
+    const tab=[{type:'key',id:'a6-keyboard',actions:[{type:'keyDown',value:'\uE004'},{type:'keyUp',value:'\uE004'}]}];
+    await assert.rejects(()=>session.input([{type:'key',id:'a6-keyboard',actions:[{type:'keyDown',value:'\uE007'},{type:'keyUp',value:'\uE007'}]}]),e=>e.code==='INPUT_POLICY_INVALID');
+    await assert.rejects(()=>session.input([{type:'wheel',id:'a6-scroll',actions:[]}]),e=>e.code==='INPUT_POLICY_INVALID');
+    await session.input(tab);assert.equal(actions,1);await session.capture();await assert.rejects(()=>session.input(tab),e=>e.code==='INPUT_POLICY_INVALID');await assert.rejects(()=>session.capture(),e=>e.code==='INPUT_POLICY_INVALID');await session.close();
+    const failed=await factory({scenario:'a6-narrow'});await failed.bind();await failed.input(tab);rejectNext=true;await assert.rejects(()=>failed.input(tab));await assert.rejects(()=>failed.capture(),e=>e.code==='INPUT_POLICY_INVALID');await failed.close();
+    const capped=await factory({scenario:'a6-narrow'});await capped.bind();for(let i=0;i<6;i++)await capped.input(tab);await assert.rejects(()=>capped.input(tab),e=>e.code==='INPUT_POLICY_INVALID');assert.equal(actions,9);await capped.close();
+  }finally{await new Promise(resolve=>server.close(resolve))}
+});
+
 test('paired focus diagnostics require one target, one document and ordered distinct frames',()=>{
   const b=t=>({sessionId:'s',appSha256:sha,appPid:12,windowId:'123',displayId:':1',targetId:'t',profileId:'a6-600x480',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:t});
   const geometry={viewportWidth:600,viewportHeight:480,maskWidth:128,maskHeight:128};
@@ -241,4 +260,37 @@ test('logo review validates role, same target, native ordering and same geometry
   const coverage={source:'x11-root-prelaunch-sampled',armedBeforeLaunch:true,attempts:2,counts,earlier:[],selected:{selectedIndex:0,...sample}},startupResult={scenario:'a6-reduced-startup',status:'blocked',cleanup:'closed',nativeBindingVerified:true,evidence:{checkpoints:{startupLogoCoverage:coverage}}};
   const startup={frames:[{role:'PRESET_VISIBLE_SAMPLE',png,sha256:digest,parentSha256:'c'.repeat(64),bindingBefore:sb(10),bindingAfter:sb(20),geometry,sample}],startup:{source:coverage.source,armedBeforeLaunch:true,attempts:2,counts,selectedIndex:0,earlier:[],lateStatic:{bindingBefore:sb(30),bindingAfter:sb(40),parentSha256:'d'.repeat(64),cropSha256:digest}}};
   assert.equal(validateLogoReview(startupResult,startup,sha).length,1);const invalid={...startup,startup:{...startup.startup,lateStatic:{...startup.startup.lateStatic,cropSha256:'f'.repeat(64)}}};assert.throws(()=>validateLogoReview(startupResult,invalid,sha));
+});
+
+test('create-review crop requires exact bound viewport, ordered Tab and clipped-edge metadata',()=>{
+  const crc=bytes=>{let c=0xffffffff;for(const x of bytes){c^=x;for(let i=0;i<8;i++)c=(c>>>1)^(0xedb88320&-(c&1))}return (c^0xffffffff)>>>0};
+  const chunk=(name,data)=>{const b=Buffer.alloc(data.length+12);b.writeUInt32BE(data.length);b.write(name,4,4,'ascii');data.copy(b,8);b.writeUInt32BE(crc(b.subarray(4,8+data.length)),8+data.length);return b};
+  const h=Buffer.alloc(13);h.writeUInt32BE(512);h.writeUInt32BE(200,4);h[8]=8;h[9]=2;const png=Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',h),chunk('IDAT',deflateSync(Buffer.alloc(200*(512*3+1)))),chunk('IEND',Buffer.alloc(0))]);
+  const b=n=>({sessionId:'s',appSha256:sha,appPid:12,windowId:'123',displayId:':1',targetId:'t',profileId:'a6-narrow',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:n});
+  const result={scenario:'a6-narrow',status:'blocked',cleanup:'closed',nativeBindingVerified:true,evidence:{checkpoints:{createKeyboardFocus:true,createKeyboardScroll:true,effectiveViewport:{width:300,height:240},textScale:{nativeClient:{width:600,height:480},after:{width:300,height:240,dpr:2},qualification:'NARROWER_CSS'}}}};
+  const frame={role:'CREATE_AS_TABBED',png,sha256:createHash('sha256').update(png).digest('hex'),parentSha256:'c'.repeat(64),bindingBefore:b(10),bindingAfter:b(20),geometry:{viewportWidth:300,viewportHeight:240,dpr:2,cropWidth:512,cropHeight:200,clippedEdges:['TOP','LEFT']},bracket:{tabAt:1,before:2,after:3,timeOrigin:4},naturalScroll:true};
+  const metadata=validateCreateReview(result,frame,sha);assert.deepEqual(metadata.geometry.clippedEdges,['TOP','LEFT']);assert.equal(metadata.timing.tabAtMs,1);
+  for(const bad of [{...frame,bracket:{...frame.bracket,tabAt:4}},{...frame,geometry:{...frame.geometry,clippedEdges:['LEFT','TOP']}},{...frame,geometry:{...frame.geometry,cropWidth:513}},{...frame,bindingAfter:{...b(20),targetId:'foreign'}},{...frame,naturalScroll:false},{...frame,naturalScroll:'unknown'}])assert.throws(()=>validateCreateReview(result,bad,sha));
+  assert.throws(()=>validateCreateReview({...result,status:'pass'},frame,sha));
+});
+
+test('Create PNG rejects trailing or concatenated zlib streams and invalid IDAT membership',()=>{
+  const crc=bytes=>{let c=0xffffffff;for(const x of bytes){c^=x;for(let i=0;i<8;i++)c=(c>>>1)^(0xedb88320&-(c&1))}return (c^0xffffffff)>>>0};
+  const chunk=(name,data)=>{const b=Buffer.alloc(data.length+12);b.writeUInt32BE(data.length);b.write(name,4,4,'ascii');data.copy(b,8);b.writeUInt32BE(crc(b.subarray(4,8+data.length)),8+data.length);return b};
+  const h=Buffer.alloc(13);h.writeUInt32BE(1);h.writeUInt32BE(1,4);h[8]=8;h[9]=2;const compressed=deflateSync(Buffer.alloc(4)),png=parts=>Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',h),...parts.map(part=>chunk('IDAT',part)),chunk('IEND',Buffer.alloc(0))]);
+  validateCreatePng(png([compressed]),1,1);
+  for(const parts of [[Buffer.concat([compressed,Buffer.from('trailing')])],[Buffer.concat([compressed,compressed])],[Buffer.alloc(0),compressed],Array.from({length:65},()=>compressed)])assert.throws(()=>validateCreatePng(png(parts),1,1));
+});
+
+test('actual Create crop producer satisfies the common private frame contract',()=>{
+  const crc=bytes=>{let c=0xffffffff;for(const x of bytes){c^=x;for(let i=0;i<8;i++)c=(c>>>1)^(0xedb88320&-(c&1))}return (c^0xffffffff)>>>0};
+  const chunk=(name,data)=>{const b=Buffer.alloc(data.length+12);b.writeUInt32BE(data.length);b.write(name,4,4,'ascii');data.copy(b,8);b.writeUInt32BE(crc(b.subarray(4,8+data.length)),8+data.length);return b};
+  const width=600,height=480,row=width*3+1,raw=Buffer.alloc(row*height),rect={x:30,y:220,width:130,height:40};
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){const inner=x>=60&&x<320&&y>=440,outer=x>=48&&x<332&&y>=428,gap=x>=54&&x<326&&y>=434,color=inner?[150,61,34]:outer&&!gap?[21,78,117]:[246,240,234],i=y*row+1+x*3;raw[i]=color[0];raw[i+1]=color[1];raw[i+2]=color[2]}
+  const h=Buffer.alloc(13);h.writeUInt32BE(width);h.writeUInt32BE(height,4);h[8]=8;h[9]=2;const png=Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',h),chunk('IDAT',deflateSync(raw)),chunk('IEND',Buffer.alloc(0))]);
+  const b=n=>({sessionId:'s',appSha256:sha,appPid:12,windowId:'123',displayId:':1',targetId:'t',profileId:'a6-narrow',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:n});
+  const before={safe:true,mutationEpoch:0,origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:200,width:300,height:240,dpr:2,scrollY:10,route:'today',targetId:1,activeId:1,focusVisible:true,rect,outlineStyle:'solid',outlineWidth:3,outlineOffset:3,outlineColor:[21,78,117],fill:[150,61,34],canvas:[246,240,234]};
+  const frame=createEdgeCrop({shot:{png,surfaceKind:'owned-client-composited',bindingBefore:b(10),bindingAfter:b(20)},before,after:{...before,now:210},tabAt:190,naturalScroll:true});
+  const result={scenario:'a6-narrow',status:'blocked',cleanup:'closed',nativeBindingVerified:true,evidence:{checkpoints:{createKeyboardFocus:true,createKeyboardScroll:true,effectiveViewport:{width:300,height:240},textScale:{nativeClient:{width:600,height:480},after:{width:300,height:240,dpr:2},qualification:'NARROWER_CSS'}}}};
+  assert.equal(validateCreateReview(result,frame,sha).role,'CREATE_AS_TABBED');assert.deepEqual(frame.geometry.clippedEdges,['BOTTOM']);
 });

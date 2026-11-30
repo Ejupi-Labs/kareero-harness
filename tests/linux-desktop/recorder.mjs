@@ -169,6 +169,25 @@ export function validateLogoPng(png,width,height){
   }
   if(phase!==2||at!==png.length)throw Error('LOGO_PNG_INVALID');const row=width*3+1,raw=inflateSync(Buffer.concat(data),{maxOutputLength:row*height});if(raw.length!==row*height)throw Error('LOGO_PNG_INVALID');for(let y=0;y<height;y++)if(raw[y*row]!==0)throw Error('LOGO_PNG_INVALID');
 }
+export function validateCreatePng(png,width,height){
+  if(!Buffer.isBuffer(png)||png.length<45||png.length>410000||png.subarray(0,8).toString('hex')!=='89504e470d0a1a0a'||!Number.isSafeInteger(width)||width<1||width>512||!Number.isSafeInteger(height)||height<1||height>256)throw Error('CREATE_PNG_INVALID');
+  let at=8,phase=0;const data=[];
+  while(at+12<=png.length){const n=png.readUInt32BE(at),end=at+12+n;if(end>png.length)throw Error('CREATE_PNG_INVALID');const name=png.toString('ascii',at+4,at+8),p=png.subarray(at+8,at+8+n);if(crc32(png.subarray(at+4,at+8+n))!==png.readUInt32BE(at+8+n))throw Error('CREATE_PNG_INVALID');
+    if(name==='IHDR'&&phase===0&&n===13&&p.readUInt32BE(0)===width&&p.readUInt32BE(4)===height&&p[8]===8&&p[9]===2&&!p[10]&&!p[11]&&!p[12])phase=1;
+    else if(name==='IDAT'&&phase===1&&n>0&&data.length<64)data.push(p);
+    else if(name==='IEND'&&phase===1&&n===0&&data.length&&end===png.length){phase=2;at=end;break}else throw Error('CREATE_PNG_INVALID');at=end;
+  }
+  if(phase!==2||at!==png.length)throw Error('CREATE_PNG_INVALID');const row=width*3+1,compressed=Buffer.concat(data),inflated=inflateSync(compressed,{maxOutputLength:row*height,info:true}),raw=inflated.buffer;if(inflated.engine.bytesWritten!==compressed.length||raw.length!==row*height)throw Error('CREATE_PNG_INVALID');for(let y=0;y<height;y++)if(raw[y*row]!==0)throw Error('CREATE_PNG_INVALID');
+}
+export function validateCreateReview(result,frame,artifactSha256){
+  if(!result||result.scenario!=='a6-narrow'||result.status!=='blocked'||result.cleanup!=='closed'||result.nativeBindingVerified!==true||!frame||Object.keys(frame).sort().join()!=='bindingAfter,bindingBefore,bracket,geometry,naturalScroll,parentSha256,png,role,sha256'||frame.role!=='CREATE_AS_TABBED'||typeof frame.naturalScroll!=='boolean'||!hex.test(frame.sha256)||!hex.test(frame.parentSha256)||digest(frame.png)!==frame.sha256)throw Error('CREATE_REVIEW_INVALID');
+  const c=result.evidence?.checkpoints,s=c?.textScale;if(c?.createKeyboardFocus!==true||c?.effectiveViewport?.width!==300||c?.effectiveViewport?.height!==240||s?.nativeClient?.width!==600||s?.nativeClient?.height!==480||s?.after?.width!==300||s?.after?.height!==240||s?.after?.dpr!==2||!['NARROWER_CSS','TEXT_200'].includes(s?.qualification)||frame.naturalScroll!==(c?.createKeyboardScroll===true))throw Error('CREATE_REVIEW_INVALID');
+  const g=frame.geometry,edges=['TOP','RIGHT','BOTTOM','LEFT'];if(!g||Object.keys(g).sort().join()!=='clippedEdges,cropHeight,cropWidth,dpr,viewportHeight,viewportWidth'||g.viewportWidth!==300||g.viewportHeight!==240||g.dpr!==2||!Array.isArray(g.clippedEdges)||g.clippedEdges.some((v,i)=>!edges.includes(v)||(i>0&&edges.indexOf(v)<=edges.indexOf(g.clippedEdges[i-1]))))throw Error('CREATE_REVIEW_INVALID');
+  validateCreatePng(frame.png,g.cropWidth,g.cropHeight);
+  const b=frame.bracket;if(!b||Object.keys(b).sort().join()!=='after,before,tabAt,timeOrigin'||![b.tabAt,b.before,b.after,b.timeOrigin].every(n=>Number.isFinite(n)&&n>=0)||b.tabAt>b.before||b.before>b.after||b.after>120000)throw Error('CREATE_REVIEW_INVALID');
+  const before=validateBinding(frame.bindingBefore,artifactSha256),after=validateBinding(frame.bindingAfter,artifactSha256);if(before.profileId!=='a6-narrow'||!sameBinding(before,after))throw Error('CREATE_REVIEW_INVALID');
+  return {role:frame.role,sha256:frame.sha256,parentSha256:frame.parentSha256,geometry:g,timing:{tabAtMs:b.tabAt,beforeMs:b.before,afterMs:b.after},naturalScroll:frame.naturalScroll};
+}
 export function validateLogoReview(result,review,artifactSha256){
   if(!result||!['a6-inflight','a6-reduced-startup'].includes(result.scenario)||!(result.scenario==='a6-inflight'?['blocked','fail']:['blocked']).includes(result.status)||result.cleanup!=='closed'||result.nativeBindingVerified!==true||!review||typeof review!=='object'||!Array.isArray(review.frames)||review.frames.length<1||review.frames.length>(result.scenario==='a6-inflight'?3:1))throw Error('LOGO_REVIEW_INVALID');
   const live=result.scenario==='a6-inflight',expected=live?'frames,transition':'frames,startup';if(Object.keys(review).sort().join()!==expected)throw Error('LOGO_REVIEW_INVALID');
@@ -231,7 +250,7 @@ export async function promoteArtwork(stage,leaf,names){
 // Visual output directory is a fresh private leaf chosen by the supervisor.
 // Parent image digests are source-correlated by the reviewed A6 producer; this
 // sink does not claim to reconstruct the source screenshot from a derivative.
-export function createRecorder({artifactSha256,visualDirectory,diagnosticDirectory,logoDirectory,emit=console.log}){
+export function createRecorder({artifactSha256,visualDirectory,diagnosticDirectory,logoDirectory,createDirectory,emit=console.log}){
   if(!hex.test(artifactSha256)||typeof emit!=='function')throw Error('RECORDER_CONFIG');
   const retained=new Set(),diagnosticRetained=new Set(),outcomes=new Map();
   return async function record(result,options={}){
@@ -330,12 +349,23 @@ export function createRecorder({artifactSha256,visualDirectory,diagnosticDirecto
       for(const name of names)await unlink(join(stage,name));await rmdir(stage);
       out.logoReviewRetained=true;out.logoReview=metadata;
     }catch{out.logoReviewUnavailable=true}
+    if(options.createReview!==undefined)try{
+      if(!isAbsolute(createDirectory||'')||options.logoReview!==undefined||options.artworkFrames!==undefined||options.diagnosticFrames!==undefined)throw Error('CREATE_REVIEW_INVALID');
+      const metadata=validateCreateReview(result,options.createReview,artifactSha256),dir=await lstat(createDirectory),prior=await readdir(createDirectory);
+      if(!dir.isDirectory()||dir.isSymbolicLink()||(dir.mode&0o077)!==0||dir.uid!==process.getuid()||prior.length)throw Error('CREATE_DIRECTORY_INVALID');
+      const stage=await mkdtemp(join(dirname(createDirectory),'.kar13-create-stage-')),names=['create-as-tabbed.png','manifest.json'];
+      await writeFile(join(stage,names[0]),options.createReview.png,{flag:'wx',mode:0o600});
+      const manifest=JSON.stringify({schema:'kar13-create-review-v1',scenario:'a6-narrow',frames:[metadata]});await writeFile(join(stage,names[1]),manifest,{flag:'wx',mode:0o600});
+      if(JSON.stringify((await readdir(stage)).sort())!==JSON.stringify([...names].sort())||digest(await readFile(join(stage,names[0])))!==metadata.sha256||await readFile(join(stage,names[1]),'utf8')!==manifest)throw Error('CREATE_CUSTODY_UNKNOWN');
+      await promoteArtwork(stage,join(createDirectory,'a6-narrow'),names);for(const name of names)await unlink(join(stage,name));await rmdir(stage);
+      out.createReviewRetained=true;out.createReview=[metadata];
+    }catch{out.createReviewUnavailable=true}
     if(out.evidence?.checkpoints?.startupLogoCoverage?.selected!==undefined&&!out.logoReviewRetained)delete out.evidence.checkpoints.startupLogoCoverage.selected;
     // Once emission is attempted, an exception makes delivery unknown; a
     // caller's fallback must not emit a contradictory second row.
     outcomes.set(result.scenario,'unknown');
     emit(JSON.stringify(out));
     outcomes.set(result.scenario,'committed');
-    return {artworkFramesRetained:out.artworkFramesRetained===true,diagnosticFramesRetained:out.diagnosticFramesRetained===true};
+    return {artworkFramesRetained:out.artworkFramesRetained===true,diagnosticFramesRetained:out.diagnosticFramesRetained===true,...(options.createReview!==undefined?{createReviewRetained:out.createReviewRetained===true}:{})};
   };
 }

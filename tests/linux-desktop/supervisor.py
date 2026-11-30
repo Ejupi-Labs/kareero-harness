@@ -372,17 +372,18 @@ def validate_optional_a6(evidence,scenario):
         if s['qualification']=='NARROWER_CSS' and not (s['after']['width']<600 and s['after']['width']<s['before']['width']):raise ScopeError('A6_RECEIPT_INVALID')
 
 def validate_a6(rows, cases, artifact_sha, close_traces=None, selection='all'):
-    if selection not in ('all','remainder','narrow-focus','motion-review'):raise ScopeError('A6_RECEIPT_INVALID')
+    if selection not in ('all','remainder','narrow-focus','motion-review','create-review'):raise ScopeError('A6_RECEIPT_INVALID')
     if selection=='remainder' and cases.get('a6-early')!='NOT_RUN':raise ScopeError('A6_RECEIPT_INVALID')
-    if selection=='narrow-focus' and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-inflight','a6-reduced-startup','a6-600x480')):raise ScopeError('A6_RECEIPT_INVALID')
+    if selection in ('narrow-focus','create-review') and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-inflight','a6-reduced-startup','a6-600x480')):raise ScopeError('A6_RECEIPT_INVALID')
     if selection=='motion-review' and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-600x480','a6-narrow')):raise ScopeError('A6_RECEIPT_INVALID')
-    scenarios={'a6-narrow'} if selection=='narrow-focus' else {'a6-inflight','a6-reduced-startup'} if selection=='motion-review' else {'a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow'}|({'a6-early'} if selection=='all' else set())
+    scenarios={'a6-narrow'} if selection in ('narrow-focus','create-review') else {'a6-inflight','a6-reduced-startup'} if selection=='motion-review' else {'a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow'}|({'a6-early'} if selection=='all' else set())
     fields={'clock','source','start','witnessInstalled','beforeInput','pointerEvent','pointerListener','clickEvent','clickListener','afterInput','timeOrigin','elapsedMs','composite','motionComposite','staticComposite','frames','before','after','sha256','geometry','viewport','width','height','x','y','crop','left','right','top','bottom','changed','orangeA','orangeB','paleA','paleB','preferenceSource','preferenceObservedAt','preferenceTimeOrigin','kind','method','nativeClient','baseline','visualWidth','visualHeight','clientWidth','scrollWidth','scrollBefore','scrollAfter','focusPixels','captureSha256','foreground','foregroundMatch','background','backgroundMatch','frameIndex','parentSha256','devicePixelRatio','timing','phase','initialElapsedMs','witnessElapsedMs','sampleIndex','capturesCompleted','sampleBeforeElapsedMs','sampleAfterElapsedMs','beforeInputElapsedMs','afterInputElapsedMs','ownerTiming','bindCount','bindTotalMs','bindMaxMs','captureMs','inputMs','startSessionMs','sessionRequestMs','initialAuditMs','reference','assetSha256','staticSha256','referenceFirst','referenceLast','matchDistance','exclusionDistance','foregroundSupport','backgroundSupport','x11Diagnostic','stage','topology','inspected','intersecting','full','partial','sameClient','otherClient','ownershipUnknown','complete','checkpoints','trustedCreateWithinLimit','editorTitleFocus','effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus'}
     fields.update({'visualFailures','effectiveReducedMotion','observedElapsedMs','animatedElementAbsent','staticElementVisible','startupMotionSetup','readbackBeforeLaunch','startupRendererReduced','staticPaint','restoredNoRestart','rootCaptureBound','textScale','setting','requested','observed','units','dpr','rootFontPx','controlFontPx','glyphWidthPx','glyphHeightPx','qualification','viewportWidth','viewportHeight','maskWidth','maskHeight','bracketDurationMs','preCloseObservation'})
     fields.update({'createInitial','createPointerAfterScroll','createKeyboardFocus','createKeyboardScroll','createFocusPainted','createTrustedEnter','saveFocusPair','restoreObservation','preference','motion'})
     fields.update({'startupVisibleSample','armedBeforeLaunch','sampleCount','samplePhase','elapsedFromSessionRequestMs','staticPainted'})
     fields.update({'focusObservations','create','save','asTabbed','afterScroll','registration','paint','role'})
     fields.update({'startupLogoCoverage','attempts','counts','earlier','selected','selectedIndex','elapsedStartMs','elapsedEndMs','APP_UNAVAILABLE','WINDOW_UNAVAILABLE','VISIBILITY_UNAVAILABLE','IDENTITY_UNAVAILABLE','UNAVAILABLE','ELIGIBLE','POST_IDENTITY_MISMATCH','POST_GEOMETRY_MISMATCH','sample','cropWidth','cropHeight'})
+    fields.update({'clippedEdges','tabAtMs','beforeMs','afterMs','naturalScroll'})
     def value(v,depth=0):
         if depth>9: raise ScopeError('A6_RECEIPT_INVALID')
         if v is None or isinstance(v,bool): return
@@ -402,19 +403,24 @@ def validate_a6(rows, cases, artifact_sha, close_traces=None, selection='all'):
     if selection=='remainder' and [row.get('scenario') if isinstance(row,dict) else None for row in rows]!=['a6-inflight','a6-reduced-startup','a6-600x480','a6-narrow']:raise ScopeError('A6_RECEIPT_INVALID')
     if selection=='motion-review' and [row.get('scenario') if isinstance(row,dict) else None for row in rows]!=['a6-inflight','a6-reduced-startup']:raise ScopeError('A6_RECEIPT_INVALID')
     for row in rows:
-        if not isinstance(row,dict) or set(row)-{'scenario','status','cleanup','artifactSha256','reason','evidence','artworkFramesRetained','artwork','nativeBindingVerified','diagnosticFramesRetained','diagnostic','diagnosticSameDocument','diagnosticUnavailable','logoReviewRetained','logoReview','logoReviewUnavailable'}:
+        if not isinstance(row,dict) or set(row)-{'scenario','status','cleanup','artifactSha256','reason','evidence','artworkFramesRetained','artwork','nativeBindingVerified','diagnosticFramesRetained','diagnostic','diagnosticSameDocument','diagnosticUnavailable','logoReviewRetained','logoReview','logoReviewUnavailable','createReviewRetained','createReview','createReviewUnavailable'}:
             raise ScopeError('A6_RECEIPT_INVALID')
         scenario=row.get('scenario');status=row.get('status')
         if scenario not in scenarios or status not in ('pass','fail','blocked') or cases.get(scenario)!=status.upper(): raise ScopeError('A6_RECEIPT_INVALID')
+        if selection=='create-review' and status=='pass':raise ScopeError('A6_RECEIPT_INVALID')
         scenarios.remove(scenario)
         if row.get('artifactSha256')!=artifact_sha or row.get('cleanup') not in ('closed','not-opened','closed-during-start','unconfirmed','withheld','unknown'): raise ScopeError('A6_RECEIPT_INVALID')
         if status=='pass' and row.get('nativeBindingVerified') is not True: raise ScopeError('A6_RECEIPT_INVALID')
         if 'diagnosticUnavailable' in row and (row['diagnosticUnavailable'] is not True or 'diagnosticFramesRetained' in row or 'diagnostic' in row or 'diagnosticSameDocument' in row):raise ScopeError('A6_RECEIPT_INVALID')
-        for k in ('reason','evidence','artwork','diagnostic','logoReview'):
+        for k in ('reason','evidence','artwork','diagnostic','logoReview','createReview'):
             if k in row: value(row[k])
         if 'evidence' in row:validate_optional_a6(row['evidence'],scenario)
         if row.get('logoReviewUnavailable') is not None and (row['logoReviewUnavailable'] is not True or 'logoReviewRetained' in row or 'logoReview' in row):raise ScopeError('LOGO_CUSTODY_UNKNOWN')
         if 'logoReviewRetained' in row or 'logoReview' in row:validate_logo_metadata(row)
+        if any(k in row for k in ('createReviewRetained','createReview','createReviewUnavailable')):
+            if selection!='create-review':raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+            if 'createReviewUnavailable' in row and (row['createReviewUnavailable'] is not True or 'createReviewRetained' in row or 'createReview' in row):raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+            if 'createReviewRetained' in row or 'createReview' in row:validate_create_metadata(row)
         if 'selected' in row.get('evidence',{}).get('checkpoints',{}).get('startupLogoCoverage',{}) and row.get('logoReviewRetained') is not True:raise ScopeError('STARTUP_LOGO_CUSTODY_UNAVAILABLE')
         p=row.get('evidence',{}).get('preCloseObservation')
         if 'preCloseObservation' in row.get('evidence',{}):
@@ -434,6 +440,90 @@ def validate_a6(rows, cases, artifact_sha, close_traces=None, selection='all'):
     return rows
 
 LOGO_NAMES={'MOTION_BEFORE_1':'motion-before-1.png','MOTION_BEFORE_2':'motion-before-2.png','STATIC_AFTER_REDUCE':'static-after-reduce.png','PRESET_VISIBLE_SAMPLE':'preset-visible-sample.png'}
+
+def validate_create_metadata(row):
+    frames=row.get('createReview');c=row.get('evidence',{}).get('checkpoints',{});scale=c.get('textScale',{})
+    if row.get('scenario')!='a6-narrow' or row.get('status')!='blocked' or row.get('cleanup')!='closed' or row.get('nativeBindingVerified') is not True or row.get('createReviewRetained') is not True or not isinstance(frames,list) or len(frames)!=1 or c.get('createKeyboardFocus') is not True or c.get('effectiveViewport')!={'width':300,'height':240} or scale.get('nativeClient')!={'width':600,'height':480} or scale.get('after',{}).get('width')!=300 or scale.get('after',{}).get('height')!=240 or scale.get('after',{}).get('dpr')!=2 or scale.get('qualification') not in ('NARROWER_CSS','TEXT_200'):raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+    f=frames[0]
+    if not isinstance(f,dict) or set(f)!={'role','sha256','parentSha256','geometry','timing','naturalScroll'} or f['role']!='CREATE_AS_TABBED' or type(f['naturalScroll']) is not bool or f['naturalScroll']!=(c.get('createKeyboardScroll') is True) or any(not isinstance(f[k],str) or not re.fullmatch('[a-f0-9]{64}',f[k]) for k in ('sha256','parentSha256')):raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+    g=f['geometry'];edges=['TOP','RIGHT','BOTTOM','LEFT']
+    if not isinstance(g,dict) or set(g)!={'viewportWidth','viewportHeight','dpr','cropWidth','cropHeight','clippedEdges'} or g['viewportWidth']!=300 or g['viewportHeight']!=240 or g['dpr']!=2 or type(g['cropWidth']) is not int or not 1<=g['cropWidth']<=512 or type(g['cropHeight']) is not int or not 1<=g['cropHeight']<=256 or not isinstance(g['clippedEdges'],list) or any(x not in edges for x in g['clippedEdges']) or g['clippedEdges']!=sorted(set(g['clippedEdges']),key=edges.index):raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+    t=f['timing']
+    if not isinstance(t,dict) or set(t)!={'tabAtMs','beforeMs','afterMs'} or any(not finite_number(t[k]) for k in t) or not 0<=t['tabAtMs']<=t['beforeMs']<=t['afterMs']<=120000:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+    return f
+
+def validate_create_png(data,width,height):
+    if not isinstance(data,bytes) or not 45<=len(data)<=410000 or data[:8]!=b'\x89PNG\r\n\x1a\n' or type(width) is not int or not 1<=width<=512 or type(height) is not int or not 1<=height<=256:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+    at=8;phase=0;chunks=[]
+    while at+12<=len(data):
+        n=struct.unpack_from('>I',data,at)[0];end=at+12+n
+        if end>len(data):raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+        kind=data[at+4:at+8];payload=data[at+8:at+8+n]
+        if zlib.crc32(kind+payload)&0xffffffff!=struct.unpack_from('>I',data,at+8+n)[0]:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+        if kind==b'IHDR' and phase==0 and n==13 and payload==struct.pack('>IIBBBBB',width,height,8,2,0,0,0):phase=1
+        elif kind==b'IDAT' and phase==1 and n>0 and len(chunks)<64:chunks.append(payload)
+        elif kind==b'IEND' and phase==1 and n==0 and chunks and end==len(data):phase=2;at=end;break
+        else:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+        at=end
+    if phase!=2 or at!=len(data):raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+    row=width*3+1;decoder=zlib.decompressobj();raw=decoder.decompress(b''.join(chunks),row*height+1)
+    if len(raw)!=row*height or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail or any(raw[y*row]!=0 for y in range(height)):raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+
+def export_create_review(source,temp,rows):
+    retained=[row for row in rows if row.get('createReviewRetained') is True]
+    if not retained:return False
+    if len(retained)!=1:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+    frame=validate_create_metadata(retained[0]);names=['create-as-tabbed.png','manifest.json']
+    def directory(path,base=None):
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY,dir_fd=base);s=os.fstat(fd)
+        if not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.getuid() or stat.S_IMODE(s.st_mode)!=0o700:os.close(fd);raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+        return fd
+    def leaf(fd,name,limit):
+        handle=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+        try:
+            s=os.fstat(handle)
+            if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid() or stat.S_IMODE(s.st_mode)!=0o600 or s.st_nlink!=1 or s.st_size>limit:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+            with os.fdopen(handle,'rb',closefd=False) as f:data=f.read(limit+1)
+            if len(data)!=s.st_size:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+            return data,(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+        finally:os.close(handle)
+    root=directory(source)
+    try:
+        if set(os.listdir(root))!={'a6-narrow'}:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+        child=directory('a6-narrow',root)
+        try:
+            if set(os.listdir(child))!=set(names):raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+            png,png_id=leaf(child,names[0],410000);manifest,manifest_id=leaf(child,names[1],16384)
+            if json.loads(manifest)!={'schema':'kar13-create-review-v1','scenario':'a6-narrow','frames':[frame]}:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+            g=frame['geometry'];validate_create_png(png,g['cropWidth'],g['cropHeight'])
+            if hashlib.sha256(png).hexdigest()!=frame['sha256']:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+            dest=temp/'kar13-create-review-source';os.mkdir(dest,0o700);out=directory(dest);created=[]
+            try:
+                final_manifest=json.dumps({'schema':'kar13-create-review-v1','frames':[frame]},sort_keys=True,separators=(',',':')).encode()
+                for name,data in ((names[0],png),(names[1],final_manifest)):
+                    fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=out);s=os.fstat(fd);created.append((name,s.st_dev,s.st_ino))
+                    with os.fdopen(fd,'wb') as f:f.write(data);f.flush();os.fsync(f.fileno())
+                    reread,_=leaf(out,name,410000 if name==names[0] else 16384)
+                    if reread!=data:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+                if set(os.listdir(out))!=set(names):raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+                for name,identity in ((names[0],png_id),(names[1],manifest_id)):
+                    _,current=leaf(child,name,410000 if name==names[0] else 16384)
+                    if current!=identity:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+                    os.unlink(name,dir_fd=child)
+                os.rmdir('a6-narrow',dir_fd=root);return True
+            except Exception:
+                try:
+                    for name,dev,ino in created:
+                        s=os.stat(name,dir_fd=out,follow_symlinks=False)
+                        if not stat.S_ISREG(s.st_mode) or s.st_dev!=dev or s.st_ino!=ino:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+                        os.unlink(name,dir_fd=out)
+                    if os.listdir(out):raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+                    os.rmdir(dest)
+                except (OSError,ScopeError):pass
+                raise
+            finally:os.close(out)
+        finally:os.close(child)
+    finally:os.close(root)
 
 def validate_logo_metadata(row):
     scenario=row.get('scenario');frames=row.get('logoReview');live=scenario=='a6-inflight'
@@ -657,7 +747,7 @@ def artwork_publication_eligible(scope_exit, display_handback, isolated, cases, 
         return False
     if display_handback!='CLOSED' or cases.get('capability')!='PASS' or isolated.get('caseLimit') is not None:
         return False
-    if selection not in ('all','remainder','narrow-focus','motion-review') or (selection=='remainder' and cases.get('a6-early')!='NOT_RUN') or (selection=='narrow-focus' and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-inflight','a6-reduced-startup','a6-600x480'))) or (selection=='motion-review' and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-600x480','a6-narrow'))) or isolated.get('xsettings') not in ('CLOSED','UNAVAILABLE') or not isinstance(rows,list) or len(rows)!=(1 if selection=='narrow-focus' else 2 if selection=='motion-review' else 4 if selection=='remainder' else 5):
+    if selection not in ('all','remainder','narrow-focus','motion-review','create-review') or (selection=='remainder' and cases.get('a6-early')!='NOT_RUN') or (selection in ('narrow-focus','create-review') and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-inflight','a6-reduced-startup','a6-600x480'))) or (selection=='motion-review' and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-600x480','a6-narrow'))) or isolated.get('xsettings') not in ('CLOSED','UNAVAILABLE') or not isinstance(rows,list) or len(rows)!=(1 if selection in ('narrow-focus','create-review') else 2 if selection=='motion-review' else 4 if selection=='remainder' else 5):
         return False
     if any(row.get('cleanup') not in ('closed','not-opened','closed-during-start') or
            (row.get('status')=='pass' and row.get('cleanup')!='closed') for row in rows):
@@ -672,9 +762,9 @@ def main():
     namespace=None;proc=None;work=None;created=False;target_ip=None;timed_out=False;timeout_reason=None
     try:
         scope_mode=os.environ.get('KAR13_SCOPE_MODE')
-        if scope_mode not in ('ordinary-a6','ordinary-a6-remainder','ordinary-a6-narrow-focus','ordinary-a6-motion','offline-diagnostic','offline-acceptance'):raise ScopeError('SCOPE_MODE_UNAVAILABLE')
-        acceptance=scope_mode=='offline-acceptance';offline=scope_mode in ('offline-diagnostic','offline-acceptance');remainder=scope_mode=='ordinary-a6-remainder';narrow_focus=scope_mode=='ordinary-a6-narrow-focus';motion=scope_mode=='ordinary-a6-motion';facts['mode']=scope_mode if offline or remainder or narrow_focus or motion else 'ordinary'
-        if remainder or narrow_focus or motion:facts['a6Early']='SEPARATE_PREVIOUS_RUN'
+        if scope_mode not in ('ordinary-a6','ordinary-a6-remainder','ordinary-a6-narrow-focus','ordinary-a6-motion','ordinary-a6-create-review','offline-diagnostic','offline-acceptance'):raise ScopeError('SCOPE_MODE_UNAVAILABLE')
+        acceptance=scope_mode=='offline-acceptance';offline=scope_mode in ('offline-diagnostic','offline-acceptance');remainder=scope_mode=='ordinary-a6-remainder';narrow_focus=scope_mode=='ordinary-a6-narrow-focus';motion=scope_mode=='ordinary-a6-motion';create_review=scope_mode=='ordinary-a6-create-review';facts['mode']=scope_mode if offline or remainder or narrow_focus or motion or create_review else 'ordinary'
+        if remainder or narrow_focus or motion or create_review:facts['a6Early']='SEPARATE_PREVIOUS_RUN'
         if acceptance:facts.pop('offlineA3',None)
         if offline:facts['outsideAfter']='NOT_RUN'
         if os.getuid()==0: raise ScopeError('RUNNER_IS_ROOT')
@@ -732,7 +822,7 @@ def main():
             facts['outsideBefore']='REACHABLE'
         facts['phase']='isolated-scope'
         args=['sudo','-n','unshare','--mount','--pid','--fork']+(['--net'] if offline else [])+[
-              '/bin/sh',str(scope),str(os.getuid()),str(os.getgid()),str(work),target_ip if offline else '0.0.0.0',net,host_pid,host_mnt,expected_artifact,expected_driver,scope_mode if offline or remainder or narrow_focus or motion else 'ordinary',native_driver_sha]
+              '/bin/sh',str(scope),str(os.getuid()),str(os.getgid()),str(work),target_ip if offline else '0.0.0.0',net,host_pid,host_mnt,expected_artifact,expected_driver,scope_mode if offline or remainder or narrow_focus or motion or create_review else 'ordinary',native_driver_sha]
         with (work/'scope.stdout').open('xb') as out,(work/'scope.stderr').open('xb') as err:
             proc=subprocess.Popen(args,stdout=out,stderr=err)
             started=time.monotonic();heartbeat=started;last_progress=started;result_seen=None;seen=set()
@@ -827,13 +917,13 @@ def main():
         cases=isolated.get('caseStatus')
         if not isinstance(cases,dict) or any(k not in allowed or v not in ('PASS','FAIL','BLOCKED','NOT_RUN') for k,v in cases.items()):
             raise ScopeError('SCOPE_RECEIPT_INVALID')
-        if any(cases.get(k)!='NOT_RUN' for k in ('A1','A2','A3','A4')) or (remainder and cases.get('a6-early')!='NOT_RUN') or (narrow_focus and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-inflight','a6-reduced-startup','a6-600x480'))) or (motion and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-600x480','a6-narrow'))):raise ScopeError('SCOPE_RECEIPT_INVALID')
+        if any(cases.get(k)!='NOT_RUN' for k in ('A1','A2','A3','A4')) or (remainder and cases.get('a6-early')!='NOT_RUN') or ((narrow_focus or create_review) and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-inflight','a6-reduced-startup','a6-600x480'))) or (motion and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-600x480','a6-narrow'))):raise ScopeError('SCOPE_RECEIPT_INVALID')
         reason=isolated.get('reason')
         if not isinstance(reason,str) or not re.fullmatch('[A-Z0-9_]{1,64}',reason): raise ScopeError('SCOPE_RECEIPT_INVALID')
-        if isolated.get('mode')!=('ordinary-a6-narrow-focus' if narrow_focus else 'ordinary-a6-motion' if motion else 'ordinary-a6-remainder' if remainder else 'ordinary') or isolated.get('outcome') not in ('PASS','INCOMPLETE') or isolated.get('loopbackOnly') is not False or isolated.get('restrictedControl')!='NOT_RUN':
+        if isolated.get('mode')!=('ordinary-a6-create-review' if create_review else 'ordinary-a6-narrow-focus' if narrow_focus else 'ordinary-a6-motion' if motion else 'ordinary-a6-remainder' if remainder else 'ordinary') or isolated.get('outcome') not in ('PASS','INCOMPLETE') or isolated.get('loopbackOnly') is not False or isolated.get('restrictedControl')!='NOT_RUN':
             raise ScopeError('SCOPE_RECEIPT_INVALID')
         evidence=isolated.get('caseEvidence',{})
-        validate_ordinary_evidence(cases,evidence,'a6-narrow' if narrow_focus else 'a6-inflight' if remainder or motion else 'a6-early')
+        validate_ordinary_evidence(cases,evidence,'a6-narrow' if narrow_focus or create_review else 'a6-inflight' if remainder or motion else 'a6-early')
         if 'A3' in evidence and evidence['A3']!={'sameStore':True,'stableIdsAndFields':True,'coldExits':2}: raise ScopeError('SCOPE_RECEIPT_INVALID')
         if 'A4' in evidence:
             e=evidence['A4']
@@ -856,7 +946,7 @@ def main():
             facts['isolated']['socketDiagnostic']=diagnostic
         a6_rows,diagnostic_invalid=sanitize_diagnostic_rows(isolated.get('a6Rows'))
         if a6_rows is not None:
-            a6_rows=validate_a6(a6_rows,cases,expected_artifact,evidence.get('ordinaryCloseTraces',{}),'narrow-focus' if narrow_focus else 'motion-review' if motion else 'remainder' if remainder else 'all')
+            a6_rows=validate_a6(a6_rows,cases,expected_artifact,evidence.get('ordinaryCloseTraces',{}),'create-review' if create_review else 'narrow-focus' if narrow_focus else 'motion-review' if motion else 'remainder' if remainder else 'all')
             facts['isolated']['a6Rows']=a6_rows
         facts['cases']='SEE_ISOLATED_RECEIPT'
         facts['receiptQualification']='PROVISIONAL_SCOPE_LIFECYCLE_UNKNOWN' if timed_out else 'INNER_RECEIPT_ONLY'
@@ -864,7 +954,7 @@ def main():
         baseline.verify(candidate_source,baseline.candidate_entries(repo),False);baseline.guard_checkout(repo);baseline.guard_verification(repo)
         if sha(artifact)!=expected_artifact or artifact.stat().st_size!=13756224 or sha(driver)!=expected_driver or sha(Path('/usr/bin/WebKitWebDriver'))!=native_driver_sha:raise ScopeError('BUILD_PROVENANCE_MISMATCH')
         facts['phase']='scope-complete'
-        artwork_eligible=artwork_publication_eligible(facts['scopeExit'],facts['displayHandback'],isolated,cases,a6_rows,'narrow-focus' if narrow_focus else 'motion-review' if motion else 'remainder' if remainder else 'all')
+        artwork_eligible=artwork_publication_eligible(facts['scopeExit'],facts['displayHandback'],isolated,cases,a6_rows,'create-review' if create_review else 'narrow-focus' if narrow_focus else 'motion-review' if motion else 'remainder' if remainder else 'all')
         if artwork_eligible:
             artwork=export_artwork(work/'artwork',temp,cases,a6_rows)
             if artwork:
@@ -883,6 +973,12 @@ def main():
                         with Path(os.environ['GITHUB_OUTPUT']).open('a',encoding='utf8') as output:output.write('logo_review=ready\n')
                         facts['logoReview']='READY'
                 except (ScopeError,OSError,ValueError,TypeError,KeyError,zlib.error,struct.error):facts['logoReview']='UNAVAILABLE'
+            if create_review:
+                try:
+                    if export_create_review(work/'create-review',temp,a6_rows):
+                        with Path(os.environ['GITHUB_OUTPUT']).open('a',encoding='utf8') as output:output.write('create_review=ready\n')
+                        facts['createReview']='READY'
+                except (ScopeError,OSError,ValueError,TypeError,KeyError,zlib.error,struct.error):facts['createReview']='UNAVAILABLE'
         elif isolated.get('outcome')=='PASS':
             raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
         if facts['scopeExit'] != 0 or facts['displayHandback']!='CLOSED' or isolated.get('outcome')!='PASS':

@@ -3,16 +3,18 @@ import { CapabilityUnavailable, fail, validateBinding, sameBinding, requireClose
 
 // The owner must provide an actual driver session, foreground/XID evidence,
 // artifact and profile identity, and tracked normal shutdown. It is not a mock.
-export function createDriver({openOwner}) {
+export function createDriver({openOwner,inputPolicy='normal'}) {
   if (typeof openOwner !== 'function') fail('OWNER_UNAVAILABLE','not-launched');
+  if(!['normal','create-review'].includes(inputPolicy))fail('INPUT_POLICY_INVALID','not-launched');
   return async function startSession({scenario,startupMotion='system'} = {}) {
     if (typeof scenario !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(scenario)) fail('SCENARIO_INVALID','not-launched');
+    if(inputPolicy==='create-review'&&scenario!=='a6-narrow')fail('SCENARIO_INVALID','not-launched');
     if (!['system','reduce'].includes(startupMotion)) fail('STARTUP_MOTION_UNSUPPORTED','not-launched');
     const startSessionAt=performance.now();
     const owner = await openOwner({scenario,startupMotion});
     const startSessionMs=performance.now()-startSessionAt;
     if (!owner || typeof owner.bind !== 'function' || typeof owner.close !== 'function') fail('OWNER_INVALID');
-    let closed = false,timedPending=false,timedInvalid=false,anchor=null;
+    let closed = false,timedPending=false,timedInvalid=false,anchor=null,createTabs=0,createTabReturned=false,createCaptureAttempted=false;
     const timing={bindCount:0,bindTotalMs:0,bindMaxMs:0,captureMs:0,inputMs:0};let timingValid=true;
     for(const [key,value] of Object.entries({startSessionMs,...owner.startupTiming})){
       if(['startSessionMs','sessionRequestMs','initialAuditMs'].includes(key)&&Number.isFinite(value)&&value>=0&&value<=120000)timing[key]=value;
@@ -100,6 +102,10 @@ export function createDriver({openOwner}) {
         return {value:result.value,bindingBefore:result.before,bindingAfter:result.after};
       },
       async capture(options) {
+        if(inputPolicy==='create-review'){
+          if(options!==undefined||!createTabReturned||createCaptureAttempted)fail('INPUT_POLICY_INVALID');
+          createCaptureAttempted=true;
+        }
         const start=performance.now();
         try{
         const metricScript='return {width:window.innerWidth,height:window.innerHeight,dpr:window.devicePixelRatio};';
@@ -161,6 +167,12 @@ export function createDriver({openOwner}) {
         const start=performance.now();
         try{
         if(!Array.isArray(actions)||!actions.length||actions.length>4)fail('INPUT_INVALID');
+        if(inputPolicy==='create-review'){
+          const source=actions[0],items=source?.actions;
+          if(options!==undefined||createCaptureAttempted||createTabs>=6||actions.length!==1||!source||Object.keys(source).sort().join()!=='actions,id,type'||source.type!=='key'||source.id!=='a6-keyboard'||!Array.isArray(items)||items.length!==2||items[0]?.type!=='keyDown'||items[1]?.type!=='keyUp'||items.some(a=>Object.keys(a).sort().join()!=='type,value'||a.value!=='\uE004'))fail('INPUT_POLICY_INVALID');
+          createTabReturned=false;createTabs++;
+          const r=await guarded(()=>call('POST','/actions',{actions}));createTabReturned=true;return {bindingBefore:r.before,bindingAfter:r.after};
+        }
         const wheel=actions.some(s=>s?.type==='wheel');
         if(wheel){
           const s=actions[0],a=s?.actions?.[0];
