@@ -276,7 +276,7 @@ def recover_owned(row,sel,app,helpers,env,display_number,launch_attempted):
     row['recovery']='CLOSED' if row['familyZero'] and row['displayClosed'] else 'UNKNOWN'
 
 def create_case_workspace(root,name,row):
-    if name!='control':fail('CASE_NAME_INVALID')
+    if name not in ('default','optin'):fail('CASE_NAME_INVALID')
     row['setupStage']='CASE_ROOT'
     case_root=root/name;case_root.mkdir(mode=0o700)
     row['setupStage']='PROFILE_DIRECTORIES'
@@ -284,15 +284,15 @@ def create_case_workspace(root,name,row):
     return case_root
 
 def case(name,exe,exe_hash,root,control,library,library_hash):
-    if name!='control' or control is not True:fail('VENDOR_ONLY_SCOPE')
-    row={'case':name,'status':'INCOMPLETE','reason':'INITIAL','sandboxRequested':True,
+    if name not in ('default','optin') or control is not False:fail('PRODUCT_ONLY_SCOPE')
+    row={'case':name,'status':'INCOMPLETE','reason':'INITIAL','sandboxRequested':'PROCESS_OPT_IN' if name=='optin' else 'DEFAULT',
          'sandboxReadback':'UNKNOWN','launchEnv':'UNKNOWN','stockContext':'UNKNOWN','windowObserved':False,'load':'UNKNOWN','visible':'UNKNOWN','renderers':[],
          'webkitLibrary':'UNKNOWN',
          'rendererPredicates':'UNKNOWN','productRender':'NOT_MEASURED','recovery':'NOT_NEEDED','recoveryNotes':[],'eventEOF':False if control else None,
          'appCoreLimit':'UNKNOWN','observedFamilyCoreLimits':'UNKNOWN',
          'stderrClasses':[],'glibSites':[],'terminal':{'kind':'UNKNOWN','value':None},
          'renderReady':'UNKNOWN','helperPhases':[],'geometryCheck':'NOT_REACHED','geometryStability':'NOT_REACHED','pixelCheck':'NOT_REACHED','rendererStability':'NOT_REACHED',
-         'closeMethod':'NONE','streamsClosed':False,'familyZero':False,'displayClosed':False,'setupStage':'INITIAL'}
+         'closeMethod':'NONE','streamsClosed':False,'familyZero':False,'displayClosed':False,'setupStage':'INITIAL','appLaunched':False}
     try:
         case_root=create_case_workspace(root,name,row)
         row['setupStage']='DISPLAY_SELECTION'
@@ -341,9 +341,9 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
         keep={p.proc.pid:p.start for p in owned}
         if children(os.getpid())!=set(keep):fail('PRELAUNCH_OWNERSHIP_UNKNOWN')
         if digest(exe)!=exe_hash:fail('INPUT_CHANGED')
-        event_read,event_write=os.pipe2(os.O_CLOEXEC);env['KAR13_EVENT_FD']=str(event_write)
-        os.set_blocking(event_read,False)
-        launch_attempted=True;app=Owned([str(exe)],env,case_root,sel,event_write);owned.append(app)
+        app_env=dict(env)
+        if name=='optin':app_env['WEBKIT_FORCE_SANDBOX']='1'
+        launch_attempted=True;app=Owned([str(exe)],app_env,case_root,sel);owned.append(app);row['appLaunched']=True
         if not app.setup_ok:fail('APP_HANDLE_UNKNOWN')
         if event_write is not None:os.close(event_write);event_write=None
         deadline=time.monotonic()+18;renderer_ids={}
@@ -361,7 +361,7 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
                 appinfo=info(app.proc.pid)
                 if appinfo['start']!=app.start or os.readlink(f'/proc/{app.proc.pid}/exe')!=str(exe) or digest(f'/proc/{app.proc.pid}/exe')!=exe_hash:fail('APP_IDENTITY_UNKNOWN')
                 procenv=Path(f'/proc/{app.proc.pid}/environ').read_bytes().split(b'\0')
-                expected_env={k.encode()+b'='+v.encode() for k,v in env.items()}
+                expected_env={k.encode()+b'='+v.encode() for k,v in app_env.items()}
                 if set(x for x in procenv if x)!=expected_env or len([x for x in procenv if x])!=len(expected_env):fail('APP_ENV_UNKNOWN')
                 row['launchEnv']='MATCHED'
                 status=Path(f'/proc/{app.proc.pid}/status').read_text(encoding='ascii')
@@ -401,9 +401,13 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
                     before=info(pid)
                     relation=os.readlink(f'/proc/{pid}/ns/mnt')!=os.readlink(f'/proc/{app.proc.pid}/ns/mnt')
                     renderer_hash=digest(f'/proc/{pid}/exe')
+                    with open(f'/proc/{pid}/environ','rb') as f:child_env=f.read(65537)
+                    if len(child_env)>65536:fail('RENDERER_ENV_UNKNOWN')
+                    flags=[x for x in child_env.split(b'\0') if x.startswith(b'WEBKIT_FORCE_SANDBOX=')]
+                    renderer_env='ABSENT' if not flags else 'SET_1' if flags==[b'WEBKIT_FORCE_SANDBOX=1'] else 'OTHER_OR_DUPLICATE'
                     if before['start']!=p['start'] or info(pid)['start']!=p['start']:fail('RENDERER_CHANGED')
-                    current.append({'seccomp':int(sec.group(1)),'mountDifferent':relation,'sha256':renderer_hash})
-                    current_ids[pid]=(p['start'],int(sec.group(1)),os.readlink(f'/proc/{pid}/ns/mnt'))
+                    current.append({'seccomp':int(sec.group(1)),'mountDifferent':relation,'sha256':renderer_hash,'sandboxEnv':renderer_env})
+                    current_ids[pid]=(p['start'],int(sec.group(1)),os.readlink(f'/proc/{pid}/ns/mnt'),renderer_hash)
                 row['observedFamilyCoreLimits']='SOFT_HARD_ZERO'
                 row['renderers']=current;renderer_ids=current_ids
                 row['rendererPredicates']=('ALL_MATCH' if all(x['seccomp']==2 and x['mountDifferent'] for x in current) else 'MISMATCH') if current else 'UNKNOWN'
@@ -420,6 +424,17 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
             assert_display_owner(xvfb,display_number)
             command(['/usr/bin/xdotool','windowactivate','--sync',window],env,observation=row['helperPhases'],phase='ACTIVATE')
             if command(['/usr/bin/xdotool','getactivewindow'],env,observation=row['helperPhases'],phase='ACTIVE_WINDOW').decode('ascii').strip()!=window or command(['/usr/bin/xdotool','getwindowfocus'],env,observation=row['helperPhases'],phase='FOCUS').decode('ascii').strip()!=window:fail('WINDOW_FOCUS_UNKNOWN')
+            if renderer_ids:
+                pump(sel,.25)
+                if app.proc.poll() is not None or info(app.proc.pid)['start']!=app.start or digest(f'/proc/{app.proc.pid}/exe')!=exe_hash:fail('APP_IDENTITY_UNKNOWN')
+                live=family(app.proc.pid)
+                actual={pid:p['start'] for pid,p in live.items() if Path(os.readlink(f'/proc/{pid}/exe')).name=='WebKitWebProcess'}
+                def unchanged_renderer(pid,identity):
+                    if pid not in live or live[pid]['start']!=identity[0] or os.readlink(f'/proc/{pid}/ns/mnt')!=identity[2] or digest(f'/proc/{pid}/exe')!=identity[3]:return False
+                    state=Path(f'/proc/{pid}/status').read_text(encoding='ascii')
+                    return re.search(r'^Seccomp:\s*'+str(identity[1])+r'$',state,re.M) is not None
+                stable=actual=={pid:identity[0] for pid,identity in renderer_ids.items()} and all(unchanged_renderer(pid,identity) for pid,identity in renderer_ids.items())
+                row['rendererStability']='MATCHED' if stable else 'MISMATCH'
             if control and b'CONTROL_RENDER_READY\n' in events:
                 proof=['/usr/bin/python3',str(Path(__file__).with_name('x11-proof.py')),window,str(app.proc.pid),'--diagnostic']
                 before=command(proof,env,observation=row['helperPhases'],phase='PROOF_BEFORE');geometry=json.loads(before)
@@ -468,7 +483,8 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
         if not wait_for(sel,lambda:not Path(f'/tmp/.X11-unix/X{display_number}').exists() and not Path(f'/tmp/.X{display_number}-lock').exists(),5):fail('DISPLAY_CLOSE_UNKNOWN')
         if not finish_foreign(sel,{}):fail('HELPER_FAMILY_UNKNOWN')
         row['displayClosed']=True
-        if row['sandboxReadback']!='ENABLED' or row['renderReady']!='READY' or row['launchEnv']!='MATCHED' or row['stockContext']!='MATCHED' or row['webkitLibrary']!='MATCHED' or row['load']!='FINISHED' or row['visible']!='OBSERVED' or not row['renderers'] or any(x['seccomp']!=2 or not x['mountDifferent'] for x in row['renderers']) or row['terminal']!={'kind':'EXIT','value':0}:fail('CONTROL_NOT_QUALIFIED')
+        if row['launchEnv']!='MATCHED' or row['stockContext']!='MATCHED' or row['webkitLibrary']!='MATCHED' or not row['windowObserved'] or not row['renderers'] or row['rendererStability']!='MATCHED' or row['terminal']!={'kind':'EXIT','value':0}:fail('PRODUCT_OBSERVATION_INCOMPLETE')
+        if name=='optin' and row['rendererPredicates']!='ALL_MATCH':fail('OPTIN_SANDBOX_UNQUALIFIED')
         row['status']='OBSERVED';row['reason']='NONE'
     except (Incomplete,OSError,ValueError,UnicodeError,subprocess.SubprocessError) as error:
         row['reason']=str(error) if isinstance(error,Incomplete) else 'CASE_OPERATION_UNAVAILABLE'
@@ -495,8 +511,8 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
     return row
 
 def main():
-    facts={'schema':'kar13-vendor-canary-v1','mode':'ubuntu-26.04-vendor-canary','outcome':'INCOMPLETE','vendorReference':'INCOMPLETE',
-           'productBuild':'NOT_RUN','product':'NOT_RUN','appAcceptance':'NOT_EVALUATED','a3':'NOT_RUN','a6':'NOT_RUN',
+    facts={'schema':'kar13-stock26-product-v1','mode':'ubuntu-26.04-direct-product','outcome':'INCOMPLETE','vendorReference':'SEPARATE',
+           'productPaint':'NOT_MEASURED','productInput':'NOT_MEASURED','appAcceptance':'NOT_EVALUATED','a3':'NOT_RUN','a6':'NOT_RUN',
            'childCoreLimitRequested':'SOFT_HARD_ZERO','osCrashHandlerOutcome':'NOT_OBSERVED','stage':'INITIAL','cases':[]}
     try:
         facts['stage']='SUPERVISOR_SETUP'
@@ -525,23 +541,34 @@ def main():
         package_owns(library,'libwebkit2gtk-4.1-0',env)
         library_hash=digest(library);facts['webkitLibrarySha256']=library_hash
         facts['packageOwnership']='MATCHED';facts['apparmorProfile']=bwrap_profile(env)
-        flags=command(['/usr/bin/pkg-config','--cflags','--libs','webkit2gtk-4.1','gtk+-3.0'],env).decode('ascii','strict').split()
-        facts['stage']='CONTROL_COMPILE'
-        control=root/'control-executable';source=repo/'tests/linux-desktop/stock-control.c'
-        command(['/usr/bin/cc','-O2','-o',str(control),str(source),*flags],env,timeout=60)
-        if not control.is_file() or control.is_symlink():fail('CONTROL_BUILD_UNKNOWN')
-        unprivileged_executable(control)
-        control_hash=digest(control);facts['controlSha256']=control_hash
+        facts['stage']='PRODUCT_BINDING'
+        temp=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+        artifact=Path(os.environ['KAR13_ARTIFACT']);source=Path(os.environ['KAR13_SOURCE'])
+        expected_hash=os.environ['KAR13_ARTIFACT_SHA'];expected_bytes=os.environ['KAR13_ARTIFACT_BYTES']
+        if not re.fullmatch(r'[0-9a-f]{64}',expected_hash) or not re.fullmatch(r'[1-9][0-9]{0,12}',expected_bytes):fail('ARTIFACT_BINDING_UNKNOWN')
+        if not artifact.is_absolute() or artifact.is_symlink() or not artifact.is_file() or not source.is_absolute() or source.is_symlink() or not source.is_dir():fail('ARTIFACT_BINDING_UNKNOWN')
+        artifact=artifact.resolve(strict=True);source=source.resolve(strict=True)
+        if not artifact.is_relative_to(temp) or not source.is_relative_to(temp) or source.name!='source' or artifact!=source.parent/'target/x86_64-unknown-linux-gnu/release/kareero':fail('ARTIFACT_BINDING_UNKNOWN')
+        def verify_inputs():
+            baseline.verify(source,baseline.entries(repo),False);baseline.guard_checkout(repo);baseline.guard_verification(repo)
+            if artifact.is_symlink() or not artifact.is_file() or artifact.stat().st_size!=int(expected_bytes) or digest(artifact)!=expected_hash:fail('ARTIFACT_CHANGED')
+            with artifact.open('rb') as f:header=f.read(20)
+            if len(header)<20 or header[:6]!=b'\x7fELF\x02\x01' or int.from_bytes(header[18:20],'little')!=62:fail('ARTIFACT_NOT_ELF_X86_64')
+        unprivileged_executable(artifact);verify_inputs()
+        facts['artifactSha256']=expected_hash;facts['artifactBytes']=int(expected_bytes);facts['elfMachine']='x86_64'
         subreaper()
         if children(os.getpid()):fail('PREEXISTING_CHILDREN_UNKNOWN')
-        facts['stage']='CONTROL_CASE';first=case('control',control,control_hash,root,True,library,library_hash);facts['cases'].append(first)
+        facts['stage']='DEFAULT_CASE';first=case('default',artifact,expected_hash,root,False,library,library_hash);facts['cases'].append(first)
+        verify_inputs()
+        if not (first['appLaunched'] and first['streamsClosed'] and first['familyZero'] and first['displayClosed'] and first['terminal']['kind'] in ('EXIT','SIGNAL')):fail('DEFAULT_LIFECYCLE_UNKNOWN')
+        facts['stage']='OPTIN_CASE';second=case('optin',artifact,expected_hash,root,False,library,library_hash);facts['cases'].append(second)
         facts['stage']='POSTCHECK'
-        baseline.guard_checkout(repo);baseline.guard_verification(repo)
-        if first['status']=='OBSERVED' and first['familyZero'] and first['displayClosed']:
-            facts['vendorReference']='PASS';facts['outcome']='PASS'
+        verify_inputs()
+        if first['status']=='OBSERVED' and second['status']=='OBSERVED' and all(c['familyZero'] and c['displayClosed'] and c['streamsClosed'] for c in (first,second)):
+            facts['outcome']='COLLECTED'
         facts['stage']='RESULT'
     except (Incomplete,baseline.GuardError,OSError,ValueError,UnicodeError,subprocess.SubprocessError,KeyError) as error:
         facts['reason']=str(error) if isinstance(error,(Incomplete,baseline.GuardError)) else 'SETUP_UNAVAILABLE'
     print(json.dumps(facts,sort_keys=True))
-    return 0 if facts['outcome']=='PASS' else 1
+    return 0 if facts['outcome']=='COLLECTED' else 1
 if __name__=='__main__':sys.exit(main())

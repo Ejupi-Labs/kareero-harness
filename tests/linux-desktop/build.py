@@ -19,7 +19,61 @@ DRIVER_URL = 'https://static.crates.io/crates/tauri-driver/tauri-driver-2.2.0.cr
 class StageError(Exception):
     pass
 
+def build_stock26():
+    facts={'schema':'kar13-stock26-build-v1','mode':'stock26-product','outcome':'INCOMPLETE','stage':'INITIAL',
+           'baseline':baseline.BASELINE,'tree':baseline.TREE,'commands':{},'lockForwarding':False,'archiveRechecked':False,
+           'artifactSha256':None,'artifactBytes':None,'elfMachine':None,'failurePostAudit':'NOT_NEEDED'}
+    repo=Path.cwd();source=None;expected=None;work=None
+    env=dict(os.environ,RUSTUP_TOOLCHAIN='1.96.0',PYTHONDONTWRITEBYTECODE='1')
+    def run(name,argv,cwd=None):
+        facts['stage']=name;facts['commands'][name]=None
+        with (work/(name+'.log')).open('xb') as log:
+            result=subprocess.run(argv,cwd=cwd,env=env,stdout=log,stderr=subprocess.STDOUT,check=False)
+        facts['commands'][name]=result.returncode
+        if result.returncode!=0:raise StageError(name.upper()+'_FAILED')
+        return work/(name+'.log')
+    try:
+        os_release=Path('/etc/os-release').read_text(encoding='utf8')
+        if os.uname().machine!='x86_64' or not re.search(r'^ID=ubuntu$',os_release,re.M) or not re.search(r'^VERSION_ID=(?:"26\.04"|26\.04)$',os_release,re.M):raise StageError('OS_IDENTITY_UNKNOWN')
+        facts['os']='ubuntu-26.04-x86_64'
+        work=Path(tempfile.mkdtemp(prefix='kar13-stock26-build-',dir=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)));work.chmod(0o700)
+        source=work/'source';env['CARGO_TARGET_DIR']=str(work/'target')
+        facts['stage']='BASELINE_PREPARE';baseline.guard_checkout(repo);facts['sourceHead'],facts['ciHead']=baseline.guard_verification(repo)
+        expected=baseline.entries(repo);baseline.prepare(repo,source,expected)
+        run('rustup-install',['rustup','toolchain','install','1.96.0','--profile','minimal'])
+        run('rustup-target',['rustup','target','add','x86_64-unknown-linux-gnu','--toolchain','1.96.0'])
+        versions={}
+        for name,argv in [('node',['node','--version']),('npm',['npm','--version']),('rustc',['rustc','--version']),('cargo',['cargo','--version']),('arch',['uname','-m']),('node-arch',['node','-p','process.arch']),('webkit',['pkg-config','--modversion','webkit2gtk-4.1'])]:
+            versions[name]=run(name,argv).read_text(encoding='utf8',errors='strict').strip()
+        if versions['node']!='v24.18.1' or not versions['rustc'].startswith('rustc 1.96.0 ') or versions['arch']!='x86_64' or versions['node-arch']!='x64':raise StageError('TOOLCHAIN_VERSION_MISMATCH')
+        facts['versions']=versions
+        run('npm-ci',['npm','ci','--no-audit','--no-fund'],source)
+        log=run('tauri-build',['npm','run','tauri','--','build','--verbose','--target','x86_64-unknown-linux-gnu','--','--locked'],source)
+        if not re.search(r'cargo[^\r\n]*--locked',log.read_text(encoding='utf8',errors='replace'),re.IGNORECASE):raise StageError('CARGO_LOCKED_FORWARDING_UNPROVED')
+        facts['lockForwarding']=True;facts['stage']='BASELINE_AFTER'
+        baseline.verify(source,expected,False);baseline.guard_checkout(repo);baseline.guard_verification(repo);facts['archiveRechecked']=True
+        artifact=work/'target/x86_64-unknown-linux-gnu/release/kareero';facts['stage']='ARTIFACT'
+        if artifact.is_symlink() or not artifact.is_file():raise StageError('ARTIFACT_FILE_INVALID')
+        data=artifact.read_bytes()
+        if len(data)<20 or data[:6]!=b'\x7fELF\x02\x01' or struct.unpack('<H',data[18:20])[0]!=62:raise StageError('ARTIFACT_NOT_ELF_X86_64')
+        facts['artifactSha256']=hashlib.sha256(data).hexdigest();facts['artifactBytes']=len(data);facts['elfMachine']='x86_64'
+        baseline.verify(source,expected,False);baseline.guard_checkout(repo);baseline.guard_verification(repo)
+        if hashlib.sha256(artifact.read_bytes()).hexdigest()!=facts['artifactSha256']:raise StageError('ARTIFACT_CHANGED')
+        with open(os.environ['GITHUB_OUTPUT'],'a',encoding='utf8') as out:
+            out.write('artifact={}\nartifact_sha={}\nartifact_bytes={}\nsource={}\n'.format(artifact,facts['artifactSha256'],facts['artifactBytes'],source))
+        facts['stage']='COMPLETE';facts['outcome']='PASS'
+    except (StageError,baseline.GuardError,OSError,ValueError,KeyError,subprocess.SubprocessError,tarfile.TarError) as error:
+        facts['reason']=str(error) if isinstance(error,(StageError,baseline.GuardError)) else 'BUILD_IO_OR_PROCESS_ERROR'
+        if source is not None and expected is not None and source.is_dir():
+            try:baseline.verify(source,expected,False);baseline.guard_checkout(repo);facts['failurePostAudit']='MATCHED'
+            except (baseline.GuardError,OSError,ValueError,subprocess.SubprocessError):facts['failurePostAudit']='MISMATCH_OR_UNKNOWN'
+    print(json.dumps(facts,sort_keys=True))
+    return 0 if facts['outcome']=='PASS' else 1
+
 def main():
+    if os.environ.get('KAR13_BUILD_MODE')=='stock26-product':return build_stock26()
+    if os.environ.get('KAR13_BUILD_MODE'):
+        print(json.dumps({'schema':'kar13-linux-build-v1','outcome':'INCOMPLETE','reason':'BUILD_MODE_UNKNOWN'},sort_keys=True));return 1
     facts = {'schema':'kar13-linux-build-v1','stage':'initial','outcome':'INCOMPLETE',
              'commands':{},'baseline':baseline.BASELINE,'tree':baseline.TREE,
              'artifactSha256':None,'artifactBytes':None,'elfMachine':None,'driverSha256':None,

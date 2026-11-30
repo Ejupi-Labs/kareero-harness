@@ -1,4 +1,4 @@
-name: Ubuntu 26.04 WebKit vendor canary
+name: Ubuntu 26.04 direct product sandbox diagnostic
 
 on:
   pull_request:
@@ -12,25 +12,39 @@ jobs:
   linux-desktop:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       PYTHONDONTWRITEBYTECODE: '1'
+      RUSTUP_TOOLCHAIN: 1.96.0
+      KAR13_BUILD_MODE: stock26-product
       KAR13_SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Install stock WebKit control and X11 dependencies
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Install build, runtime and X11 dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc pkg-config libwebkit2gtk-4.1-dev xvfb xauth xdotool x11-utils libxres1 imagemagick dbus-x11 bubblewrap xdg-dbus-proxy openbox
-      - name: Run stock WebKit vendor control
+          sudo apt-get install -y --no-install-recommends build-essential curl pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf xvfb xauth xdotool x11-utils dbus-x11 bubblewrap xdg-dbus-proxy openbox
+      - name: Build frozen product once
+        id: build
+        run: python3 tests/linux-desktop/build.py
+      - name: Compare direct product sandbox modes
         id: scope
+        env:
+          KAR13_ARTIFACT: ${{ steps.build.outputs.artifact }}
+          KAR13_ARTIFACT_SHA: ${{ steps.build.outputs.artifact_sha }}
+          KAR13_ARTIFACT_BYTES: ${{ steps.build.outputs.artifact_bytes }}
+          KAR13_SOURCE: ${{ steps.build.outputs.source }}
         run: python3 tests/linux-desktop/stock-supervisor.py
       - name: State uncompleted scope
         if: always()
         env:
           SCOPE_OUTCOME: ${{ steps.scope.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
         run: |
-          python3 -c 'import json,os,sys; d={"schema":"kar13-linux-disposition-v1","mode":"ubuntu-26.04-vendor-canary","vendor":os.environ["SCOPE_OUTCOME"],"productBuild":"NOT_RUN","product":"NOT_RUN","a3":"NOT_RUN","a6":"NOT_RUN","a5":"SEPARATE_PREVIOUS_RUN","independentQa":"PENDING","sonar":"SEPARATE","windows":"SEPARATE"}; print(json.dumps(d,sort_keys=True)); sys.exit(0 if d["vendor"]=="success" else 1)'
+          python3 -c 'import json,os,sys; d={"schema":"kar13-linux-disposition-v1","mode":"ubuntu-26.04-direct-product","build":os.environ["BUILD_OUTCOME"],"diagnostic":os.environ["SCOPE_OUTCOME"],"productPaint":"NOT_MEASURED","productInput":"NOT_MEASURED","a3":"NOT_RUN","a6":"NOT_RUN","a5":"SEPARATE_PREVIOUS_RUN","independentQa":"PENDING","sonar":"SEPARATE","windows":"SEPARATE"}; print(json.dumps(d,sort_keys=True)); sys.exit(0 if d["build"]=="success" and d["diagnostic"]=="success" else 1)'
