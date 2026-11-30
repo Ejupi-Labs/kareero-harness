@@ -22,7 +22,7 @@ class StageError(Exception):
 def build_stock26():
     facts={'schema':'kar13-stock26-build-v1','mode':'stock26-product','outcome':'INCOMPLETE','stage':'INITIAL',
            'baseline':baseline.BASELINE,'tree':baseline.TREE,'commands':{},'lockForwarding':False,'archiveRechecked':False,
-           'artifactSha256':None,'artifactBytes':None,'elfMachine':None,'failurePostAudit':'NOT_NEEDED'}
+           'artifactSha256':None,'artifactBytes':None,'elfMachine':None,'startupUnit':'NOT_RUN','failurePostAudit':'NOT_NEEDED'}
     repo=Path.cwd();source=None;expected=None;work=None
     env=dict(os.environ,RUSTUP_TOOLCHAIN='1.96.0',PYTHONDONTWRITEBYTECODE='1')
     def run(name,argv,cwd=None):
@@ -39,7 +39,7 @@ def build_stock26():
         work=Path(tempfile.mkdtemp(prefix='kar13-stock26-build-',dir=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)));work.chmod(0o700)
         source=work/'source';env['CARGO_TARGET_DIR']=str(work/'target')
         facts['stage']='BASELINE_PREPARE';baseline.guard_checkout(repo);facts['sourceHead'],facts['ciHead']=baseline.guard_verification(repo)
-        expected=baseline.entries(repo);baseline.prepare(repo,source,expected)
+        expected=baseline.prepare_candidate(repo,source)
         run('rustup-install',['rustup','toolchain','install','1.96.0','--profile','minimal'])
         run('rustup-target',['rustup','target','add','x86_64-unknown-linux-gnu','--toolchain','1.96.0'])
         versions={}
@@ -47,6 +47,13 @@ def build_stock26():
             versions[name]=run(name,argv).read_text(encoding='utf8',errors='strict').strip()
         if versions['node']!='v24.18.1' or not versions['rustc'].startswith('rustc 1.96.0 ') or versions['arch']!='x86_64' or versions['node-arch']!='x64':raise StageError('TOOLCHAIN_VERSION_MISMATCH')
         facts['versions']=versions
+        unit=work/'startup-entry-unit'
+        run('startup-unit-compile',['rustc','--edition','2024','--test','--target','x86_64-unknown-linux-gnu','src-tauri/src/main.rs','-o',str(unit)],source)
+        unit_log=run('startup-unit',[str(unit),'--test-threads=1'],source).read_text(encoding='utf8',errors='strict')
+        names=re.findall(r'^test (\S+) \.\.\. ok\s*$',unit_log,re.M)
+        required={'tests::linux_sandbox_handoff_only_skips_the_exact_safe_environment','tests::sandbox_command_preserves_os_arguments_and_sets_only_required_overrides'}
+        if len(names)!=2 or set(names)!=required or not re.search(r'^running 2 tests\s*$',unit_log,re.M) or not re.search(r'^test result: ok\. 2 passed; 0 failed;',unit_log,re.M):raise StageError('STARTUP_UNIT_MEMBERSHIP_UNKNOWN')
+        baseline.verify(source,expected,False);baseline.guard_checkout(repo);baseline.guard_verification(repo);facts['startupUnit']='PASS'
         run('npm-ci',['npm','ci','--no-audit','--no-fund'],source)
         log=run('tauri-build',['npm','run','tauri','--','build','--verbose','--target','x86_64-unknown-linux-gnu','--','--locked'],source)
         if not re.search(r'cargo[^\r\n]*--locked',log.read_text(encoding='utf8',errors='replace'),re.IGNORECASE):raise StageError('CARGO_LOCKED_FORWARDING_UNPROVED')
@@ -72,8 +79,7 @@ def build_stock26():
 
 def main():
     if os.environ.get('KAR13_BUILD_MODE')=='stock26-product':return build_stock26()
-    if os.environ.get('KAR13_BUILD_MODE'):
-        print(json.dumps({'schema':'kar13-linux-build-v1','outcome':'INCOMPLETE','reason':'BUILD_MODE_UNKNOWN'},sort_keys=True));return 1
+    print(json.dumps({'schema':'kar13-linux-build-v1','outcome':'INCOMPLETE','reason':'LEGACY_BASELINE_INELIGIBLE'},sort_keys=True));return 1
     facts = {'schema':'kar13-linux-build-v1','stage':'initial','outcome':'INCOMPLETE',
              'commands':{},'baseline':baseline.BASELINE,'tree':baseline.TREE,
              'artifactSha256':None,'artifactBytes':None,'elfMachine':None,'driverSha256':None,

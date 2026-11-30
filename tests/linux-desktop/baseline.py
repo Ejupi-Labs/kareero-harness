@@ -13,6 +13,10 @@ import tarfile
 
 BASELINE = '4a8b6e2eed1e9a575887f2d0ea774b2a64f31bc0'
 TREE = '6a1eba19477bb5419d5a0c7a732108aff0f8de34'
+ENTRY = 'src-tauri/src/main.rs'
+ENTRY_OLD = '5346e161ed66808a8c2daf8ea56fc291c477ed04'
+ENTRY_NEW = '36199d80aeeae70c39d156197eedb21edac10ce1'
+ENTRY_SHA256 = '3e012dda5cd6d15c475ae0bda8e9f9a4569a527cc1718bec57e724c364f8e227'
 LOCKS = {'package-lock.json':'db902ffc8e9954720e0c4af181e53c90ef2e62a2532fd38135585e454159554b',
          'src-tauri/Cargo.lock':'1c691b421728dbeccd01de01a286da581eb9b0612139fc4a1890dd6ef3d0bbde'}
 EXCLUDE = [':(exclude).github/workflows/hosted-desktop.yml',
@@ -39,8 +43,16 @@ def git(repo, *args):
 
 def guard_checkout(repo):
     require(git(repo, 'rev-parse', f'{BASELINE}^{{tree}}').strip().decode('ascii') == TREE, 'BASELINE_TREE_MISMATCH')
+    entry=git(repo,'ls-tree','HEAD','--',ENTRY).strip()
+    require(entry==f'100644 blob {ENTRY_NEW}\t{ENTRY}'.encode('ascii'),'ENTRY_COMMIT_MISMATCH')
+    raw=git(repo,'cat-file','blob',f'HEAD:{ENTRY}')
+    require(hashlib.sha256(raw).hexdigest()==ENTRY_SHA256,'ENTRY_SHA256_MISMATCH')
+    git(repo,'diff','--quiet','HEAD','--',ENTRY)
+    git(repo,'diff','--cached','--quiet','--',ENTRY)
+    entry_path=repo/ENTRY
+    require(entry_path.is_file() and not entry_path.is_symlink() and hashlib.sha256(entry_path.read_bytes()).hexdigest()==ENTRY_SHA256,'ENTRY_WORKTREE_MISMATCH')
     for args in [('diff','--quiet',BASELINE,'HEAD'), ('diff','--quiet'), ('diff','--cached','--quiet')]:
-        git(repo, *args, '--', '.', *EXCLUDE)
+        git(repo, *args, '--', '.', *EXCLUDE, ':(exclude)'+ENTRY)
     require(not git(repo, 'ls-files', '--others', '--exclude-standard', '--', '.', *EXCLUDE), 'CHECKOUT_UNTRACKED')
     guard_automatic_inputs(repo)
 
@@ -85,6 +97,25 @@ def entries(repo):
         found[path] = (mode.decode('ascii'), oid.decode('ascii'))
     require(len(found) == 70, 'BASELINE_MEMBERSHIP_UNEXPECTED')
     return found
+
+def candidate_entries(repo):
+    result=entries(repo)
+    require(result.get(ENTRY)==('100644',ENTRY_OLD),'BASELINE_ENTRY_MISMATCH')
+    result[ENTRY]=('100644',ENTRY_NEW)
+    return result
+
+def prepare_candidate(repo,root):
+    original=entries(repo)
+    require(original.get(ENTRY)==('100644',ENTRY_OLD),'BASELINE_ENTRY_MISMATCH')
+    prepare(repo,root,original)
+    raw=git(repo,'cat-file','blob',f'HEAD:{ENTRY}')
+    require(hashlib.sha256(raw).hexdigest()==ENTRY_SHA256,'ENTRY_SHA256_MISMATCH')
+    path=root/ENTRY
+    require(not path.is_symlink() and blob(path)==ENTRY_OLD,'BASELINE_ENTRY_MISMATCH')
+    with path.open('wb') as output:output.write(raw)
+    expected=candidate_entries(repo)
+    verify(root,expected,True)
+    return expected
 
 def blob(path):
     length = path.stat().st_size
@@ -146,12 +177,15 @@ def main():
     try:
         require(args.repo.is_absolute() and args.source.is_absolute(), 'PATH_NOT_ABSOLUTE')
         guard_checkout(args.repo)
-        expected = entries(args.repo)
         if args.action == 'prepare':
-            prepare(args.repo,args.source,expected)
+            expected = prepare_candidate(args.repo,args.source)
         else:
+            expected = candidate_entries(args.repo)
             verify(args.source,expected,False)
-        print(json.dumps({'schema':'kar13-linux-baseline-v1','action':args.action,'result':'PASS','tree':TREE,'files':len(expected)}))
+        guard_checkout(args.repo)
+        print(json.dumps({'schema':'kar13-linux-baseline-v2','action':args.action,'result':'PASS',
+                          'sourceKind':'CURRENT_CANDIDATE','baselineTree':TREE,'entryBlob':ENTRY_NEW,
+                          'entrySha256':ENTRY_SHA256,'files':len(expected),'generatedExtras':'NOT_EXCLUDED' if args.action=='verify' else 'EXCLUDED_AT_PREPARE'}))
     except (GuardError, OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
         code = str(error) if isinstance(error, GuardError) else 'BASELINE_IO_OR_PROCESS_ERROR'
         print(json.dumps({'schema':'kar13-linux-baseline-v1','action':args.action,'result':'INCOMPLETE','code':code}))

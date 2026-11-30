@@ -1,11 +1,15 @@
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $baseline = '4a8b6e2eed1e9a575887f2d0ea774b2a64f31bc0'
+$entry = 'src-tauri/src/main.rs'
+$entryOld = '5346e161ed66808a8c2daf8ea56fc291c477ed04'
+$entryNew = '36199d80aeeae70c39d156197eedb21edac10ce1'
+$entrySha = '3e012dda5cd6d15c475ae0bda8e9f9a4569a527cc1718bec57e724c364f8e227'
 $checkout = (Get-Location).Path
 $exclude = @(':(exclude)specs/001-local-career-goal/quickstart.md',':(exclude)specs/001-local-career-goal/hosted-desktop-verification.md',':(exclude).github/workflows/hosted-desktop.yml',':(exclude)tests/hosted-desktop/build.ps1',':(exclude)tests/hosted-desktop/runner-preflight.ps1',
   ':(exclude).github/workflows/linux-desktop.yml',':(exclude)specs/001-local-career-goal/linux-webkit-verification.md',
   ':(exclude)tests/linux-desktop/a5.py',':(exclude)tests/linux-desktop/a6/README.md',':(exclude)tests/linux-desktop/a6/index.mjs',':(exclude)tests/linux-desktop/a6/index.seam.mjs',':(exclude)tests/linux-desktop/a6/pixels.mjs',
-  ':(exclude)tests/linux-desktop/baseline.py',':(exclude)tests/linux-desktop/binding.mjs',':(exclude)tests/linux-desktop/build.py',':(exclude)tests/linux-desktop/cases.mjs',':(exclude)tests/linux-desktop/db.py',':(exclude)tests/linux-desktop/driver.mjs',':(exclude)tests/linux-desktop/isolated.mjs',':(exclude)tests/linux-desktop/media.mjs',':(exclude)tests/linux-desktop/owner.mjs',':(exclude)tests/linux-desktop/progress.mjs',':(exclude)tests/linux-desktop/progress.py',':(exclude)tests/linux-desktop/recorder.mjs',':(exclude)tests/linux-desktop/scope.sh',':(exclude)tests/linux-desktop/supervisor.py',':(exclude)tests/linux-desktop/x11-proof.py',':(exclude)tests/linux-desktop/stock-control.c',':(exclude)tests/linux-desktop/stock-supervisor.py')
+  ':(exclude)tests/linux-desktop/baseline.py',':(exclude)tests/linux-desktop/binding.mjs',':(exclude)tests/linux-desktop/build.py',':(exclude)tests/linux-desktop/cases.mjs',':(exclude)tests/linux-desktop/db.py',':(exclude)tests/linux-desktop/driver.mjs',':(exclude)tests/linux-desktop/isolated.mjs',':(exclude)tests/linux-desktop/media.mjs',':(exclude)tests/linux-desktop/owner.mjs',':(exclude)tests/linux-desktop/progress.mjs',':(exclude)tests/linux-desktop/progress.py',':(exclude)tests/linux-desktop/recorder.mjs',':(exclude)tests/linux-desktop/scope.sh',':(exclude)tests/linux-desktop/supervisor.py',':(exclude)tests/linux-desktop/x11-proof.py',':(exclude)tests/linux-desktop/stock-control.c',':(exclude)tests/linux-desktop/stock-supervisor.py',':(exclude)src-tauri/src/main.rs')
 $codes = [ordered]@{ gitBaseline=$null; gitTreeBefore=$null; gitWorktreeBefore=$null; gitIndexBefore=$null; gitUntrackedBefore=$null; gitManifest=$null; gitArchive=$null; rustupInstall=$null; rustupTarget=$null; nodeVersion=$null; npmVersion=$null; nodeArch=$null; rustVersion=$null; rustHost=$null; cargoVersion=$null; npmCi=$null; tauriBuild=$null; gitTreeAfter=$null; gitWorktreeAfter=$null; gitIndexAfter=$null; gitUntrackedAfter=$null }
 $facts = [ordered]@{ schema='kar13-build-v3'; baseline=$baseline; stage='initial'; outcome='INCOMPLETE'; reason=$null; commandExits=$codes; productInputsMatched=$false; archiveBlobsMatched=$false; archiveMismatch=$null; failurePostAudit='NOT_NEEDED'; cargoLockedForwarding=$false; artifactSha256=$null; artifactBytes=$null; node=$null; npm=$null; nodeArch=$null; rust=$null; rustHost=$null; cargo=$null }
 $runRoot = $null
@@ -19,6 +23,14 @@ function Invoke-Tracked([string]$Name,[scriptblock]$Command) {
   return $log
 }
 function Assert-Checkout([string]$When) {
+  $entryPath=Join-Path $checkout $entry
+  $item=Get-Item -LiteralPath $entryPath -Force
+  if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'ENTRY_UNSAFE'}
+  $entryTree=Get-Content -Raw -LiteralPath (Invoke-Tracked "entryTree$When" { & git -C $checkout ls-tree HEAD -- $entry })
+  if($entryTree.Trim() -cne "100644 blob $entryNew`t$entry"){throw 'ENTRY_COMMIT_MISMATCH'}
+  [void](Invoke-Tracked "entryWorktree$When" { & git -C $checkout diff --quiet HEAD -- $entry })
+  [void](Invoke-Tracked "entryIndex$When" { & git -C $checkout diff --cached --quiet -- $entry })
+  if((Get-GitBlobHash $entryPath) -cne $entryNew -or (Get-FileHash -Algorithm SHA256 -LiteralPath $entryPath).Hash.ToLowerInvariant() -cne $entrySha){throw 'ENTRY_WORKTREE_MISMATCH'}
   [void](Invoke-Tracked "gitTree$When" { & git -C $checkout diff --quiet $baseline HEAD -- . @exclude })
   [void](Invoke-Tracked "gitWorktree$When" { & git -C $checkout diff --quiet -- . @exclude })
   [void](Invoke-Tracked "gitIndex$When" { & git -C $checkout diff --cached --quiet -- . @exclude })
@@ -87,6 +99,13 @@ try {
   $source=Join-Path $runRoot 'source';Expand-Archive -LiteralPath $zip -DestinationPath $source
   $facts.stage='ARCHIVE_BEFORE';Assert-NoAutomaticInputs $source;Assert-Archive $source $entries
   if(@(Get-ChildItem -LiteralPath $source -Recurse -File -Force).Count -ne $entries.Count){throw 'ARCHIVE_MEMBERSHIP_UNEXPECTED'}
+  if($entries[$entry] -cne $entryOld){throw 'BASELINE_ENTRY_MISMATCH'}
+  $entryDest=Join-Path $source $entry
+  if((Get-GitBlobHash $entryDest) -cne $entryOld){throw 'BASELINE_ENTRY_MISMATCH'}
+  [IO.File]::WriteAllBytes($entryDest,[IO.File]::ReadAllBytes((Join-Path $checkout $entry)))
+  $entries[$entry]=$entryNew
+  Assert-Archive $source $entries
+  if((Get-FileHash -Algorithm SHA256 -LiteralPath $entryDest).Hash.ToLowerInvariant() -cne $entrySha){throw 'ENTRY_SHA256_MISMATCH'}
   $facts.stage='LOCKFILE_BEFORE'
   $npmHash=(Get-FileHash -Algorithm SHA256 (Join-Path $source 'package-lock.json')).Hash
   $cargoHash=(Get-FileHash -Algorithm SHA256 (Join-Path $source 'src-tauri/Cargo.lock')).Hash

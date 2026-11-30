@@ -276,7 +276,7 @@ def recover_owned(row,sel,app,helpers,env,display_number,launch_attempted):
     row['recovery']='CLOSED' if row['familyZero'] and row['displayClosed'] else 'UNKNOWN'
 
 def create_case_workspace(root,name,row):
-    if name not in ('default','optin'):fail('CASE_NAME_INVALID')
+    if name!='normal':fail('CASE_NAME_INVALID')
     row['setupStage']='CASE_ROOT'
     case_root=root/name;case_root.mkdir(mode=0o700)
     row['setupStage']='PROFILE_DIRECTORIES'
@@ -284,15 +284,16 @@ def create_case_workspace(root,name,row):
     return case_root
 
 def case(name,exe,exe_hash,root,control,library,library_hash):
-    if name not in ('default','optin') or control is not False:fail('PRODUCT_ONLY_SCOPE')
-    row={'case':name,'status':'INCOMPLETE','reason':'INITIAL','sandboxRequested':'PROCESS_OPT_IN' if name=='optin' else 'DEFAULT',
+    if name!='normal' or control is not False:fail('PRODUCT_ONLY_SCOPE')
+    row={'case':name,'status':'INCOMPLETE','reason':'INITIAL','sandboxRequested':'PRODUCT_NORMAL',
          'sandboxReadback':'UNKNOWN','launchEnv':'UNKNOWN','stockContext':'UNKNOWN','windowObserved':False,'load':'UNKNOWN','visible':'UNKNOWN','renderers':[],
          'webkitLibrary':'UNKNOWN',
          'rendererPredicates':'UNKNOWN','productRender':'NOT_MEASURED','recovery':'NOT_NEEDED','recoveryNotes':[],'eventEOF':False if control else None,
          'appCoreLimit':'UNKNOWN','observedFamilyCoreLimits':'UNKNOWN',
          'stderrClasses':[],'glibSites':[],'terminal':{'kind':'UNKNOWN','value':None},
          'renderReady':'UNKNOWN','helperPhases':[],'geometryCheck':'NOT_REACHED','geometryStability':'NOT_REACHED','pixelCheck':'NOT_REACHED','rendererStability':'NOT_REACHED',
-         'closeMethod':'NONE','streamsClosed':False,'familyZero':False,'displayClosed':False,'setupStage':'INITIAL','appLaunched':False}
+         'closeMethod':'NONE','streamsClosed':False,'familyZero':False,'displayClosed':False,'setupStage':'INITIAL','appLaunched':False,
+         'callerSandboxEnv':'ABSENT','preExecObserved':False,'transitionEnvEmptyObserved':False}
     try:
         case_root=create_case_workspace(root,name,row)
         row['setupStage']='DISPLAY_SELECTION'
@@ -342,7 +343,7 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
         if children(os.getpid())!=set(keep):fail('PRELAUNCH_OWNERSHIP_UNKNOWN')
         if digest(exe)!=exe_hash:fail('INPUT_CHANGED')
         app_env=dict(env)
-        if name=='optin':app_env['WEBKIT_FORCE_SANDBOX']='1'
+        if 'WEBKIT_FORCE_SANDBOX' in app_env or 'WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS' in app_env:fail('CALLER_ENV_UNKNOWN')
         launch_attempted=True;app=Owned([str(exe)],app_env,case_root,sel);owned.append(app);row['appLaunched']=True
         if not app.setup_ok:fail('APP_HANDLE_UNKNOWN')
         if event_write is not None:os.close(event_write);event_write=None
@@ -361,8 +362,14 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
                 appinfo=info(app.proc.pid)
                 if appinfo['start']!=app.start or os.readlink(f'/proc/{app.proc.pid}/exe')!=str(exe) or digest(f'/proc/{app.proc.pid}/exe')!=exe_hash:fail('APP_IDENTITY_UNKNOWN')
                 procenv=Path(f'/proc/{app.proc.pid}/environ').read_bytes().split(b'\0')
-                expected_env={k.encode()+b'='+v.encode() for k,v in app_env.items()}
-                if set(x for x in procenv if x)!=expected_env or len([x for x in procenv if x])!=len(expected_env):fail('APP_ENV_UNKNOWN')
+                caller_env={k.encode()+b'='+v.encode() for k,v in app_env.items()}
+                expected_env=caller_env|{b'WEBKIT_FORCE_SANDBOX=1'}
+                actual_env=[x for x in procenv if x]
+                if not actual_env:
+                    row['transitionEnvEmptyObserved']=True;continue
+                if set(actual_env)==caller_env and len(actual_env)==len(caller_env):
+                    row['preExecObserved']=True;continue
+                if set(actual_env)!=expected_env or len(actual_env)!=len(expected_env):fail('APP_ENV_UNKNOWN')
                 row['launchEnv']='MATCHED'
                 status=Path(f'/proc/{app.proc.pid}/status').read_text(encoding='ascii')
                 ownstatus=Path('/proc/self/status').read_text(encoding='ascii')
@@ -405,8 +412,9 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
                     if len(child_env)>65536:fail('RENDERER_ENV_UNKNOWN')
                     flags=[x for x in child_env.split(b'\0') if x.startswith(b'WEBKIT_FORCE_SANDBOX=')]
                     renderer_env='ABSENT' if not flags else 'SET_1' if flags==[b'WEBKIT_FORCE_SANDBOX=1'] else 'OTHER_OR_DUPLICATE'
+                    disable=[x for x in child_env.split(b'\0') if x.startswith(b'WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=')]
                     if before['start']!=p['start'] or info(pid)['start']!=p['start']:fail('RENDERER_CHANGED')
-                    current.append({'seccomp':int(sec.group(1)),'mountDifferent':relation,'sha256':renderer_hash,'sandboxEnv':renderer_env})
+                    current.append({'seccomp':int(sec.group(1)),'mountDifferent':relation,'sha256':renderer_hash,'sandboxEnv':renderer_env,'disableEnv':'PRESENT' if disable else 'ABSENT'})
                     current_ids[pid]=(p['start'],int(sec.group(1)),os.readlink(f'/proc/{pid}/ns/mnt'),renderer_hash)
                 row['observedFamilyCoreLimits']='SOFT_HARD_ZERO'
                 row['renderers']=current;renderer_ids=current_ids
@@ -420,6 +428,7 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
             if control and b'CONTROL_SANDBOX_ENABLED\n' in events:row['sandboxReadback']='ENABLED'
             if control and b'CONTROL_LOAD_FINISHED\n' in events:row['load']='FINISHED'
             if window and row['renderers'] and (not control or b'CONTROL_RENDER_READY\n' in events):break
+        if row['launchEnv']!='MATCHED':fail('APP_REEXEC_ENV_UNOBSERVED')
         if window and app.proc.poll() is None:
             assert_display_owner(xvfb,display_number)
             command(['/usr/bin/xdotool','windowactivate','--sync',window],env,observation=row['helperPhases'],phase='ACTIVATE')
@@ -484,7 +493,7 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
         if not finish_foreign(sel,{}):fail('HELPER_FAMILY_UNKNOWN')
         row['displayClosed']=True
         if row['launchEnv']!='MATCHED' or row['stockContext']!='MATCHED' or row['webkitLibrary']!='MATCHED' or not row['windowObserved'] or not row['renderers'] or row['rendererStability']!='MATCHED' or row['terminal']!={'kind':'EXIT','value':0}:fail('PRODUCT_OBSERVATION_INCOMPLETE')
-        if name=='optin' and row['rendererPredicates']!='ALL_MATCH':fail('OPTIN_SANDBOX_UNQUALIFIED')
+        if row['rendererPredicates']!='ALL_MATCH' or any(x['sandboxEnv']!='SET_1' or x['disableEnv']!='ABSENT' for x in row['renderers']):fail('SANDBOX_UNQUALIFIED')
         row['status']='OBSERVED';row['reason']='NONE'
     except (Incomplete,OSError,ValueError,UnicodeError,subprocess.SubprocessError) as error:
         row['reason']=str(error) if isinstance(error,Incomplete) else 'CASE_OPERATION_UNAVAILABLE'
@@ -550,7 +559,7 @@ def main():
         artifact=artifact.resolve(strict=True);source=source.resolve(strict=True)
         if not artifact.is_relative_to(temp) or not source.is_relative_to(temp) or source.name!='source' or artifact!=source.parent/'target/x86_64-unknown-linux-gnu/release/kareero':fail('ARTIFACT_BINDING_UNKNOWN')
         def verify_inputs():
-            baseline.verify(source,baseline.entries(repo),False);baseline.guard_checkout(repo);baseline.guard_verification(repo)
+            baseline.verify(source,baseline.candidate_entries(repo),False);baseline.guard_checkout(repo);baseline.guard_verification(repo)
             if artifact.is_symlink() or not artifact.is_file() or artifact.stat().st_size!=int(expected_bytes) or digest(artifact)!=expected_hash:fail('ARTIFACT_CHANGED')
             with artifact.open('rb') as f:header=f.read(20)
             if len(header)<20 or header[:6]!=b'\x7fELF\x02\x01' or int.from_bytes(header[18:20],'little')!=62:fail('ARTIFACT_NOT_ELF_X86_64')
@@ -558,13 +567,10 @@ def main():
         facts['artifactSha256']=expected_hash;facts['artifactBytes']=int(expected_bytes);facts['elfMachine']='x86_64'
         subreaper()
         if children(os.getpid()):fail('PREEXISTING_CHILDREN_UNKNOWN')
-        facts['stage']='DEFAULT_CASE';first=case('default',artifact,expected_hash,root,False,library,library_hash);facts['cases'].append(first)
-        verify_inputs()
-        if not (first['appLaunched'] and first['streamsClosed'] and first['familyZero'] and first['displayClosed'] and first['terminal']['kind'] in ('EXIT','SIGNAL')):fail('DEFAULT_LIFECYCLE_UNKNOWN')
-        facts['stage']='OPTIN_CASE';second=case('optin',artifact,expected_hash,root,False,library,library_hash);facts['cases'].append(second)
+        facts['stage']='NORMAL_CASE';first=case('normal',artifact,expected_hash,root,False,library,library_hash);facts['cases'].append(first)
         facts['stage']='POSTCHECK'
         verify_inputs()
-        if first['status']=='OBSERVED' and second['status']=='OBSERVED' and all(c['familyZero'] and c['displayClosed'] and c['streamsClosed'] for c in (first,second)):
+        if first['status']=='OBSERVED' and first['familyZero'] and first['displayClosed'] and first['streamsClosed']:
             facts['outcome']='COLLECTED'
         facts['stage']='RESULT'
     except (Incomplete,baseline.GuardError,OSError,ValueError,UnicodeError,subprocess.SubprocessError,KeyError) as error:
