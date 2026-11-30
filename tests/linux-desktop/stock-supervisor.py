@@ -17,7 +17,6 @@ import tempfile
 import time
 import baseline
 
-PIN='8aa3091ae3e8c3678480163ae186d43481a59e97a5968d5bd440a4755ddb550b'
 LIMIT=16384
 class Incomplete(Exception): pass
 def fail(code): raise Incomplete(code)
@@ -74,6 +73,53 @@ def command(argv,env,timeout=5,input_bytes=None):
     if len(p.stdout)>16384 or len(p.stderr)>16384: fail('HELPER_OUTPUT_LIMIT')
     if p.returncode!=0: fail('HELPER_FAILED')
     return p.stdout
+
+def package_version(name,env):
+    value=command(['/usr/bin/dpkg-query','-W','-f=${Version}|${Architecture}|${db:Status-Status}\n',name],env).decode('ascii','strict').strip()
+    if not re.fullmatch(r'[A-Za-z0-9.+:~_-]{1,80}\|(amd64|all)\|installed',value):fail('PACKAGE_IDENTITY_UNKNOWN')
+    return value
+
+def package_owns(path,name,env):
+    value=command(['/usr/bin/dpkg-query','-S',str(path)],env).decode('utf8','strict').strip()
+    if value not in (f'{name}: {path}',f'{name}:amd64: {path}'):fail('PACKAGE_OWNER_UNKNOWN')
+
+def has_mapped_library(data,path):
+    if len(data)>2097152:fail('WEBKIT_MAPS_UNAVAILABLE')
+    target=os.fsencode(str(path))
+    return any(line.split(None,5)[-1]==target for line in data.splitlines() if len(line.split(None,5))==6)
+
+def parse_bwrap_modes(data):
+    if len(data)>1048576:raise ValueError('profile list too large')
+    text=data.decode('utf8','strict');seen={}
+    for line in text.splitlines():
+        match=re.fullmatch(r'(bwrap|unpriv_bwrap) \(([^()]{1,32})\)',line)
+        if match:seen.setdefault(match.group(1),[]).append(match.group(2))
+        else:
+            for name in ('bwrap','unpriv_bwrap'):
+                if line==name or line.startswith(name+' '):seen.setdefault(name,[]).append('INVALID')
+    result={}
+    for name in ('bwrap','unpriv_bwrap'):
+        values=seen.get(name,[])
+        result[name]=('AMBIGUOUS' if len(values)>1 else 'NOT_LISTED' if not values else
+                      values[0].upper() if values[0] in ('enforce','complain','unconfined','kill','prompt') else 'UNKNOWN_MODE')
+    return result
+
+def bwrap_profile(env):
+    result={'file':'UNAVAILABLE','bwrap':'UNAVAILABLE','unpriv_bwrap':'UNAVAILABLE'}
+    profile=Path('/etc/apparmor.d/bwrap-userns-restrict')
+    try:
+        mode=profile.lstat().st_mode
+        if stat.S_ISREG(mode):
+            try:package_owns(profile,'apparmor',env);result['file']='PRESENT_OWNED'
+            except (Incomplete,OSError,UnicodeError,subprocess.SubprocessError):result['file']='PRESENT_OWNER_UNAVAILABLE'
+        else:result['file']='NONREGULAR'
+    except FileNotFoundError:result['file']='NOT_PRESENT'
+    except OSError:pass
+    try:
+        with open('/sys/kernel/security/apparmor/profiles','rb') as source:data=source.read(1048577)
+        result.update(parse_bwrap_modes(data))
+    except (OSError,UnicodeError,ValueError):pass
+    return result
 def stderr_classes(data,truncated):
     if truncated:return ['TRUNCATED']
     if not data:return ['EMPTY']
@@ -208,16 +254,18 @@ def recover_owned(row,sel,app,helpers,env,display_number,launch_attempted):
     row['recovery']='CLOSED' if row['familyZero'] and row['displayClosed'] else 'UNKNOWN'
 
 def create_case_workspace(root,name,row):
-    if name not in ('control','product'):fail('CASE_NAME_INVALID')
+    if name!='control':fail('CASE_NAME_INVALID')
     row['setupStage']='CASE_ROOT'
     case_root=root/name;case_root.mkdir(mode=0o700)
     row['setupStage']='PROFILE_DIRECTORIES'
     for item in ('home','data','config','cache','runtime'): (case_root/item).mkdir(mode=0o700)
     return case_root
 
-def case(name,exe,exe_hash,root,control):
+def case(name,exe,exe_hash,root,control,library,library_hash):
+    if name!='control' or control is not True:fail('VENDOR_ONLY_SCOPE')
     row={'case':name,'status':'INCOMPLETE','reason':'INITIAL','sandboxRequested':True,
          'sandboxReadback':'UNKNOWN','launchEnv':'UNKNOWN','stockContext':'UNKNOWN','windowObserved':False,'load':'UNKNOWN','visible':'UNKNOWN','renderers':[],
+         'webkitLibrary':'UNKNOWN',
          'rendererPredicates':'UNKNOWN','productRender':'NOT_MEASURED','recovery':'NOT_NEEDED','recoveryNotes':[],'eventEOF':False if control else None,
          'appCoreLimit':'UNKNOWN','observedFamilyCoreLimits':'UNKNOWN',
          'stderrClasses':[],'glibSites':[],'terminal':{'kind':'UNKNOWN','value':None},
@@ -270,10 +318,8 @@ def case(name,exe,exe_hash,root,control):
         keep={p.proc.pid:p.start for p in owned}
         if children(os.getpid())!=set(keep):fail('PRELAUNCH_OWNERSHIP_UNKNOWN')
         if digest(exe)!=exe_hash:fail('INPUT_CHANGED')
-        if control:
-            event_read,event_write=os.pipe2(os.O_CLOEXEC);env['KAR13_EVENT_FD']=str(event_write)
-            os.set_blocking(event_read,False)
-        else:env['WEBKIT_FORCE_SANDBOX']='1'
+        event_read,event_write=os.pipe2(os.O_CLOEXEC);env['KAR13_EVENT_FD']=str(event_write)
+        os.set_blocking(event_read,False)
         launch_attempted=True;app=Owned([str(exe)],env,case_root,sel,event_write);owned.append(app)
         if not app.setup_ok:fail('APP_HANDLE_UNKNOWN')
         if event_write is not None:os.close(event_write);event_write=None
@@ -309,6 +355,12 @@ def case(name,exe,exe_hash,root,control):
                 if not re.search(r'^Max core file size\s+0\s+0\s+',limits,re.M):fail('APP_CORE_LIMIT_UNKNOWN')
                 row['appCoreLimit']='SOFT_HARD_ZERO'
                 row['stockContext']='MATCHED'
+                row['webkitLibrary']='UNKNOWN'
+                with open(f'/proc/{app.proc.pid}/maps','rb') as mapping:maps=mapping.read(2097153)
+                mapped=has_mapped_library(maps,library)
+                if not mapped or digest(library)!=library_hash:fail('WEBKIT_LIBRARY_UNAVAILABLE')
+                if info(app.proc.pid)['start']!=app.start:fail('APP_IDENTITY_UNKNOWN')
+                row['webkitLibrary']='MATCHED'
                 members=family(app.proc.pid)
                 current=[];current_ids={}
                 for pid,p in members.items():
@@ -389,10 +441,7 @@ def case(name,exe,exe_hash,root,control):
         if not wait_for(sel,lambda:not Path(f'/tmp/.X11-unix/X{display_number}').exists() and not Path(f'/tmp/.X{display_number}-lock').exists(),5):fail('DISPLAY_CLOSE_UNKNOWN')
         if not finish_foreign(sel,{}):fail('HELPER_FAMILY_UNKNOWN')
         row['displayClosed']=True
-        if control:
-            if row['sandboxReadback']!='ENABLED' or row['launchEnv']!='MATCHED' or row['stockContext']!='MATCHED' or row['load']!='FINISHED' or row['visible']!='OBSERVED' or not row['renderers'] or any(x['seccomp']!=2 or not x['mountDifferent'] for x in row['renderers']) or row['terminal']!={'kind':'EXIT','value':0}:fail('CONTROL_NOT_QUALIFIED')
-        elif row['launchEnv']!='MATCHED' or row['stockContext']!='MATCHED' or not row['windowObserved'] or not row['renderers'] or row['terminal']!={'kind':'EXIT','value':0}:fail('PRODUCT_STARTUP_INCOMPLETE')
-        else:fail('PRODUCT_RENDER_NOT_MEASURED')
+        if row['sandboxReadback']!='ENABLED' or row['launchEnv']!='MATCHED' or row['stockContext']!='MATCHED' or row['webkitLibrary']!='MATCHED' or row['load']!='FINISHED' or row['visible']!='OBSERVED' or not row['renderers'] or any(x['seccomp']!=2 or not x['mountDifferent'] for x in row['renderers']) or row['terminal']!={'kind':'EXIT','value':0}:fail('CONTROL_NOT_QUALIFIED')
         row['status']='OBSERVED';row['reason']='NONE'
     except (Incomplete,OSError,ValueError,UnicodeError,subprocess.SubprocessError) as error:
         row['reason']=str(error) if isinstance(error,Incomplete) else 'CASE_OPERATION_UNAVAILABLE'
@@ -419,42 +468,53 @@ def case(name,exe,exe_hash,root,control):
     return row
 
 def main():
-    facts={'schema':'kar13-stock-sandbox-v1','outcome':'INCOMPLETE','appAcceptance':'NOT_EVALUATED','a3':'NOT_RUN','a6':'NOT_RUN',
+    facts={'schema':'kar13-vendor-canary-v1','mode':'ubuntu-26.04-vendor-canary','outcome':'INCOMPLETE','vendorReference':'INCOMPLETE',
+           'productBuild':'NOT_RUN','product':'NOT_RUN','appAcceptance':'NOT_EVALUATED','a3':'NOT_RUN','a6':'NOT_RUN',
            'childCoreLimitRequested':'SOFT_HARD_ZERO','osCrashHandlerOutcome':'NOT_OBSERVED','stage':'INITIAL','cases':[]}
     try:
         facts['stage']='SUPERVISOR_SETUP'
         if os.getuid()==0:fail('RUNNER_IS_ROOT')
         protect_supervisor()
         facts['kernel']=os.uname().release if re.fullmatch(r'[A-Za-z0-9._+~-]{1,128}',os.uname().release) else 'UNKNOWN'
+        image=os.environ.get('ImageVersion','');facts['runnerImageVersion']=image if re.fullmatch(r'[A-Za-z0-9._+-]{1,80}',image) else 'UNAVAILABLE'
         facts['stage']='BASELINE_CHECK';repo=Path.cwd();baseline.guard_checkout(repo);baseline.guard_verification(repo)
-        artifact=Path(os.environ['KAR13_ARTIFACT']).resolve(strict=True)
-        if os.environ['KAR13_ARTIFACT_SHA']!=PIN or digest(artifact)!=PIN:fail('ARTIFACT_MISMATCH')
-        for executable in (artifact,Path('/usr/bin/bwrap'),Path('/usr/bin/xdg-dbus-proxy')):unprivileged_executable(executable)
+        os_release=Path('/etc/os-release').read_text(encoding='utf8')
+        if os.uname().machine!='x86_64' or not re.search(r'^ID=ubuntu$',os_release,re.M) or not re.search(r'^VERSION_ID=(?:"26\.04"|\x2726\.04\x27|26\.04)$',os_release,re.M):fail('OS_IDENTITY_UNKNOWN')
+        facts['os']='ubuntu-26.04-x86_64'
+        for executable in (Path('/usr/bin/bwrap'),Path('/usr/bin/xdg-dbus-proxy')):unprivileged_executable(executable)
         facts['stage']='WORKSPACE_CREATE'
         root=Path(tempfile.mkdtemp(prefix='kar13-stock-',dir=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)));root.chmod(0o700)
         env={'PATH':'/usr/bin:/bin','LC_ALL':'C','HOME':str(root)}
-        runtime=command(['/usr/bin/dpkg-query','-W','-f=${Version}|${Architecture}|${db:Status-Status}\n','libwebkit2gtk-4.1-0'],env).decode('ascii','strict').strip()
-        if not re.fullmatch(r'[A-Za-z0-9.+:~_-]{1,80}\|amd64\|installed',runtime):fail('WEBKIT_PACKAGE_UNKNOWN')
-        facts['webkitPackage']=runtime
+        facts['stage']='VENDOR_IDENTITY'
+        facts['packages']={name:package_version(name,env) for name in ('libwebkit2gtk-4.1-0','libwebkit2gtk-4.1-dev','bubblewrap','xdg-dbus-proxy','xvfb')}
+        if any(value.split('|')[1]!='amd64' for value in facts['packages'].values()):fail('PACKAGE_ARCH_UNKNOWN')
+        try:facts['packages']['apparmor']=package_version('apparmor',env)
+        except (Incomplete,OSError,UnicodeError,subprocess.SubprocessError):facts['packages']['apparmor']='UNAVAILABLE'
+        for path,name in ((Path('/usr/bin/bwrap'),'bubblewrap'),(Path('/usr/bin/xdg-dbus-proxy'),'xdg-dbus-proxy'),(Path('/usr/bin/Xvfb'),'xvfb')):
+            if not path.is_file():fail('PACKAGE_FILE_UNKNOWN')
+            package_owns(path,name,env)
+        library=Path('/usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0').resolve(strict=True)
+        if not library.is_file():fail('PACKAGE_FILE_UNKNOWN')
+        package_owns(library,'libwebkit2gtk-4.1-0',env)
+        library_hash=digest(library);facts['webkitLibrarySha256']=library_hash
+        facts['packageOwnership']='MATCHED';facts['apparmorProfile']=bwrap_profile(env)
         flags=command(['/usr/bin/pkg-config','--cflags','--libs','webkit2gtk-4.1','gtk+-3.0'],env).decode('ascii','strict').split()
         facts['stage']='CONTROL_COMPILE'
         control=root/'control-executable';source=repo/'tests/linux-desktop/stock-control.c'
         command(['/usr/bin/cc','-O2','-o',str(control),str(source),*flags],env,timeout=60)
         if not control.is_file() or control.is_symlink():fail('CONTROL_BUILD_UNKNOWN')
         unprivileged_executable(control)
-        control_hash=digest(control);facts['controlSha256']=control_hash;facts['artifactSha256']=PIN
+        control_hash=digest(control);facts['controlSha256']=control_hash
         subreaper()
         if children(os.getpid()):fail('PREEXISTING_CHILDREN_UNKNOWN')
-        facts['stage']='CONTROL_CASE';first=case('control',control,control_hash,root,True);facts['cases'].append(first)
-        if first['status']=='OBSERVED' and first['familyZero'] and first['displayClosed']:
-            facts['stage']='PRODUCT_CASE'
-            facts['cases'].append(case('product',artifact,PIN,root,False))
+        facts['stage']='CONTROL_CASE';first=case('control',control,control_hash,root,True,library,library_hash);facts['cases'].append(first)
         facts['stage']='POSTCHECK'
         baseline.guard_checkout(repo);baseline.guard_verification(repo)
-        if len(facts['cases'])==2 and all(r['familyZero'] and r['displayClosed'] for r in facts['cases']):facts['outcome']='COLLECTED'
+        if first['status']=='OBSERVED' and first['familyZero'] and first['displayClosed']:
+            facts['vendorReference']='PASS';facts['outcome']='PASS'
         facts['stage']='RESULT'
     except (Incomplete,baseline.GuardError,OSError,ValueError,UnicodeError,subprocess.SubprocessError,KeyError) as error:
         facts['reason']=str(error) if isinstance(error,(Incomplete,baseline.GuardError)) else 'SETUP_UNAVAILABLE'
     print(json.dumps(facts,sort_keys=True))
-    return 0 if facts['outcome']=='COLLECTED' else 1
+    return 0 if facts['outcome']=='PASS' else 1
 if __name__=='__main__':sys.exit(main())
