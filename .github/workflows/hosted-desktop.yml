@@ -1,0 +1,41 @@
+name: Hosted desktop verification
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hosted-desktop:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+
+      - name: Build the normal release artifact once
+        id: build
+        shell: pwsh
+        run: ./tests/hosted-desktop/build.ps1
+      - name: Measure runner, token, registered WebView and artifact
+        shell: pwsh
+        env:
+          KAR13_ARTIFACT: ${{ steps.build.outputs.artifact }}
+        run: |
+          ./tests/hosted-desktop/runner-preflight.ps1 -Artifact $env:KAR13_ARTIFACT -UserNonce ([guid]::NewGuid().ToString('N'))
+      - name: State acceptance scope
+        if: always()
+        shell: pwsh
+        run: |
+          '{"normalOwner":"NOT_LAUNCHED","driver":"NOT_ATTEMPTED","a3":"NOT_RUN","a6":"NOT_RUN"}'
