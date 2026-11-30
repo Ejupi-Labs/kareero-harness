@@ -84,6 +84,14 @@ The locked Ubuntu 26.04 x64 executable was 13,739,032 bytes with SHA-256 `785f96
 
 [Versioned WebKitGTK startup behavior](https://github.com/WebKit/WebKit/blob/webkitgtk-2.52.6/Source/WebKit/UIProcess/glib/WebProcessPoolGLib.cpp) · [Rust Unix process execution](https://doc.rust-lang.org/std/os/unix/process/trait.CommandExt.html#tymethod.exec) · [Linux executable identity](https://man7.org/linux/man-pages/man5/proc_pid_exe.5.html)
 
+## Ubuntu 26.04 normal artifact acceptance
+
+Stock startup verification rebuilt the exact enabled x86-64 artifact, 13,756,224 bytes with SHA-256 `0f724ff930ffd6a65260e8c5a188a51fa72ac6faf2f0379328576309c1401390`. The fixture supplied neither sandbox variable. The actual app argument vector, effective environment, mapped distro runtime and owned window matched. The stable attributed renderer had seccomp mode `2` and a distinct mount namespace. Normal exit and scoped process and display closure were observed. The re-exec transition itself, physical paint and user input were unmeasured. [Ubuntu 26.04 normal startup](https://github.com/Ejupi-Labs/kareero-harness/actions/runs/46425764036/job/141872170793)
+
+- Use the same exact verified normal artifact and stock Ubuntu 26.04 runtime for the next independent acceptance measurements. If a fresh runner builds it again, require the pinned bytes and digest before launch, and bind the checked candidate source, locks, runtime and the actual W3C driver. The fixture supplies neither WebKit sandbox variable. Qualify active ownership, the actual app and renderer protections and normal joined handback before treating any acceptance observation as complete.
+- A6 may progress in the ordinary display scope independently of A3. Reuse the reviewed driver and A6 assertions, preserving the fresh capability launch, physical X11 composition and exact app/client ownership. A changed WebKit child-window topology requires positive measured viewport and native ownership rather than an assumption from the vendor control. Preserve timed trusted Create input, accessibility, reduced-motion and layout evidence requirements. An unavailable mode or isolated scope remains its own measured limit.
+- A3 progresses only in a separately reviewed no-host-egress boundary and with the normal binary's sandbox intact. Use the existing owned synthetic store and save/reopen cases, with outside and inside connectivity controls, positive process and inherited-socket provenance, excluded host proxy and broker paths, and full cold-exit receipts. The previous socket-identity and cleanup limits remain open until positively resolved. Do not infer A3 from startup or the ordinary UI scope.
+
 ## Applicable acceptance rows
 
 | Row | Linux observation |
