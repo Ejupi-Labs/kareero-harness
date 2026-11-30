@@ -1,4 +1,4 @@
-// Two direct, diagnostic launches. No WebDriver or acceptance assertions.
+// One forced direct diagnostic launch. No WebDriver or acceptance assertions.
 import {readFile,readlink,readdir,mkdir,open} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {spawn,execFile} from 'node:child_process';
@@ -11,6 +11,28 @@ const exec=promisify(execFile),work=process.env.KAR13_WORK,artifact=process.env.
 const expected='8aa3091ae3e8c3678480163ae186d43481a59e97a5968d5bd440a4755ddb550b';
 const sha=async p=>createHash('sha256').update(await readFile(p)).digest('hex');
 function stop(code){throw Object.assign(new Error(code),{code})}
+export function verifyRuntimePackage(value){
+  if(value!=='2.52.6-0ubuntu0.24.04.2|amd64|installed\n')stop('WEBKIT_PACKAGE_IDENTITY_MISMATCH');
+}
+// These classify observed fixed text only, not the origin or root cause.
+// WebKitGTK 2.52.6 ProcessLauncherGLib.cpp; Bubblewrap v0.9.0 bubblewrap.c.
+export function classifyStderr(bytes,truncated){
+  if(truncated)return ['TRUNCATED'];
+  if(!bytes.length)return ['EMPTY'];
+  let text;try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes)}catch{return ['INVALID_UTF8']}
+  const classes=new Set();
+  for(const line of text.split(/\r?\n/).filter(x=>x.length)){
+    if(/^bwrap: Creating new namespace failed: Operation not permitted$/.test(line))classes.add('BWRAP_NAMESPACE_EPERM_TEXT');
+    else if(/^bwrap: Creating new namespace failed: nesting depth or \/proc\/sys\/user\/max_\*_namespaces exceeded \(ENOSPC\)$/.test(line))classes.add('BWRAP_NAMESPACE_ENOSPC_TEXT');
+    else if(/^bwrap: No permissions to creating new namespace, likely because the kernel does not allow non-privileged user namespaces\..*$/.test(line))classes.add('BWRAP_NAMESPACE_PERMISSION_TEXT');
+    else if(/^.{0,256}Failed to read pid from child process$/.test(line))classes.add('WEBKIT_CHILD_PID_READ_TEXT');
+    else if(/^.{0,256}Unable to spawn a new child process: .{1,512}$/.test(line))classes.add('WEBKIT_CHILD_SPAWN_TEXT');
+    else if(/^.{0,256}Failed to create pid socket wrapper: .{1,512}$/.test(line))classes.add('WEBKIT_PID_SOCKET_TEXT');
+    else if(/^.{0,256}Spawned process died immediately\. This should not happen\.$/.test(line))classes.add('WEBKIT_CHILD_DIED_TEXT');
+    else classes.add('UNCLASSIFIED');
+  }
+  return classes.size?[...classes].sort():['UNCLASSIFIED'];
+}
 async function info(pid){
   const [stat,status,exe,mnt]=await Promise.all([readFile(`/proc/${pid}/stat`,'utf8'),readFile(`/proc/${pid}/status`,'utf8'),readlink(`/proc/${pid}/exe`),readlink(`/proc/${pid}/ns/mnt`)]);
   const fields=stat.slice(stat.lastIndexOf(')')+2).trim().split(/\s+/),field=k=>status.match(new RegExp(`^${k}:\\s*(.+)$`,'m'))?.[1]?.trim();
@@ -57,17 +79,21 @@ async function observe(root,startToken,baseline,env){
   return runtime;
 }
 async function run(mode){
-  const row={mode,forceSandbox:mode==='forced',automationAbsent:false,appIdentity:false,windowObserved:false,rendererCount:0,seccompModes:[],mountDifferent:[],rendererSha256:[],runtimePackageBound:false,effectiveEnvBound:false,rootExit:null,streamsClosed:false,familyZero:false,disposition:'UNKNOWN',reason:'INITIAL'};
+  const row={mode,forceSandbox:true,automationAbsent:false,appIdentity:false,windowObserved:false,rendererCount:0,seccompModes:[],mountDifferent:[],rendererSha256:[],runtimePackageBound:false,effectiveEnvBound:false,exitObserved:false,rootExit:null,rootSignal:null,closeObserved:false,stdoutEOF:false,stderrEOF:false,stderrClasses:[],familyZero:false,disposition:'UNKNOWN',reason:'INITIAL'};
   const root=join(work,'direct-'+mode);await mkdir(root,{mode:0o700});
   for(const n of ['home','data','config','cache','runtime'])await mkdir(join(root,n),{mode:0o700});
-  const env={PATH:'/usr/local/bin:/usr/bin:/bin',HOME:join(root,'home'),XDG_DATA_HOME:join(root,'data'),XDG_CONFIG_HOME:join(root,'config'),XDG_CACHE_HOME:join(root,'cache'),XDG_RUNTIME_DIR:join(root,'runtime'),DISPLAY:process.env.DISPLAY,XAUTHORITY:process.env.XAUTHORITY,DBUS_SESSION_BUS_ADDRESS:process.env.DBUS_SESSION_BUS_ADDRESS};
+  const env={PATH:'/usr/local/bin:/usr/bin:/bin',LC_ALL:'C',HOME:join(root,'home'),XDG_DATA_HOME:join(root,'data'),XDG_CONFIG_HOME:join(root,'config'),XDG_CACHE_HOME:join(root,'cache'),XDG_RUNTIME_DIR:join(root,'runtime'),DISPLAY:process.env.DISPLAY,XAUTHORITY:process.env.XAUTHORITY,DBUS_SESSION_BUS_ADDRESS:process.env.DBUS_SESSION_BUS_ADDRESS};
   if(Object.values(env).some(v=>typeof v!=='string'||!v))stop('DISPLAY_ENV_UNAVAILABLE');
-  if(mode==='forced')env.WEBKIT_FORCE_SANDBOX='1';
+  env.WEBKIT_FORCE_SANDBOX='1';
   const baseline=await inventory();await progress('direct-'+mode+'-start');
   const child=spawn(artifact,[],{cwd:root,env,stdio:['ignore','pipe','pipe']});
-  let exited=false,closed=false,signal=null,outEnd=false,errEnd=false,bytes=0,spawnError=false;
-  child.on('error',()=>{spawnError=true});child.on('exit',(code,sig)=>{exited=true;row.rootExit=code;signal=sig});child.on('close',()=>{closed=true});
-  for(const [stream,end] of [[child.stdout,()=>{outEnd=true}],[child.stderr,()=>{errEnd=true}]]){stream.on('data',b=>{bytes+=b.length});stream.on('end',end)}
+  let exited=false,closed=false,closeCode=null,closeSignal=null,outEnd=false,errEnd=false,spawnError=false,truncated=false,retained=0;
+  const stderr=[];
+  child.on('error',()=>{spawnError=true});child.on('exit',(code,sig)=>{exited=true;row.exitObserved=true;row.rootExit=code;row.rootSignal=sig});
+  child.on('close',(code,sig)=>{closed=true;closeCode=code;closeSignal=sig;row.closeObserved=true});
+  child.stdout.on('data',()=>{});child.stdout.on('end',()=>{outEnd=true;row.stdoutEOF=true});
+  child.stderr.on('data',b=>{const keep=Math.min(b.length,16384-retained);if(keep>0){stderr.push(Buffer.from(b.subarray(0,keep)));retained+=keep}if(keep<b.length)truncated=true});
+  child.stderr.on('end',()=>{errEnd=true;row.stderrEOF=true});
   let windowId=null,startToken=null;
   try{
     if(!Number.isSafeInteger(child.pid)||child.pid<1)stop('APP_START_UNAVAILABLE');
@@ -87,22 +113,26 @@ async function run(mode){
     }
     if(!exited&&!windowId)stop('NORMAL_CLOSE_UNAVAILABLE');
     await until(()=>exited&&closed&&outEnd&&errEnd,10000);
-    row.streamsClosed=closed&&outEnd&&errEnd&&bytes<=65536;
-    if(spawnError||signal||row.rootExit===null||!row.streamsClosed)stop('APP_TERMINAL_UNKNOWN');
+    const exitValid=(Number.isInteger(row.rootExit)&&row.rootExit>=0&&row.rootExit<=255&&row.rootSignal===null)||(row.rootExit===null&&typeof row.rootSignal==='string'&&/^SIG[A-Z0-9]+$/.test(row.rootSignal));
+    if(spawnError||!exitValid||closeCode!==row.rootExit||closeSignal!==row.rootSignal)stop('APP_TERMINAL_UNKNOWN');
+    row.stderrClasses=classifyStderr(Buffer.concat(stderr),truncated);
     await until(async()=>same(baseline,await inventory()),5000);row.familyZero=true;row.disposition='CLOSED';
     await progress('direct-'+mode+'-closed');
   }catch{row.disposition='UNKNOWN';if(row.reason==='NONE')row.reason='CLOSE_UNKNOWN'}
   return row;
 }
-const result={schema:'kar13-linux-direct-sandbox-v1',mode:'direct-sandbox-comparison',outcome:'INCOMPLETE',rows:[]};
+const result={schema:'kar13-linux-forced-diagnostic-v1',mode:'forced-sandbox-diagnostic',outcome:'INCOMPLETE',rows:[]};
 try{
   await progress('node-start');
-  if(process.env.KAR13_MODE!=='direct-comparison'||process.env.KAR13_ARTIFACT_SHA!==expected||await sha(artifact)!==expected)stop('INPUT_IDENTITY_UNAVAILABLE');
+  if(process.env.KAR13_MODE!=='forced-diagnostic'||process.env.KAR13_ARTIFACT_SHA!==expected||await sha(artifact)!==expected)stop('INPUT_IDENTITY_UNAVAILABLE');
   const status=await readFile('/proc/self/status','utf8');if(process.getuid()===0||!/^NoNewPrivs:\s*1$/m.test(status)||!/^CapEff:\s*0+$/m.test(status)||await readlink('/proc/self/ns/net')!==process.env.KAR13_NET)stop('SCOPE_CREDENTIALS_UNAVAILABLE');
+  let runtimePackage;
+  try{runtimePackage=(await exec('/usr/bin/dpkg-query',['-W','-f=${Version}|${Architecture}|${db:Status-Status}\n','libwebkit2gtk-4.1-0'],{timeout:5000,maxBuffer:1024})).stdout}
+  catch{stop('WEBKIT_PACKAGE_READBACK_UNAVAILABLE')}
+  verifyRuntimePackage(runtimePackage);
   await progress('scope-verified');
-  const first=await run('default');result.rows.push(first);
-  if(first.disposition==='CLOSED')result.rows.push(await run('forced'));
-  if(result.rows.length===2&&result.rows.every(r=>r.disposition==='CLOSED'&&r.rootExit===0&&r.reason==='NONE'))result.outcome='COMPLETE';
+  const forced=await run('forced');result.rows.push(forced);
+  if(forced.disposition==='CLOSED')result.outcome='COMPLETE';
 }catch(e){result.reason=typeof e?.code==='string'&&/^[A-Z0-9_]{1,64}$/.test(e.code)?e.code:'COMPARISON_UNAVAILABLE'}
 const receipt=await open(join(work,'result.json'),'wx',0o600);
 try{await receipt.writeFile(JSON.stringify(result));await receipt.sync()}finally{await receipt.close()}

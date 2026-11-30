@@ -32,7 +32,7 @@ jobs:
       - name: Create immutable baseline and build once
         id: build
         run: python3 tests/linux-desktop/build.py
-      - name: Run direct Linux sandbox comparison
+      - name: Diagnose forced Linux sandbox startup
         id: scope
         env:
           KAR13_ARTIFACT: ${{ steps.build.outputs.artifact }}
@@ -48,4 +48,4 @@ jobs:
           BUILD_OUTCOME: ${{ steps.build.outcome }}
           SCOPE_OUTCOME: ${{ steps.scope.outcome }}
         run: |
-          python3 -c 'import json,os,sys; d={"schema":"kar13-linux-disposition-v1","mode":"direct-sandbox-comparison","build":os.environ["BUILD_OUTCOME"],"scope":os.environ["SCOPE_OUTCOME"],"a3":"NOT_RUN","a6":"NOT_RUN","a5":"SEPARATE_PREVIOUS_RUN","independentQa":"PENDING","sonar":"SEPARATE","windows":"SEPARATE"}; print(json.dumps(d,sort_keys=True)); sys.exit(0 if all(d[x]=="success" for x in ("build","scope")) else 1)'
+          python3 -c 'import json,os,sys; d={"schema":"kar13-linux-disposition-v1","mode":"forced-sandbox-diagnostic","build":os.environ["BUILD_OUTCOME"],"scope":os.environ["SCOPE_OUTCOME"],"a3":"NOT_RUN","a6":"NOT_RUN","a5":"SEPARATE_PREVIOUS_RUN","independentQa":"PENDING","sonar":"SEPARATE","windows":"SEPARATE"}; print(json.dumps(d,sort_keys=True)); sys.exit(0 if all(d[x]=="success" for x in ("build","scope")) else 1)'

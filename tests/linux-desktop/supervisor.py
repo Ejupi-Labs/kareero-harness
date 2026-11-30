@@ -172,9 +172,34 @@ def artwork_publication_eligible(scope_exit, display_handback, isolated, cases, 
         return False
     return True
 
+def validate_diagnostic(isolated):
+    if set(isolated)-{'schema','mode','outcome','rows','reason'} or isolated.get('mode')!='forced-sandbox-diagnostic' or isolated.get('outcome') not in ('COMPLETE','INCOMPLETE') or ('reason' in isolated and (not isinstance(isolated['reason'],str) or not re.fullmatch('[A-Z0-9_]{1,64}',isolated['reason']))):
+        raise ScopeError('SCOPE_RECEIPT_INVALID')
+    rows=isolated.get('rows')
+    rowkeys={'mode','forceSandbox','automationAbsent','appIdentity','windowObserved','rendererCount','seccompModes','mountDifferent','rendererSha256','runtimePackageBound','effectiveEnvBound','exitObserved','rootExit','rootSignal','closeObserved','stdoutEOF','stderrEOF','stderrClasses','familyZero','disposition','reason'}
+    if not isinstance(rows,list) or len(rows)>1:
+        raise ScopeError('SCOPE_RECEIPT_INVALID')
+    for row in rows:
+        if not isinstance(row,dict) or set(row)!=rowkeys or row['mode']!='forced' or row['forceSandbox'] is not True:
+            raise ScopeError('SCOPE_RECEIPT_INVALID')
+        if any(type(row[k]) is not bool for k in ('automationAbsent','appIdentity','windowObserved','runtimePackageBound','effectiveEnvBound','exitObserved','closeObserved','stdoutEOF','stderrEOF','familyZero')) or type(row['rendererCount']) is not int or not 0<=row['rendererCount']<=32:
+            raise ScopeError('SCOPE_RECEIPT_INVALID')
+        if not isinstance(row['seccompModes'],list) or any(type(v) is not int or v not in (0,1,2) for v in row['seccompModes']) or not isinstance(row['mountDifferent'],list) or any(type(v) is not bool for v in row['mountDifferent']) or not isinstance(row['rendererSha256'],list) or any(not isinstance(v,str) or not re.fullmatch('[0-9a-f]{64}',v) for v in row['rendererSha256']) or any(len(row[k])!=row['rendererCount'] for k in ('seccompModes','mountDifferent','rendererSha256')):
+            raise ScopeError('SCOPE_RECEIPT_INVALID')
+        signals={'SIGABRT','SIGALRM','SIGBUS','SIGCHLD','SIGCONT','SIGFPE','SIGHUP','SIGILL','SIGINT','SIGIO','SIGKILL','SIGPIPE','SIGPROF','SIGPWR','SIGQUIT','SIGSEGV','SIGSTKFLT','SIGSTOP','SIGSYS','SIGTERM','SIGTRAP','SIGTSTP','SIGTTIN','SIGTTOU','SIGURG','SIGUSR1','SIGUSR2','SIGVTALRM','SIGWINCH','SIGXCPU','SIGXFSZ'}
+        classes={'EMPTY','TRUNCATED','INVALID_UTF8','UNCLASSIFIED','BWRAP_NAMESPACE_EPERM_TEXT','BWRAP_NAMESPACE_ENOSPC_TEXT','BWRAP_NAMESPACE_PERMISSION_TEXT','WEBKIT_CHILD_PID_READ_TEXT','WEBKIT_CHILD_SPAWN_TEXT','WEBKIT_PID_SOCKET_TEXT','WEBKIT_CHILD_DIED_TEXT'}
+        if (row['rootExit'] is not None and (type(row['rootExit']) is not int or not 0<=row['rootExit']<=255)) or (row['rootSignal'] is not None and row['rootSignal'] not in signals) or row['disposition'] not in ('CLOSED','UNKNOWN') or not isinstance(row['reason'],str) or not re.fullmatch('[A-Z0-9_]{1,64}',row['reason']):
+            raise ScopeError('SCOPE_RECEIPT_INVALID')
+        if not isinstance(row['stderrClasses'],list) or len(row['stderrClasses'])>len(classes) or any(not isinstance(c,str) or c not in classes for c in row['stderrClasses']) or len(set(row['stderrClasses']))!=len(row['stderrClasses']):
+            raise ScopeError('SCOPE_RECEIPT_INVALID')
+        if row['disposition']=='CLOSED' and (not row['exitObserved'] or ((row['rootExit'] is None)==(row['rootSignal'] is None)) or not row['closeObserved'] or not row['stdoutEOF'] or not row['stderrEOF'] or not row['familyZero'] or not row['stderrClasses']):
+            raise ScopeError('SCOPE_RECEIPT_INVALID')
+    if isolated['outcome']=='COMPLETE' and (len(rows)!=1 or rows[0]['disposition']!='CLOSED'):
+        raise ScopeError('SCOPE_RECEIPT_INVALID')
+
 def main():
-    facts={'schema':'kar13-linux-scope-v1','mode':'direct-sandbox-comparison','outcome':'INCOMPLETE','phase':'initial',
-           'connectivity':'NOT_MEASURED','offlineA3':'NOT_RUN','scopeExit':None,'cases':'NOT_RUN'}
+    facts={'schema':'kar13-linux-scope-v1','mode':'forced-sandbox-diagnostic','outcome':'INCOMPLETE','phase':'initial',
+           'connectivity':'NOT_MEASURED','offlineA3':'NOT_RUN','a6':'NOT_RUN','appAcceptance':'NOT_EVALUATED','scopeExit':None,'cases':'NOT_RUN'}
     namespace=None;proc=None;work=None;created=False;target_ip=None;timed_out=False;timeout_reason=None
     try:
         if os.getuid()==0: raise ScopeError('RUNNER_IS_ROOT')
@@ -213,7 +238,7 @@ def main():
         if not net.startswith('net:['): raise ScopeError('NAMESPACE_IDENTITY_INVALID')
         facts['phase']='isolated-scope'
         args=['sudo','-n','unshare','--mount','--pid','--fork',
-              '/bin/sh',str(scope),str(os.getuid()),str(os.getgid()),str(work),'0.0.0.0',net,host_pid,host_mnt,expected_artifact,expected_driver,'direct-comparison',native_driver_sha]
+              '/bin/sh',str(scope),str(os.getuid()),str(os.getgid()),str(work),'0.0.0.0',net,host_pid,host_mnt,expected_artifact,expected_driver,'forced-diagnostic',native_driver_sha]
         with (work/'scope.stdout').open('xb') as out,(work/'scope.stderr').open('xb') as err:
             proc=subprocess.Popen(args,stdout=out,stderr=err)
             started=time.monotonic();heartbeat=started;last_progress=started;result_seen=None;seen=set()
@@ -231,7 +256,7 @@ def main():
                     returned=proc.poll()
                     if returned is not None: facts['scopeExit']=returned;break
                     timed_out=True;timeout_reason='RESULT_TERMINAL_TIMEOUT';break
-                if not ({'direct-default-closed','result-ready'} & seen) and now-last_progress>=75:
+                if not ({'direct-forced-closed','result-ready'} & seen) and now-last_progress>=75:
                     returned=proc.poll()
                     if returned is not None: facts['scopeExit']=returned;break
                     timed_out=True;timeout_reason='CAPABILITY_NO_PROGRESS_TIMEOUT';break
@@ -257,36 +282,17 @@ def main():
             if (stat.S_ISREG(before.st_mode) and before.st_uid==os.getuid() and before.st_nlink==1 and before.st_size<=32768 and len(data)<=32768 and
                 (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns)==(after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns)):
                 isolated=json.loads(data.decode('utf8'))
-        if not isinstance(isolated,dict) or isolated.get('schema')!='kar13-linux-direct-sandbox-v1':
+        if not isinstance(isolated,dict) or isolated.get('schema')!='kar13-linux-forced-diagnostic-v1':
             if timed_out: raise ScopeError(timeout_reason)
             raise ScopeError('SCOPE_EXIT_'+str(facts['scopeExit'])+'_RECEIPT_MISSING')
-        if set(isolated)-{'schema','mode','outcome','rows','reason'} or isolated.get('mode')!='direct-sandbox-comparison' or isolated.get('outcome') not in ('COMPLETE','INCOMPLETE') or ('reason' in isolated and (not isinstance(isolated['reason'],str) or not re.fullmatch('[A-Z0-9_]{1,64}',isolated['reason']))):
-            raise ScopeError('SCOPE_RECEIPT_INVALID')
-        rows=isolated.get('rows')
-        rowkeys={'mode','forceSandbox','automationAbsent','appIdentity','windowObserved','rendererCount','seccompModes','mountDifferent','rendererSha256','runtimePackageBound','effectiveEnvBound','rootExit','streamsClosed','familyZero','disposition','reason'}
-        if not isinstance(rows,list) or len(rows)>2:
-            raise ScopeError('SCOPE_RECEIPT_INVALID')
-        for index,row in enumerate(rows):
-            if not isinstance(row,dict) or set(row)!=rowkeys or row['mode']!=('default' if index==0 else 'forced') or row['forceSandbox']!=(index==1):
-                raise ScopeError('SCOPE_RECEIPT_INVALID')
-            if any(type(row[k]) is not bool for k in ('automationAbsent','appIdentity','windowObserved','runtimePackageBound','effectiveEnvBound','streamsClosed','familyZero')) or type(row['rendererCount']) is not int or not 0<=row['rendererCount']<=32:
-                raise ScopeError('SCOPE_RECEIPT_INVALID')
-            if not isinstance(row['seccompModes'],list) or any(type(v) is not int or v not in (0,1,2) for v in row['seccompModes']) or not isinstance(row['mountDifferent'],list) or any(type(v) is not bool for v in row['mountDifferent']) or not isinstance(row['rendererSha256'],list) or any(not isinstance(v,str) or not re.fullmatch('[0-9a-f]{64}',v) for v in row['rendererSha256']) or any(len(row[k])!=row['rendererCount'] for k in ('seccompModes','mountDifferent','rendererSha256')):
-                raise ScopeError('SCOPE_RECEIPT_INVALID')
-            if row['rootExit'] is not None and type(row['rootExit']) is not int or row['disposition'] not in ('CLOSED','UNKNOWN') or not isinstance(row['reason'],str) or not re.fullmatch('[A-Z0-9_]{1,64}',row['reason']):
-                raise ScopeError('SCOPE_RECEIPT_INVALID')
-            if row['disposition']=='CLOSED' and (row['rootExit'] is None or not row['streamsClosed'] or not row['familyZero']):
-                raise ScopeError('SCOPE_RECEIPT_INVALID')
-            if index and rows[0]['disposition']!='CLOSED': raise ScopeError('SCOPE_RECEIPT_INVALID')
-        if isolated['outcome']=='COMPLETE' and (len(rows)!=2 or any(r['disposition']!='CLOSED' or r['rootExit']!=0 or r['reason']!='NONE' or not r['appIdentity'] or not r['effectiveEnvBound'] or not r['automationAbsent'] or not r['windowObserved'] or not r['runtimePackageBound'] or not r['rendererCount'] for r in rows)):
-            raise ScopeError('SCOPE_RECEIPT_INVALID')
-        facts['comparison']=isolated
+        validate_diagnostic(isolated)
+        facts['diagnostic']=isolated
         facts['cases']='SEE_ISOLATED_RECEIPT'
         if timed_out: raise ScopeError(timeout_reason)
         baseline.guard_checkout(repo);baseline.guard_verification(repo)
         facts['phase']='scope-complete'
         if facts['scopeExit']!=0 or facts['displayHandback']!='CLOSED' or isolated['outcome']!='COMPLETE': raise ScopeError('SCOPE_OR_CONTROL_INCOMPLETE')
-        facts['outcome']='PASS'
+        facts['diagnosticCollection']='COMPLETE';facts['outcome']='PASS'
     except (ScopeError,baseline.GuardError,OSError,KeyError,ValueError,TypeError,OverflowError,UnicodeError,zlib.error,struct.error,subprocess.SubprocessError) as error:
         if timed_out:
             facts['reason']=timeout_reason;facts['scopeLifecycle']='UNKNOWN'
