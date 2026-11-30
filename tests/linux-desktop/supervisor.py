@@ -83,6 +83,37 @@ def validate_offline_control(loopback,control,owned):
     if (loopback is not None and loopback is not True) or control not in ('NOT_RUN','NO_ROUTE','REACHABLE','UNKNOWN') or owned not in ('not-launched','closed','unknown') or (control!='NOT_RUN' and loopback is not True):
         raise ScopeError('OFFLINE_RECEIPT_INVALID')
 
+def validate_acceptance_receipt(isolated):
+    names=('capability','A1','A2','A3','A4');cases=isolated.get('caseStatus');evidence=isolated.get('caseEvidence')
+    if not isinstance(cases,dict) or set(cases)!=set(names) or any(v not in ('PASS','FAIL','BLOCKED','NOT_RUN') for v in cases.values()) or not isinstance(evidence,dict) or set(evidence)-{'offlineChecks','A3','A4'}:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    if ('A3' in evidence)!=(cases['A3']=='PASS') or ('A4' in evidence)!=(cases['A4']=='PASS'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    checks=evidence.get('offlineChecks',{})
+    expected={'capabilityLaunch','initialLaunch','validationSaveBefore','validationSaveAfter','titleSaveBefore','titleSaveAfter','titleReopenLaunch','titleReopenConfirmed','multilineSaveBefore','multilineSaveAfter','multilineReopenLaunch','multilineReopenConfirmed','retryLaunch','lockedSaveBefore','lockedSaveAfter','retryBefore','retryAfter'}
+    fixed={'inside':'NO_ROUTE','routes':'LOOPBACK_IPV4_IPV6','proxy':'NONE_OBSERVED','inet':'NO_NONLOOPBACK_OBSERVED','localIpc':'UNKNOWN','hostIpcRelay':'NOT_MEASURED'}
+    if not isinstance(checks,dict) or set(checks)-expected or any(value!=fixed for value in checks.values()):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    a1={'capabilityLaunch','initialLaunch','validationSaveBefore','validationSaveAfter'}
+    a2=a1|{'titleSaveBefore','titleSaveAfter','multilineSaveBefore','multilineSaveAfter'}
+    a3=a2|{'titleReopenLaunch','titleReopenConfirmed','multilineReopenLaunch','multilineReopenConfirmed'}
+    if cases['A1']=='PASS' and (cases['capability']!='PASS' or not a1<=set(checks)):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    if cases['A2']=='PASS' and (cases['A1']!='PASS' or not a2<=set(checks)):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    if cases['A3']=='PASS':
+        row=evidence.get('A3');keys={'sameStore','stableIdsAndFields','coldExits','rowCounts','titleOnlyMostRecent','multilineMostRecent'}
+        if cases['A2']!='PASS' or not a3<=set(checks) or not isinstance(row,dict) or set(row)!=keys or any(row[k] is not True for k in ('sameStore','stableIdsAndFields','titleOnlyMostRecent','multilineMostRecent')) or type(row['coldExits']) is not int or row['coldExits']!=2 or not isinstance(row['rowCounts'],list) or len(row['rowCounts'])!=3 or any(type(n) is not int for n in row['rowCounts']) or row['rowCounts']!=[0,1,2]:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    if cases['A4']=='PASS':
+        row=evidence.get('A4')
+        if cases['A3']!='PASS' or not expected<=set(checks) or not isinstance(row,dict) or set(row)!={'holdMs','lockLiveThroughReadback','unchangedWhileLocked','oneRetryRow','existingRowsPreserved','unchangedFormRetry','beforeRows','afterRows'} or not finite_number(row['holdMs']) or row['holdMs']<500 or any(row[k] is not True for k in ('lockLiveThroughReadback','unchangedWhileLocked','oneRetryRow','existingRowsPreserved','unchangedFormRetry')) or type(row['beforeRows']) is not int or row['beforeRows']!=2 or type(row['afterRows']) is not int or row['afterRows']!=3:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    limit=isolated.get('caseLimit')
+    if limit is not None and (not isinstance(limit,str) or not re.fullmatch('[A-Z0-9_]{1,64}',limit)):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    return cases,evidence,limit
+
+def acceptance_a3(cases,limit):
+    if cases['A3']=='NOT_RUN':return 'NOT_RUN'
+    if cases['A3']!='PASS':return 'INCOMPLETE'
+    product_failures={'A4_ROWS_MISMATCH','LOCKED_SAVE_ROWS_MISMATCH','RETRY_ROWS_MISMATCH'}
+    if cases['A4']=='PASS' and limit is None:return 'PASS'
+    if cases['A4']=='FAIL' and limit in product_failures:return 'PASS'
+    return 'INCOMPLETE'
+
 def read_progress(directory):
     fixed={'shell-enter','namespaces-verified','mounts-ready','drop-attempt','drop-ready','display-ready','display-stop-attempt','display-wm-closed','display-closed',
            'node-start','scope-verified','control-complete','cases-start','cases-complete','a6-start','a6-complete','result-ready',
@@ -286,8 +317,9 @@ def main():
     namespace=None;proc=None;work=None;created=False;target_ip=None;timed_out=False;timeout_reason=None
     try:
         scope_mode=os.environ.get('KAR13_SCOPE_MODE')
-        if scope_mode not in ('ordinary-a6','offline-diagnostic'):raise ScopeError('SCOPE_MODE_UNAVAILABLE')
-        offline=scope_mode=='offline-diagnostic';facts['mode']='offline-diagnostic' if offline else 'ordinary'
+        if scope_mode not in ('ordinary-a6','offline-diagnostic','offline-acceptance'):raise ScopeError('SCOPE_MODE_UNAVAILABLE')
+        acceptance=scope_mode=='offline-acceptance';offline=scope_mode in ('offline-diagnostic','offline-acceptance');facts['mode']=scope_mode if offline else 'ordinary'
+        if acceptance:facts.pop('offlineA3',None)
         if offline:facts['outsideAfter']='NOT_RUN'
         if os.getuid()==0: raise ScopeError('RUNNER_IS_ROOT')
         artifact=Path(os.environ['KAR13_ARTIFACT']).resolve(strict=True)
@@ -344,7 +376,7 @@ def main():
             facts['outsideBefore']='REACHABLE'
         facts['phase']='isolated-scope'
         args=['sudo','-n','unshare','--mount','--pid','--fork']+(['--net'] if offline else [])+[
-              '/bin/sh',str(scope),str(os.getuid()),str(os.getgid()),str(work),target_ip if offline else '0.0.0.0',net,host_pid,host_mnt,expected_artifact,expected_driver,'offline-diagnostic' if offline else 'ordinary',native_driver_sha]
+              '/bin/sh',str(scope),str(os.getuid()),str(os.getgid()),str(work),target_ip if offline else '0.0.0.0',net,host_pid,host_mnt,expected_artifact,expected_driver,scope_mode if offline else 'ordinary',native_driver_sha]
         with (work/'scope.stdout').open('xb') as out,(work/'scope.stderr').open('xb') as err:
             proc=subprocess.Popen(args,stdout=out,stderr=err)
             started=time.monotonic();heartbeat=started;last_progress=started;result_seen=None;seen=set()
@@ -396,8 +428,13 @@ def main():
         if offline:
             cases=isolated.get('caseStatus');observation=isolated.get('socketObservation')
             control=isolated.get('restrictedControl');owned=isolated.get('ownedLaunchState','unknown');loopback=isolated.get('loopbackOnly')
-            if not isinstance(cases,dict) or cases!={k:'NOT_RUN' for k in ('capability','A1','A2','A3','A4')} or isolated.get('mode')!='offline-diagnostic' or isolated.get('outcome')!='INCOMPLETE':
+            if isolated.get('mode')!=scope_mode or isolated.get('outcome') not in (('PASS','INCOMPLETE') if acceptance else ('INCOMPLETE',)):
                 raise ScopeError('OFFLINE_RECEIPT_INVALID')
+            if acceptance:
+                cases,evidence,limit=validate_acceptance_receipt(isolated)
+                facts['caseEvidence']=evidence
+                if limit is not None:facts['caseLimit']=limit
+            elif not isinstance(cases,dict) or cases!={k:'NOT_RUN' for k in ('capability','A1','A2','A3','A4')}:raise ScopeError('OFFLINE_RECEIPT_INVALID')
             validate_offline_control(loopback,control,owned)
             facts['cases']=cases;facts['restrictedControl']=control;facts['ownedLaunchState']=owned;facts['loopbackOnly']=loopback
             diagnostic_reason=isolated.get('reason')
@@ -415,6 +452,14 @@ def main():
             if timed_out:raise ScopeError(timeout_reason)
             baseline.verify(candidate_source,baseline.candidate_entries(repo),False);baseline.guard_checkout(repo);baseline.guard_verification(repo)
             if sha(artifact)!=expected_artifact or artifact.stat().st_size!=13756224 or sha(driver)!=expected_driver or sha(Path('/usr/bin/WebKitWebDriver'))!=native_driver_sha:raise ScopeError('BUILD_PROVENANCE_MISMATCH')
+            if acceptance:
+                if facts['scopeExit'] not in (0,1) or facts['displayHandback']!='CLOSED' or facts.get('outsideBefore')!='REACHABLE' or facts['outsideAfter']!='REACHABLE' or facts['loopbackOnly'] is not True or facts['restrictedControl']!='NO_ROUTE' or facts['ownedLaunchState']!='closed' or isolated.get('ownership')!='known':raise ScopeError('OFFLINE_ACCEPTANCE_INCOMPLETE')
+                if (facts['scopeExit']==0)!=(isolated.get('outcome')=='PASS') or (isolated.get('outcome')=='PASS' and (limit is not None or any(x!='PASS' for x in cases.values()))):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+                a3=acceptance_a3(cases,limit)
+                with Path(os.environ['GITHUB_OUTPUT']).open('a',encoding='utf8') as output:output.write(f'a3={a3}\n')
+                facts['a3']=a3;facts['phase']='scope-complete'
+                if facts['scopeExit']!=0 or isolated.get('outcome')!='PASS' or any(x!='PASS' for x in cases.values()):raise ScopeError('SCENARIOS_INCOMPLETE')
+                facts['outcome']='PASS';return 0
             if facts['scopeExit']!=1 or facts['displayHandback']!='CLOSED' or facts['outsideAfter']!='REACHABLE' or facts['loopbackOnly'] is not True or facts['restrictedControl']!='NO_ROUTE' or facts['ownedLaunchState']!='closed' or isolated.get('reason')!='OFFLINE_SOCKET_PROOF_HELD' or observation is None:raise ScopeError('OFFLINE_DIAGNOSTIC_INCOMPLETE')
             facts['diagnosticCollection']='COLLECTED';facts['reason']='OFFLINE_SOCKET_PROOF_HELD';facts['phase']='scope-complete'
             return_code=0

@@ -11,12 +11,12 @@ permissions:
 jobs:
   linux-desktop:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    name: ${{ matrix.scope == 'offline-diagnostic' && 'linux-desktop-offline-prerequisite' || 'linux-desktop' }}
+    name: ${{ matrix.scope == 'ordinary-a6' && 'linux-desktop' || format('linux-desktop-{0}', matrix.scope) }}
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
-        scope: [ordinary-a6]
+        scope: [offline-acceptance]
     timeout-minutes: 60
     env:
       PYTHONDONTWRITEBYTECODE: '1'
@@ -35,7 +35,7 @@ jobs:
       - name: Install build, runtime and X11 dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential curl pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf webkitgtk-webdriver xvfb xauth xdotool x11-utils libxres1 imagemagick dbus-x11 bubblewrap xdg-dbus-proxy tini openbox xsettingsd iproute2
+          sudo apt-get install -y --no-install-recommends build-essential curl pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf webkitgtk-webdriver xvfb xauth xdotool x11-utils libxres1 imagemagick dbus-x11 bubblewrap xdg-dbus-proxy tini openbox iproute2 libglib2.0-bin gsettings-desktop-schemas
       - name: Build frozen product once
         id: build
         run: python3 tests/linux-desktop/build.py
@@ -63,5 +63,31 @@ jobs:
         env:
           SCOPE_OUTCOME: ${{ steps.scope.outcome }}
           BUILD_OUTCOME: ${{ steps.build.outcome }}
+          A3_OUTCOME: ${{ steps.scope.outputs.a3 }}
         run: |
-          python3 -c 'import json,os,sys; d={"schema":"kar13-linux-disposition-v1","mode":os.environ["KAR13_SCOPE_MODE"]+"-ubuntu-26.04","build":os.environ["BUILD_OUTCOME"],"scope":os.environ["SCOPE_OUTCOME"],"a3":"NOT_RUN","a5":"SEPARATE_PREVIOUS_RUN","independentQa":"PENDING","sonar":"SEPARATE","windows":"SEPARATE"}; print(json.dumps(d,sort_keys=True)); sys.exit(0 if d["build"]=="success" and d["scope"]=="success" else 1)'
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          mode = os.environ["KAR13_SCOPE_MODE"]
+          a3 = os.environ["A3_OUTCOME"]
+          if mode != "offline-acceptance":
+              a3 = "NOT_RUN"
+          elif a3 not in ("PASS", "INCOMPLETE", "NOT_RUN"):
+              a3 = "UNMEASURED"
+          result = {
+              "schema": "kar13-linux-disposition-v1",
+              "mode": mode + "-ubuntu-26.04",
+              "build": os.environ["BUILD_OUTCOME"],
+              "scope": os.environ["SCOPE_OUTCOME"],
+              "a3": a3,
+              "a5": "SEPARATE_PREVIOUS_RUN",
+              "independentQa": "PENDING",
+              "sonar": "SEPARATE",
+              "windows": "SEPARATE",
+          }
+          print(json.dumps(result, sort_keys=True))
+          passes = result["build"] == result["scope"] == "success"
+          sys.exit(0 if passes and (mode != "offline-acceptance" or a3 == "PASS") else 1)
+          PY

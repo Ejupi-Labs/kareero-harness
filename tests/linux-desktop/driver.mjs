@@ -138,6 +138,10 @@ export function createDriver({openOwner}) {
         if(closed||typeof owner.releaseLockHelper!=='function')fail('LOCK_HELPER_CLOSE_UNKNOWN');
         return owner.releaseLockHelper(child);
       },
+      async offlineCheckpoint() {
+        if(closed||typeof owner.offlineCheckpoint!=='function')fail('OFFLINE_CHECK_UNAVAILABLE');
+        return owner.offlineCheckpoint();
+      },
       async setViewport(width,height) {
         if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1||width>10000||height>10000)fail('VIEWPORT_INVALID');
         if(typeof owner.setViewport!=='function')fail('VIEWPORT_UNAVAILABLE');

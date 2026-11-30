@@ -81,6 +81,26 @@ def tables(pid):
     netlink={p[index] for line in lines[1:] if len(p:=line.split())>index}
     return unix,inet,netlink
 
+def nonlocal_address(value,family):
+    address=value.split(':',1)[0]
+    expected=8 if family==4 else 32
+    if len(address)!=expected or not re.fullmatch('[0-9A-Fa-f]+',address):raise Unavailable()
+    raw=bytes.fromhex(address);raw=b''.join(raw[i:i+4][::-1] for i in range(0,len(raw),4))
+    if not any(raw):return False
+    if family==4:return raw[0]!=127
+    if raw==b'\0'*15+b'\1':return False
+    if raw[:12]==b'\0'*10+b'\xff\xff' and raw[12]==127:return False
+    return True
+
+def inet_endpoints(pid):
+    result={}
+    for name,family in (('tcp',4),('tcp6',6),('udp',4),('udp6',6)):
+        for line in read(f'/proc/{pid}/net/{name}').splitlines()[1:]:
+            fields=line.split()
+            if len(fields)<=9 or not fields[9].isdigit():raise Unavailable()
+            result[fields[9]]=nonlocal_address(fields[1],family) or nonlocal_address(fields[2],family)
+    return result
+
 def restricted(pid):
     dev=read(f'/proc/{pid}/net/dev').splitlines()[2:]
     v4=read(f'/proc/{pid}/net/route').splitlines()[1:]
@@ -94,7 +114,7 @@ def fd_links(pid):
     # A vanished/unreadable enumerated descriptor is unknown, not absence.
     return {n:os.readlink(f'/proc/{pid}/fd/{n}') for n in names}
 
-def observe(items,outer):
+def observe(items,outer,acceptance=False):
     if not isinstance(items,list) or not 1<=len(items)<=128 or not isinstance(outer,int) or outer<=0: raise Unavailable()
     net=os.readlink(f'/proc/{outer}/ns/net');outer_start=start(outer)
     owned=set();entries=[];seen=set()
@@ -113,10 +133,11 @@ def observe(items,outer):
         entries.append((item,sockets,links,ns))
     try: peers=unix_peers(net);peer_diag='AVAILABLE'
     except (OSError,Unavailable,struct.error): peers={};peer_diag='UNAVAILABLE'
-    outer_tables=tables(outer)
+    outer_tables=tables(outer);outer_inet=inet_endpoints(outer) if acceptance else {}
+    external=False;unclassified=False
     counts={role:{'processes':0,'routeRestricted':0,'routeNonloopback':0,'sameNet':0,'differentNet':0,'currentUnix':0,'outerUnix':0,'currentInet':0,'outerInet':0,'currentNetlink':0,'outerNetlink':0,'unmatched':0,'peerOwned':0,'peerUnknown':0} for role in ('driver','app','network','renderer','other')}
     for item,sockets,links,ns in entries:
-        current=tables(item['pid']);route=restricted(item['pid'])
+        current=tables(item['pid']);route=restricted(item['pid']);current_inet=inet_endpoints(item['pid']) if acceptance else {}
         c=counts[item['role']];c['processes']+=1;c['routeRestricted' if route else 'routeNonloopback']+=1;c['sameNet' if ns==net else 'differentNet']+=1
         for inode in sockets:
             where=None
@@ -124,8 +145,12 @@ def observe(items,outer):
                 for i,kind in enumerate(('Unix','Inet','Netlink')):
                     if inode in table[i]:where=(label,kind);break
                 if where:break
-            if not where:c['unmatched']+=1;continue
+            if not where:c['unmatched']+=1;unclassified=True;continue
             label,kind=where;c[label+kind]+=1
+            if acceptance and kind=='Inet':
+                endpoints=current_inet if label=='current' else outer_inet
+                if inode not in endpoints:unclassified=True
+                elif endpoints[inode]:external=True
             if kind=='Unix':
                 peer=peers.get(inode) if ns==net or label=='outer' else None
                 c['peerOwned' if peer and peer in owned else 'peerUnknown']+=1
@@ -134,7 +159,9 @@ def observe(items,outer):
     for item,_,links,ns in entries:
         if start(item['pid'])!=item['start'] or os.readlink(f"/proc/{item['pid']}/ns/net")!=ns or fd_links(item['pid'])!=links or start(item['pid'])!=item['start']:raise Unavailable()
     if start(outer)!=outer_start or os.readlink(f'/proc/{outer}/ns/net')!=net:raise Unavailable()
-    return {'schema':'kar13-offline-observer-v1','peerDiagnostic':peer_diag,'roles':counts}
+    result={'schema':'kar13-offline-observer-v1','peerDiagnostic':peer_diag,'roles':counts}
+    if acceptance:result['inetExposure']='NONLOOPBACK_OBSERVED' if external else 'UNKNOWN' if unclassified else 'NONE_OBSERVED'
+    return result
 
 def control(target):
     address=ipaddress.ip_address(target)
@@ -150,8 +177,8 @@ def control(target):
 
 if __name__=='__main__':
     try:
-        if len(sys.argv)!=3 or len(sys.argv[1])>32768:raise Unavailable()
-        value=control(sys.argv[2]) if sys.argv[1]=='--control' else observe(json.loads(sys.argv[1]),int(sys.argv[2]))
+        if len(sys.argv) not in (3,4) or len(sys.argv[1])>32768 or (len(sys.argv)==4 and sys.argv[3]!='--acceptance'):raise Unavailable()
+        value=control(sys.argv[2]) if sys.argv[1]=='--control' and len(sys.argv)==3 else observe(json.loads(sys.argv[1]),int(sys.argv[2]),len(sys.argv)==4)
         print(json.dumps(value,separators=(',',':')))
     except (OSError,ValueError,IndexError,KeyError,TypeError,UnicodeError,Unavailable):
         print(json.dumps({'schema':'kar13-offline-observer-v1','status':'UNAVAILABLE'}));sys.exit(1)

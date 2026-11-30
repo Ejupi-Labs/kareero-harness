@@ -22,86 +22,114 @@ function sameStore(a,b){return a.dev===b.dev&&a.ino===b.ino}
 function validRow(row,title,aim){return Array.isArray(row)&&/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(row[0])&&row[1]===title&&row[2]===aim}
 async function normalClose(session){const r=await session.close();assert(r?.rootExited===true&&r?.ownedProcessesZero===true,'APP_CLOSE_UNKNOWN')}
 
+export async function settleFailedLock(child,terminal,state,wait=sleep){
+  try{child.stdin.end('release\n')}catch{}
+  await Promise.race([terminal,wait(5000)]);
+  const value=state();
+  return value.closeSeen&&value.stdoutEof&&value.stderrEof&&value.stderrBytes<=8192&&
+    ((Number.isInteger(value.exit)&&child.exitCode===value.exit&&child.signalCode===null)||(value.exit===null&&typeof child.signalCode==='string'));
+}
+
 // The only write outside the normal application is the intentionally held,
 // rolled-back SQLite lock. IDs/paths stay in memory and never enter receipts.
 async function lock(path){
   const child=spawn('/usr/bin/python3',[join(process.env.KAR13_WORK,'fixture','db.py'),'lock',path],{stdio:['pipe','pipe','pipe'],env:process.env});
-  let stdout='',stderrBytes=0,closed=false,exit=null,stdoutEof=false,stderrEof=false;
+  let stdout='',stderrBytes=0,closed=false,closeSeen=false,exit=null,stdoutEof=false,stderrEof=false;
   child.stdout.setEncoding('utf8');child.stdout.on('data',s=>{stdout+=s;if(stdout.length>8192)child.stdout.destroy()});
   child.stderr.on('data',s=>{stderrBytes+=s.length});
   child.stdin.on('error',()=>{});
   child.stdout.once('end',()=>stdoutEof=true);child.stderr.once('end',()=>stderrEof=true);
   child.once('error',()=>{closed=true});
-  const terminal=new Promise(resolve=>child.on('close',code=>{closed=true;exit=code;resolve()}));
+  const terminal=new Promise(resolve=>child.on('close',code=>{closed=true;closeSeen=true;exit=code;resolve()}));
   for(let i=0;i<50&&!stdout.includes('\n')&&!closed;i++)await sleep(100);
-  let first;try{first=JSON.parse(stdout.split('\n')[0])}catch{fail('LOCK_START_UNKNOWN')}
-  assert(first.state==='locked'&&!closed,'LOCK_START_UNKNOWN');
+  let first;try{
+    first=JSON.parse(stdout.split('\n')[0]);
+    if(first.state!=='locked'||closed)throw Error('LOCK_READY_UNAVAILABLE');
+  }catch{
+    const settled=await settleFailedLock(child,terminal,()=>({closeSeen,exit,stdoutEof,stderrEof,stderrBytes}));
+    fail(settled?'LOCK_START_CLOSED':'LOCK_START_UNKNOWN');
+  }
   return {child,first,isAlive:()=>!closed&&child.exitCode===null,async release(){if(closed)fail('LOCK_CLOSE_UNKNOWN');child.stdin.end('release\n');await Promise.race([terminal,sleep(5000)]);assert(closed&&stdoutEof&&stderrEof&&stderrBytes<=8192&&exit===0&&stdout.split('\n').filter(Boolean).some(x=>{try{return JSON.parse(x).state==='released'}catch{return false}}),'LOCK_CLOSE_UNKNOWN')}};
 }
 
-export async function runCases({startSession,record,capabilityOnly=false}){
+export async function runCases({startSession,record,capabilityOnly=false,offlineAcceptance=false}){
   const status={capability:'NOT_RUN',A1:'NOT_RUN',A2:'NOT_RUN',A3:'NOT_RUN',A4:'NOT_RUN'};
-  const evidence={};
+  const evidence={};if(offlineAcceptance)evidence.offlineChecks={};
   let session=null,held=null,auxRegistered=false,ownership='known',stage='capability',reason=null,socketDiagnostic=null;
   const path=join(process.env.KAR13_WORK,'profiles','core','data','com.ejupilabs.kareero','goals.sqlite3');
   const emit=(name,value)=>{status[name]=value;record({scenario:name,status:value})};
   const closeSession=async()=>{const current=session;session=null;try{await normalClose(current)}catch(e){ownership='unknown';throw e}};
   const releaseLock=async()=>{const current=held;held=null;try{await current.release();if(auxRegistered){await session.releaseLockHelper(current.child);auxRegistered=false}}catch(e){ownership='unknown';throw e}};
+  const checkpoint=async name=>{
+    if(!offlineAcceptance)return;
+    const value=await session.offlineCheckpoint();
+    if(!value||value.inside!=='NO_ROUTE'||value.routes!=='LOOPBACK_IPV4_IPV6'||value.proxy!=='NONE_OBSERVED'||value.inet!=='NO_NONLOOPBACK_OBSERVED'||value.localIpc!=='UNKNOWN'||value.hostIpcRelay!=='NOT_MEASURED')fail('OFFLINE_CHECK_UNAVAILABLE');
+    evidence.offlineChecks[name]=value;
+  };
   try {
     session=await startSession({scenario:'capability',startupMotion:'system'});
+    await checkpoint('capabilityLaunch');
     await wait(session,v=>v.route==='today','TODAY_UNAVAILABLE');await activate(session,'create');
     await wait(session,v=>v.route==='editor'&&v.focus==='title','CAPABILITY_CREATE_UNAVAILABLE');
     await closeSession();emit('capability','PASS');await progress('case-capability-pass');
     if(capabilityOnly){evidence.capability={loopbackListenersOwned:true,rendererSandboxObserved:true,normalCloseAndFamilyZero:true};return {status,evidence,ownership,reason,socketDiagnostic}}
 
     stage='A1';await progress('case-A1-start');session=await startSession({scenario:'core',startupMotion:'system'});
+    await checkpoint('initialLaunch');
     await wait(session,v=>v.route==='today','TODAY_UNAVAILABLE');await activate(session,'create');
     await wait(session,v=>v.route==='editor'&&v.focus==='title','EDITOR_UNAVAILABLE');
-    await keys(session,TAB);await keys(session,'Synthetic aim');await activate(session,'save');
+    await keys(session,TAB);await keys(session,'Synthetic aim');await checkpoint('validationSaveBefore');await activate(session,'save');
     await wait(session,v=>v.error&&v.focus==='title'&&v.aim==='Synthetic aim','VALIDATION_UNAVAILABLE');
+    await checkpoint('validationSaveAfter');
     let initial=await db(path);assert(initial.rows.length===0,'VALIDATION_WROTE_ROW');emit('A1','PASS');await progress('case-A1-pass');
 
     stage='A2';await progress('case-A2-start');await keys(session,'Title only');await focus(session,'aim');
     await session.input([{type:'key',id:'keyboard',actions:[{type:'keyDown',value:'\uE009'},{type:'keyDown',value:'a'},{type:'keyUp',value:'a'},{type:'keyUp',value:'\uE009'},{type:'keyDown',value:'\uE003'},{type:'keyUp',value:'\uE003'}]}]);
-    await activate(session,'save');await wait(session,v=>v.saved,'SAVE_CONFIRMATION_UNAVAILABLE');
+    await checkpoint('titleSaveBefore');await activate(session,'save');await wait(session,v=>v.saved,'SAVE_CONFIRMATION_UNAVAILABLE');await checkpoint('titleSaveAfter');
     let first=await db(path);assert(sameStore(initial,first)&&first.rows.length===1&&validRow(first.rows[0],'Title only',null),'TITLE_ONLY_STORE_MISMATCH');
     stage='A3';await progress('case-A3-first-close');await closeSession();
     session=await startSession({scenario:'core',startupMotion:'system'});
+    await checkpoint('titleReopenLaunch');
     await wait(session,v=>v.route==='today'&&v.recent==='Title only','FIRST_REOPEN_UNAVAILABLE');
     let reopened=await db(path);assert(sameStore(first,reopened)&&JSON.stringify(first.rows)===JSON.stringify(reopened.rows),'FIRST_REOPEN_STORE_MISMATCH');
     await activate(session,'open-recent');await wait(session,v=>v.detailTitle==='Title only'&&v.detailAim==='No aim added.','FIRST_REOPEN_DETAIL_MISMATCH');
+    await checkpoint('titleReopenConfirmed');
     await progress('case-A3-first-reopen');
     stage='A2';await activate(session,'back-detail');await wait(session,v=>v.route==='today','TODAY_UNAVAILABLE');
     await activate(session,'create');await wait(session,v=>v.focus==='title','EDITOR_UNAVAILABLE');
     await keys(session,'Multiline goal');await keys(session,TAB);await keys(session,'First line'+ENTER+'Second line');
-    await activate(session,'save');await wait(session,v=>v.saved,'SAVE_CONFIRMATION_UNAVAILABLE');
+    await checkpoint('multilineSaveBefore');await activate(session,'save');await wait(session,v=>v.saved,'SAVE_CONFIRMATION_UNAVAILABLE');await checkpoint('multilineSaveAfter');
     let second=await db(path);assert(sameStore(first,second)&&second.rows.length===2&&validRow(second.rows[1],'Multiline goal','First line\nSecond line')&&JSON.stringify(first.rows[0])===JSON.stringify(second.rows[0]),'MULTILINE_STORE_MISMATCH');emit('A2','PASS');await progress('case-A2-pass');
     stage='A3';await progress('case-A3-second-close');await closeSession();
     session=await startSession({scenario:'core',startupMotion:'system'});
+    await checkpoint('multilineReopenLaunch');
     await wait(session,v=>v.route==='today'&&v.recent==='Multiline goal','SECOND_REOPEN_UNAVAILABLE');
     let cold=await db(path);assert(sameStore(second,cold)&&JSON.stringify(second.rows)===JSON.stringify(cold.rows),'SECOND_REOPEN_STORE_MISMATCH');
     await activate(session,'open-recent');await wait(session,v=>v.detailTitle==='Multiline goal'&&v.detailAim==='First line\nSecond line','SECOND_REOPEN_DETAIL_MISMATCH');
+    await checkpoint('multilineReopenConfirmed');
     await closeSession();emit('A3','PASS');await progress('case-A3-pass');
-    evidence.A3={sameStore:true,stableIdsAndFields:true,coldExits:2};
+    evidence.A3={sameStore:true,stableIdsAndFields:true,coldExits:2,rowCounts:[0,1,2],titleOnlyMostRecent:true,multilineMostRecent:true};
 
     stage='A4';await progress('case-A4-start');session=await startSession({scenario:'core',startupMotion:'system'});
+    await checkpoint('retryLaunch');
     await wait(session,v=>v.route==='today','TODAY_UNAVAILABLE');
-    let priorA4=await db(path);assert(sameStore(cold,priorA4)&&JSON.stringify(cold.rows)===JSON.stringify(priorA4.rows),'A4_STORE_MISMATCH');
+    let priorA4=await db(path);assert(sameStore(cold,priorA4),'A4_STORE_IDENTITY_CHANGED');assert(JSON.stringify(cold.rows)===JSON.stringify(priorA4.rows),'A4_ROWS_MISMATCH');
     await activate(session,'create');await wait(session,v=>v.focus==='title','EDITOR_UNAVAILABLE');
     await keys(session,'Retry goal');await keys(session,TAB);await keys(session,'Retry aim');
     held=await lock(path);assert(held.first.dev===cold.dev&&held.first.ino===cold.ino,'LOCK_STORE_MISMATCH');
     await session.registerLockHelper(held.child);auxRegistered=true;
     await progress('case-A4-lock-held');
-    await focus(session,'save');const attemptStart=performance.now();await keys(session,ENTER);
+    await focus(session,'save');await checkpoint('lockedSaveBefore');await keys(session,ENTER);const inputReturnedAt=performance.now();
     await progress('case-A4-save-attempt');
     await wait(session,v=>v.focus==='save'&&v.title==='Retry goal'&&v.aim==='Retry aim'&&v.feedback?.includes('Couldn’t save'),'RETRY_FEEDBACK_UNAVAILABLE');
-    const holdMs=performance.now()-attemptStart;assert(holdMs>=500&&held.isAlive(),'LOCK_DURATION_UNAVAILABLE');
+    let holdMs=performance.now()-inputReturnedAt;if(holdMs<500)await sleep(500-holdMs);holdMs=performance.now()-inputReturnedAt;assert(holdMs>=500&&held.isAlive(),'LOCK_DURATION_UNAVAILABLE');
+    await checkpoint('lockedSaveAfter');assert(held.isAlive(),'LOCK_LIVENESS_UNKNOWN');
     await progress('case-A4-failure-observed');
-    let whileHeld=await db(path);assert(sameStore(cold,whileHeld)&&JSON.stringify(cold.rows)===JSON.stringify(whileHeld.rows),'LOCKED_SAVE_CHANGED_STORE');
+    let whileHeld=await db(path);assert(sameStore(cold,whileHeld),'A4_STORE_IDENTITY_CHANGED');assert(JSON.stringify(cold.rows)===JSON.stringify(whileHeld.rows),'LOCKED_SAVE_ROWS_MISMATCH');
     assert(held.isAlive(),'LOCK_LIVENESS_UNKNOWN');
-    await releaseLock();await progress('case-A4-lock-released');await keys(session,ENTER);await progress('case-A4-retry');await wait(session,v=>v.saved,'RETRY_CONFIRMATION_UNAVAILABLE');
-    let retry=await db(path);assert(sameStore(cold,retry)&&retry.rows.length===3&&validRow(retry.rows[2],'Retry goal','Retry aim')&&JSON.stringify(retry.rows.slice(0,2))===JSON.stringify(cold.rows),'RETRY_STORE_MISMATCH');
-    await closeSession();evidence.A4={holdMs,lockLiveThroughReadback:true,unchangedWhileLocked:true,oneRetryRow:true};emit('A4','PASS');await progress('case-A4-pass');
+    await releaseLock();await progress('case-A4-lock-released');await checkpoint('retryBefore');await keys(session,ENTER);await progress('case-A4-retry');await wait(session,v=>v.saved,'RETRY_CONFIRMATION_UNAVAILABLE');await checkpoint('retryAfter');
+    let retry=await db(path);assert(sameStore(cold,retry),'A4_STORE_IDENTITY_CHANGED');assert(retry.rows.length===3&&validRow(retry.rows[2],'Retry goal','Retry aim')&&JSON.stringify(retry.rows.slice(0,2))===JSON.stringify(cold.rows),'RETRY_ROWS_MISMATCH');
+    await closeSession();evidence.A4={holdMs,lockLiveThroughReadback:true,unchangedWhileLocked:true,oneRetryRow:true,existingRowsPreserved:true,unchangedFormRetry:true,beforeRows:2,afterRows:3};emit('A4','PASS');await progress('case-A4-pass');
   } catch(error){
     reason=error instanceof CapabilityUnavailable&&/^[A-Z0-9_]{1,64}$/.test(error.code||'')?error.code:'CASE_UNAVAILABLE';
     if(reason==='SOCKET_IDENTITY_UNAVAILABLE')socketDiagnostic=error?.socketDiagnostic??null;
