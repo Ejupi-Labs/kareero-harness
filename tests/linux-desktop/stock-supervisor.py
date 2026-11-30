@@ -191,22 +191,37 @@ def recover_owned(row,sel,app,helpers,env,display_number,launch_attempted):
     row['recoveryNotes']=sorted(set(errors))
     row['recovery']='CLOSED' if row['familyZero'] and row['displayClosed'] else 'UNKNOWN'
 
+def create_case_workspace(root,name,row):
+    if name not in ('control','product'):fail('CASE_NAME_INVALID')
+    row['setupStage']='CASE_ROOT'
+    case_root=root/name;case_root.mkdir(mode=0o700)
+    row['setupStage']='PROFILE_DIRECTORIES'
+    for item in ('home','data','config','cache','runtime'): (case_root/item).mkdir(mode=0o700)
+    return case_root
+
 def case(name,exe,exe_hash,root,control):
     row={'case':name,'status':'INCOMPLETE','reason':'INITIAL','sandboxRequested':True,
          'sandboxReadback':'UNKNOWN','launchEnv':'UNKNOWN','stockContext':'UNKNOWN','windowObserved':False,'load':'UNKNOWN','visible':'UNKNOWN','renderers':[],
          'rendererPredicates':'UNKNOWN','productRender':'NOT_MEASURED','recovery':'NOT_NEEDED','recoveryNotes':[],'eventEOF':False if control else None,
          'appCoreLimit':'UNKNOWN','observedFamilyCoreLimits':'UNKNOWN',
          'stderrClasses':[],'glibSites':[],'terminal':{'kind':'UNKNOWN','value':None},
-         'closeMethod':'NONE','streamsClosed':False,'familyZero':False,'displayClosed':False}
-    case_root=root/name;case_root.mkdir(mode=0o700)
-    for item in ('home','data','config','cache','runtime'): (case_root/item).mkdir(mode=0o700)
-    display_number=random.SystemRandom().randrange(100,10000);display=f':{display_number}'
-    if Path(f'/tmp/.X11-unix/X{display_number}').exists() or Path(f'/tmp/.X{display_number}-lock').exists(): fail('DISPLAY_ALREADY_PRESENT')
-    auth=case_root/'xauth';fd=os.open(auth,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600);os.close(fd)
-    env={'PATH':'/usr/bin:/bin','LC_ALL':'C','HOME':str(case_root/'home'),'XDG_DATA_HOME':str(case_root/'data'),
-         'XDG_CONFIG_HOME':str(case_root/'config'),'XDG_CACHE_HOME':str(case_root/'cache'),
-         'XDG_RUNTIME_DIR':str(case_root/'runtime'),'DISPLAY':display,'XAUTHORITY':str(auth)}
-    cookie=os.urandom(16).hex();command(['/usr/bin/xauth','-f',str(auth),'-'],env,input_bytes=f'add {display} . {cookie}\n'.encode('ascii'))
+         'closeMethod':'NONE','streamsClosed':False,'familyZero':False,'displayClosed':False,'setupStage':'INITIAL'}
+    try:
+        case_root=create_case_workspace(root,name,row)
+        row['setupStage']='DISPLAY_SELECTION'
+        display_number=random.SystemRandom().randrange(100,10000);display=f':{display_number}'
+        if Path(f'/tmp/.X11-unix/X{display_number}').exists() or Path(f'/tmp/.X{display_number}-lock').exists(): fail('DISPLAY_ALREADY_PRESENT')
+        row['setupStage']='AUTHORITY_CREATE'
+        auth=case_root/'xauth';fd=os.open(auth,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600);os.close(fd)
+        env={'PATH':'/usr/bin:/bin','LC_ALL':'C','HOME':str(case_root/'home'),'XDG_DATA_HOME':str(case_root/'data'),
+             'XDG_CONFIG_HOME':str(case_root/'config'),'XDG_CACHE_HOME':str(case_root/'cache'),
+             'XDG_RUNTIME_DIR':str(case_root/'runtime'),'DISPLAY':display,'XAUTHORITY':str(auth)}
+        row['setupStage']='XAUTH'
+        cookie=os.urandom(16).hex();command(['/usr/bin/xauth','-f',str(auth),'-'],env,input_bytes=f'add {display} . {cookie}\n'.encode('ascii'))
+        row['setupStage']='READY'
+    except (Incomplete,OSError,ValueError,UnicodeError,subprocess.SubprocessError) as error:
+        row['reason']=str(error) if isinstance(error,Incomplete) else 'CASE_SETUP_UNAVAILABLE'
+        return row
     sel=selectors.DefaultSelector();owned=[];helpers={};app=None;event_read=None;event_write=None;window=None;launch_attempted=False;events=bytearray();event_eof=not control
     try:
         xvfb=Owned(['/usr/bin/Xvfb',display,'-auth',str(auth),'-screen','0','1280x800x24','-nolisten','tcp'],env,case_root,sel);owned.append(xvfb);helpers['xvfb']=xvfb
@@ -395,33 +410,39 @@ def case(name,exe,exe_hash,root,control):
 
 def main():
     facts={'schema':'kar13-stock-sandbox-v1','outcome':'INCOMPLETE','appAcceptance':'NOT_EVALUATED','a3':'NOT_RUN','a6':'NOT_RUN',
-           'childCoreLimitRequested':'SOFT_HARD_ZERO','osCrashHandlerOutcome':'NOT_OBSERVED','cases':[]}
+           'childCoreLimitRequested':'SOFT_HARD_ZERO','osCrashHandlerOutcome':'NOT_OBSERVED','stage':'INITIAL','cases':[]}
     try:
+        facts['stage']='SUPERVISOR_SETUP'
         if os.getuid()==0:fail('RUNNER_IS_ROOT')
         protect_supervisor()
         facts['kernel']=os.uname().release if re.fullmatch(r'[A-Za-z0-9._+~-]{1,128}',os.uname().release) else 'UNKNOWN'
-        repo=Path.cwd();baseline.guard_checkout(repo);baseline.guard_verification(repo)
+        facts['stage']='BASELINE_CHECK';repo=Path.cwd();baseline.guard_checkout(repo);baseline.guard_verification(repo)
         artifact=Path(os.environ['KAR13_ARTIFACT']).resolve(strict=True)
         if os.environ['KAR13_ARTIFACT_SHA']!=PIN or digest(artifact)!=PIN:fail('ARTIFACT_MISMATCH')
         for executable in (artifact,Path('/usr/bin/bwrap'),Path('/usr/bin/xdg-dbus-proxy')):unprivileged_executable(executable)
+        facts['stage']='WORKSPACE_CREATE'
         root=Path(tempfile.mkdtemp(prefix='kar13-stock-',dir=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)));root.chmod(0o700)
         env={'PATH':'/usr/bin:/bin','LC_ALL':'C','HOME':str(root)}
         runtime=command(['/usr/bin/dpkg-query','-W','-f=${Version}|${Architecture}|${db:Status-Status}\n','libwebkit2gtk-4.1-0'],env).decode('ascii','strict').strip()
         if not re.fullmatch(r'[A-Za-z0-9.+:~_-]{1,80}\|amd64\|installed',runtime):fail('WEBKIT_PACKAGE_UNKNOWN')
         facts['webkitPackage']=runtime
         flags=command(['/usr/bin/pkg-config','--cflags','--libs','webkit2gtk-4.1','gtk+-3.0'],env).decode('ascii','strict').split()
-        control=root/'control';source=repo/'tests/linux-desktop/stock-control.c'
+        facts['stage']='CONTROL_COMPILE'
+        control=root/'control-executable';source=repo/'tests/linux-desktop/stock-control.c'
         command(['/usr/bin/cc','-O2','-o',str(control),str(source),*flags],env,timeout=60)
         if not control.is_file() or control.is_symlink():fail('CONTROL_BUILD_UNKNOWN')
         unprivileged_executable(control)
         control_hash=digest(control);facts['controlSha256']=control_hash;facts['artifactSha256']=PIN
         subreaper()
         if children(os.getpid()):fail('PREEXISTING_CHILDREN_UNKNOWN')
-        first=case('control',control,control_hash,root,True);facts['cases'].append(first)
+        facts['stage']='CONTROL_CASE';first=case('control',control,control_hash,root,True);facts['cases'].append(first)
         if first['status']=='OBSERVED' and first['familyZero'] and first['displayClosed']:
+            facts['stage']='PRODUCT_CASE'
             facts['cases'].append(case('product',artifact,PIN,root,False))
+        facts['stage']='POSTCHECK'
         baseline.guard_checkout(repo);baseline.guard_verification(repo)
         if len(facts['cases'])==2 and all(r['familyZero'] and r['displayClosed'] for r in facts['cases']):facts['outcome']='COLLECTED'
+        facts['stage']='RESULT'
     except (Incomplete,baseline.GuardError,OSError,ValueError,UnicodeError,subprocess.SubprocessError,KeyError) as error:
         facts['reason']=str(error) if isinstance(error,(Incomplete,baseline.GuardError)) else 'SETUP_UNAVAILABLE'
     print(json.dumps(facts,sort_keys=True))
