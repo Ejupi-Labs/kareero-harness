@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 import struct
 import zlib
@@ -45,6 +46,27 @@ def online(ip):
     try:
         with socket.create_connection((ip,443),timeout=5): return True
     except OSError: return False
+
+def read_progress(directory):
+    fixed={'shell-enter','namespaces-verified','mounts-ready','drop-attempt','drop-ready','display-ready',
+           'node-start','scope-verified','control-complete','cases-start','cases-complete','a6-start','a6-complete','result-ready',
+           'case-capability-pass','case-A1-start','case-A1-pass','case-A2-start','case-A2-pass','case-A3-first-close','case-A3-first-reopen',
+           'case-A3-second-close','case-A3-pass','case-A4-start','case-A4-lock-held','case-A4-save-attempt','case-A4-failure-observed',
+           'case-A4-lock-released','case-A4-retry','case-A4-pass'}
+    owner=re.compile(r'owner-(?:0[1-9]|1[0-6])-(?:capability|core|a6-early|a6-reduced-startup|a6-inflight|a6-600x480|a6-narrow)-(?:start|baseline-ready|driver-spawned|driver-ready|session-request|session-created|audit-passed|window-ready|close-start|close-done)')
+    names=sorted(p.name for p in directory.iterdir())
+    if len(names)>160 or any(n not in fixed and not owner.fullmatch(n) for n in names): raise ScopeError('PROGRESS_INVALID')
+    valid=[]
+    for name in names:
+        try:
+            fd=os.open(directory/name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            try:
+                st=os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_size!=2: continue
+                if os.read(fd,3)==b'1\n': valid.append(name)
+            finally: os.close(fd)
+        except FileNotFoundError: continue
+    return valid
 
 def export_artwork(source, temp, statuses, a6_rows):
     if not source.is_dir() or source.is_symlink(): return None
@@ -138,7 +160,7 @@ def main():
     facts={'schema':'kar13-linux-scope-v1','outcome':'INCOMPLETE','phase':'initial',
            'ordinaryBefore':False,'ordinaryAfter':False,'scopeExit':None,'networkNamespaceMembersZero':False,
            'namespaceRemoved':False,'cases':'NOT_RUN'}
-    namespace=None;proc=None;work=None;created=False;target_ip=None
+    namespace=None;proc=None;work=None;created=False;target_ip=None;timed_out=False;timeout_reason=None
     try:
         if os.getuid()==0: raise ScopeError('RUNNER_IS_ROOT')
         artifact=Path(os.environ['KAR13_ARTIFACT']).resolve(strict=True)
@@ -150,6 +172,7 @@ def main():
         if any(str(x).startswith(('/tmp/','/run/')) for x in (temp,repo,artifact,driver,node)):
             raise ScopeError('MASKED_INPUT_LOCATION')
         work=Path(tempfile.mkdtemp(prefix='kar13-scope-',dir=temp));work.chmod(0o700)
+        (work/'progress').mkdir(mode=0o700)
         expected_artifact=os.environ['KAR13_ARTIFACT_SHA']
         expected_driver=os.environ['KAR13_DRIVER_SHA']
         if len(expected_artifact)!=64 or len(expected_driver)!=64 or sha(artifact)!=expected_artifact or sha(driver)!=expected_driver:
@@ -195,13 +218,47 @@ def main():
               '/bin/sh',str(scope),str(os.getuid()),str(os.getgid()),str(work),target_ip,net,host_pid,host_mnt,expected_artifact,expected_driver]
         with (work/'scope.stdout').open('xb') as out,(work/'scope.stderr').open('xb') as err:
             proc=subprocess.Popen(args,stdout=out,stderr=err)
-            try: facts['scopeExit']=proc.wait(timeout=600)
-            except subprocess.TimeoutExpired: raise ScopeError('SCOPE_TERMINAL_UNKNOWN')
+            started=time.monotonic();heartbeat=started;last_progress=started;result_seen=None;seen=set()
+            while True:
+                returned=proc.poll()
+                if returned is not None: facts['scopeExit']=returned;break
+                current=read_progress(work/'progress');new=sorted(set(current)-seen)
+                now=time.monotonic()
+                if new or now-heartbeat>=30:
+                    print(json.dumps({'schema':'kar13-linux-progress-v1','elapsedSeconds':int(now-started),'new':new},sort_keys=True),flush=True)
+                    if new:last_progress=now
+                    seen.update(new);heartbeat=now
+                if 'result-ready' in seen and result_seen is None: result_seen=now
+                if result_seen is not None and now-result_seen>=15:
+                    returned=proc.poll()
+                    if returned is not None: facts['scopeExit']=returned;break
+                    timed_out=True;timeout_reason='RESULT_TERMINAL_TIMEOUT';break
+                if not ({'owner-01-capability-window-ready','cases-complete','result-ready'} & seen) and now-last_progress>=75:
+                    returned=proc.poll()
+                    if returned is not None: facts['scopeExit']=returned;break
+                    timed_out=True;timeout_reason='CAPABILITY_NO_PROGRESS_TIMEOUT';break
+                remaining=600-(now-started)
+                if remaining<=0:
+                    returned=proc.poll()
+                    if returned is not None: facts['scopeExit']=returned;break
+                    timed_out=True;timeout_reason='SCOPE_TERMINAL_TIMEOUT';break
+                try: facts['scopeExit']=proc.wait(timeout=min(2,remaining));break
+                except subprocess.TimeoutExpired: pass
+        facts['scopeTimedOut']=timed_out
+        if timed_out: facts['cases']='UNKNOWN'
+        facts['progress']=read_progress(work/'progress')
+        facts['progressQualification']='LIVE_SCOPE_SNAPSHOT' if timed_out else 'POST_TERMINAL_SNAPSHOT'
         result=work/'result.json'
         isolated=None
-        if result.is_file() and not result.is_symlink() and result.stat().st_size<=32768:
-            isolated=json.loads(result.read_text(encoding='utf8'))
+        if 'result-ready' in facts['progress']:
+            fd=os.open(result,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            with os.fdopen(fd,'rb') as f:
+                before=os.fstat(f.fileno());data=f.read(32769);after=os.fstat(f.fileno())
+            if (stat.S_ISREG(before.st_mode) and before.st_uid==os.getuid() and before.st_nlink==1 and before.st_size<=32768 and len(data)<=32768 and
+                (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns)==(after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns)):
+                isolated=json.loads(data.decode('utf8'))
         if not isinstance(isolated,dict) or isolated.get('schema')!='kar13-linux-isolated-v1':
+            if timed_out: raise ScopeError(timeout_reason)
             raise ScopeError('SCOPE_EXIT_'+str(facts['scopeExit'])+'_RECEIPT_MISSING')
         allowed={'capability','A1','A2','A3','A4','a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow'}
         cases=isolated.get('caseStatus')
@@ -232,6 +289,8 @@ def main():
             a6_rows=validate_a6(a6_rows,cases,expected_artifact)
             facts['isolated']['a6Rows']=a6_rows
         facts['cases']='SEE_ISOLATED_RECEIPT'
+        facts['receiptQualification']='PROVISIONAL_SCOPE_LIFECYCLE_UNKNOWN' if timed_out else 'INNER_RECEIPT_ONLY'
+        if timed_out: raise ScopeError(timeout_reason)
         artwork=export_artwork(work/'artwork',temp,cases,a6_rows or [])
         if artwork:
             with Path(os.environ['GITHUB_OUTPUT']).open('a',encoding='utf8') as output: output.write(f'artwork={artwork}\n')
@@ -243,9 +302,16 @@ def main():
             raise ScopeError('SCOPE_OR_CONTROL_INCOMPLETE')
         facts['outcome']='PASS'
     except (ScopeError,baseline.GuardError,OSError,KeyError,ValueError,TypeError,OverflowError,UnicodeError,zlib.error,struct.error,subprocess.SubprocessError) as error:
-        facts['reason']=str(error) if isinstance(error,(ScopeError,baseline.GuardError)) else 'SCOPE_IO_OR_PROCESS_ERROR'
+        if timed_out:
+            facts['reason']=timeout_reason;facts['scopeLifecycle']='UNKNOWN'
+            if not isinstance(error,ScopeError) or str(error)!=timeout_reason: facts['receiptRead']='INVALID_OR_UNAVAILABLE'
+        else:
+            facts['reason']=str(error) if isinstance(error,(ScopeError,baseline.GuardError)) else 'SCOPE_IO_OR_PROCESS_ERROR'
     finally:
         if target_ip and not facts['ordinaryAfter']: facts['ordinaryAfter']=online(target_ip)
+        if proc is not None and facts['scopeExit'] is None:
+            facts['scopeLifecycle']='UNKNOWN'
+            if facts['cases']=='NOT_RUN': facts['cases']='UNKNOWN'
         if created and proc is not None and facts['scopeExit'] is not None:
             p=subprocess.run(['sudo','-n','ip','netns','pids',namespace],stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=False)
             facts['networkNamespaceMembersZero']=(p.returncode==0 and not p.stdout.strip())
@@ -259,7 +325,8 @@ def main():
                 p=subprocess.run(['sudo','-n','ip','netns','delete',namespace],stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=False)
                 facts['namespaceRemoved']=(p.returncode==0)
         if created and not (facts['networkNamespaceMembersZero'] and facts['namespaceRemoved']):
-            facts['outcome']='INCOMPLETE';facts['reason']='NAMESPACE_CLEANUP_UNKNOWN'
+            facts['outcome']='INCOMPLETE';facts['cleanupReason']='NAMESPACE_CLEANUP_UNKNOWN'
+            if 'reason' not in facts: facts['reason']='NAMESPACE_CLEANUP_UNKNOWN'
         print(json.dumps(facts,sort_keys=True))
     return 0 if facts['outcome']=='PASS' else 1
 

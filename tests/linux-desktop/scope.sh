@@ -4,9 +4,11 @@
 set -eu
 [ "$#" -eq 9 ] || exit 80
 uid=$1; gid=$2; work=$3; target=$4; expected_net=$5; host_pid=$6; host_mnt=$7; artifact_sha=$8; driver_sha=$9
+/usr/bin/python3 "$work/fixture/progress.py" "$work" shell-enter
 [ "$(readlink /proc/self/ns/net)" = "$expected_net" ] || exit 83
 [ "$(readlink /proc/self/ns/pid)" != "$host_pid" ] || exit 84
 [ "$(readlink /proc/self/ns/mnt)" != "$host_mnt" ] || exit 85
+/usr/bin/python3 "$work/fixture/progress.py" "$work" namespaces-verified
 mount --make-rprivate /
 mount -t proc proc /proc
 mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
@@ -20,8 +22,10 @@ if [ -L /var/tmp ]; then [ "$(readlink -f /var/tmp)" = /tmp ] || exit 82; else m
 mkdir -p /tmp/kar13-run/home /tmp/kar13-run/data /tmp/kar13-run/config /tmp/kar13-run/cache /tmp/kar13-run/runtime
 chown "$uid:$gid" /tmp/kar13-run/home /tmp/kar13-run/data /tmp/kar13-run/config /tmp/kar13-run/cache /tmp/kar13-run/runtime
 chmod 700 /tmp/kar13-run/home /tmp/kar13-run/data /tmp/kar13-run/config /tmp/kar13-run/cache /tmp/kar13-run/runtime
+/usr/bin/python3 /tmp/kar13-run/fixture/progress.py /tmp/kar13-run mounts-ready
 cd /tmp/kar13-run
+/usr/bin/python3 /tmp/kar13-run/fixture/progress.py /tmp/kar13-run drop-attempt
 exec setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all \
   env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/kar13-run/home XDG_DATA_HOME=/tmp/kar13-run/data XDG_CONFIG_HOME=/tmp/kar13-run/config XDG_CACHE_HOME=/tmp/kar13-run/cache XDG_RUNTIME_DIR=/tmp/kar13-run/runtime \
   KAR13_ARTIFACT=/tmp/kar13-run/kareero KAR13_DRIVER=/tmp/kar13-run/tauri-driver KAR13_WORK=/tmp/kar13-run KAR13_TARGET="$target" KAR13_NET="$expected_net" KAR13_ARTIFACT_SHA="$artifact_sha" KAR13_DRIVER_SHA="$driver_sha" KAR13_A6_STATIC_ART=/tmp/kar13-run/vortex-static.png \
-  tini -- dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' /bin/sh -c 'openbox >/dev/null 2>&1 & exec "$@"' sh /tmp/kar13-run/node /tmp/kar13-run/fixture/isolated.mjs
+  tini -- /bin/sh -c '/usr/bin/python3 /tmp/kar13-run/fixture/progress.py /tmp/kar13-run drop-ready || exit; exec dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" /bin/sh -c '\''/usr/bin/python3 /tmp/kar13-run/fixture/progress.py /tmp/kar13-run display-ready || exit; openbox >/dev/null 2>&1 & exec "$@"'\'' sh /tmp/kar13-run/node /tmp/kar13-run/fixture/isolated.mjs' sh

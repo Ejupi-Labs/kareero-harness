@@ -5,6 +5,7 @@ import {promisify} from 'node:util';
 import http from 'node:http';
 import {join,basename} from 'node:path';
 import {CapabilityUnavailable,fail} from './binding.mjs';
+import {progress} from './progress.mjs';
 const exec=promisify(execFile),delay=ms=>new Promise(r=>setTimeout(r,ms));
 const hash=async p=>createHash('sha256').update(await readFile(p)).digest('hex');
 const allowedScenario=/^[a-zA-Z0-9_-]{1,64}$/;
@@ -12,10 +13,15 @@ async function request(port,method,path,body,timeout=5000){
   return new Promise((resolve,reject)=>{
     const bytes=body===undefined?null:Buffer.from(JSON.stringify(body)),chunks=[];let size=0;
     const agent=new http.Agent({keepAlive:false,proxyEnv:{}});
+    let settled=false,timer;
+    const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);agent.destroy();if(error)reject(new CapabilityUnavailable(error));else resolve(value)};
     const q=http.request({hostname:'127.0.0.1',port,method,path,agent,headers:bytes?{'content-type':'application/json','content-length':bytes.length}:{}},r=>{
-      r.on('data',b=>{size+=b.length;if(size>12*1024*1024)q.destroy();else chunks.push(b)});
-      r.on('end',()=>{agent.destroy();try{const j=JSON.parse(Buffer.concat(chunks));if(r.statusCode<200||r.statusCode>=300||j?.value?.error||!Object.hasOwn(j,'value'))throw Error();resolve(j.value)}catch{reject(new CapabilityUnavailable('DRIVER_RESPONSE_INVALID'))}});
-    });q.setTimeout(timeout,()=>q.destroy());q.on('error',()=>{agent.destroy();reject(new CapabilityUnavailable('DRIVER_TRANSPORT_FAILED'))});if(bytes)q.write(bytes);q.end();
+      r.on('data',b=>{size+=b.length;if(size>12*1024*1024){q.destroy();finish('DRIVER_RESPONSE_INVALID')}else chunks.push(b)});
+      r.on('error',()=>finish('DRIVER_RESPONSE_INCOMPLETE'));
+      r.on('close',()=>{if(!r.complete)finish('DRIVER_RESPONSE_INCOMPLETE')});
+      r.on('end',()=>{if(!r.complete){finish('DRIVER_RESPONSE_INCOMPLETE');return}try{const j=JSON.parse(Buffer.concat(chunks));if(r.statusCode<200||r.statusCode>=300||j?.value?.error||!Object.hasOwn(j,'value'))throw Error();finish(null,j.value)}catch{finish('DRIVER_RESPONSE_INVALID')}});
+    });timer=setTimeout(()=>{q.destroy();finish('DRIVER_RESPONSE_TIMEOUT')},timeout);
+    q.setTimeout(timeout,()=>{q.destroy();finish('DRIVER_RESPONSE_TIMEOUT')});q.on('error',()=>finish('DRIVER_TRANSPORT_FAILED'));if(bytes)q.write(bytes);q.end();
   });
 }
 async function exists(pid){try{await readFile(`/proc/${pid}/stat`);return true}catch(e){if(e.code==='ENOENT')return false;throw e}}
@@ -118,7 +124,7 @@ async function audit(driverPid,artifact,expectedSha,netId,baseline,auxiliary,wor
   return {app:apps[0],web};
 }
 export function createOwnerFactory({artifact,driver,work,artifactSha256,networkId,media}){
-  const profiles=new Map();let active=false;
+  const profiles=new Map();let active=false,launchCount=0;
   return async function openOwner({scenario,startupMotion}){
     if(!allowedScenario.test(scenario||''))fail('SCENARIO_INVALID','not-launched');
     if(startupMotion!=='system')fail('STARTUP_MOTION_UNAVAILABLE','not-launched');
@@ -128,24 +134,34 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,networkI
     if(!profile){await mkdir(join(work,'profiles'),{recursive:true,mode:0o700});profile=join(work,'profiles',scenario);await mkdir(profile,{mode:0o700});for(const n of ['home','data','config','cache','runtime'])await mkdir(join(profile,n),{mode:0o700});profiles.set(scenario,profile)}
     const env={PATH:'/usr/bin:/bin',HOME:join(profile,'home'),XDG_DATA_HOME:join(profile,'data'),XDG_CONFIG_HOME:join(profile,'config'),XDG_CACHE_HOME:join(profile,'cache'),XDG_RUNTIME_DIR:join(profile,'runtime'),DISPLAY:process.env.DISPLAY,XAUTHORITY:process.env.XAUTHORITY,DBUS_SESSION_BUS_ADDRESS:process.env.DBUS_SESSION_BUS_ADDRESS};
     if(!env.DISPLAY||!env.XAUTHORITY||!env.DBUS_SESSION_BUS_ADDRESS)fail('DISPLAY_OR_SESSION_UNAVAILABLE','not-launched');
+    if(++launchCount>16)fail('LAUNCH_LIMIT','not-launched');
+    const phase=name=>progress(`owner-${String(launchCount).padStart(2,'0')}-${scenario}-${name}`);
+    await phase('start');
     const baseline=await namespaceInventory();
+    await phase('baseline-ready');
     const auxiliary=new Map();
     active=true;
     const child=spawn(driver,['--port','4444','--native-port','4445','--native-driver','/usr/bin/WebKitWebDriver'],{env,stdio:['ignore','pipe','pipe']});
+    const spawned=new Promise(resolve=>{child.once('spawn',()=>resolve(true));child.once('error',()=>resolve(false))});
     let exited=false,closed=false,stdoutEof=false,stderrEof=false;
     const exit=new Promise(resolve=>{child.once('error',()=>{exited=true;resolve(false)});child.once('exit',()=>{exited=true;resolve(true)})});
     const close=new Promise(resolve=>child.once('close',()=>{closed=true;resolve()}));
     let logBytes=0;for(const [stream,mark] of [[child.stdout,()=>stdoutEof=true],[child.stderr,()=>stderrEof=true]]){stream.on('data',b=>{logBytes+=b.length});stream.once('end',mark)}
     let appPid,windowId,sessionId,targetId;
     try{
+      if(!await spawned)fail('DRIVER_SPAWN_FAILED');await phase('driver-spawned');
       await waitUntil(async()=>{if(exited)fail('DRIVER_EXITED');try{await request(4444,'GET','/status');return true}catch{return false}},10000);
+      await phase('driver-ready');await phase('session-request');
       const created=await request(4444,'POST','/session',{capabilities:{alwaysMatch:{browserName:'wry','tauri:options':{application:artifact,args:[]}}}},30000);
       sessionId=created?.sessionId;if(typeof sessionId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId))fail('DRIVER_SESSION_UNAVAILABLE');
+      await phase('session-created');
       const scope=await waitUntil(()=>audit(child.pid,artifact,artifactSha256,networkId,baseline,auxiliary,work),15000);
+      await phase('audit-passed');
       appPid=scope.app.pid;windowId=await waitUntil(async()=>{try{return await windowFor(appPid)}catch{return null}},5000);
       await exec('/usr/bin/xdotool',['windowactivate','--sync',windowId],{timeout:3000,maxBuffer:1024});
       targetId=await request(4444,'GET',`/session/${sessionId}/window`);
       if(typeof targetId!=='string'||!targetId)fail('WEBVIEW_TARGET_UNAVAILABLE');
+      await phase('window-ready');
       const base=`/session/${sessionId}`;
       return {
         port:4444,sessionId,appSha256:artifactSha256,profileId:scenario,
@@ -202,6 +218,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,networkI
         },
         async close(){
           if(auxiliary.size)fail('LOCK_HELPER_CLOSE_UNKNOWN');
+          await phase('close-start');
           if(!await foreground(windowId))fail('FOREGROUND_LOST');
           await exec('/usr/bin/xdotool',['key','Alt+F4'],{timeout:3000,maxBuffer:1024});
           await waitUntil(async()=>!await exists(appPid),10000);
@@ -209,6 +226,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,networkI
           child.kill('SIGTERM');await Promise.race([close,delay(5000)]);
           if(!exited||!closed||!stdoutEof||!stderrEof)fail('DRIVER_CLOSE_UNKNOWN');
           await waitUntil(async()=>sameInventory(baseline,await namespaceInventory()),5000);
+          await phase('close-done');
           active=false;return {rootExited:true,ownedProcessesZero:true};
         }
       };

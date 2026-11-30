@@ -21,8 +21,27 @@ def main():
             return p.returncode,(logs/f'{name}.log').read_text(encoding='utf8',errors='replace')
         facts['rustExit'],rust=run('rust',['cargo','test','--manifest-path','src-tauri/Cargo.toml','--locked','--target','x86_64-unknown-linux-gnu','lost_ack_after_commit_replays_original_row'])
         facts['rustOneCase']=bool(re.search(r'test\s+[^\r\n]*lost_ack_after_commit_replays_original_row\s+\.\.\.\s+ok',rust) and re.search(r'test result: ok\. 1 passed;',rust))
-        facts['tsExit'],ts=run('typescript',['npm','run','test','--','src/local-goals.test.ts'])
-        facts['tsCases']=bool(re.search(r'Test Files\s+1 passed',ts) and re.search(r'Tests\s+8 passed',ts))
+        adapter_report=logs/'adapter.json'
+        facts['tsExit'],_=run('typescript',['npm','run','test','--','src/local-goals.test.ts','--reporter=json',f'--outputFile={adapter_report}'])
+        adapter_titles={
+            'uses Unicode White_Space, normalizes aim line endings, and leaves other characters intact',
+            'enforces scalar limits, forbidden characters and rejects unpaired surrogates',
+            'allocates canonical cryptographic v4 identifiers',
+            'distinguishes an empty successful read from malformed and failed reads',
+            'checks identity and full record on reads and successful saves',
+            'accepts title-only confirmation, and treats transport or unrecognized errors as unknown',
+            'does not promote a malformed no-write error into a definitive outcome',
+            'treats a missing acknowledgment as unknown without inventing a no-write result',
+        }
+        if adapter_report.is_file() and not adapter_report.is_symlink() and adapter_report.stat().st_size<=1024*1024:
+            adapter=json.loads(adapter_report.read_text(encoding='utf8'))
+            adapter_files=adapter.get('testResults',[])
+            if len(adapter_files)==1 and Path(adapter_files[0].get('name','')).resolve()==(source/'src/local-goals.test.ts').resolve():
+                assertions=adapter_files[0].get('assertionResults',[])
+                facts['tsCases']=(adapter.get('success') is True and adapter.get('numTotalTests')==8 and adapter.get('numPassedTests')==8 and
+                                  adapter.get('numFailedTests')==0 and len(assertions)==8 and
+                                  all(item.get('status')=='passed' for item in assertions) and
+                                  {item.get('title') for item in assertions}==adapter_titles)
         title='keeps uncertainty sticky, preserves raw values across Today, and replays the exact payload'
         report=logs/'sticky-replay.json'
         facts['tsReplayExit'],_=run('typescript-replay',['npm','run','test','--','src/main.test.ts','-t',title,'--reporter=json',f'--outputFile={report}'])

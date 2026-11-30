@@ -17,19 +17,25 @@ export function createDriver({openOwner}) {
       if (closed) fail('SESSION_CLOSED');
       return new Promise((resolve,reject) => {
         const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
+        let settled=false,timer;
+        const finish=(error,value)=>{if(settled)return;settled=true;clearTimeout(timer);if(error)reject(new CapabilityUnavailable(error));else resolve(value)};
         const req = http.request({hostname:'127.0.0.1',port:owner.port,method,path:base+path,agent,
           headers:payload?{'content-type':'application/json','content-length':payload.length}:{}}, response => {
           let bytes=0;const chunks=[];
-          response.on('data',part => { bytes += part.length; if(bytes>12*1024*1024) req.destroy(); else chunks.push(part); });
+          response.on('data',part => { bytes += part.length; if(bytes>12*1024*1024){req.destroy();finish('DRIVER_RESPONSE_INVALID')} else chunks.push(part); });
+          response.on('error',()=>finish('DRIVER_RESPONSE_INCOMPLETE'));
+          response.on('close',()=>{if(!response.complete)finish('DRIVER_RESPONSE_INCOMPLETE')});
           response.on('end',() => {
+            if(!response.complete){finish('DRIVER_RESPONSE_INCOMPLETE');return}
             try {
               const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));
               if(response.statusCode<200 || response.statusCode>=300 || data?.value?.error || !Object.hasOwn(data,'value')) throw new Error();
-              resolve(data.value);
-            } catch { reject(new CapabilityUnavailable('DRIVER_RESPONSE_INVALID')); }
+              finish(null,data.value);
+            } catch { finish('DRIVER_RESPONSE_INVALID'); }
           });
         });
-        req.setTimeout(5000,()=>req.destroy());req.on('error',()=>reject(new CapabilityUnavailable('DRIVER_TRANSPORT_FAILED')));
+        timer=setTimeout(()=>{req.destroy();finish('DRIVER_RESPONSE_TIMEOUT')},5000);
+        req.setTimeout(5000,()=>{req.destroy();finish('DRIVER_RESPONSE_TIMEOUT')});req.on('error',()=>finish('DRIVER_TRANSPORT_FAILED'));
         if(payload)req.write(payload);req.end();
       });
     }

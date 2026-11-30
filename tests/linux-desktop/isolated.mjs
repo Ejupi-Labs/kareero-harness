@@ -1,4 +1,4 @@
-import {readFile,readlink,mkdir,writeFile} from 'node:fs/promises';
+import {readFile,readlink,mkdir,open} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {networkInterfaces} from 'node:os';
 import {connect} from 'node:net';
@@ -9,6 +9,7 @@ import {runCases} from './cases.mjs';
 import {createRecorder} from './recorder.mjs';
 import {runA6} from './a6/index.mjs';
 import {createMediaController} from './media.mjs';
+import {progress} from './progress.mjs';
 
 const work=process.env.KAR13_WORK;
 const sha=async p=>createHash('sha256').update(await readFile(p)).digest('hex');
@@ -23,6 +24,7 @@ async function control(address){return new Promise(resolve=>{
   socket.once('error',e=>resolve(e.code==='ENETUNREACH'?'ENETUNREACH':'OTHER_FAILURE'));
 })}
 try {
+  await progress('node-start');
   if(!work||!valid.test(process.env.KAR13_ARTIFACT_SHA||'')||!valid.test(process.env.KAR13_DRIVER_SHA||'')||
      await sha(process.env.KAR13_ARTIFACT)!==process.env.KAR13_ARTIFACT_SHA||await sha(process.env.KAR13_DRIVER)!==process.env.KAR13_DRIVER_SHA||
      await sha(process.env.KAR13_A6_STATIC_ART)!=='ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20')stop('INPUT_IDENTITY_UNAVAILABLE');
@@ -35,12 +37,16 @@ try {
   if(v4.trim().split('\n').slice(1).filter(Boolean).some(x=>x.trim().split(/\s+/)[0]!=='lo')||
      v6.trim().split('\n').filter(Boolean).some(x=>x.trim().split(/\s+/).at(-1)!=='lo'))stop('NETWORK_ROUTE_UNSAFE');
   result.loopbackOnly=true;
+  await progress('scope-verified');
   result.restrictedControl=await control(process.env.KAR13_TARGET);
+  await progress('control-complete');
   if(result.restrictedControl!=='ENETUNREACH')stop('RESTRICTED_CONTROL_INCONCLUSIVE');
   const media={controller:null};
   const startSession=createDriver({openOwner:createOwnerFactory({artifact:process.env.KAR13_ARTIFACT,driver:process.env.KAR13_DRIVER,work,artifactSha256:process.env.KAR13_ARTIFACT_SHA,networkId:process.env.KAR13_NET,media})});
   const scenarioRecord=row=>{if(!row||typeof row.scenario!=='string'||!['PASS','NOT_RUN','INCOMPLETE'].includes(row.status))stop('CASE_RECEIPT_INVALID');rows.push(row)};
+  await progress('cases-start');
   const core=await runCases({startSession,record:scenarioRecord});
+  await progress('cases-complete');
   result.caseStatus={...core.status};
   result.caseEvidence=core.evidence;
   if(core.reason)result.caseLimit=core.reason;
@@ -52,8 +58,10 @@ try {
   const visualDirectory=join(work,'artwork');await mkdir(visualDirectory,{mode:0o700});
   const record=createRecorder({artifactSha256:process.env.KAR13_ARTIFACT_SHA,visualDirectory,emit:text=>rows.push(JSON.parse(text))});
   let a6Error=null,mediaCloseError=false;
+  await progress('a6-start');
   try{await runA6({startSession,record})}catch(error){a6Error=error}
   finally{if(media.controller){try{await media.controller.close();result.xsettings='CLOSED'}catch{mediaCloseError=true;result.xsettings='UNKNOWN'}}}
+  await progress('a6-complete');
   const a6rows=rows.filter(x=>x.scenario?.startsWith('a6-'));
   const expected=new Set(['a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow']);
   if(a6rows.length!==expected.size||a6rows.some(x=>!expected.delete(x.scenario))||expected.size)stop('A6_RECEIPT_INCOMPLETE');
@@ -64,5 +72,7 @@ try {
   if(Object.values(core.status).some(v=>v!=='PASS')||rows.some(r=>r.status==='blocked'||r.status==='fail'||r.status==='INCOMPLETE'))stop('SCENARIOS_INCOMPLETE');
   result.outcome='PASS';result.reason='NONE';
 } catch(error){result.reason=typeof error?.code==='string'&&/^[A-Z0-9_]{1,64}$/.test(error.code)?error.code:'ISOLATED_CAPABILITY_UNAVAILABLE'}
-await writeFile(join(work,'result.json'),JSON.stringify(result),{flag:'wx',mode:0o600});
+const receipt=await open(join(work,'result.json'),'wx',0o600);
+try{await receipt.writeFile(JSON.stringify(result));await receipt.sync()}finally{await receipt.close()}
+await progress('result-ready');
 process.exitCode=result.outcome==='PASS'?0:1;
