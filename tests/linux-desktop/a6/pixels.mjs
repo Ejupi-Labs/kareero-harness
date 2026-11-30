@@ -90,20 +90,50 @@ export function deriveArtwork(bytes,view,art) {
 }
 
 // Check the actually painted focus color around the control, not only CSS state.
-export function paintedFocus(bytes, view, box, rgb) {
+export function paintedFocus(bytes, view, box, outline) {
   const p = decodePng(bytes), sx = p.width / view.width, sy = p.height / view.height;
-  if (!Array.isArray(rgb) || rgb.length !== 3 || Math.abs(sx-sy) > .02 || sx < .5 || sx > 4) throw Error('Focus capture mapping unavailable');
-  const x0=Math.floor((box.x-9)*sx), x1=Math.ceil((box.x+box.width+9)*sx), y0=Math.floor((box.y-9)*sy), y1=Math.ceil((box.y+box.height+9)*sy);
-  if (x0 < 0 || y0 < 0 || x1 >= p.width || y1 >= p.height) throw Error('Focus outline is clipped');
-  let count=0;
-  for(let y=y0;y<=y1;y++) for(let x=x0;x<=x1;x++) {
-    const cssX=x/sx,cssY=y/sy;
-    if(cssX>box.x && cssX<box.x+box.width && cssY>box.y && cssY<box.y+box.height) continue;
-    const i=(y*p.width+x)*p.channels;
-    if(Math.abs(p.pixels[i]-rgb[0])<12 && Math.abs(p.pixels[i+1]-rgb[1])<12 && Math.abs(p.pixels[i+2]-rgb[2])<12) count++;
+  const rgb=outline?.color;
+  if (!box || !['x','y','width','height'].every(k=>Number.isFinite(box[k])) || !Number.isFinite(sx) || !Number.isFinite(sy) || Math.abs(sx-sy)>.02 || sx<.5 || sx>4 || outline?.style!=='solid' || !Number.isFinite(outline.width) || outline.width<2 || outline.width>12 || !Number.isFinite(outline.offset) || outline.offset<=0 || outline.offset>16 || !Array.isArray(rgb) || rgb.length!==3 || !rgb.every(v=>Number.isInteger(v)&&v>=0&&v<=255) || box.width*sx<36 || box.height*sy<36) throw Error('Focus capture mapping unavailable');
+  const outer=outline.offset+outline.width;
+  if((box.x-outer)*sx<0 || (box.y-outer)*sy<0 || (box.x+box.width+outer)*sx>p.width || (box.y+box.height+outer)*sy>p.height) throw Error('Focus outline is clipped');
+  function side(name) {
+    const horizontal=name==='top'||name==='bottom',scale=horizontal?sy:sx,tangentScale=horizontal?sx:sy;
+    const edge=name==='top'?box.y:name==='bottom'?box.y+box.height:name==='left'?box.x:box.x+box.width;
+    const low=(name==='top'||name==='left'?edge-outline.offset-outline.width:edge+outline.offset)*scale;
+    const high=(name==='top'||name==='left'?edge-outline.offset:edge+outline.offset+outline.width)*scale;
+    const support=new Set();
+    function matchAt(tangent) {
+      for(let n=Math.floor(low-.35);n<=Math.ceil(high+.35);n++) {
+        if(n+.5<low-.35 || n+.5>high+.35)continue;
+        const x=horizontal?tangent:n,y=horizontal?n:tangent;
+        if(x<0||y<0||x>=p.width||y>=p.height)continue;
+        const i=(y*p.width+x)*p.channels;
+        if((p.channels!==4||p.pixels[i+3]===255) && rgb.every((v,k)=>Math.abs(p.pixels[i+k]-v)<=8))return y*p.width+x;
+      }
+      return -1;
+    }
+    const tangentStart=(horizontal?box.x:box.y),tangentLength=(horizontal?box.width:box.height);
+    const spanStart=Math.floor((tangentStart+tangentLength*.25)*tangentScale),spanEnd=Math.floor((tangentStart+tangentLength*.75)*tangentScale);
+    let missing=0,maxMissing=0,matched=0;
+    for(let tangent=spanStart;tangent<=spanEnd;tangent++) {
+      const hit=matchAt(tangent);if(hit>=0){support.add(hit);matched++;missing=0;}else{missing++;maxMissing=Math.max(maxMissing,missing);}
+    }
+    if(maxMissing>2 || matched/(spanEnd-spanStart+1)<.9)return null;
+    for(const t of [.25,.5,.75]) {
+      const tangent=Math.floor((tangentStart+tangentLength*t)*tangentScale);
+      let run=0,best=0;const window=[];
+      for(let j=-3;j<=3;j++) {
+        const hit=matchAt(tangent+j);
+        if(hit>=0){window.push(hit);run++;best=Math.max(best,run);}else run=0;
+      }
+      if(best<6)return null;
+      for(const hit of window)support.add(hit);
+    }
+    return support;
   }
-  if(count<8) throw Error('Focus color not visible in capture');
-  return {count};
+  const horizontal=side('top')??side('bottom'),vertical=side('left')??side('right');
+  if(!horizontal || !vertical)throw Error('Focus color not visible in capture');
+  return {count:new Set([...horizontal,...vertical]).size};
 }
 
 // Compare the composited artwork with the approved static master at matched scale.

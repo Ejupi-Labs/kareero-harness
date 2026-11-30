@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [offline-diagnostic]
+        scope: [ordinary-a6]
     timeout-minutes: 60
     env:
       PYTHONDONTWRITEBYTECODE: '1'
