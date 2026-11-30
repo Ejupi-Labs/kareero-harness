@@ -6,13 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 import { runA6 as runAssertions } from './index.mjs';
 import { buildReference, matchIntermediate } from './reference.mjs';
 import { verifyAlignment, verifyCreateAlignment } from './alignment.mjs';
-import { diagnosticFocus } from './diagnostic.mjs';
-import { compareArt, compareStatic, crc32, decodePng, paintedFocus } from './pixels.mjs';
+import { diagnosticFocus, diagnosticNarrow } from './diagnostic.mjs';
+import { compareArt, compareStatic, crc32, decodePng, paintedFocus, outlineSurround } from './pixels.mjs';
 import { createDriver } from '../driver.mjs';
-import { createRecorder, validateDiagnosticPng, validatePairedFocusBindings } from '../recorder.mjs';
+import { createRecorder, validateDiagnosticPng, validatePairedFocusBindings, validateNarrowFocusFrame } from '../recorder.mjs';
 import { CapabilityUnavailable } from '../binding.mjs';
 
 // Adapt the synthetic sessions to the common bound-observation ABI.
@@ -198,6 +199,14 @@ test('paired focus requires new outline support on both axes at fixed geometry',
   assert.throws(()=>paintedFocus(focusPng(400,300,{mode:'vertical'}),view,box,outline,before));
   assert.throws(()=>paintedFocus(focusPng(400,300,{dx:6,dy:6}),view,box,outline,before));
 });
+test('narrow focus requires separately contrasting actual surrounding canvas on both axes',()=>{
+  const anchor=alignmentAnchors()[0];anchor.box={x:30,y:70,width:130,height:40};anchor.outset=6;
+  const png=alignmentPng([anchor],{cssWidth:300,cssHeight:240,focusRing:true}),view={width:300,height:240},outline={width:3,offset:3,color:[21,78,117]};
+  assert.doesNotThrow(()=>outlineSurround(png,view,anchor.box,outline,anchor.canvas));
+  assert.throws(()=>outlineSurround(png,view,anchor.box,{...outline,color:anchor.canvas},anchor.canvas));
+  assert.throws(()=>outlineSurround(png,view,anchor.box,outline,[0,0,0]));
+  assert.throws(()=>outlineSurround(png,view,{...anchor.box,x:0},outline,anchor.canvas));
+});
 test('focus proof requires the measured solid outline on separated horizontal and vertical runs',()=>{
   const view={width:400,height:300},box={x:30,y:230,width:130,height:40},outline={style:'solid',width:3,offset:3,color:[21,78,117]};
   assert.ok(paintedFocus(focusPng(),view,box,outline).count>=36);
@@ -222,6 +231,15 @@ test('focus review image is only the exact fixed 12-tile schematic, not source p
   assert.throws(()=>validateDiagnosticPng(diagnosticFocus(shot,before,after),'MOTION_ART'));
   for(const [x,y] of [[50,240],[180,240]])assert.deepEqual(diagnosticFocus({png:overlayGlyph(shot.png,x,y,[21,78,117])},before,after),diagnosticFocus(shot,before,after));
   const overlap=structuredClone(before);overlap.anchors[1].box.x=161;assert.throws(()=>diagnosticFocus(shot,overlap,overlap));
+});
+test('narrow focus schematic is fixed tiles and rejects wrong role or clipped geometry',()=>{
+  const anchors=alignmentAnchors('editor');anchors[0].box={x:30,y:70,width:130,height:40};anchors[0].outset=6;
+  const before={route:'editor',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:100,width:300,height:240,dpr:1,focus:'save',focusVisible:true,scrollY:50,focusRect:anchors[0].box,outlineStyle:'solid',outlineWidth:3,outlineOffset:3,outlineColor:[21,78,117]},after={...before,now:110};
+  const png=alignmentPng([anchors[0]],{cssWidth:300,cssHeight:240,focusRing:true}),shot={png};
+  const schematic=diagnosticNarrow(shot,before,after,'save');validateDiagnosticPng(schematic,'FOCUS_BANDS');
+  assert.deepEqual(diagnosticNarrow({png:overlayGlyph(png,60,80,[0,0,0])},before,after,'save'),schematic);
+  assert.throws(()=>diagnosticNarrow(shot,before,after,'create'));
+  assert.throws(()=>diagnosticNarrow(shot,{...before,focusRect:{...before.focusRect,y:0}},{...after,focusRect:{...after.focusRect,y:0}},'save'));
 });
 test('an unrelated moving blue overlay over static artwork is not branded motion',()=>{
   assert.throws(()=>compareArt(frames[0],png(0,null,true),{width:960,height:700},art),/No independently changing/);
@@ -775,21 +793,25 @@ test('restore latches measured preference even when later static presentation is
   await runA6({startSession:async({scenario})=>{if(scenario==='a6-inflight')return s;throw unsupported();},record:sink});
   const row=rows[2],r=row.evidence.checkpoints.restoreObservation;assert.equal(row.status,'blocked');assert.equal(r.preference,'NO_PREFERENCE');assert.equal(r.motion,'NOT_OBSERVED');assert.ok(r.elapsedMs>=0&&r.elapsedMs<1500);assert.equal(row.evidence.checkpoints.restoredNoRestart,undefined);
 });
-function fakeLayout(mode,{native=true,sha='d',devicePixelRatio,scaleEffect='narrow',targeted=false,shiftAfterFocus=false,initialGeometry='BELOW_FOLD'}={}) {
-  let tick=0,renderer=100,route='today',focus=null,tabs=0,keyboard=false,overridden=false,scaled=false,scroll=0,createWitness=[];
+function fakeLayout(mode,{native=true,sha='d',devicePixelRatio,scaleEffect='narrow',targeted=false,shiftAfterFocus=false,initialGeometry='BELOW_FOLD',clipRole,absentRole,blankRole,loseFocusOnWheelRole,replaceOnWheelRole,saveTab='trusted',bandSafe=true,wrapFailure=false,horizontalFailure=false}={}) {
+  let tick=0,renderer=100,route='today',focus=null,tabs=0,keyboard=false,overridden=false,scaled=false,scroll=0,createWitness=[],saveTabWitness=null,saveTabArmed=false;
+  let createY=['create','both'].includes(clipRole)?210:70,saveY=['save','both'].includes(clipRole)?210:70,createId=1,saveId=2;
   const width=()=>overridden?(mode==='narrow'&&scaled&&scaleEffect==='narrow'?(targeted?300:400):600):960,height=()=>overridden?(mode==='narrow'&&scaled&&scaleEffect==='narrow'?(targeted?240:300):480):700;
-  const createAnchor=()=>({...alignmentAnchors()[0],box:{x:30,y:70,width:130,height:40},outset:6});
+  const createAnchor=()=>({...alignmentAnchors()[0],box:{x:30,y:createY,width:130,height:40},outset:6});
+  const saveAnchor=()=>({...alignmentAnchors('editor')[0],box:{x:30,y:saveY,width:130,height:40},outset:6});
   const bind=()=>({sessionId:`${mode}-session`,appSha256:sha.repeat(64),appPid:103,displayId:':99',windowId:'126',targetId:`${mode}-target`,profileId:targeted?`a6-${mode}`:`${mode}-profile`,origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
   const common=()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,width:width(),height:height(),visualWidth:width(),visualHeight:height(),dpr:1});
-  return {bind:async()=>bind(),setViewport:async(w,h)=>{assert.equal(w,600);assert.equal(h,480);overridden=true;return native?{source:'os',method:'webkit-zoom',clientWidth:600,clientHeight:480,...(devicePixelRatio===undefined?{}:{devicePixelRatio})}:{source:'os',method:'webkit-zoom'};},setTextScale:async value=>{assert.equal(value,'gtk-xft-192');scaled=true;return {source:'gtk-xsettings',setting:'Xft/DPI',requested:196608,observed:196608,units:'dpi-times-1024',clientWidth:600,clientHeight:480,devicePixelRatio:1};},observeRenderer:async script=>{
+  return {bind:async()=>bind(),setViewport:async(w,h)=>{assert.equal(w,600);assert.equal(h,480);overridden=true;return native?{source:'os',method:'webkit-zoom',clientWidth:600,clientHeight:480,...(devicePixelRatio===undefined?{}:{devicePixelRatio})}:{source:'os',method:'webkit-zoom'};},setTextScale:async value=>{assert.equal(value,'gtk-xft-192');scaled=true;return {source:'gtk-xsettings',setting:'Xft/DPI',requested:196608,observed:196608,units:'dpi-times-1024',clientWidth:600,clientHeight:480,devicePixelRatio:1};},observeRenderer:async(script,args=[])=>{
     if(script.includes('A6_CREATE_WITNESS')){createWitness=[];return {timeOrigin:5000,now:renderer+=10};}
-    if(script.includes('A6_CREATE_STATE'))return {...common(),route,geometry:focus==='create'?'VISIBLE_HIT':initialGeometry,scrollY:scroll,focus,focusVisible:focus==='create',focusRect:{x:30,y:70,width:130,height:40},outlineStyle:'solid',outlineWidth:3,outlineOffset:3,outlineColor:[21,78,117],witness:createWitness};
+    if(script.includes('A6_CREATE_STATE'))return {...common(),route,geometry:focus==='create'?'VISIBLE_HIT':initialGeometry,scrollY:scroll,focus,focusIdentity:createId,focusVisible:focus==='create',focusRect:{x:30,y:createY,width:130,height:40},outlineStyle:'solid',outlineWidth:3,outlineOffset:3,outlineColor:[21,78,117],wheelPoint:{x:100,y:4},witness:createWitness};
+    if(script.includes('A6_SAVE_TAB_WITNESS')){saveTabArmed=true;saveTabWitness=null;return {...common(),aimIdentity:3,aimFocused:focus==='aim'};}
+    if(script.includes('A6_BAND_PROOF')){const role=args[0],isCreate=role==='create';return {...common(),route,scrollY:scroll,focus,focusIdentity:isCreate?createId:saveId,focusVisible:focus===role,focusRect:{x:30,y:isCreate?createY:saveY,width:130,height:40},outlineStyle:'solid',outlineWidth:3,outlineOffset:3,outlineColor:[21,78,117],bandSafe:typeof bandSafe==='function'?bandSafe(role):bandSafe};}
     if(script.includes('A6_WITNESS'))return {timeOrigin:5000,now:renderer+=10};
     if(script.includes('A6_SCALE')){const factor=scaled&&scaleEffect==='text200'?2:1;return {...common(),rootFontPx:16*factor,controlFontPx:16*factor,glyphWidthPx:200*factor,glyphHeightPx:12*factor};}
-    if(script.includes('A6_REFLOW')){const y=targeted&&mode==='narrow'?70:230,anchors=diagnosticFocusState().anchors;anchors[0].box.y=y;anchors[1].box.y=y;return {...common(),route,focus,saveFocused:focus==='save',focusVisible:true,outlineStyle:'solid',outlineWidth:3,outlineOffset:3,outlineColor:[21,78,117],focusRect:{x:30,y,width:130,height:40},...(targeted?{anchors}:{}),clientWidth:width(),scrollWidth:width(),scrollY:targeted?scroll:focus==='save'?220:0,wheelPoint:{x:100,y:4},textareaWidth:350,textareaScrollHeight:400,textareaClientHeight:112,textWidth:1000,aimLength:'Synthetic project evidence '.repeat(12).length,titleLength:'Research operations'.length};}
+    if(script.includes('A6_REFLOW')){const y=targeted&&mode==='narrow'?saveY:230,anchors=diagnosticFocusState().anchors;anchors[0].box.y=y;anchors[1].box.y=y;return {...common(),route,focus,focusIdentity:saveId,aimIdentity:3,aimFocused:focus==='aim',saveTabWitness,saveFocused:focus==='save',focusVisible:true,outlineStyle:'solid',outlineWidth:3,outlineOffset:3,outlineColor:[21,78,117],focusRect:{x:30,y,width:130,height:40},...(targeted?{anchors}:{}),clientWidth:width(),scrollWidth:width()+(horizontalFailure?1:0),scrollY:targeted?scroll:focus==='save'?220:0,wheelPoint:{x:100,y:4},textareaWidth:350,textareaScrollHeight:400,textareaClientHeight:112,textWidth:wrapFailure?100:1000,aimLength:'Synthetic project evidence '.repeat(12).length,titleLength:'Research operations'.length};}
     return {...common(),route,editor:route==='editor',focus,point:{x:100,y:100},actionHit:true,...(targeted&&mode==='narrow'&&route==='today'?{anchors:[createAnchor(),null]}:{}),createWitness,witness:keyboard?[{type:'keydown',trusted:true,timeOrigin:5000}]:[]};},
-    input:async a=>{assert.ok(a[0].actions.length<=64);const before=bind();if(a[0].type==='wheel'){assert.equal(focus,'aim');scroll+=220;}else if(a[0].type==='pointer'){route='editor';focus='title';}else {keyboard=true;const key=a[0].actions[0].value;if(targeted&&mode==='narrow'&&route==='today'&&key==='\uE004'){focus='create';scroll=100;createWitness.push({type:'keydown',key:'Tab',trusted:true,timeOrigin:5000});}else if(targeted&&mode==='narrow'&&route==='today'&&key==='\uE007'){createWitness.push({type:'keydown',key:'Enter',trusted:true,action:'create',timeOrigin:5000},{type:'click',trusted:true,action:'create',timeOrigin:5000});route='editor';focus='title';tabs=0;}else if(key==='\uE004'){tabs++;focus=tabs===1?'aim':'save';if(targeted&&focus==='save'&&shiftAfterFocus)scroll++;}}return {bindingBefore:before,bindingAfter:bind()};},
-    capture:async()=>({png:targeted&&mode==='narrow'&&focus==='create'?alignmentPng([createAnchor()],{cssWidth:width(),cssHeight:height(),focusRing:true}):focusPng(width(),height(),{mode:targeted&&focus!=='save'?'blank':'valid',dy:targeted&&mode==='narrow'?-160:0}),geometry:{cssWidth:width(),cssHeight:height(),pixelWidth:width(),pixelHeight:height()},bindingBefore:bind(),bindingAfter:bind()}),close:async()=>closed()};
+    input:async a=>{assert.ok(a[0].actions.length<=64);const before=bind();if(a[0].type==='wheel'){const d=a[0].actions[0].deltaY;scroll+=d;if(focus==='create')createY-=d;if(focus==='save')saveY-=d;if(focus===replaceOnWheelRole){if(focus==='create')createId++;else saveId++;}if(focus===loseFocusOnWheelRole)focus='other';}else if(a[0].type==='pointer'){route='editor';focus='title';}else {keyboard=true;const key=a[0].actions[0].value;if(targeted&&mode==='narrow'&&route==='today'&&key==='\uE004'){focus='create';scroll=100;createWitness.push({type:'keydown',key:'Tab',trusted:true,timeOrigin:5000});}else if(targeted&&mode==='narrow'&&route==='today'&&key==='\uE007'){createWitness.push({type:'keydown',key:'Enter',trusted:true,action:'create',timeOrigin:5000},{type:'click',trusted:true,action:'create',timeOrigin:5000});route='editor';focus='title';tabs=0;}else if(key==='\uE004'){if(saveTabArmed&&focus==='aim'&&saveTab!=='missing'){saveTabWitness={key:'Tab',trusted:saveTab!=='untrusted',aimTarget:saveTab!=='wrong-target',aimIdentity:3,timeOrigin:5000,eventTime:++renderer,listenerTime:++renderer};}tabs++;focus=tabs===1?'aim':'save';if(targeted&&focus==='save'&&shiftAfterFocus)scroll++;}}return {bindingBefore:before,bindingAfter:bind()};},
+    capture:async()=>{let png=targeted&&mode==='narrow'&&['create','save'].includes(focus)?alignmentPng([focus==='create'?createAnchor():saveAnchor()],{cssWidth:width(),cssHeight:height(),focusRing:absentRole!==focus,blank:blankRole===focus}):focusPng(width(),height(),{mode:targeted&&focus!=='save'?'blank':'valid',dy:targeted&&mode==='narrow'?-160:0});if(targeted&&mode==='narrow'&&focus==='save')png=overlayGlyph(png,70,80,[0,0,0]);return {png,geometry:{cssWidth:width(),cssHeight:height(),pixelWidth:width(),pixelHeight:height()},bindingBefore:bind(),bindingAfter:bind()};},close:async()=>closed()};
 }
 test('targeted compact journey keeps initial Create classification and uses real-shaped keyboard and wheel actions',async()=>{
   for(const initialGeometry of ['BELOW_FOLD','VISIBLE_OBSTRUCTED']) {
@@ -799,6 +821,110 @@ test('targeted compact journey keeps initial Create classification and uses real
     const row=rows[3],c=row.evidence.checkpoints;assert.equal(row.status,'pass');assert.equal(c.createInitial,initialGeometry);assert.equal(c.createPointerAfterScroll,'VISIBLE_HIT');
     for(const k of ['createKeyboardFocus','createKeyboardScroll','createFocusPainted','createTrustedEnter','editorTitleFocus','verticalScroll','saveFocusPair'])assert.equal(c[k],true);
   }
+});
+test('narrow-focus keeps as-tabbed Create and Save observations and one owned frame per role',async()=>{
+  const rows=[],started=[],s=fakeLayout('narrow',{targeted:true}),actions=[],original=s.input;
+  s.input=async value=>{actions.push(value);return original(value);};
+  await runA6({selection:'narrow-focus',startSession:async({scenario})=>{started.push(scenario);return s;},record:async(result,extra)=>{rows.push({result:structuredClone(result),extra});return {diagnosticFramesRetained:true};}});
+  assert.deepEqual(started,['a6-narrow']);assert.equal(rows.length,1);const {result,extra}=rows[0];assert.equal(result.status,'pass');assert.equal(result.cleanup,'closed');
+  for(const role of ['create','save'])assert.deepEqual(result.evidence.checkpoints.focusObservations[role].asTabbed,{geometry:'FULLY_VISIBLE',registration:'VERIFIED',paint:'VISIBLE'});
+  assert.ok(!actions.some(a=>a[0].type==='wheel'));assert.deepEqual(extra.diagnosticFrames.map(f=>[f.role,f.phase,f.stage]),[['CREATE','AS_TABBED','NARROW_FOCUS'],['SAVE','AS_TABBED','NARROW_FOCUS']]);
+  for(const f of extra.diagnosticFrames){validateDiagnosticPng(f.png,f.kind);validateNarrowFocusFrame(f,result,'d'.repeat(64));assert.ok(f.bindingBefore&&f.bindingAfter);}
+  validatePairedFocusBindings(extra.diagnosticFrames,'d'.repeat(64),'a6-narrow',{allowSameSchematic:true});
+  assert.doesNotMatch(JSON.stringify(result),/synthetic-session|focusRect|outlineColor/);
+  const output=[];await createRecorder({artifactSha256:'d'.repeat(64),emit:line=>output.push(JSON.parse(line))})(result);assert.equal(output.length,1);
+});
+test('narrow-focus reports clipped as-tabbed separately from one natural normalization',async()=>{
+  for(const clipRole of ['create','save','both']){
+    const rows=[],s=fakeLayout('narrow',{targeted:true,clipRole}),actions=[],original=s.input;s.input=async a=>{actions.push(a);return original(a);};
+    await runA6({selection:'narrow-focus',startSession:async()=>s,record:async(result,extra)=>{rows.push({result,extra});}});
+    const {result,extra}=rows[0],roles=clipRole==='both'?['create','save']:[clipRole];assert.equal(result.status,'blocked');
+    for(const role of roles){const v=result.evidence.checkpoints.focusObservations[role];assert.equal(v.asTabbed.geometry,'CLIPPED');assert.equal(v.asTabbed.registration,'UNAVAILABLE');assert.deepEqual(v.afterScroll,{geometry:'FULLY_VISIBLE',registration:'VERIFIED',paint:'VISIBLE'});assert.ok(extra.diagnosticFrames.some(f=>f.role===role.toUpperCase()&&f.phase==='AFTER_SCROLL'));}
+    for(const frame of extra.diagnosticFrames)validateNarrowFocusFrame(frame,result,'d'.repeat(64));
+    if(extra.diagnosticFrames.length===2)validatePairedFocusBindings(extra.diagnosticFrames,'d'.repeat(64),'a6-narrow',{allowSameSchematic:true});
+    assert.equal(actions.filter(a=>a[0].type==='wheel').length,roles.length);
+  }
+});
+test('narrow-focus never infers paint from missing registration or a visually absent outline',async()=>{
+  for(const key of ['blankRole','absentRole']){
+    const rows=[],s=fakeLayout('narrow',{targeted:true,[key]:'create'});
+    await runA6({selection:'narrow-focus',startSession:async()=>s,record:async(result,extra)=>{rows.push({result,extra});}});
+    const {result}=rows[0],c=result.evidence.checkpoints;assert.equal(result.status,'blocked');assert.equal(c.createTrustedEnter,true);assert.equal(c.editorTitleFocus,true);assert.equal(c.focusObservations.save.asTabbed.paint,'VISIBLE');
+    assert.deepEqual(c.focusObservations.create.asTabbed,key==='blankRole'?{geometry:'FULLY_VISIBLE',registration:'UNAVAILABLE',paint:'UNAVAILABLE'}:{geometry:'FULLY_VISIBLE',registration:'VERIFIED',paint:'EXPECTED_OUTLINE_NOT_CONFIRMED'});
+  }
+});
+test('Save physical observation requires a fresh trusted Tab from the exact Aim',async()=>{
+  for(const saveTab of ['missing','untrusted','wrong-target']){
+    const rows=[],s=fakeLayout('narrow',{targeted:true,saveTab});
+    await runA6({selection:'narrow-focus',startSession:async()=>s,record:async(result,extra)=>rows.push({result,extra})});
+    const {result,extra}=rows[0],c=result.evidence.checkpoints;assert.equal(result.status,'fail');assert.match(result.reason,/trusted Aim-to-Save Tab/);assert.equal(c.trustedKeyboard,true);assert.equal(c.focusObservations.create.asTabbed.paint,'VISIBLE');assert.equal(c.focusObservations.save,undefined);assert.ok(!extra?.diagnosticFrames?.some(f=>f.role==='SAVE'));
+  }
+});
+test('Save visual observation remains independent of wrapping and horizontal overflow',async()=>{
+  for(const option of [{wrapFailure:true},{horizontalFailure:true}]){
+    const rows=[],s=fakeLayout('narrow',{targeted:true,...option});
+    await runA6({selection:'narrow-focus',startSession:async()=>s,record:async(result,extra)=>rows.push({result,extra})});
+    const {result,extra}=rows[0],c=result.evidence.checkpoints;assert.equal(result.status,'fail');assert.equal(c.focusObservations.save.asTabbed.paint,'VISIBLE');assert.ok(extra.diagnosticFrames.some(f=>f.role==='SAVE'));if(option.wrapFailure)assert.equal(c.wrapping,undefined);else assert.equal(c.noHorizontalScroll,undefined);
+  }
+});
+test('actual private band observer rejects pointer-transparent same-band paint and pseudos',async()=>{
+  const rows=[],s=fakeLayout('narrow',{targeted:true}),observe=s.observeRenderer;let script,createScript;
+  s.observeRenderer=async(source,args)=>{if(source.includes('A6_BAND_PROOF'))script=source;if(source.includes('A6_CREATE_STATE'))createScript=source;return observe(source,args);};
+  await runA6({selection:'narrow-focus',startSession:async()=>s,record:async(result,extra)=>rows.push({result,extra})});
+  assert.ok(script);assert.equal(rows[0].result.status,'pass');
+  const run=({overlay=null,pseudo=false,create=false}={})=>{
+    const rect=(x,y,width,height)=>({x,y,width,height,left:x,top:y,right:x+width,bottom:y+height});
+    const style=(background='rgba(0, 0, 0, 0)')=>({display:'block',visibility:'visible',opacity:'1',boxShadow:'none',filter:'none',transform:'none',perspective:'none',clipPath:'none',mixBlendMode:'normal',textShadow:'none',backgroundImage:'none',outlineStyle:'none',outlineWidth:'0px',outlineOffset:'0px',outlineColor:'rgb(21, 78, 117)',backgroundColor:background,contain:'none',overflowX:'visible',overflowY:'visible',getPropertyValue:k=>k.startsWith('border-')&&k.endsWith('-width')||k==='-webkit-text-stroke-width'?'0px':'none'});
+    const element=(parent,geometry,ownStyle)=>({parentElement:parent,ownStyle,dataset:{},getBoundingClientRect:()=>geometry,getClientRects:()=>[geometry],contains(other){for(let n=other;n;n=n.parentElement)if(n===this)return true;return false;},matches:q=>q===':focus-visible'});
+    const html=element(null,rect(0,0,300,240),style('rgb(246, 240, 234)')),body=element(html,rect(0,0,300,240),style()),main=element(body,rect(0,0,300,240),style()),target=element(main,rect(30,70,130,40),{...style('rgb(150, 61, 34)'),outlineStyle:'solid',outlineWidth:'3px',outlineOffset:'3px'});target.dataset.focus='create';
+    const nodes=[html,body,main,target];if(overlay){const intruder=element(body,overlay,style());intruder.ownStyle.pointerEvents='none';nodes.push(intruder);}
+    const ids=new WeakMap([[target,1]]),win={__kareeroA6ControlIds:{items:ids}},shell={dataset:{route:'today'}};
+    const doc={activeElement:target,documentElement:html,body,querySelector:q=>q==='.app-shell'?shell:q==='[data-action="create"]'?target:null,querySelectorAll:()=>nodes,elementFromPoint:()=>body,createTreeWalker:()=>({nextNode:()=>null})};
+    const getStyle=(e,p)=>p?{content:pseudo&&e===target?'"overlay"':'none'}:e.ownStyle;
+    const context={document:doc,window:win,getComputedStyle:getStyle,NodeFilter:{SHOW_TEXT:4},performance:{timeOrigin:5000,now:()=>100},location:{origin:'null',href:'tauri://localhost/index.html'},innerWidth:300,innerHeight:240,visualViewport:{width:300,height:240},devicePixelRatio:1,scrollY:0};
+    const fn=runInNewContext(`(function(){${create?createScript:script}})`,context);return create?Array.from(fn().outlineColor):fn('create',[246,240,234]).bandSafe;
+  };
+  assert.deepEqual(run({create:true}),[21,78,117]);assert.equal(run(),true);assert.equal(run({overlay:{left:40,right:150,top:64,bottom:67}}),false);assert.equal(run({overlay:{left:220,right:240,top:10,bottom:30}}),true);assert.equal(run({pseudo:true}),false);
+  const results=[],blocked=fakeLayout('narrow',{targeted:true,bandSafe:role=>role!=='create'});
+  await runA6({selection:'narrow-focus',startSession:async()=>blocked,record:async(result,extra)=>results.push({result,extra})});
+  assert.equal(results[0].result.evidence.checkpoints.focusObservations.create.asTabbed.registration,'UNAVAILABLE');assert.equal(results[0].result.evidence.checkpoints.focusObservations.save.asTabbed.paint,'VISIBLE');
+});
+test('narrow-focus withholds low-contrast outline despite independently verified registration',async()=>{
+  const rows=[],s=fakeLayout('narrow',{targeted:true}),observe=s.observeRenderer;
+  s.observeRenderer=async(...args)=>{const v=await observe(...args);if(args[0].includes('A6_CREATE_STATE')||args[0].includes('A6_BAND_PROOF')&&args[1]?.[0]==='create')v.outlineColor=[246,240,234];return v;};
+  await runA6({selection:'narrow-focus',startSession:async()=>s,record:async(result,extra)=>rows.push({result,extra})});
+  const {result,extra}=rows[0],c=result.evidence.checkpoints;assert.equal(result.status,'blocked');assert.deepEqual(c.focusObservations.create.asTabbed,{geometry:'FULLY_VISIBLE',registration:'VERIFIED',paint:'UNAVAILABLE'});assert.equal(c.createTrustedEnter,true);assert.equal(c.focusObservations.save.asTabbed.paint,'VISIBLE');assert.ok(!extra.diagnosticFrames.some(f=>f.role==='CREATE'));
+});
+test('narrow-focus renderer replacement invalidates scene evidence and prevents Enter',async()=>{
+  const rows=[],s=fakeLayout('narrow',{targeted:true}),observe=s.observeRenderer,input=s.input,keysSeen=[];let createReads=0;
+  s.observeRenderer=async(...args)=>{const v=await observe(...args);if(args[0].includes('A6_CREATE_STATE')&&++createReads===3)v.timeOrigin=6000;return v;};
+  s.input=async actions=>{keysSeen.push(...actions.flatMap(source=>source.actions.map(action=>action.value)));return input(actions);};
+  await runA6({selection:'narrow-focus',startSession:async()=>s,record:async(result,extra)=>rows.push({result,extra})});
+  const {result,extra}=rows[0];assert.notEqual(result.status,'pass');assert.equal(result.nativeBindingVerified,undefined);assert.equal(result.evidence?.checkpoints,undefined);assert.equal(extra,undefined);assert.ok(!keysSeen.includes('\uE007'));
+});
+test('narrow-focus identity mismatch stops before Enter and withholds scene output',async()=>{
+  const rows=[],s=fakeLayout('narrow',{targeted:true}),capture=s.capture,input=s.input,keysSeen=[];
+  s.capture=async()=>{const shot=await capture();shot.bindingAfter.targetId='foreign';return shot;};
+  s.input=async actions=>{keysSeen.push(...actions.flatMap(source=>source.actions.map(action=>action.value)));return input(actions);};
+  await runA6({selection:'narrow-focus',startSession:async()=>s,record:async(result,extra)=>rows.push({result,extra})});
+  assert.equal(rows.length,1);assert.notEqual(rows[0].result.status,'pass');assert.equal(rows[0].result.nativeBindingVerified,undefined);assert.equal(rows[0].result.evidence?.checkpoints,undefined);assert.equal(rows[0].extra,undefined);assert.ok(!keysSeen.includes('\uE007'));
+});
+test('normalization focus loss preserves as-tabbed evidence without a misdirected Enter',async()=>{
+  const rows=[],s=fakeLayout('narrow',{targeted:true,clipRole:'create',loseFocusOnWheelRole:'create'}),input=s.input,keysSeen=[];
+  s.input=async actions=>{keysSeen.push(...actions.flatMap(source=>source.actions.map(action=>action.value)));return input(actions);};
+  await runA6({selection:'narrow-focus',startSession:async()=>s,record:async(result,extra)=>rows.push({result,extra})});
+  const row=rows[0].result;assert.equal(row.status,'blocked');assert.match(row.reason,/focus lost/);assert.equal(row.evidence.checkpoints.focusObservations.create.asTabbed.geometry,'CLIPPED');assert.equal(row.evidence.checkpoints.focusObservations.create.afterScroll,undefined);assert.ok(!keysSeen.includes('\uE007'));
+});
+test('replacement of a same-labeled Create during wheel cannot qualify a later frame or Enter',async()=>{
+  const rows=[],s=fakeLayout('narrow',{targeted:true,clipRole:'create',replaceOnWheelRole:'create'}),input=s.input,keysSeen=[];
+  s.input=async actions=>{keysSeen.push(...actions.flatMap(source=>source.actions.map(action=>action.value)));return input(actions);};
+  await runA6({selection:'narrow-focus',startSession:async()=>s,record:async(result,extra)=>rows.push({result,extra})});
+  const row=rows[0].result;assert.equal(row.status,'blocked');assert.match(row.reason,/focus lost/);assert.equal(row.evidence.checkpoints.focusObservations.create.asTabbed.geometry,'CLIPPED');assert.equal(row.evidence.checkpoints.focusObservations.create.afterScroll,undefined);assert.ok(!keysSeen.includes('\uE007'));
+});
+test('narrow-focus unconfirmed teardown withholds observations and all images',async()=>{
+  const rows=[],s=fakeLayout('narrow',{targeted:true});s.close=async()=>undefined;
+  await runA6({selection:'narrow-focus',startSession:async()=>s,record:async(result,extra)=>rows.push({result,extra})});
+  const {result,extra}=rows[0];assert.equal(result.status,'blocked');assert.equal(result.cleanup,'unconfirmed');assert.equal(result.nativeBindingVerified,undefined);assert.equal(result.evidence?.checkpoints,undefined);assert.equal(extra,undefined);
 });
 test('compact Create root binding mismatch cannot qualify paint or continue to Enter',async()=>{
   const rows=[],s=fakeLayout('narrow',{targeted:true}),capture=s.capture,input=s.input,keysSeen=[];

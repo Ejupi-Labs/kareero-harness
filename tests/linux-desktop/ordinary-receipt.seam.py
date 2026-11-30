@@ -76,6 +76,16 @@ class OrdinaryProjection(unittest.TestCase):
             bad=copy.deepcopy(row);edit(bad)
             with self.assertRaises(subject.ScopeError):subject.validate_diagnostic_metadata(bad)
 
+    def test_narrow_focus_allows_one_per_role_with_matching_qualified_observation(self):
+        g={'viewportWidth':300,'viewportHeight':240,'maskWidth':128,'maskHeight':128};state={'geometry':'FULLY_VISIBLE','registration':'VERIFIED','paint':'VISIBLE'}
+        frames=[{'kind':'FOCUS_BANDS','stage':'NARROW_FOCUS','role':'CREATE','phase':'AS_TABBED','frameIndex':0,'sha256':'a'*64,'parentSha256':'b'*64,'geometry':g,'before':10,'after':20},{'kind':'FOCUS_BANDS','stage':'NARROW_FOCUS','role':'SAVE','phase':'AS_TABBED','frameIndex':1,'sha256':'a'*64,'parentSha256':'d'*64,'geometry':dict(g),'before':21,'after':30}]
+        row={'scenario':'a6-narrow','status':'pass','cleanup':'closed','nativeBindingVerified':True,'evidence':{'checkpoints':{'focusObservations':{'create':{'asTabbed':state},'save':{'asTabbed':dict(state)}}}},'diagnosticFramesRetained':True,'diagnosticSameDocument':True,'diagnostic':frames}
+        subject.validate_diagnostic_metadata(row)
+        partial=copy.deepcopy(row);partial.update(status='blocked');partial['evidence']['visualFailures']=['NATIVE_VISIBILITY'];partial.pop('diagnosticSameDocument');partial['diagnostic']=partial['diagnostic'][:1];subject.validate_diagnostic_metadata(partial)
+        for edit in (lambda x:x['diagnostic'][1].update(role='CREATE'),lambda x:x['evidence']['checkpoints']['focusObservations']['save']['asTabbed'].update(registration='UNAVAILABLE'),lambda x:x['diagnostic'][1].update(parentSha256='b'*64),lambda x:x.pop('diagnosticSameDocument')):
+            bad=copy.deepcopy(row);edit(bad)
+            with self.assertRaises(subject.ScopeError):subject.validate_diagnostic_metadata(bad)
+
     def test_outer_diagnostic_export_checks_both_schematic_files(self):
         def chunk(kind,data):return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
         def image(blue):
@@ -98,6 +108,28 @@ class OrdinaryProjection(unittest.TestCase):
             (leaf/'diagnostic-1.png').write_bytes(b'bad')
             with self.assertRaises(subject.ScopeError):subject.export_diagnostics(source,temp,[row])
 
+    def test_narrow_focus_outer_export_accepts_identical_schematics_for_distinct_roles(self):
+        def chunk(kind,data):return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
+        pixels=[]
+        for y in range(128):
+            row=bytearray([0])
+            for x in range(128):row.extend((21,78,117) if 28<=x<44 and 12<=y<28 else (96,96,96))
+            pixels.append(row)
+        image=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',128,128,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(b''.join(pixels)))+chunk(b'IEND',b'')
+        with tempfile.TemporaryDirectory(prefix='kar13-receipt-seam-') as temporary:
+            temp=Path(temporary).resolve();self.assertEqual(temp.parent,Path(tempfile.gettempdir()).resolve());self.assertTrue(temp.name.startswith('kar13-receipt-seam-'))
+            source=temp/'diagnostics';leaf=source/'a6-narrow';leaf.mkdir(parents=True)
+            g={'viewportWidth':300,'viewportHeight':240,'maskWidth':128,'maskHeight':128};frames=[]
+            for i,role in enumerate(('CREATE','SAVE')):
+                (leaf/f'diagnostic-{i}.png').write_bytes(image)
+                frames.append({'kind':'FOCUS_BANDS','stage':'NARROW_FOCUS','role':role,'phase':'AS_TABBED','frameIndex':i,'sha256':hashlib.sha256(image).hexdigest(),'parentSha256':('b' if i==0 else 'd')*64,'geometry':g,'before':10+i*20,'after':20+i*20})
+            state={'geometry':'FULLY_VISIBLE','registration':'VERIFIED','paint':'VISIBLE'}
+            row={'scenario':'a6-narrow','status':'pass','cleanup':'closed','nativeBindingVerified':True,'evidence':{'checkpoints':{'focusObservations':{'create':{'asTabbed':state},'save':{'asTabbed':dict(state)}}}},'diagnosticFramesRetained':True,'diagnosticSameDocument':True,'diagnostic':frames}
+            (leaf/'diagnostic.json').write_text(json.dumps({'schema':'kar13-a6-diagnostic-v1','scenario':row['scenario'],'frames':frames,'sameDocument':True}),encoding='utf8')
+            result=subject.export_diagnostics(source,temp,[row]);self.assertEqual((result/row['scenario']/'diagnostic-0.png').read_bytes(),(result/row['scenario']/'diagnostic-1.png').read_bytes())
+            (leaf/'diagnostic-1.png').write_bytes(b'bad')
+            with self.assertRaises(subject.ScopeError):subject.export_diagnostics(source,temp,[row])
+
     def test_startup_visible_sample_and_restore_are_bounded(self):
         sample={'source':'x11-root-prelaunch-sampled','armedBeforeLaunch':True,'sampleCount':1,'samplePhase':'AFTER_SESSION_RETURN_BEFORE_OWNER_BIND','elapsedFromSessionRequestMs':400,'staticPainted':True}
         subject.validate_optional_a6({'checkpoints':{'startupVisibleSample':sample}},'a6-reduced-startup')
@@ -114,5 +146,20 @@ class OrdinaryProjection(unittest.TestCase):
         with self.assertRaises(subject.ScopeError):subject.validate_optional_a6({'checkpoints':checkpoints},'a6-inflight')
         invalid=dict(checkpoints,createKeyboardFocus=False)
         with self.assertRaises(subject.ScopeError):subject.validate_optional_a6({'checkpoints':invalid},'a6-narrow')
+
+    def test_narrow_focus_only_requires_selected_row_and_both_initial_visible_controls(self):
+        names=('a6-early','a6-inflight','a6-reduced-startup','a6-600x480');cases={n:'NOT_RUN' for n in names};cases.update({'capability':'PASS','a6-narrow':'PASS'})
+        before={'width':600,'height':480,'dpr':1,'rootFontPx':16,'controlFontPx':16,'glyphWidthPx':20,'glyphHeightPx':20};after=dict(before,width=300,height=240)
+        scale={'source':'gtk-xsettings','setting':'Xft/DPI','requested':196608,'observed':196608,'units':'dpi-times-1024','nativeClient':{'width':600,'height':480},'before':before,'after':after,'qualification':'NARROWER_CSS'}
+        view={'geometry':'FULLY_VISIBLE','registration':'VERIFIED','paint':'VISIBLE'};checkpoints={'textScale':scale,'effectiveViewport':{'width':300,'height':240},'focusObservations':{'create':{'asTabbed':view},'save':{'asTabbed':dict(view)}}}
+        checkpoints.update({k:True for k in ('createKeyboardFocus','createFocusPainted','createTrustedEnter','editorTitleFocus','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus')})
+        row={'scenario':'a6-narrow','status':'pass','cleanup':'closed','artifactSha256':SHA,'nativeBindingVerified':True,'evidence':{'checkpoints':checkpoints}}
+        evidence={'capabilityStartup':'VERIFIED','capability':{'liveBinding':True,'loopbackListenersOwned':True,'rendererSandboxObserved':True,'normalCloseAndFamilyZero':True},'ordinaryCloseTraces':{'a6-narrow':close_trace()}}
+        subject.validate_ordinary_evidence(cases,evidence,'a6-narrow');subject.validate_a6([row],cases,SHA,{},'narrow-focus')
+        for change in (lambda x:x['evidence']['checkpoints']['focusObservations']['save']['asTabbed'].update(paint='UNAVAILABLE'),lambda x:x['evidence']['checkpoints']['textScale']['after'].update(width=301),lambda x:x['evidence']['checkpoints'].pop('trustedKeyboard')):
+            bad=copy.deepcopy(row);change(bad)
+            with self.assertRaises(subject.ScopeError):subject.validate_a6([bad],cases,SHA,{},'narrow-focus')
+        wrong=dict(cases,**{'a6-inflight':'PASS'})
+        with self.assertRaises(subject.ScopeError):subject.validate_a6([row],wrong,SHA,{},'narrow-focus')
 
 if __name__=='__main__':unittest.main()

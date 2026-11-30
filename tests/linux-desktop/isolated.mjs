@@ -15,12 +15,12 @@ const work=process.env.KAR13_WORK;
 const sha=async p=>createHash('sha256').update(await readFile(p)).digest('hex');
 const valid=/^[a-f0-9]{64}$/;
 const rows=[];let unsettledOwner=null;
-const diagnostic=process.env.KAR13_MODE==='offline-diagnostic',acceptance=process.env.KAR13_MODE==='offline-acceptance',offline=diagnostic||acceptance,remainder=process.env.KAR13_MODE==='ordinary-a6-remainder';
-const result={schema:'kar13-linux-isolated-v1',mode:offline||remainder?process.env.KAR13_MODE:'ordinary',outcome:'INCOMPLETE',reason:'INITIAL',loopbackOnly:offline?null:false,restrictedControl:'NOT_RUN',caseStatus:offline?{capability:'NOT_RUN',A1:'NOT_RUN',A2:'NOT_RUN',A3:'NOT_RUN',A4:'NOT_RUN'}:{},...(offline?{ownedLaunchState:'not-launched'}:{})};
+const diagnostic=process.env.KAR13_MODE==='offline-diagnostic',acceptance=process.env.KAR13_MODE==='offline-acceptance',offline=diagnostic||acceptance,remainder=process.env.KAR13_MODE==='ordinary-a6-remainder',narrowFocus=process.env.KAR13_MODE==='ordinary-a6-narrow-focus';
+const result={schema:'kar13-linux-isolated-v1',mode:offline||remainder||narrowFocus?process.env.KAR13_MODE:'ordinary',outcome:'INCOMPLETE',reason:'INITIAL',loopbackOnly:offline?null:false,restrictedControl:'NOT_RUN',caseStatus:offline?{capability:'NOT_RUN',A1:'NOT_RUN',A2:'NOT_RUN',A3:'NOT_RUN',A4:'NOT_RUN'}:{},...(offline?{ownedLaunchState:'not-launched'}:{})};
 function stop(code){throw Object.assign(new Error(code),{code})}
 try {
   await progress('node-start');
-  if(!['ordinary','ordinary-a6-remainder','offline-diagnostic','offline-acceptance'].includes(process.env.KAR13_MODE)||!work||!valid.test(process.env.KAR13_ARTIFACT_SHA||'')||!valid.test(process.env.KAR13_DRIVER_SHA||'')||!valid.test(process.env.KAR13_NATIVE_DRIVER_SHA||'')||
+  if(!['ordinary','ordinary-a6-remainder','ordinary-a6-narrow-focus','offline-diagnostic','offline-acceptance'].includes(process.env.KAR13_MODE)||!work||!valid.test(process.env.KAR13_ARTIFACT_SHA||'')||!valid.test(process.env.KAR13_DRIVER_SHA||'')||!valid.test(process.env.KAR13_NATIVE_DRIVER_SHA||'')||
      await sha(process.env.KAR13_ARTIFACT)!==process.env.KAR13_ARTIFACT_SHA||await sha(process.env.KAR13_DRIVER)!==process.env.KAR13_DRIVER_SHA||
      await sha(process.env.KAR13_A6_STATIC_ART)!=='ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20'||
      await sha(process.env.KAR13_A6_ANIMATED_ART)!=='ba8861e982324c7c5d2bde8c4a10d7dee36da909b778016f1b29cf69008ce02d')stop('INPUT_IDENTITY_UNAVAILABLE');
@@ -61,8 +61,8 @@ try {
     }
     }
   }else{
-  const capability=createOrdinaryCapability(startSession,process.env.KAR13_ARTIFACT_SHA,remainder?'a6-inflight':'a6-early');
-  result.caseStatus={capability:'NOT_RUN',A1:'NOT_RUN',A2:'NOT_RUN',A3:'NOT_RUN',A4:'NOT_RUN',...(remainder?{'a6-early':'NOT_RUN'}:{})};
+  const capability=createOrdinaryCapability(startSession,process.env.KAR13_ARTIFACT_SHA,narrowFocus?'a6-narrow':remainder?'a6-inflight':'a6-early');
+  result.caseStatus={capability:'NOT_RUN',A1:'NOT_RUN',A2:'NOT_RUN',A3:'NOT_RUN',A4:'NOT_RUN',...(narrowFocus?{'a6-early':'NOT_RUN','a6-inflight':'NOT_RUN','a6-reduced-startup':'NOT_RUN','a6-600x480':'NOT_RUN'}:remainder?{'a6-early':'NOT_RUN'}:{})};
   try{media.controller=await createMediaController(work);result.xsettings='READY'}catch(error){
     if(!['not-launched','closed'].includes(error?.ownedLaunchState))stop('XSETTINGS_LIFECYCLE_UNKNOWN');
     result.xsettings='UNAVAILABLE';
@@ -72,15 +72,15 @@ try {
   const record=createRecorder({artifactSha256:process.env.KAR13_ARTIFACT_SHA,visualDirectory,diagnosticDirectory,emit:text=>rows.push(JSON.parse(text))});
   let a6Error=null,mediaCloseError=false;
   await progress('a6-start');
-  try{await runA6({startSession:capability.startSession,record,...(remainder?{selection:'remainder'}:{})})}catch(error){a6Error=error}
+  try{await runA6({startSession:capability.startSession,record,...(narrowFocus?{selection:'narrow-focus'}:remainder?{selection:'remainder'}:{})})}catch(error){a6Error=error}
   finally{if(media.controller){if(capability.result.scopeUnknown)result.xsettings='UNKNOWN';else try{await media.controller.close();result.xsettings='CLOSED'}catch{mediaCloseError=true;result.xsettings='UNKNOWN'}}}
   if(capability.result.unsettledSession){unsettledOwner=capability.result.unsettledSession;process.once('exit',()=>{void unsettledOwner})}
   result.caseStatus.capability=capability.result.status;result.caseEvidence=capability.result.evidence;
   await progress('a6-complete');
   const a6rows=rows.filter(x=>x.scenario?.startsWith('a6-'));
   const orderedRemainder=['a6-inflight','a6-reduced-startup','a6-600x480','a6-narrow'];
-  if(remainder&&JSON.stringify(a6rows.map(r=>r.scenario))!==JSON.stringify(orderedRemainder))stop('A6_RECEIPT_INCOMPLETE');
-  const expected=new Set(remainder?orderedRemainder:['a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow']);
+  if((remainder&&JSON.stringify(a6rows.map(r=>r.scenario))!==JSON.stringify(orderedRemainder))||(narrowFocus&&JSON.stringify(a6rows.map(r=>r.scenario))!==JSON.stringify(['a6-narrow'])))stop('A6_RECEIPT_INCOMPLETE');
+  const expected=new Set(narrowFocus?['a6-narrow']:remainder?orderedRemainder:['a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow']);
   if(a6rows.length!==expected.size||a6rows.some(x=>!expected.delete(x.scenario))||expected.size)stop('A6_RECEIPT_INCOMPLETE');
   result.a6Rows=a6rows;
   for(const row of a6rows)result.caseStatus[row.scenario]=row.status.toUpperCase();

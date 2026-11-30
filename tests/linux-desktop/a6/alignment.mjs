@@ -8,9 +8,12 @@ export function verifyAlignment(capture,before,after) {
 
 // This exception is restricted to the targeted compact Create control.
 export function verifyCreateAlignment(capture,before,after,focusRect) {
-  if(!['owned-client-composited','owned-content-child'].includes(capture?.surfaceKind) || before?.route!=='today' || before?.width!==300 || before?.height!==240)throw Error('Create alignment scope unavailable');
-  if(!focusRect || !['x','y','width','height'].every(k=>Number.isFinite(focusRect[k]) && Number.isFinite(before?.anchors?.[0]?.box?.[k]) && Number.isFinite(after?.anchors?.[0]?.box?.[k]) && Math.abs(before.anchors[0].box[k]-focusRect[k])<.05 && Math.abs(after.anchors[0].box[k]-focusRect[k])<.05))throw Error('Create focus geometry changed');
-  verifyComposited(capture,before,after,true);
+  verifyControlAlignment(capture,before,after,focusRect,'create');
+}
+export function verifyControlAlignment(capture,before,after,focusRect,role) {
+  if(!['create','save'].includes(role) || !['owned-client-composited','owned-content-child'].includes(capture?.surfaceKind) || before?.route!==(role==='create'?'today':'editor') || before?.width!==300 || before?.height!==240)throw Error('control alignment scope unavailable');
+  if(!focusRect || !['x','y','width','height'].every(k=>Number.isFinite(focusRect[k]) && Number.isFinite(before?.anchors?.[0]?.box?.[k]) && Number.isFinite(after?.anchors?.[0]?.box?.[k]) && Math.abs(before.anchors[0].box[k]-focusRect[k])<.05 && Math.abs(after.anchors[0].box[k]-focusRect[k])<.05))throw Error('control focus geometry changed');
+  verifyComposited(capture,before,after,role);
 }
 
 function verifyComposited(capture,before,after,createOnly) {
@@ -18,7 +21,7 @@ function verifyComposited(capture,before,after,createOnly) {
   if(!before || !after || before.route!==after.route || before.timeOrigin!==after.timeOrigin || before.documentUrl!==after.documentUrl || before.width!==after.width || before.height!==after.height || before.dpr!==after.dpr || !Number.isFinite(before.dpr) || before.dpr<=0) throw Error('alignment state changed');
   const allowed=before.route==='today'?[['create','nav-today']]:before.route==='editor'?[['save','aim'],['save','back-editor']]:[];
   const originalA=before.anchors,originalB=after.anchors;
-  if(!Array.isArray(originalA)||!Array.isArray(originalB)||originalA.length!==2||originalB.length!==2 || (createOnly ? originalA[0]?.role!=='create'||originalB[0]?.role!=='create' : !allowed.some(roles=>roles.every((r,i)=>originalA[i]?.role===r&&originalB[i]?.role===r)))) throw Error('alignment landmarks unavailable');
+  if(!Array.isArray(originalA)||!Array.isArray(originalB)||originalA.length!==2||originalB.length!==2 || (createOnly ? originalA[0]?.role!==createOnly||originalB[0]?.role!==createOnly : !allowed.some(roles=>roles.every((r,i)=>originalA[i]?.role===r&&originalB[i]?.role===r)))) throw Error('alignment landmarks unavailable');
   const a=createOnly?[originalA[0]]:originalA,b=createOnly?[originalB[0]]:originalB;
   const color=c=>Array.isArray(c)&&c.length===3&&c.every(v=>Number.isInteger(v)&&v>=0&&v<=255);
   for(let i=0;i<a.length;i++) {

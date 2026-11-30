@@ -140,6 +140,28 @@ export function paintedFocus(bytes, view, box, outline, beforeBytes) {
   return {count:new Set([...horizontal,...vertical]).size};
 }
 
+// Require actual adjacent opaque canvas and sufficient contrast on both axes.
+export function outlineSurround(bytes,view,box,outline,canvas) {
+  const p=decodePng(bytes),sx=p.width/view.width,sy=p.height/view.height,rgb=outline?.color;
+  if(!box||!['x','y','width','height'].every(k=>Number.isFinite(box[k]))||!Number.isFinite(sx)||!Number.isFinite(sy)||Math.abs(sx-sy)>.02||sx<.5||sx>4||!Number.isFinite(outline?.width)||outline.width<2||!Number.isFinite(outline?.offset)||outline.offset<=0||![rgb,canvas].every(c=>Array.isArray(c)&&c.length===3&&c.every(v=>Number.isInteger(v)&&v>=0&&v<=255)))throw Error('Focus surround unavailable');
+  const linear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};
+  const luminance=c=>.2126*linear(c[0])+.7152*linear(c[1])+.0722*linear(c[2]);
+  const ink=luminance(rgb),extent=outline.offset+outline.width;
+  function side(which) {
+    const horizontal=which==='top'||which==='bottom';
+    for(const t of [.25,.5,.75]) {
+      const x=horizontal?box.x+box.width*t:which==='left'?box.x-extent-1:box.x+box.width+extent+1;
+      const y=horizontal?which==='top'?box.y-extent-1:box.y+box.height+extent+1:box.y+box.height*t;
+      const px=Math.floor(x*sx),py=Math.floor(y*sy);if(px<0||py<0||px>=p.width||py>=p.height)return false;
+      const i=(py*p.width+px)*p.channels;if(p.channels===4&&p.pixels[i+3]!==255)return false;
+      const actual=[p.pixels[i],p.pixels[i+1],p.pixels[i+2]];if(actual.some((v,j)=>Math.abs(v-canvas[j])>4))return false;
+      const bg=luminance(actual),ratio=(Math.max(ink,bg)+.05)/(Math.min(ink,bg)+.05);if(ratio<3)return false;
+    }
+    return true;
+  }
+  if(!(side('top')||side('bottom'))||!(side('left')||side('right')))throw Error('Focus surround unavailable');
+}
+
 // Compare the composited artwork with the approved static master at matched scale.
 export function compareStatic(bytes, masterBytes, view, art) {
   const p=decodePng(bytes), m=decodePng(masterBytes), sx=p.width/view.width, sy=p.height/view.height;

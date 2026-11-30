@@ -5,9 +5,9 @@ set -eu
 [ "$#" -eq 11 ] || exit 80
 uid=$1; gid=$2; work=$3; target=$4; expected_net=$5; host_pid=$6; host_mnt=$7; artifact_sha=$8; driver_sha=$9
 mode=${10}; native_driver_sha=${11}
-[ "$mode" = ordinary ] || [ "$mode" = ordinary-a6-remainder ] || [ "$mode" = offline-diagnostic ] || [ "$mode" = offline-acceptance ] || exit 86
+[ "$mode" = ordinary ] || [ "$mode" = ordinary-a6-remainder ] || [ "$mode" = ordinary-a6-narrow-focus ] || [ "$mode" = offline-diagnostic ] || [ "$mode" = offline-acceptance ] || exit 86
 /usr/bin/python3 "$work/fixture/progress.py" "$work" shell-enter
-if [ "$mode" = ordinary ] || [ "$mode" = ordinary-a6-remainder ]; then
+if [ "$mode" = ordinary ] || [ "$mode" = ordinary-a6-remainder ] || [ "$mode" = ordinary-a6-narrow-focus ]; then
   [ "$(readlink /proc/self/ns/net)" = "$expected_net" ] || exit 83
 else
   [ "$(readlink /proc/self/ns/net)" != "$expected_net" ] || exit 83

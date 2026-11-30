@@ -28,6 +28,17 @@ export function diagnosticFocus(shot,before,after,focusedReference) {
   const n=neighbor.box,pad=neighbor.outset,extent=o+w;
   if(!(r.x+r.width+extent<=n.x-pad||n.x+n.width+pad<=r.x-extent||r.y+r.height+extent<=n.y-pad||n.y+n.height+pad<=r.y-extent))throw Error('diagnostic mask overlap');
   if((r.x-extent)*sx<0||(r.y-extent)*sy<0||(r.x+r.width+extent)*sx>p.width||(r.y+r.height+extent)*sy>p.height)throw Error('diagnostic focus clipped');
+  return focusTiles(p,sx,sy,r,o,w,rgb);
+}
+
+export function diagnosticNarrow(shot,before,after,role) {
+  const {p,sx,sy}=prepared(shot,before,after),r=before.focusRect,o=before.outlineOffset,w=before.outlineWidth,rgb=before.outlineColor;
+  if(!['create','save'].includes(role)||before.route!==(role==='create'?'today':'editor')||before.width!==300||before.height!==240||before.focus!==role||after.focus!==role||before.focusVisible!==true||after.focusVisible!==true||before.scrollY!==after.scrollY||!rectValid(r,before)||!stableRect(r,after.focusRect)||before.outlineStyle!=='solid'||after.outlineStyle!=='solid'||!Number.isFinite(o)||o<=0||o!==after.outlineOffset||!Number.isFinite(w)||w<2||w!==after.outlineWidth||!Array.isArray(rgb)||rgb.length!==3||!rgb.every((v,i)=>Number.isInteger(v)&&v>=0&&v<=255&&v===after.outlineColor?.[i]))throw Error('narrow focus unavailable');
+  const extent=o+w;if((r.x-extent)*sx<0||(r.y-extent)*sy<0||(r.x+r.width+extent)*sx>p.width||(r.y+r.height+extent)*sy>p.height)throw Error('narrow focus clipped');
+  return focusTiles(p,sx,sy,r,o,w,rgb);
+}
+
+function focusTiles(p,sx,sy,r,o,w,rgb) {
   const out=Buffer.alloc(SIZE*SIZE*3,96),positions=[.25,.5,.75];
   for(let side=0;side<4;side++)for(let j=0;j<3;j++) {
     const horizontal=side===0||side===2,scale=horizontal?sy:sx,tangentScale=horizontal?sx:sy,edge=side===0?r.y:side===1?r.x+r.width:side===2?r.y+r.height:r.x;

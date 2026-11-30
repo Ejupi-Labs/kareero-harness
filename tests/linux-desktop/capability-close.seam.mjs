@@ -5,7 +5,7 @@ import {runCases,createOrdinaryCapability,ordinaryLifecycleReason} from './cases
 import {settleOwnedDriver,armStartupSampler,matchesStartupSample} from './owner.mjs';
 import {createDriver} from './driver.mjs';
 import http from 'node:http';
-import {validatePairedFocusBindings,createRecorder} from './recorder.mjs';
+import {validatePairedFocusBindings,validateNarrowFocusFrame,createRecorder} from './recorder.mjs';
 
 const sha='a'.repeat(64);
 test('scope ownership remains primary over a separately failed settings close',()=>{assert.equal(ordinaryLifecycleReason(true,false),'OWNED_LIFECYCLE_UNKNOWN');assert.equal(ordinaryLifecycleReason(true,true),'OWNED_LIFECYCLE_UNKNOWN');assert.equal(ordinaryLifecycleReason(false,true),'XSETTINGS_LIFECYCLE_UNKNOWN');assert.equal(ordinaryLifecycleReason(false,false),null)});
@@ -92,6 +92,13 @@ test('remainder starts only its four ordered scenarios and binds capability to i
   const bad=createOrdinaryCapability(async()=>{throw Error('must not launch')},sha,'a6-inflight');await assert.rejects(()=>bad.startSession({scenario:'a6-early'}),e=>e.code==='A6_SELECTION_INVALID');await assert.rejects(()=>bad.startSession({scenario:'a6-inflight'}),e=>e.code==='A6_SELECTION_INVALID');
 });
 
+test('narrow-focus rejects wrong scenario before spawn and binds capability to narrow',async()=>{
+  const receipt=await settleOwnedDriver(ops());let starts=0,t=0;
+  const start=async({scenario})=>{starts++;return {bind:async()=>({sessionId:'s',appSha256:sha,appPid:12,windowId:'123',displayId:':1',targetId:'t',profileId:scenario,origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++t}),close:async()=>receipt}};
+  const wrong=createOrdinaryCapability(start,sha,'a6-narrow');await assert.rejects(()=>wrong.startSession({scenario:'a6-early'}),e=>e.code==='A6_SELECTION_INVALID'&&e.ownedLaunchState==='not-launched');assert.equal(starts,0);await assert.rejects(()=>wrong.startSession({scenario:'a6-narrow'}));assert.equal(starts,0);
+  const tracker=createOrdinaryCapability(start,sha,'a6-narrow'),session=await tracker.startSession({scenario:'a6-narrow'});await session.bind();await session.close();assert.equal(starts,1);assert.equal(tracker.result.status,'PASS');assert.ok(tracker.result.evidence.ordinaryCloseTraces['a6-narrow']);await assert.rejects(()=>tracker.startSession({scenario:'a6-narrow'}));assert.equal(starts,1);
+});
+
 test('media readback uses the native monotonic bracket and rejects an out-of-bracket receipt',async()=>{
   const factory=bad=>async()=>{const binding=()=>({sessionId:'s',appSha256:sha,appPid:12,windowId:'123',displayId:':1',targetId:'t',profileId:'a6-inflight',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:performance.now()});return {sessionId:'s',appSha256:sha,port:1,bind:async()=>binding(),bindTimed:async()=>binding(),setMedia:async()=>({source:'gtk-xsettings',appliedMonotonicMs:performance.now()+(bad?10000:0)}),close:async()=>({rootExited:true,ownedProcessesZero:true})}};
   const good=await createDriver({openOwner:factory(false)})({scenario:'a6-inflight'});await good.bind();const r=await good.setMediaBound('prefers-reduced-motion','reduce',{guard:'timed'});assert.ok(r.bindingBefore.monotonicMs<=r.value.appliedMonotonicMs&&r.value.appliedMonotonicMs<=r.bindingAfter.monotonicMs);await good.bind();assert.equal((await good.close()).timedEvidence,'VALID');
@@ -117,7 +124,17 @@ test('paired focus diagnostics require one target, one document and ordered dist
   const geometry={viewportWidth:600,viewportHeight:480,maskWidth:128,maskHeight:128};
   const frames=[{bindingBefore:b(1),bindingAfter:b(2),bracket:{before:10,after:20,timeOrigin:100},geometry,parentSha256:'b'.repeat(64),sha256:'c'.repeat(64)},{bindingBefore:b(3),bindingAfter:b(4),bracket:{before:21,after:30,timeOrigin:100},geometry:{...geometry},parentSha256:'d'.repeat(64),sha256:'e'.repeat(64)}];
   validatePairedFocusBindings(frames,sha,'a6-600x480');
+  const same=structuredClone(frames);same[1].sha256=same[0].sha256;assert.throws(()=>validatePairedFocusBindings(same,sha,'a6-600x480'));validatePairedFocusBindings(same,sha,'a6-600x480',{allowSameSchematic:true});
   for(const mutate of [f=>{f[1].bindingBefore.targetId='other'},f=>{f[1].bracket.timeOrigin=101},f=>{f[1].bracket.before=20},f=>{f[1].geometry.viewportWidth=599},f=>{f[1].parentSha256=f[0].parentSha256}]){const bad=structuredClone(frames);mutate(bad);assert.throws(()=>validatePairedFocusBindings(bad,sha,'a6-600x480'))}
+});
+
+test('narrow diagnostic is tied to a qualified role, phase and private target',()=>{
+  const b=t=>({sessionId:'s',appSha256:sha,appPid:12,windowId:'123',displayId:':1',targetId:'t',profileId:'a6-narrow',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:t});
+  const frame={role:'CREATE',phase:'AS_TABBED',bindingBefore:b(1),bindingAfter:b(2)},result={scenario:'a6-narrow',evidence:{checkpoints:{focusObservations:{create:{asTabbed:{geometry:'FULLY_VISIBLE',registration:'VERIFIED',paint:'VISIBLE'}}}}}};
+  validateNarrowFocusFrame(frame,result,sha);
+  const bad=structuredClone(frame);bad.bindingAfter.targetId='other';assert.throws(()=>validateNarrowFocusFrame(bad,result,sha));
+  const unqualified=structuredClone(result);unqualified.evidence.checkpoints.focusObservations.create.asTabbed.paint='UNAVAILABLE';assert.throws(()=>validateNarrowFocusFrame(frame,unqualified,sha));
+  assert.throws(()=>validateNarrowFocusFrame({...frame,phase:'AFTER_SCROLL'},result,sha));
 });
 
 test('prelaunch sampler requires empty baseline and drains only its in-flight attempt',async()=>{
