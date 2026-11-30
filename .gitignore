@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+.scannerwork/
+src-tauri/target/
+src-tauri/gen/
+*.sqlite3
+*.sqlite3-*
+*.profraw
+*.profdata
+*.lcov
+.env
+.env.*
+!.env.example

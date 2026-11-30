@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-local-goals"
+description = "Read local goals and create an explicitly requested local goal."
+commands.allow = ["get_today", "get_goal", "create_goal"]
