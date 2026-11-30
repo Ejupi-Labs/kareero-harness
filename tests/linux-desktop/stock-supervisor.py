@@ -1,6 +1,7 @@
 """Stock-runner diagnostic; raw child output stays in bounded private memory."""
 import ctypes
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -67,6 +68,86 @@ def family(root):
         if info(pid)['start']!=before['start']: fail('PROCESS_TREE_RACE')
         if len(found)>128: fail('PROCESS_TREE_LIMIT')
     return found
+
+def privilege_decision(role,same_uid,cap_zero,child_is_app,parent_is_app):
+    if same_uid and cap_zero:return 'ACCEPT'
+    if role=='BWRAP' and same_uid and not cap_zero and child_is_app is False and parent_is_app is True:return 'WAIT'
+    return 'REJECT'
+
+def direct_inventory(root,root_start,keep):
+    if root in keep:fail('OWNED_DIRECT_INVENTORY_UNKNOWN')
+    expected={**keep,root:root_start}
+    if children(os.getpid())!=set(expected):fail('OWNED_DIRECT_INVENTORY_UNKNOWN')
+    for pid,start in expected.items():
+        current=info(pid)
+        if current['start']!=start or current['state']=='Z':fail('OWNED_DIRECT_INVENTORY_UNKNOWN')
+    if children(os.getpid())!=set(expected):fail('OWNED_DIRECT_INVENTORY_UNKNOWN')
+
+def userns_parent_matches(root,root_start,pid,pid_start):
+    appfd=childfd=parentfd=None
+    try:
+        appfd=os.open(f'/proc/{root}/ns/user',os.O_RDONLY|os.O_CLOEXEC)
+        childfd=os.open(f'/proc/{pid}/ns/user',os.O_RDONLY|os.O_CLOEXEC)
+        # Linux nsfs.h: NS_GET_PARENT is _IO(0xb7, 0x2).
+        parentfd=fcntl.ioctl(childfd,0xb702)
+        appstat=os.fstat(appfd);childstat=os.fstat(childfd);parentstat=os.fstat(parentfd)
+        selfstat=os.stat('/proc/self/ns/user');appnow=os.stat(f'/proc/{root}/ns/user');childnow=os.stat(f'/proc/{pid}/ns/user')
+        key=lambda s:(s.st_dev,s.st_ino)
+        if info(root)['start']!=root_start or info(pid)['start']!=pid_start or key(appstat)!=key(appnow) or key(childstat)!=key(childnow):return None
+        return key(appstat)==key(selfstat) and key(childstat)!=key(appstat) and key(parentstat)==key(appstat)
+    except (OSError,ValueError,Incomplete):return None
+    finally:
+        for fd in (parentfd,childfd,appfd):
+            if fd is not None:os.close(fd)
+
+def audit_family_privilege(root,root_start,keep,bwrap_path,bwrap_hash,env,row,phase):
+    try:
+        direct_inventory(root,root_start,keep)
+        members=family(root)
+        if root not in members or members[root]['start']!=root_start:fail('APP_IDENTITY_UNKNOWN')
+        app_user=os.readlink(f'/proc/{root}/ns/user');self_user=os.readlink('/proc/self/ns/user')
+        if app_user!=self_user:fail('APP_USER_NAMESPACE_UNKNOWN')
+        waiting=False
+        for pid,p in members.items():
+            status=Path(f'/proc/{pid}/status').read_text(encoding='ascii')
+            uid=re.search(r'^Uid:\s*(\d+)\s+(\d+)\s+',status,re.M)
+            cap=re.search(r'^CapEff:\s*([0-9a-fA-F]+)\s*$',status,re.M)
+            if not uid or not cap:fail('FAMILY_PRIVILEGE_UNKNOWN')
+            if not re.search(r'^Max core file size\s+0\s+0\s+',Path(f'/proc/{pid}/limits').read_text(encoding='ascii'),re.M):fail('FAMILY_CORE_LIMIT_UNKNOWN')
+            same_uid=[uid.group(1),uid.group(2)]==[str(os.getuid()),str(os.geteuid())]
+            cap_zero=int(cap.group(1),16)==0
+            if same_uid and cap_zero:
+                if info(pid)['start']!=p['start']:fail('PROCESS_TREE_RACE')
+                continue
+            child_user=os.readlink(f'/proc/{pid}/ns/user')
+            executable=os.readlink(f'/proc/{pid}/exe')
+            role='APP' if pid==root else 'OTHER'
+            if pid!=root and executable==str(bwrap_path) and digest(f'/proc/{pid}/exe')==bwrap_hash and digest(bwrap_path)==bwrap_hash:
+                role='BWRAP'
+            elif pid!=root and Path(executable).name=='WebKitWebProcess':
+                try:package_owns(Path(executable),'libwebkit2gtk-4.1-0',env);role='WEBKIT_RENDERER'
+                except (Incomplete,OSError,UnicodeError,subprocess.SubprocessError):role='OTHER'
+            if info(pid)['start']!=p['start']:fail('PROCESS_TREE_RACE')
+            parent_is_app=userns_parent_matches(root,root_start,pid,p['start']) if role=='BWRAP' and same_uid and not cap_zero else None
+            decision=privilege_decision(role,same_uid,cap_zero,child_user==app_user,parent_is_app)
+            if row['firstPrivilegeObservation'] is None:
+                row['firstPrivilegeObservation']={'phase':phase,'role':role,'sameUid':same_uid,'capEff':'ZERO' if cap_zero else 'NONZERO',
+                    'childUserIsApp':child_user==app_user,'childUserParentIsApp':'UNKNOWN' if parent_is_app is None else parent_is_app,
+                    'decision':decision}
+            if decision=='REJECT':fail('FAMILY_PRIVILEGE_UNAVAILABLE')
+            if decision=='WAIT':waiting=True
+        direct_inventory(root,root_start,keep)
+        return members,waiting
+    except Incomplete:
+        if row['firstPrivilegeObservation'] is None:
+            row['firstPrivilegeObservation']={'phase':phase,'role':'UNKNOWN','sameUid':'UNKNOWN','capEff':'UNKNOWN',
+                'childUserIsApp':'UNKNOWN','childUserParentIsApp':'UNKNOWN','decision':'UNAVAILABLE'}
+        raise
+    except (OSError,UnicodeError,ValueError):
+        if row['firstPrivilegeObservation'] is None:
+            row['firstPrivilegeObservation']={'phase':phase,'role':'UNKNOWN','sameUid':'UNKNOWN','capEff':'UNKNOWN',
+                'childUserIsApp':'UNKNOWN','childUserParentIsApp':'UNKNOWN','decision':'UNAVAILABLE'}
+        fail('FAMILY_PRIVILEGE_UNKNOWN')
 def command(argv,env,timeout=5,input_bytes=None,observation=None,phase=None):
     entry=None
     if observation is not None:
@@ -283,7 +364,7 @@ def create_case_workspace(root,name,row):
     for item in ('home','data','config','cache','runtime'): (case_root/item).mkdir(mode=0o700)
     return case_root
 
-def case(name,exe,exe_hash,root,control,library,library_hash):
+def case(name,exe,exe_hash,root,control,library,library_hash,bwrap_path,bwrap_hash):
     if name!='normal' or control is not False:fail('PRODUCT_ONLY_SCOPE')
     row={'case':name,'status':'INCOMPLETE','reason':'INITIAL','sandboxRequested':'PRODUCT_NORMAL',
          'sandboxReadback':'UNKNOWN','launchEnv':'UNKNOWN','stockContext':'UNKNOWN','windowObserved':False,'load':'UNKNOWN','visible':'UNKNOWN','renderers':[],
@@ -293,7 +374,8 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
          'stderrClasses':[],'glibSites':[],'terminal':{'kind':'UNKNOWN','value':None},
          'renderReady':'UNKNOWN','helperPhases':[],'geometryCheck':'NOT_REACHED','geometryStability':'NOT_REACHED','pixelCheck':'NOT_REACHED','rendererStability':'NOT_REACHED',
          'closeMethod':'NONE','streamsClosed':False,'familyZero':False,'displayClosed':False,'setupStage':'INITIAL','appLaunched':False,
-         'callerSandboxEnv':'ABSENT','preExecObserved':False,'transitionEnvEmptyObserved':False}
+         'callerSandboxEnv':'ABSENT','preExecObserved':False,'transitionEnvEmptyObserved':False,
+         'argv':'UNKNOWN','firstPrivilegeObservation':None,'familyPrivilege':'UNKNOWN','directInventory':'UNKNOWN','familyStability':'NOT_REACHED'}
     try:
         case_root=create_case_workspace(root,name,row)
         row['setupStage']='DISPLAY_SELECTION'
@@ -371,13 +453,25 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
                     row['preExecObserved']=True;continue
                 if set(actual_env)!=expected_env or len(actual_env)!=len(expected_env):fail('APP_ENV_UNKNOWN')
                 row['launchEnv']='MATCHED'
+                with open(f'/proc/{app.proc.pid}/cmdline','rb') as f:cmdline=f.read(4097)
+                if cmdline!=os.fsencode(str(exe))+b'\0':fail('APP_ARGV_UNKNOWN')
+                if info(app.proc.pid)['start']!=app.start:fail('APP_IDENTITY_UNKNOWN')
+                row['argv']='MATCHED'
                 status=Path(f'/proc/{app.proc.pid}/status').read_text(encoding='ascii')
                 ownstatus=Path('/proc/self/status').read_text(encoding='ascii')
                 def field(text,key):
                     match=re.search(r'^'+key+r':\s*(.+)$',text,re.M)
                     if not match:fail('APP_CONTEXT_UNKNOWN')
                     return match.group(1).strip()
-                if field(status,'Uid').split()[:2]!=[str(os.getuid()),str(os.geteuid())] or not re.fullmatch('0+',field(status,'CapEff')) or field(status,'NoNewPrivs')!=field(ownstatus,'NoNewPrivs'):
+                app_same_uid=field(status,'Uid').split()[:2]==[str(os.getuid()),str(os.geteuid())]
+                app_cap=field(status,'CapEff');app_cap_zero=bool(re.fullmatch('0+',app_cap))
+                if not app_same_uid or not app_cap_zero:
+                    if row['firstPrivilegeObservation'] is None:
+                        row['firstPrivilegeObservation']={'phase':'APP_CONTEXT','role':'APP','sameUid':app_same_uid,
+                            'capEff':'ZERO' if app_cap_zero else 'NONZERO' if re.fullmatch('[0-9a-fA-F]+',app_cap) else 'UNKNOWN',
+                            'childUserIsApp':True,'childUserParentIsApp':'UNKNOWN','decision':'REJECT'}
+                    fail('APP_CONTEXT_UNKNOWN')
+                if field(status,'NoNewPrivs')!=field(ownstatus,'NoNewPrivs'):
                     fail('APP_CONTEXT_UNKNOWN')
                 if any(os.readlink(f'/proc/{app.proc.pid}/ns/{n}')!=os.readlink(f'/proc/self/ns/{n}') for n in ('pid','mnt','net')):fail('APP_CONTEXT_UNKNOWN')
                 row['appCoreLimit']='UNKNOWN';row['observedFamilyCoreLimits']='UNKNOWN'
@@ -391,12 +485,16 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
                 if not mapped or digest(library)!=library_hash:fail('WEBKIT_LIBRARY_UNAVAILABLE')
                 if info(app.proc.pid)['start']!=app.start:fail('APP_IDENTITY_UNKNOWN')
                 row['webkitLibrary']='MATCHED'
-                members=family(app.proc.pid)
+                row['familyPrivilege']='UNKNOWN';row['directInventory']='UNKNOWN';row['renderers']=[];row['rendererPredicates']='UNKNOWN';renderer_ids={};window=None
+                members,waiting=audit_family_privilege(app.proc.pid,app.start,keep,bwrap_path,bwrap_hash,env,row,'STARTUP')
+                row['directInventory']='MATCHED'
+                if waiting:
+                    row['familyPrivilege']='BWRAP_SETTLING';row['renderers']=[];row['rendererPredicates']='UNKNOWN';renderer_ids={};window=None
+                    continue
+                row['familyPrivilege']='SETTLED';family_ids={pid:p['start'] for pid,p in members.items()}
                 current=[];current_ids={}
                 for pid,p in members.items():
                     memberstatus=Path(f'/proc/{pid}/status').read_text(encoding='ascii')
-                    if field(memberstatus,'Uid').split()[:2]!=[str(os.getuid()),str(os.geteuid())] or not re.fullmatch('0+',field(memberstatus,'CapEff')):
-                        fail('FAMILY_PRIVILEGE_UNAVAILABLE')
                     if not re.search(r'^Max core file size\s+0\s+0\s+',Path(f'/proc/{pid}/limits').read_text(encoding='ascii'),re.M):fail('FAMILY_CORE_LIMIT_UNKNOWN')
                     executable=os.readlink(f'/proc/{pid}/exe')
                     if Path(executable).name!='WebKitWebProcess':continue
@@ -422,13 +520,14 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
                 text=command(['/usr/bin/xdotool','search','--onlyvisible','--pid',str(app.proc.pid)],env,timeout=2).decode('ascii').split()
                 if len(text)==1 and text[0].isdigit():window=text[0];row['windowObserved']=True
             except Incomplete as error:
-                if str(error) in ('APP_IDENTITY_UNKNOWN','APP_ENV_UNKNOWN','APP_CONTEXT_UNKNOWN','APP_CORE_LIMIT_UNKNOWN','FAMILY_PRIVILEGE_UNAVAILABLE','FAMILY_CORE_LIMIT_UNKNOWN'):
+                if str(error) in ('APP_IDENTITY_UNKNOWN','APP_ENV_UNKNOWN','APP_ARGV_UNKNOWN','APP_CONTEXT_UNKNOWN','APP_USER_NAMESPACE_UNKNOWN','APP_CORE_LIMIT_UNKNOWN','OWNED_DIRECT_INVENTORY_UNKNOWN','FAMILY_PRIVILEGE_UNAVAILABLE','FAMILY_PRIVILEGE_UNKNOWN','FAMILY_CORE_LIMIT_UNKNOWN'):
                     raise
             except (FileNotFoundError,ProcessLookupError,subprocess.TimeoutExpired,UnicodeError):pass
             if control and b'CONTROL_SANDBOX_ENABLED\n' in events:row['sandboxReadback']='ENABLED'
             if control and b'CONTROL_LOAD_FINISHED\n' in events:row['load']='FINISHED'
             if window and row['renderers'] and (not control or b'CONTROL_RENDER_READY\n' in events):break
         if row['launchEnv']!='MATCHED':fail('APP_REEXEC_ENV_UNOBSERVED')
+        if row['familyPrivilege']!='SETTLED':fail('FAMILY_PRIVILEGE_UNSETTLED')
         if window and app.proc.poll() is None:
             assert_display_owner(xvfb,display_number)
             command(['/usr/bin/xdotool','windowactivate','--sync',window],env,observation=row['helperPhases'],phase='ACTIVATE')
@@ -436,7 +535,12 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
             if renderer_ids:
                 pump(sel,.25)
                 if app.proc.poll() is not None or info(app.proc.pid)['start']!=app.start or digest(f'/proc/{app.proc.pid}/exe')!=exe_hash:fail('APP_IDENTITY_UNKNOWN')
-                live=family(app.proc.pid)
+                row['directInventory']='UNKNOWN'
+                live,waiting=audit_family_privilege(app.proc.pid,app.start,keep,bwrap_path,bwrap_hash,env,row,'RECHECK')
+                row['directInventory']='MATCHED'
+                if waiting:fail('FAMILY_PRIVILEGE_UNSETTLED')
+                row['familyStability']='MATCHED' if {pid:p['start'] for pid,p in live.items()}==family_ids else 'MISMATCH'
+                if row['familyStability']!='MATCHED':fail('FAMILY_CHANGED')
                 actual={pid:p['start'] for pid,p in live.items() if Path(os.readlink(f'/proc/{pid}/exe')).name=='WebKitWebProcess'}
                 def unchanged_renderer(pid,identity):
                     if pid not in live or live[pid]['start']!=identity[0] or os.readlink(f'/proc/{pid}/ns/mnt')!=identity[2] or digest(f'/proc/{pid}/exe')!=identity[3]:return False
@@ -492,7 +596,7 @@ def case(name,exe,exe_hash,root,control,library,library_hash):
         if not wait_for(sel,lambda:not Path(f'/tmp/.X11-unix/X{display_number}').exists() and not Path(f'/tmp/.X{display_number}-lock').exists(),5):fail('DISPLAY_CLOSE_UNKNOWN')
         if not finish_foreign(sel,{}):fail('HELPER_FAMILY_UNKNOWN')
         row['displayClosed']=True
-        if row['launchEnv']!='MATCHED' or row['stockContext']!='MATCHED' or row['webkitLibrary']!='MATCHED' or not row['windowObserved'] or not row['renderers'] or row['rendererStability']!='MATCHED' or row['terminal']!={'kind':'EXIT','value':0}:fail('PRODUCT_OBSERVATION_INCOMPLETE')
+        if row['launchEnv']!='MATCHED' or row['argv']!='MATCHED' or row['stockContext']!='MATCHED' or row['webkitLibrary']!='MATCHED' or row['directInventory']!='MATCHED' or row['familyPrivilege']!='SETTLED' or row['familyStability']!='MATCHED' or not row['windowObserved'] or not row['renderers'] or row['rendererStability']!='MATCHED' or row['terminal']!={'kind':'EXIT','value':0}:fail('PRODUCT_OBSERVATION_INCOMPLETE')
         if row['rendererPredicates']!='ALL_MATCH' or any(x['sandboxEnv']!='SET_1' or x['disableEnv']!='ABSENT' for x in row['renderers']):fail('SANDBOX_UNQUALIFIED')
         row['status']='OBSERVED';row['reason']='NONE'
     except (Incomplete,OSError,ValueError,UnicodeError,subprocess.SubprocessError) as error:
@@ -545,6 +649,7 @@ def main():
         for path,name in ((Path('/usr/bin/bwrap'),'bubblewrap'),(Path('/usr/bin/xdg-dbus-proxy'),'xdg-dbus-proxy'),(Path('/usr/bin/Xvfb'),'xvfb')):
             if not path.is_file():fail('PACKAGE_FILE_UNKNOWN')
             package_owns(path,name,env)
+        bwrap_path=Path('/usr/bin/bwrap').resolve(strict=True);bwrap_hash=digest(bwrap_path)
         library=Path('/usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0').resolve(strict=True)
         if not library.is_file():fail('PACKAGE_FILE_UNKNOWN')
         package_owns(library,'libwebkit2gtk-4.1-0',env)
@@ -554,7 +659,7 @@ def main():
         temp=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
         artifact=Path(os.environ['KAR13_ARTIFACT']);source=Path(os.environ['KAR13_SOURCE'])
         expected_hash=os.environ['KAR13_ARTIFACT_SHA'];expected_bytes=os.environ['KAR13_ARTIFACT_BYTES']
-        if not re.fullmatch(r'[0-9a-f]{64}',expected_hash) or not re.fullmatch(r'[1-9][0-9]{0,12}',expected_bytes):fail('ARTIFACT_BINDING_UNKNOWN')
+        if expected_hash!='0f724ff930ffd6a65260e8c5a188a51fa72ac6faf2f0379328576309c1401390' or expected_bytes!='13756224':fail('ARTIFACT_BINDING_UNKNOWN')
         if not artifact.is_absolute() or artifact.is_symlink() or not artifact.is_file() or not source.is_absolute() or source.is_symlink() or not source.is_dir():fail('ARTIFACT_BINDING_UNKNOWN')
         artifact=artifact.resolve(strict=True);source=source.resolve(strict=True)
         if not artifact.is_relative_to(temp) or not source.is_relative_to(temp) or source.name!='source' or artifact!=source.parent/'target/x86_64-unknown-linux-gnu/release/kareero':fail('ARTIFACT_BINDING_UNKNOWN')
@@ -567,7 +672,7 @@ def main():
         facts['artifactSha256']=expected_hash;facts['artifactBytes']=int(expected_bytes);facts['elfMachine']='x86_64'
         subreaper()
         if children(os.getpid()):fail('PREEXISTING_CHILDREN_UNKNOWN')
-        facts['stage']='NORMAL_CASE';first=case('normal',artifact,expected_hash,root,False,library,library_hash);facts['cases'].append(first)
+        facts['stage']='NORMAL_CASE';first=case('normal',artifact,expected_hash,root,False,library,library_hash,bwrap_path,bwrap_hash);facts['cases'].append(first)
         facts['stage']='POSTCHECK'
         verify_inputs()
         if first['status']=='OBSERVED' and first['familyZero'] and first['displayClosed'] and first['streamsClosed']:
