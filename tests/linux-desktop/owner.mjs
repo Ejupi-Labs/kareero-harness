@@ -45,7 +45,7 @@ export function hasMappedLibrary(maps,library){
   return maps.split('\n').some(line=>line.trim().split(/\s+/).slice(5).join(' ')===library);
 }
 async function verifyWebkitPackages(){
-  const names=['webkit2gtk-driver','libwebkit2gtk-4.1-0','libwebkit2gtk-4.1-dev'];let text;
+  const names=['webkitgtk-webdriver','libwebkit2gtk-4.1-0','libwebkit2gtk-4.1-dev'];let text;
   try{({stdout:text}=await exec('/usr/bin/dpkg-query',['-W','-f=${Package}|${Version}|${Architecture}|${db:Status-Status}\n',...names],{timeout:3000,maxBuffer:4096}))}catch{fail('WEBKIT_PACKAGE_UNAVAILABLE')}
   const seen=new Set();for(const line of text.trim().split('\n')){
     const fields=line.split('|');if(fields.length!==4||!names.includes(fields[0])||seen.has(fields[0])||fields[1]!=='2.52.6-0ubuntu0.26.04.2'||fields[2]!=='amd64'||fields[3]!=='installed')fail('WEBKIT_PACKAGE_UNAVAILABLE');

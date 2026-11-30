@@ -28,8 +28,8 @@ def prepare_ordinary_driver(work,run,versions,facts):
     help_text=run('webkit-driver-help',[str(native),'--help']).read_text(encoding='utf8',errors='strict')
     if '--port' not in help_text or '--host' not in help_text:raise StageError('WEBKIT_DRIVER_HELP_INVALID')
     owner=run('webkit-driver-owner',['dpkg-query','-S',str(native)]).read_text(encoding='utf8',errors='strict').strip()
-    if owner not in (f'webkit2gtk-driver: {native}',f'webkit2gtk-driver:amd64: {native}'):raise StageError('WEBKIT_DRIVER_OWNER_MISMATCH')
-    names=('webkit2gtk-driver','libwebkit2gtk-4.1-0','libwebkit2gtk-4.1-dev')
+    if owner not in (f'webkitgtk-webdriver: {native}',f'webkitgtk-webdriver:amd64: {native}'):raise StageError('WEBKIT_DRIVER_OWNER_MISMATCH')
+    names=('webkitgtk-webdriver','libwebkit2gtk-4.1-0','libwebkit2gtk-4.1-dev')
     package_text=run('webkit-package-identities',['dpkg-query','-W','-f=${Package}|${Version}|${Architecture}|${db:Status-Status}\n',*names]).read_text(encoding='utf8',errors='strict')
     packages={}
     for line in package_text.splitlines():
@@ -47,7 +47,7 @@ def prepare_ordinary_driver(work,run,versions,facts):
     if not pc.is_absolute() or pc.is_symlink() or not pc.is_file():raise StageError('WEBKIT_PC_FILE_INVALID')
     pc_owner=run('webkit-pc-owner',['dpkg-query','-S',str(pc)]).read_text(encoding='utf8',errors='strict').strip()
     if pc_owner not in (f'libwebkit2gtk-4.1-dev: {pc}',f'libwebkit2gtk-4.1-dev:amd64: {pc}'):raise StageError('WEBKIT_PC_OWNER_MISMATCH')
-    verified=run('webkit-package-verify',['dpkg','--verify','webkit2gtk-driver']).read_text(encoding='utf8',errors='strict')
+    verified=run('webkit-package-verify',['dpkg','--verify','webkitgtk-webdriver']).read_text(encoding='utf8',errors='strict')
     if verified.strip() or hashlib.sha256(native.read_bytes()).hexdigest()!=native_sha:raise StageError('WEBKIT_DRIVER_PACKAGE_VERIFY_FAILED')
     facts['webkitBinding']={'pkgConfigVersion':versions['webkit'],'packageVersions':packages,'architecture':'amd64',
                             'driverBytes':len(native_bytes),'driverSha256':native_sha,'packageVerifyClean':True,
