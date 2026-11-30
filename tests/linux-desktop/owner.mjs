@@ -178,6 +178,9 @@ export async function recoverStartup({sessionId,mark,deleteSession,signalDriver,
 // observed first; a failed or ambiguous step cannot qualify a cold reopen.
 export async function settleOwnedDriver(ops){
   const trace={appAbsent:false,sessionDelete:'NOT_ATTEMPTED',deleteClass:'NOT_OBSERVED',deleteStatus:null,signal:'NOT_ATTEMPTED',driverExitObserved:false,driverExitCode:null,driverExitSignal:null,driverClose:false,stdoutEof:false,stderrEof:false,native:'UNKNOWN',recovery:'NOT_NEEDED',familyZero:false,postflight:'NOT_RUN',settlement:'UNKNOWN'};
+  const ordinary=ops.ordinaryCapability?{stage:'PREVALIDATE',identity:'UNKNOWN',gesture:'NOT_ATTEMPTED',normalAppState:'UNKNOWN',finalAppState:'UNKNOWN',appRecovery:'NOT_ATTEMPTED',normalClose:'UNKNOWN',fixtureSettlement:'UNKNOWN',settingsRestore:'NOT_REQUIRED'}:null;
+  const appState=value=>['ABSENT','EXITED','ZOMBIE','RUNNING','UNKNOWN'].includes(value)?value:'UNKNOWN';
+  let failureObserved=false;const step=value=>{if(ordinary&&!failureObserved)ordinary.stage=value},failed=()=>{failureObserved=true};
   const safeSignal=value=>value===null?null:['SIGTERM','SIGKILL','SIGINT','SIGQUIT','SIGABRT','SIGSEGV','SIGPIPE','SIGHUP'].includes(value)?value:'OTHER';
   const update=()=>{
     const s=ops.state();trace.driverExitObserved=s.exitObserved===true;
@@ -187,16 +190,35 @@ export async function settleOwnedDriver(ops){
     trace.stdoutEof=s.stdoutEof===true;trace.stderrEof=s.stderrEof===true;
   };
   try{
-    await ops.closeApp();trace.appAbsent=true;
-    try{await ops.deleteSession();trace.sessionDelete='RETURNED'}catch(error){
+    let closeFailure=null;
+    try{
+      await ops.closeApp(ordinary);
+      if(ordinary){ordinary.normalAppState=appState(await ops.observeApp());ordinary.finalAppState=ordinary.normalAppState;if(ordinary.normalAppState!=='ABSENT')throw new CapabilityUnavailable('APP_CLOSE_UNKNOWN');ordinary.normalClose='PROVED'}
+      trace.appAbsent=true;
+    }catch(error){
+      if(!ordinary)throw error;
+      failed();closeFailure=error;ordinary.normalClose='UNKNOWN';
+      try{ordinary.normalAppState=appState(await ops.observeApp())}catch{ordinary.normalAppState='UNKNOWN'}
+      ordinary.finalAppState=ordinary.normalAppState;
+      if(ordinary.identity==='VERIFIED'&&ordinary.normalAppState==='RUNNING'){
+        try{ordinary.appRecovery=await ops.recoverApp()}catch{ordinary.appRecovery='UNKNOWN'}
+        if(!['ALREADY_ABSENT','ALREADY_EXITED','SIGNALED_EXITED','SIGNALED_PENDING'].includes(ordinary.appRecovery))ordinary.appRecovery='UNKNOWN';
+        if(ordinary.appRecovery!=='UNKNOWN')try{ordinary.finalAppState=appState(await ops.waitApp())}catch{ordinary.finalAppState='UNKNOWN'}
+      }
+      if(ordinary.finalAppState!=='ABSENT'&&!['ZOMBIE','EXITED'].includes(ordinary.finalAppState))throw error;
+      trace.appAbsent=ordinary.finalAppState==='ABSENT';
+    }
+    step('SESSION_DELETE');try{await ops.deleteSession();trace.sessionDelete='RETURNED'}catch(error){
+      failed();
       const classification=error?.protocol?.classification,status=error?.protocol?.status;
       trace.sessionDelete=classification==='HTTP_ERROR'?'REJECTED':'UNKNOWN';
       if(['HTTP_ERROR','MALFORMED_JSON','INVALID_ENVELOPE','INVALID_STATUS','OVERSIZE','INCOMPLETE','TIMEOUT','TRANSPORT'].includes(classification))trace.deleteClass=classification;
       if(Number.isInteger(status)&&status>=100&&status<=599)trace.deleteStatus=status;
     }
     update();
-    if(trace.driverExitObserved)trace.signal='ALREADY_EXITED';
-    else{try{trace.signal=(await ops.signalDriver())?'SENT':'NOT_SENT'}catch{trace.signal='UNKNOWN'}}
+    step('DRIVER_SIGNAL');if(trace.driverExitObserved)trace.signal='ALREADY_EXITED';
+    else{try{trace.signal=(await ops.signalDriver())?'SENT':'NOT_SENT'}catch{failed();trace.signal='UNKNOWN'}}
+    step('DRIVER_TERMINAL');
     await ops.waitDriver();update();trace.native=await ops.nativeState();
     if(trace.native==='PRESENT'&&(trace.signal==='SENT'||trace.driverExitObserved)){
       try{trace.recovery=await ops.recoverNative(trace.driverExitObserved)}catch{trace.recovery='UNKNOWN'}
@@ -205,14 +227,17 @@ export async function settleOwnedDriver(ops){
     }
     if(trace.native==='PRESENT')trace.native=await ops.waitNative();
     update();
+    if(ordinary&&!trace.appAbsent){try{ordinary.finalAppState=appState(await ops.waitApp())}catch{ordinary.finalAppState='UNKNOWN'}if(ordinary.finalAppState!=='ABSENT')throw closeFailure;trace.appAbsent=true}
     const terminal=trace.driverExitObserved&&((trace.driverExitCode!==null&&trace.driverExitSignal===null)||(trace.driverExitCode===null&&trace.driverExitSignal!==null));
     if(!terminal||!trace.driverClose||!trace.stdoutEof||!trace.stderrEof||trace.native!=='ABSENT'||trace.recovery==='UNKNOWN'||trace.signal==='UNKNOWN')throw new CapabilityUnavailable('DRIVER_CLOSE_UNKNOWN');
-    trace.familyZero=await ops.waitZero();if(!trace.familyZero)throw new CapabilityUnavailable('DRIVER_CLOSE_UNKNOWN');
-    await ops.finalize();trace.postflight='PASS';
+    step('FAMILY_BASELINE');trace.familyZero=await ops.waitZero();if(!trace.familyZero)throw new CapabilityUnavailable('DRIVER_CLOSE_UNKNOWN');
+    step('CUSTODY_POSTFLIGHT');await ops.finalize();trace.postflight='PASS';
     trace.settlement=trace.recovery==='NOT_NEEDED'&&trace.sessionDelete==='RETURNED'&&trace.driverExitCode===0&&trace.signal!=='NOT_SENT'?'NORMAL':'DRIVER_RECOVERY';
-    return {rootExited:true,ownedProcessesZero:true,closeTrace:trace};
+    if(ordinary){ordinary.fixtureSettlement='CLOSED';if(closeFailure)throw closeFailure;step('COMPLETE')}
+    return {rootExited:true,ownedProcessesZero:true,closeTrace:trace,...(ordinary?{ordinaryCloseTrace:{...ordinary,driver:trace}}:{})};
   }catch(error){
-    const result=error instanceof CapabilityUnavailable?error:new CapabilityUnavailable('DRIVER_CLOSE_UNKNOWN');result.closeTrace=trace;throw result;
+    try{update()}catch{/* Retain only the direct bounded state already available. */}
+    const result=error instanceof CapabilityUnavailable?error:new CapabilityUnavailable('DRIVER_CLOSE_UNKNOWN');result.closeTrace=trace;if(ordinary)result.ordinaryCloseTrace={...ordinary,driver:trace};throw result;
   }
 }
 async function tree(root){
@@ -498,6 +523,12 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
       if(!nativeAnchor)fail('NATIVE_DRIVER_IDENTITY_UNAVAILABLE');
       const nativeInode=(await stat(`/proc/${nativeAnchor.pid}`,{bigint:true})).ino.toString();
       if(nativeInode==='0'||await processStart(nativeAnchor.pid)!==nativeAnchor.start)fail('NATIVE_DRIVER_IDENTITY_UNAVAILABLE');
+      let capabilityAppAnchor=null;
+      if(mode==='ordinary'){
+        const inode=(await stat(`/proc/${scope.app.pid}`,{bigint:true})).ino.toString(),parent=scope.app.ppid;
+        if(inode==='0'||!Number.isSafeInteger(parent)||parent<=1||await processStart(scope.app.pid)!==scope.app.start)fail('APP_IDENTITY_CHANGED');
+        capabilityAppAnchor={inode,parent,parentStart:await processStart(parent)};
+      }
       const initialAuditMs=performance.now()-initialAuditAt;
       const webIdentity=scope.web.map(p=>[p.pid,p.start,p.exe,p.sha256,p.seccomp,p.mnt]).sort((a,b)=>a[0]-b[0]);
       let fastState=null;
@@ -619,14 +650,36 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
             try{const text=await readFile(`/proc/${native.pid}/stat`,'utf8');const start=text.slice(text.lastIndexOf(')')+2).trim().split(/\s+/)[19];const inode=(await stat(`/proc/${native.pid}`,{bigint:true})).ino.toString();return start===native.start&&inode===nativeInode?'PRESENT':'UNKNOWN'}
             catch(error){return error?.code==='ENOENT'?'ABSENT':'UNKNOWN'}
           };
-          const receipt=await settleOwnedDriver({
-            closeApp:async()=>{
+          const observeCapabilityApp=async()=>{
+            if(!capabilityAppAnchor)return 'UNKNOWN';
+            try{
+              const text=await readFile(`/proc/${appPid}/stat`,'utf8'),fields=text.slice(text.lastIndexOf(')')+2).trim().split(/\s+/);
+              const inode=(await stat(`/proc/${appPid}`,{bigint:true})).ino.toString();
+              if(fields[19]!==scope.app.start||inode!==capabilityAppAnchor.inode||await processStart(appPid)!==scope.app.start)return 'UNKNOWN';
+              if(fields[0]==='Z')return 'ZOMBIE';
+              if(['X','x'].includes(fields[0]))return 'EXITED';
+              return ['R','S','D','T','t','W','K','P','I'].includes(fields[0])?'RUNNING':'UNKNOWN';
+            }catch(error){return error?.code==='ENOENT'?'ABSENT':'UNKNOWN'}
+          };
+          let receipt;
+          try{receipt=await settleOwnedDriver({
+            ordinaryCapability:!!capabilityAppAnchor,
+            closeApp:async diagnostic=>{
               if(!native)fail('DRIVER_IDENTITY_UNAVAILABLE');
               const current=validateBinding(await binding(false),artifactSha256);
               if(!current.foreground||current.appPid!==appPid||current.windowId!==windowId||current.targetId!==targetId)fail('FOREGROUND_LOST');
-              await exec('/usr/bin/xdotool',['key','Alt+F4'],{timeout:3000,maxBuffer:1024});
+              if(diagnostic){diagnostic.identity='VERIFIED';diagnostic.stage='GESTURE';diagnostic.gesture='ATTEMPTED'}
+              try{await exec('/usr/bin/xdotool',['key','Alt+F4'],{timeout:3000,maxBuffer:1024});if(diagnostic)diagnostic.gesture='RETURNED'}
+              catch(error){if(diagnostic)diagnostic.gesture=Number.isInteger(error?.code)?'FAILED':'UNKNOWN';throw error}
+              if(diagnostic)diagnostic.stage='APP_WAIT';
               await waitUntil(async()=>!await exists(appPid),10000);
             },
+            observeApp:observeCapabilityApp,
+            recoverApp:async()=>{
+              if(!capabilityAppAnchor||await processStart(capabilityAppAnchor.parent)!==capabilityAppAnchor.parentStart)fail('APP_IDENTITY_CHANGED');
+              return signalHelper(['--wrapper',String(appPid),scope.app.start,capabilityAppAnchor.inode,String(capabilityAppAnchor.parent),artifact,artifactSha256]);
+            },
+            waitApp:async()=>{let state='UNKNOWN';for(let i=0;i<50;i++){state=await observeCapabilityApp();if(state==='ABSENT'||state==='UNKNOWN')return state;await delay(100)}return state},
             deleteSession:async()=>{
               const current=await ownedLoopbackListeners(child.pid,ports[0],ports[1],nativeDriverSha256);
               if(!sameListenerReceipts(current,scope.listeners))fail('DRIVER_IDENTITY_UNAVAILABLE');
@@ -639,8 +692,19 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
             waitNative:async()=>{for(let i=0;i<50;i++){const value=await nativeState();if(value!=='PRESENT')return value;await delay(100)}return 'PRESENT'},
             waitZero:async()=>{try{await waitUntil(async()=>sameInventory(baseline,await namespaceInventory()),5000);return true}catch{return false}},
             finalize:async()=>{if(custody){const owned=custody;custody=null;await owned.finish();await waitUntil(async()=>sameInventory(baseline,await namespaceInventory()),5000)}await phase('close-done')}
-          });
-          await restoreSettings();active=false;return receipt;
+          })}catch(error){
+            if(error?.ordinaryCloseTrace&&settingsDirty){
+              if(error.ordinaryCloseTrace.fixtureSettlement==='CLOSED')try{await restoreSettings();error.ordinaryCloseTrace.settingsRestore='RESTORED'}catch{error.ordinaryCloseTrace.settingsRestore='UNKNOWN';error.ordinaryCloseTrace.fixtureSettlement='UNKNOWN'}
+              else error.ordinaryCloseTrace.settingsRestore='UNKNOWN';
+            }
+            if(error?.ordinaryCloseTrace)Object.freeze(error.ordinaryCloseTrace);
+            throw error;
+          }
+          const changed=settingsDirty,trace=receipt.ordinaryCloseTrace,completed=trace?.stage==='COMPLETE';if(changed&&completed)trace.stage='SETTINGS_RESTORE';
+          try{await restoreSettings();if(trace&&changed){trace.settingsRestore='RESTORED';if(completed)trace.stage='COMPLETE'}}
+          catch{const error=new CapabilityUnavailable('XSETTINGS_RESTORE_UNKNOWN');error.closeTrace=receipt.closeTrace;if(trace)error.ordinaryCloseTrace=Object.freeze({...trace,settingsRestore:'UNKNOWN',fixtureSettlement:'UNKNOWN'});throw error}
+          if(trace)Object.freeze(trace);
+          active=false;return receipt;
         }
       };
     }catch(error){

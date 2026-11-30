@@ -511,6 +511,31 @@ test('withholds every later launch when close throws or lacks a positive owned t
     assert.ok(records.slice(1).every(r=>r.status==='blocked'&&/withheld/i.test(r.reason)));
   }
 });
+test('only a verified close-entry trace retains live timed observations on unconfirmed close',async()=>{
+  for(const identity of ['VERIFIED','UNVERIFIED','MISMATCH',undefined,null,42]) {
+    const f=fake(),rows=[],started=[],extras=[];
+    f.session.close=async()=>{throw Object.assign(Error('private wait failure'),identity===undefined?{}:{ordinaryCloseTrace:{identity}});};
+    await runA6({startSession:async({scenario})=>{started.push(scenario);return f.session;},record:async(row,extra)=>{rows.push(structuredClone(row));extras.push(extra);return {artworkFramesRetained:true};}});
+    const row=rows[0];assert.equal(f.used(),1);assert.deepEqual(started,['a6-early']);assert.equal(rows.length,5);assert.equal(row.status,'blocked');assert.equal(row.cleanup,'unconfirmed');
+    assert.equal(row.nativeBindingVerified,undefined);assert.equal(row.evidence?.checkpoints,undefined);assert.equal(row.evidence?.focusPixels,undefined);assert.ok(extras.every(x=>x===undefined));
+    assert.ok(rows.slice(1).every(r=>r.status==='blocked'&&r.cleanup==='withheld'));
+    if(identity==='VERIFIED')assert.deepEqual(row.evidence.preCloseObservation,{qualification:'LIVE_BOUND_CLOSE_UNCONFIRMED',checkpoints:{trustedCreateWithinLimit:true,editorTitleFocus:true}});
+    else assert.equal(row.evidence?.preCloseObservation,undefined);
+    assert.doesNotMatch(JSON.stringify(rows),/private wait failure|ordinaryCloseTrace|synthetic-session/);
+  }
+});
+test('verified close-entry cannot rescue a failed timed audit',async()=>{
+  const f=fake(),s=f.session,stamp=s.bind,observe=s.observeRenderer,rows=[];let full=0;
+  s.bind=async()=>{if(++full===2)throw Error('audit unavailable');return stamp();};
+  s.observeRendererBound=async(script,args)=>{const bindingBefore=await stamp(),value=await observe(script,args),bindingAfter=await stamp();if(value.dpr===undefined)value.dpr=1;return {value,bindingBefore,bindingAfter};};
+  s.close=async()=>{throw Object.assign(Error('private'),{ordinaryCloseTrace:{identity:'VERIFIED'}});};
+  await runA6({startSession:async()=>s,record:recorder(rows)});
+  assert.equal(f.used(),1);assert.equal(rows[0].status,'blocked');assert.equal(rows[0].cleanup,'unconfirmed');assert.equal(rows[0].evidence?.preCloseObservation,undefined);assert.equal(rows[0].evidence?.checkpoints,undefined);assert.match(rows[0].reason,/post-timed audit/);
+  assert.ok(rows.slice(1).every(r=>r.cleanup==='withheld'));
+});
+test('successful close retains normal checkpoints without a pre-close observation',async()=>{
+  const row=(await execute(fake()))[0];assert.equal(row.status,'pass');assert.equal(row.cleanup,'closed');assert.equal(row.nativeBindingVerified,true);assert.equal(row.evidence.checkpoints.editorTitleFocus,true);assert.equal(row.evidence.preCloseObservation,undefined);
+});
 test('preserves an assertion failure and still withholds later launches on unknown close',async()=>{
   const f=fake({changing:false}),records=[],started=[];f.session.close=async()=>undefined;
   await runA6({startSession:async({scenario})=>{started.push(scenario);return f.session;},record:recorder(records)});
@@ -589,6 +614,14 @@ test('unknown startup and layout close remove all scene checkpoints and focus co
     const row=rows[scenario==='a6-reduced-startup'?1:4];assert.equal(row.status,'blocked');assert.equal(row.cleanup,'unconfirmed');assert.equal(row.nativeBindingVerified,undefined);assert.equal(row.evidence?.checkpoints,undefined);assert.equal(row.evidence?.focusPixels,undefined);
     assert.match(row.reason,scenario==='a6-reduced-startup'?/before-mount/:/not effective/);
   }
+});
+test('verified unconfirmed startup close retains only observed setup, static and keyboard partials',async()=>{
+  const rows=[],s=startupSession();delete s.startupMotionEvidence;
+  s.close=async()=>{throw Object.assign(Error('private'),{ordinaryCloseTrace:{identity:'VERIFIED'}});};
+  await runA6({startSession:async({scenario})=>{if(scenario==='a6-reduced-startup')return s;throw unsupported();},record:recorder(rows)});
+  const row=rows[1];assert.equal(row.status,'blocked');assert.equal(row.cleanup,'unconfirmed');assert.equal(row.nativeBindingVerified,undefined);assert.equal(row.evidence.checkpoints,undefined);
+  assert.deepEqual(row.evidence.preCloseObservation,{qualification:'LIVE_BOUND_CLOSE_UNCONFIRMED',checkpoints:{startupMotionSetup:{source:'gtk-xsettings',readbackBeforeLaunch:true},startupRendererReduced:true,staticPaint:true,trustedKeyboard:true}});
+  assert.match(row.reason,/before-mount/);assert.ok(rows.slice(2).every(r=>r.cleanup==='withheld'));
 });
 test('complete startup witness alone without owned prelaunch setup cannot pass',async()=>{
   const records=[],session=startupSession();delete session.startupMotionSetup;
@@ -705,6 +738,15 @@ test('ordinary layout path never requests the timed guard',async()=>{
   s.observeRendererBound=async(script,args,options)=>{assert.equal(options,undefined);const bindingBefore=await stamp(),value=await observe(script,args),bindingAfter=await stamp();if(value.dpr===undefined)value.dpr=1;return {value,bindingBefore,bindingAfter};};
   s.capture=async options=>{assert.equal(options,undefined);return capture();};s.input=async(actions,options)=>{assert.equal(options,undefined);return input(actions);};
   await runA6({startSession:async({scenario})=>{if(scenario==='a6-600x480')return s;throw unsupported();},record:recorder(records)});assert.equal(records[3].status,'pass');
+});
+test('verified unconfirmed layout close retains only bound pre-close focus and checkpoints',async()=>{
+  const s=fakeLayout('600x480'),rows=[],started=[],extras=[];
+  s.close=async()=>{throw Object.assign(Error('private'),{ordinaryCloseTrace:{identity:'VERIFIED'}});};
+  await runA6({startSession:async({scenario})=>{started.push(scenario);if(scenario==='a6-600x480')return s;throw unsupported();},record:async(row,extra)=>{rows.push(structuredClone(row));extras.push(extra);}});
+  const row=rows[3],observation=row.evidence.preCloseObservation;
+  assert.equal(row.status,'blocked');assert.equal(row.cleanup,'unconfirmed');assert.equal(row.nativeBindingVerified,undefined);assert.equal(row.evidence.checkpoints,undefined);assert.equal(row.evidence.focusPixels,undefined);
+  assert.equal(observation.qualification,'LIVE_BOUND_CLOSE_UNCONFIRMED');assert.ok(observation.focusPixels>0);assert.equal(observation.checkpoints.rootCaptureBound,true);assert.equal(observation.checkpoints.domFocus,true);
+  assert.equal(rows[4].cleanup,'withheld');assert.ok(!started.includes('a6-narrow'));assert.ok(extras.every(x=>x===undefined));
 });
 test('focus outline observations must remain identical across the root capture',async()=>{
   for(const field of ['outlineStyle','outlineWidth','outlineOffset','outlineColor','saveFocused','dpr']) {

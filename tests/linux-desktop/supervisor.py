@@ -114,6 +114,34 @@ def validate_close_traces(traces):
         qualified.append(ok)
     return qualified
 
+def validate_ordinary_close(trace):
+    keys={'stage','identity','gesture','normalAppState','finalAppState','appRecovery','normalClose','fixtureSettlement','settingsRestore','driver'}
+    states={'ABSENT','EXITED','ZOMBIE','RUNNING','UNKNOWN'}
+    if not isinstance(trace,dict) or set(trace)!=keys or trace['stage'] not in ('PREVALIDATE','GESTURE','APP_WAIT','SESSION_DELETE','DRIVER_SIGNAL','DRIVER_TERMINAL','FAMILY_BASELINE','CUSTODY_POSTFLIGHT','SETTINGS_RESTORE','COMPLETE') or trace['identity'] not in ('VERIFIED','UNKNOWN') or trace['gesture'] not in ('NOT_ATTEMPTED','ATTEMPTED','RETURNED','FAILED','UNKNOWN') or trace['normalAppState'] not in states or trace['finalAppState'] not in states or trace['appRecovery'] not in ('NOT_ATTEMPTED','ALREADY_ABSENT','ALREADY_EXITED','SIGNALED_EXITED','SIGNALED_PENDING','UNKNOWN') or trace['normalClose'] not in ('PROVED','UNKNOWN') or trace['fixtureSettlement'] not in ('CLOSED','UNKNOWN') or trace['settingsRestore'] not in ('NOT_REQUIRED','RESTORED','UNKNOWN') or not isinstance(trace['driver'],dict):raise ScopeError('SCOPE_RECEIPT_INVALID')
+    if trace['identity']!='VERIFIED' and trace['gesture']!='NOT_ATTEMPTED':raise ScopeError('SCOPE_RECEIPT_INVALID')
+    if trace['normalClose']=='PROVED' and (trace['identity']!='VERIFIED' or trace['gesture']!='RETURNED' or trace['normalAppState']!='ABSENT' or trace['appRecovery']!='NOT_ATTEMPTED'):raise ScopeError('SCOPE_RECEIPT_INVALID')
+    if 'case' in trace['driver']:raise ScopeError('SCOPE_RECEIPT_INVALID')
+    closed=validate_close_traces([{'case':'capability',**trace['driver']}])[0]
+    if trace['fixtureSettlement']=='CLOSED' and (not closed or trace['finalAppState']!='ABSENT' or trace['settingsRestore']=='UNKNOWN'):raise ScopeError('SCOPE_RECEIPT_INVALID')
+    return closed
+
+def validate_ordinary_evidence(cases,evidence):
+    if not isinstance(evidence,dict) or set(evidence)-{'capability','capabilityStartup','ordinaryCloseTraces','A3','A4'}:raise ScopeError('SCOPE_RECEIPT_INVALID')
+    traces=evidence.get('ordinaryCloseTraces',{});scenarios={'a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow'}
+    if not isinstance(traces,dict) or set(traces)-scenarios:raise ScopeError('SCOPE_RECEIPT_INVALID')
+    for trace in traces.values():validate_ordinary_close(trace)
+    startup=evidence.get('capabilityStartup');cap=evidence.get('capability')
+    if startup not in (None,'VERIFIED'):raise ScopeError('SCOPE_RECEIPT_INVALID')
+    if cap is not None:
+        required={'liveBinding','loopbackListenersOwned','rendererSandboxObserved'};keys=required|{'normalCloseAndFamilyZero'}
+        if not isinstance(cap,dict) or not required<=set(cap) or set(cap)-keys or any(v is not True for v in cap.values()) or startup!='VERIFIED':raise ScopeError('SCOPE_RECEIPT_INVALID')
+    elif startup is not None:raise ScopeError('SCOPE_RECEIPT_INVALID')
+    if cases.get('capability')=='PASS':
+        t=traces.get('a6-early')
+        if startup!='VERIFIED' or cap!={'liveBinding':True,'loopbackListenersOwned':True,'rendererSandboxObserved':True,'normalCloseAndFamilyZero':True} or not t or t['identity']!='VERIFIED' or t['gesture']!='RETURNED' or t['normalAppState']!='ABSENT' or t['normalClose']!='PROVED' or t['appRecovery']!='NOT_ATTEMPTED' or t['fixtureSettlement']!='CLOSED' or not validate_ordinary_close(t):raise ScopeError('SCOPE_RECEIPT_INVALID')
+    elif cap and 'normalCloseAndFamilyZero' in cap:raise ScopeError('SCOPE_RECEIPT_INVALID')
+    return evidence
+
 def validate_acceptance_receipt(isolated):
     names=('capability','A1','A2','A3','A4');cases=isolated.get('caseStatus');evidence=isolated.get('caseEvidence')
     if not isinstance(cases,dict) or set(cases)!=set(names) or any(v not in ('PASS','FAIL','BLOCKED','NOT_RUN') for v in cases.values()) or not isinstance(evidence,dict) or set(evidence)-{'offlineChecks','A3','A4','validationTrace','closeTraces'}:raise ScopeError('OFFLINE_RECEIPT_INVALID')
@@ -315,10 +343,10 @@ def validate_optional_a6(evidence,scenario):
         if s['qualification']=='TEXT_200' and any(s['after'][k]<2*s['before'][k] for k in ('rootFontPx','controlFontPx','glyphWidthPx','glyphHeightPx')):raise ScopeError('A6_RECEIPT_INVALID')
         if s['qualification']=='NARROWER_CSS' and not (s['after']['width']<600 and s['after']['width']<s['before']['width']):raise ScopeError('A6_RECEIPT_INVALID')
 
-def validate_a6(rows, cases, artifact_sha):
+def validate_a6(rows, cases, artifact_sha, close_traces=None):
     scenarios={'a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow'}
     fields={'clock','source','start','witnessInstalled','beforeInput','pointerEvent','pointerListener','clickEvent','clickListener','afterInput','timeOrigin','elapsedMs','composite','motionComposite','staticComposite','frames','before','after','sha256','geometry','viewport','width','height','x','y','crop','left','right','top','bottom','changed','orangeA','orangeB','paleA','paleB','preferenceSource','preferenceObservedAt','preferenceTimeOrigin','kind','method','nativeClient','baseline','visualWidth','visualHeight','clientWidth','scrollWidth','scrollBefore','scrollAfter','focusPixels','captureSha256','foreground','foregroundMatch','background','backgroundMatch','frameIndex','parentSha256','devicePixelRatio','timing','phase','initialElapsedMs','witnessElapsedMs','sampleIndex','capturesCompleted','sampleBeforeElapsedMs','sampleAfterElapsedMs','beforeInputElapsedMs','afterInputElapsedMs','ownerTiming','bindCount','bindTotalMs','bindMaxMs','captureMs','inputMs','startSessionMs','sessionRequestMs','initialAuditMs','reference','assetSha256','staticSha256','referenceFirst','referenceLast','matchDistance','exclusionDistance','foregroundSupport','backgroundSupport','x11Diagnostic','stage','topology','inspected','intersecting','full','partial','sameClient','otherClient','ownershipUnknown','complete','checkpoints','trustedCreateWithinLimit','editorTitleFocus','effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus'}
-    fields.update({'visualFailures','effectiveReducedMotion','observedElapsedMs','animatedElementAbsent','staticElementVisible','startupMotionSetup','readbackBeforeLaunch','startupRendererReduced','staticPaint','restoredNoRestart','rootCaptureBound','textScale','setting','requested','observed','units','dpr','rootFontPx','controlFontPx','glyphWidthPx','glyphHeightPx','qualification','viewportWidth','viewportHeight','maskWidth','maskHeight','bracketDurationMs'})
+    fields.update({'visualFailures','effectiveReducedMotion','observedElapsedMs','animatedElementAbsent','staticElementVisible','startupMotionSetup','readbackBeforeLaunch','startupRendererReduced','staticPaint','restoredNoRestart','rootCaptureBound','textScale','setting','requested','observed','units','dpr','rootFontPx','controlFontPx','glyphWidthPx','glyphHeightPx','qualification','viewportWidth','viewportHeight','maskWidth','maskHeight','bracketDurationMs','preCloseObservation'})
     def value(v,depth=0):
         if depth>9: raise ScopeError('A6_RECEIPT_INVALID')
         if v is None or isinstance(v,bool): return
@@ -347,6 +375,11 @@ def validate_a6(rows, cases, artifact_sha):
         for k in ('reason','evidence','artwork','diagnostic'):
             if k in row: value(row[k])
         if 'evidence' in row:validate_optional_a6(row['evidence'],scenario)
+        p=row.get('evidence',{}).get('preCloseObservation')
+        if 'preCloseObservation' in row.get('evidence',{}):
+            if row.get('status')!='blocked' or row.get('cleanup')!='unconfirmed' or row.get('nativeBindingVerified') is True or not isinstance(p,dict) or set(p)-{'qualification','checkpoints','focusPixels'} or p.get('qualification')!='LIVE_BOUND_CLOSE_UNCONFIRMED' or not isinstance(p.get('checkpoints'),dict) or (not p['checkpoints'] and 'focusPixels' not in p) or 'checkpoints' in row['evidence'] or 'focusPixels' in row['evidence'] or any(k in row for k in ('artworkFramesRetained','artwork','diagnosticFramesRetained','diagnostic')) or not isinstance(close_traces,dict) or close_traces.get(scenario,{}).get('identity')!='VERIFIED':raise ScopeError('A6_RECEIPT_INVALID')
+            validate_optional_a6({'checkpoints':p['checkpoints'],**({'timing':row['evidence']['timing']} if 'timing' in row['evidence'] else {})},scenario)
+            if 'focusPixels' in p and (scenario not in ('a6-600x480','a6-narrow') or type(p['focusPixels']) is not int or not 1<=p['focusPixels']<=16777216):raise ScopeError('A6_RECEIPT_INVALID')
         if row.get('evidence',{}).get('checkpoints') and (row.get('cleanup')!='closed' or row.get('nativeBindingVerified') is not True):raise ScopeError('A6_RECEIPT_INVALID')
         if 'diagnosticFramesRetained' in row or 'diagnostic' in row:validate_diagnostic_metadata(row)
         if scenario in ('a6-early','a6-inflight') and status=='pass' and row.get('artworkFramesRetained') is not True: raise ScopeError('A6_RECEIPT_INVALID')
@@ -423,6 +456,8 @@ def sanitize_diagnostic_rows(rows):
     for row in rows:
         if not isinstance(row,dict):output.append(row);continue
         clean=dict(row)
+        if isinstance(row.get('evidence'),dict) and 'preCloseObservation' in row['evidence'] and any(k in row for k in ('artworkFramesRetained','artwork','diagnosticFramesRetained','diagnostic')):
+            output.append(clean);continue
         if 'diagnosticFramesRetained' in row or 'diagnostic' in row:
             try:validate_diagnostic_metadata(row)
             except (ScopeError,TypeError,KeyError,ValueError):
@@ -536,7 +571,7 @@ def main():
                     returned=proc.poll()
                     if returned is not None: facts['scopeExit']=returned;break
                     timed_out=True;timeout_reason='RESULT_TERMINAL_TIMEOUT';break
-                if not ({'owner-01-capability-window-ready','cases-complete','result-ready'} & seen) and now-last_progress>=75:
+                if not ({'owner-01-capability-window-ready','owner-01-a6-early-window-ready','cases-complete','result-ready'} & seen) and now-last_progress>=75:
                     returned=proc.poll()
                     if returned is not None: facts['scopeExit']=returned;break
                     timed_out=True;timeout_reason='CAPABILITY_NO_PROGRESS_TIMEOUT';break
@@ -619,8 +654,7 @@ def main():
         if isolated.get('mode')!='ordinary' or isolated.get('outcome') not in ('PASS','INCOMPLETE') or isolated.get('loopbackOnly') is not False or isolated.get('restrictedControl')!='NOT_RUN':
             raise ScopeError('SCOPE_RECEIPT_INVALID')
         evidence=isolated.get('caseEvidence',{})
-        if not isinstance(evidence,dict) or set(evidence)-{'capability','A3','A4'}: raise ScopeError('SCOPE_RECEIPT_INVALID')
-        if cases.get('capability')=='PASS' and evidence.get('capability')!={'loopbackListenersOwned':True,'rendererSandboxObserved':True,'normalCloseAndFamilyZero':True}: raise ScopeError('SCOPE_RECEIPT_INVALID')
+        validate_ordinary_evidence(cases,evidence)
         if 'A3' in evidence and evidence['A3']!={'sameStore':True,'stableIdsAndFields':True,'coldExits':2}: raise ScopeError('SCOPE_RECEIPT_INVALID')
         if 'A4' in evidence:
             e=evidence['A4']
@@ -643,7 +677,7 @@ def main():
             facts['isolated']['socketDiagnostic']=diagnostic
         a6_rows,diagnostic_invalid=sanitize_diagnostic_rows(isolated.get('a6Rows'))
         if a6_rows is not None:
-            a6_rows=validate_a6(a6_rows,cases,expected_artifact)
+            a6_rows=validate_a6(a6_rows,cases,expected_artifact,evidence.get('ordinaryCloseTraces',{}))
             facts['isolated']['a6Rows']=a6_rows
         facts['cases']='SEE_ISOLATED_RECEIPT'
         facts['receiptQualification']='PROVISIONAL_SCOPE_LIFECYCLE_UNKNOWN' if timed_out else 'INNER_RECEIPT_ONLY'

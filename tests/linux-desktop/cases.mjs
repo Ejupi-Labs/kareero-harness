@@ -1,7 +1,7 @@
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {join} from 'node:path';
-import {CapabilityUnavailable,fail} from './binding.mjs';
+import {CapabilityUnavailable,fail,validateBinding} from './binding.mjs';
 import {progress} from './progress.mjs';
 
 const exec=promisify(execFile), sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -21,6 +21,47 @@ function assert(value,code){if(!value)fail(code)}
 function sameStore(a,b){return a.dev===b.dev&&a.ino===b.ino}
 function validRow(row,title,aim){return Array.isArray(row)&&/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(row[0])&&row[1]===title&&row[2]===aim}
 async function normalClose(session){const r=await session.close();assert(r?.rootExited===true&&r?.ownedProcessesZero===true,'APP_CLOSE_UNKNOWN');return r}
+export function ordinaryLifecycleReason(scopeUnknown,settingsCloseFailed){return scopeUnknown?'OWNED_LIFECYCLE_UNKNOWN':settingsCloseFailed?'XSETTINGS_LIFECYCLE_UNKNOWN':null}
+
+// Ordinary capability is measured on the same fresh early A6 session, and
+// remains independent of that scenario's visual or interaction verdict.
+export function createOrdinaryCapability(startSession,expectedArtifact){
+  if(typeof startSession!=='function'||typeof expectedArtifact!=='string'||!/^[a-f0-9]{64}$/.test(expectedArtifact))fail('CAPABILITY_CONFIGURATION_INVALID','not-launched');
+  const result={status:'NOT_RUN',evidence:{},scopeUnknown:false};let started=false;
+  const fixtureClosed=t=>{const d=t?.driver,terminal=d?.driverExitObserved===true&&((Number.isInteger(d.driverExitCode)&&d.driverExitCode>=0&&d.driverExitCode<=255&&d.driverExitSignal===null)||(d.driverExitCode===null&&['SIGTERM','SIGKILL','SIGINT','SIGQUIT','SIGABRT','SIGSEGV','SIGPIPE','SIGHUP','OTHER'].includes(d.driverExitSignal)));return t?.fixtureSettlement==='CLOSED'&&['NOT_REQUIRED','RESTORED'].includes(t?.settingsRestore)&&t?.finalAppState==='ABSENT'&&d?.appAbsent===true&&terminal&&d?.driverClose===true&&d?.stdoutEof===true&&d?.stderrEof===true&&d?.native==='ABSENT'&&['SENT','ALREADY_EXITED','NOT_SENT'].includes(d?.signal)&&['NOT_NEEDED','ALREADY_ABSENT','ALREADY_EXITED','SIGNALED_EXITED','SIGNALED_PENDING'].includes(d?.recovery)&&d?.familyZero===true&&d?.postflight==='PASS'&&['NORMAL','DRIVER_RECOVERY'].includes(d?.settlement)};
+  const retain=(scenario,trace)=>{if(trace&&['a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow'].includes(scenario)){result.evidence.ordinaryCloseTraces??={};if(Object.hasOwn(result.evidence.ordinaryCloseTraces,scenario))fail('CAPABILITY_CLOSE_REUSED');result.evidence.ordinaryCloseTraces[scenario]=trace}};
+  function closeFailure(error,session){if(!fixtureClosed(error?.ordinaryCloseTrace)){result.scopeUnknown=true;result.unsettledSession=session}}
+  function startFailure(error){if(!['not-launched','closed'].includes(error?.ownedLaunchState))result.scopeUnknown=true}
+  async function start(args){
+    if(args?.scenario!=='a6-early'){
+      let session;try{session=await startSession(args)}catch(error){startFailure(error);throw error}
+      return Object.freeze({...session,async close(){try{const receipt=await session.close();retain(args.scenario,receipt?.ordinaryCloseTrace);if(!fixtureClosed(receipt?.ordinaryCloseTrace))fail('ORDINARY_CLOSE_RECEIPT_UNAVAILABLE');return receipt}catch(error){if(!result.evidence.ordinaryCloseTraces?.[args.scenario])retain(args.scenario,error?.ordinaryCloseTrace);closeFailure(error,session);throw error}}});
+    }
+    if(started)fail('CAPABILITY_SESSION_REUSED','not-launched');started=true;result.status='BLOCKED';
+    let session;try{session=await startSession(args)}catch(error){startFailure(error);retain('a6-early',error?.ordinaryCloseTrace);throw error}
+    let firstBind=false,bound=false;
+    return Object.freeze({...session,
+      async bind(){
+        if(firstBind)return session.bind();firstBind=true;
+        const binding=await session.bind();validateBinding(binding,expectedArtifact);
+        if(binding.profileId!=='a6-early')fail('CAPABILITY_BINDING_UNAVAILABLE');
+        bound=true;result.evidence.capabilityStartup='VERIFIED';result.evidence.capability={liveBinding:true,loopbackListenersOwned:true,rendererSandboxObserved:true};return binding;
+      },
+      async close(){
+        try{
+          const receipt=await session.close(),trace=receipt?.ordinaryCloseTrace;
+          retain('a6-early',trace);
+          if(!fixtureClosed(trace))fail('ORDINARY_CLOSE_RECEIPT_UNAVAILABLE');
+          if(bound&&receipt?.rootExited===true&&receipt?.ownedProcessesZero===true&&trace?.identity==='VERIFIED'&&trace?.gesture==='RETURNED'&&trace?.normalAppState==='ABSENT'&&trace?.normalClose==='PROVED'&&trace?.appRecovery==='NOT_ATTEMPTED'&&fixtureClosed(trace)){
+            result.status='PASS';result.evidence.capability={liveBinding:true,loopbackListenersOwned:true,rendererSandboxObserved:true,normalCloseAndFamilyZero:true};
+          }
+          return receipt;
+        }catch(error){if(!result.evidence.ordinaryCloseTraces?.['a6-early'])retain('a6-early',error?.ordinaryCloseTrace);closeFailure(error,session);throw error}
+      }
+    });
+  }
+  return {startSession:start,result};
+}
 
 export async function settleFailedLock(child,terminal,state,wait=sleep){
   try{child.stdin.end('release\n')}catch{}
@@ -61,8 +102,8 @@ export async function runCases({startSession,record,capabilityOnly=false,offline
   const closeSession=async()=>{
     if(!session||closeAttempted){ownership='unknown';fail('APP_CLOSE_UNKNOWN')}
     const current=session;closeAttempted=true;
-    try{const receipt=await normalClose(current);if(offlineAcceptance&&receipt.closeTrace)(evidence.closeTraces??=[]).push({case:stage,...receipt.closeTrace});session=null;closeAttempted=false}
-    catch(e){if(offlineAcceptance&&e?.closeTrace)(evidence.closeTraces??=[]).push({case:stage,...e.closeTrace});ownership='unknown';throw e}
+    try{const receipt=await normalClose(current);if(offlineAcceptance&&receipt.closeTrace)(evidence.closeTraces??=[]).push({case:stage,...receipt.closeTrace});if(capabilityOnly&&receipt.closeTrace)evidence.closeTrace=receipt.closeTrace;if(capabilityOnly&&receipt.ordinaryCloseTrace)evidence.ordinaryCloseTrace=receipt.ordinaryCloseTrace;session=null;closeAttempted=false}
+    catch(e){if(offlineAcceptance&&e?.closeTrace)(evidence.closeTraces??=[]).push({case:stage,...e.closeTrace});if(capabilityOnly&&e?.closeTrace)evidence.closeTrace=e.closeTrace;if(capabilityOnly&&e?.ordinaryCloseTrace){evidence.ordinaryCloseTrace=e.ordinaryCloseTrace;if(e.ordinaryCloseTrace.fixtureSettlement==='CLOSED'){session=null;closeAttempted=false}else ownership='unknown'}else ownership='unknown';throw e}
   };
   const releaseLock=async()=>{const current=held;held=null;try{await current.release();if(auxRegistered){await session.releaseLockHelper(current.child);auxRegistered=false}}catch(e){ownership='unknown';throw e}};
   const checkpoint=async name=>{
@@ -155,7 +196,7 @@ export async function runCases({startSession,record,capabilityOnly=false,offline
     if(held){try{await releaseLock()}catch{ownership='unknown'}}
     if(session&&!closeAttempted){try{await closeSession()}catch{ownership='unknown'}}
     if(['LOCK_START_UNKNOWN','LOCK_CLOSE_UNKNOWN'].includes(reason))ownership='unknown';
-    if(!hadSession&&error?.ownedLaunchState!=='not-launched'&&error?.ownedLaunchState!=='closed')ownership='unknown';
+    if(!hadSession&&!(capabilityOnly&&error?.ordinaryCloseTrace?.fixtureSettlement==='CLOSED')&&error?.ownedLaunchState!=='not-launched'&&error?.ownedLaunchState!=='closed')ownership='unknown';
     status[stage]=/MISMATCH|WROTE_ROW|CHANGED_STORE/.test(reason)?'FAIL':'BLOCKED';
     record({scenario:'case-limit',status:'INCOMPLETE',reason,ownership});
   }

@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {createOwnerFactory} from './owner.mjs';
 import {createDriver} from './driver.mjs';
-import {runCases} from './cases.mjs';
+import {runCases,createOrdinaryCapability,ordinaryLifecycleReason} from './cases.mjs';
 import {createRecorder} from './recorder.mjs';
 import {runA6} from './a6/index.mjs';
 import {createMediaController} from './media.mjs';
@@ -61,16 +61,8 @@ try {
     }
     }
   }else{
-  const scenarioRecord=row=>{if(!row||typeof row.scenario!=='string'||!['PASS','NOT_RUN','INCOMPLETE'].includes(row.status))stop('CASE_RECEIPT_INVALID');rows.push(row)};
-  await progress('cases-start');
-  const core=await runCases({startSession,record:scenarioRecord,capabilityOnly:true});
-  await progress('cases-complete');
-  result.caseStatus={...core.status};
-  result.caseEvidence=core.evidence;
-  if(core.reason)result.caseLimit=core.reason;
-  if(core.socketDiagnostic)result.socketDiagnostic=core.socketDiagnostic;
-  if(core.ownership!=='known')stop('OWNED_LIFECYCLE_UNKNOWN');
-  if(core.status.capability!=='PASS')stop('CAPABILITY_INCOMPLETE');
+  const capability=createOrdinaryCapability(startSession,process.env.KAR13_ARTIFACT_SHA);
+  result.caseStatus={capability:'NOT_RUN',A1:'NOT_RUN',A2:'NOT_RUN',A3:'NOT_RUN',A4:'NOT_RUN'};
   try{media.controller=await createMediaController(work);result.xsettings='READY'}catch(error){
     if(!['not-launched','closed'].includes(error?.ownedLaunchState))stop('XSETTINGS_LIFECYCLE_UNKNOWN');
     result.xsettings='UNAVAILABLE';
@@ -80,17 +72,19 @@ try {
   const record=createRecorder({artifactSha256:process.env.KAR13_ARTIFACT_SHA,visualDirectory,diagnosticDirectory,emit:text=>rows.push(JSON.parse(text))});
   let a6Error=null,mediaCloseError=false;
   await progress('a6-start');
-  try{await runA6({startSession,record})}catch(error){a6Error=error}
-  finally{if(media.controller){try{await media.controller.close();result.xsettings='CLOSED'}catch{mediaCloseError=true;result.xsettings='UNKNOWN'}}}
+  try{await runA6({startSession:capability.startSession,record})}catch(error){a6Error=error}
+  finally{if(media.controller){if(capability.result.scopeUnknown)result.xsettings='UNKNOWN';else try{await media.controller.close();result.xsettings='CLOSED'}catch{mediaCloseError=true;result.xsettings='UNKNOWN'}}}
+  if(capability.result.unsettledSession){unsettledOwner=capability.result.unsettledSession;process.once('exit',()=>{void unsettledOwner})}
+  result.caseStatus.capability=capability.result.status;result.caseEvidence=capability.result.evidence;
   await progress('a6-complete');
   const a6rows=rows.filter(x=>x.scenario?.startsWith('a6-'));
   const expected=new Set(['a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow']);
   if(a6rows.length!==expected.size||a6rows.some(x=>!expected.delete(x.scenario))||expected.size)stop('A6_RECEIPT_INCOMPLETE');
   result.a6Rows=a6rows;
   for(const row of a6rows)result.caseStatus[row.scenario]=row.status.toUpperCase();
-  if(mediaCloseError)stop('XSETTINGS_LIFECYCLE_UNKNOWN');
+  const lifecycleReason=ordinaryLifecycleReason(capability.result.scopeUnknown,mediaCloseError);if(lifecycleReason)stop(lifecycleReason);
   if(a6Error)stop('A6_RECEIPT_INCOMPLETE');
-  if(core.status.capability!=='PASS'||rows.some(r=>r.status==='blocked'||r.status==='fail'||r.status==='INCOMPLETE'))stop('SCENARIOS_INCOMPLETE');
+  if(capability.result.status!=='PASS'||rows.some(r=>r.status==='blocked'||r.status==='fail'||r.status==='INCOMPLETE'))stop('SCENARIOS_INCOMPLETE');
   result.outcome='PASS';result.reason='NONE';
   }
 } catch(error){result.reason=typeof error?.code==='string'&&/^[A-Z0-9_]{1,64}$/.test(error.code)?error.code:'ISOLATED_CAPABILITY_UNAVAILABLE'}

@@ -42,6 +42,22 @@ function withholdScene(result) {
   delete result.evidence.checkpoints;delete result.evidence.focusPixels;
   if(!Object.keys(result.evidence).length)delete result.evidence;
 }
+function preCloseObservation(scenario,base,checkpoints) {
+  if(!base || base.scopeInvalid || base.timedInvalid || (base.timedAttempted ? base.auditValid!==true : base.ordinaryBound!==true))return;
+  const allowed={
+    'a6-early':['trustedCreateWithinLimit','editorTitleFocus'],
+    'a6-reduced-startup':['startupMotionSetup','startupRendererReduced','staticPaint','trustedKeyboard'],
+    'a6-inflight':['effectiveReducedMotion','staticPaint','restoredNoRestart'],
+    'a6-600x480':['effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus','rootCaptureBound'],
+    'a6-narrow':['effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus','rootCaptureBound','textScale']
+  }[scenario]??[];
+  const typedObjects=['startupMotionSetup','effectiveReducedMotion','effectiveViewport','textScale'];
+  const selected={};
+  for(const k of allowed)if(checkpoints[k]===true || typedObjects.includes(k) && checkpoints[k] && typeof checkpoints[k]==='object')selected[k]=structuredClone(checkpoints[k]);
+  const focusPixels=['a6-600x480','a6-narrow'].includes(scenario) && Number.isSafeInteger(base.partialFocus) && base.partialFocus>0 && base.partialFocus<=16777216 ? base.partialFocus : undefined;
+  if(!Object.keys(selected).length && focusPixels===undefined)return;
+  return {qualification:'LIVE_BOUND_CLOSE_UNCONFIRMED',checkpoints:selected,...(focusPixels===undefined?{}:{focusPixels})};
+}
 function visualIssue(stage,kind='blocked',message='visual check unavailable') {const e=new A6Issue(kind,message);e.visualFailure=stage;return e;}
 function recordVisual(base,error) {if(error?.visualFailure){base.visualFailures.add(error.visualFailure);return true;}return error?.recoverable===true;}
 function queueFocusDiagnostic(base,stage,shot,before,after) {
@@ -519,6 +535,7 @@ export async function runA6({startSession,record}) {
     } finally {
       if(session) {
         if(base?.timedAttempted&&!base.auditAttempted) {try{await auditTimed(session,base);}catch{/* Preserve the original outcome; closure still runs. */}}
+        const liveObservation=preCloseObservation(scenario,base,checkpoints);
         try {
           const receipt=await session.close();
           if(!receipt || receipt.rootExited!==true || receipt.ownedProcessesZero!==true) throw Error('unconfirmed');
@@ -530,7 +547,7 @@ export async function runA6({startSession,record}) {
           if(result.status==='pass' && base?.timedAttempted && timedEvidence!=='VALID') {
             result.status='blocked';result.reason='timed close evidence unavailable';delete result.nativeBindingVerified;attachments=undefined;keepPartial(result);
           }
-        } catch(e) { ownershipUnconfirmed=true; result.cleanup='unconfirmed';delete result.nativeBindingVerified;if(result.evidence)delete result.evidence.focusPixels;if(result.evidence?.checkpoints){delete result.evidence.checkpoints.effectiveReducedMotion;delete result.evidence.checkpoints.staticPaint;delete result.evidence.checkpoints.restoredNoRestart;} if(result.status==='pass') { result.status='blocked'; result.reason='owned teardown unconfirmed'; keepPartial(result); attachments=undefined; } const diagnostic=x11Diagnostic(e);if(diagnostic && !result.evidence?.x11Diagnostic) (result.evidence??={}).x11Diagnostic=diagnostic; }
+        } catch(e) { ownershipUnconfirmed=true; result.cleanup='unconfirmed';delete result.nativeBindingVerified;if(result.evidence)delete result.evidence.focusPixels;if(result.evidence?.checkpoints){delete result.evidence.checkpoints.effectiveReducedMotion;delete result.evidence.checkpoints.staticPaint;delete result.evidence.checkpoints.restoredNoRestart;} if(result.status==='pass') { result.status='blocked'; result.reason='owned teardown unconfirmed'; keepPartial(result); attachments=undefined; } let verified=false;try{verified=e?.ordinaryCloseTrace?.identity==='VERIFIED';}catch{/* An unreadable trace is not positive proof. */} if(result.status==='blocked' && verified && liveObservation)(result.evidence??={}).preCloseObservation=liveObservation; const diagnostic=x11Diagnostic(e);if(diagnostic && !result.evidence?.x11Diagnostic) (result.evidence??={}).x11Diagnostic=diagnostic; }
         try { if(typeof session.timing==='function') {const observed=ownerTiming(await session.timing());if(observed)(result.evidence??={}).ownerTiming=observed;} } catch { /* Optional diagnostics never alter the outcome or teardown. */ }
       } else if(startState==='not-launched') result.cleanup='not-opened';
       else if(startState==='closed') result.cleanup='closed-during-start';
