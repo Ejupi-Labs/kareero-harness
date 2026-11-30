@@ -6,6 +6,8 @@ Record the public candidate commit, build output SHA-256, OS and CPU architectur
 
 Expected working commands after bootstrap include `npm ci`, the checked-in `npm run check`, `npm test`, `npm run build`, `cargo fmt --manifest-path src-tauri/Cargo.toml --all --check`, `cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings`, `cargo test --manifest-path src-tauri/Cargo.toml --locked` and `npm run tauri -- build`. Record actual commands, test runner flags, versions, diagnostics and output hashes when implemented. Running `tauri dev` is a development check only.
 
+The [hosted Windows ARM64 verification method](hosted-desktop-verification.md) defines optional disposable-runner evidence for A3 and A6 with one normal release build. Each result remains artifact-bound.
+
 ## Run acceptance
 
 | ID | Action and observable evidence |
