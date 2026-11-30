@@ -1,0 +1,433 @@
+"""Stock-runner diagnostic; raw child output stays in bounded private memory."""
+import ctypes
+import errno
+import hashlib
+import json
+import os
+from pathlib import Path
+import random
+import re
+import resource
+import selectors
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import baseline
+
+PIN='8aa3091ae3e8c3678480163ae186d43481a59e97a5968d5bd440a4755ddb550b'
+LIMIT=16384
+class Incomplete(Exception): pass
+def fail(code): raise Incomplete(code)
+def digest(path): return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+def core_pattern():
+    value=Path('/proc/sys/kernel/core_pattern').read_text(encoding='utf8').strip()
+    # The normal file limit is documented. Pipe handlers ignore RLIMIT_CORE=0;
+    # do not assume an unverified vendor kernel implements a sentinel.
+    if not value or value.startswith(('|','@')): fail('CORE_PIPE_OR_PATTERN_UNSUPPORTED')
+    return value
+def no_core():
+    resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    if resource.getrlimit(resource.RLIMIT_CORE)!=(0,0): os._exit(125)
+def unprivileged_executable(path):
+    p=Path(path).resolve(strict=True)
+    if p.stat().st_mode & (stat.S_ISUID|stat.S_ISGID):fail('EXECUTABLE_PRIVILEGE_UNAVAILABLE')
+    try:cap=os.getxattr(p,'security.capability')
+    except OSError as error:
+        if error.errno!=errno.ENODATA:fail('EXECUTABLE_CAPABILITY_UNKNOWN')
+    else:
+        if cap:fail('EXECUTABLE_PRIVILEGE_UNAVAILABLE')
+def protect_supervisor():
+    # This affects the diagnostic supervisor only; exec restores the normal
+    # dumpable policy for its unprivileged children. Child file-core limits
+    # are separately imposed before exec.
+    libc=ctypes.CDLL(None,use_errno=True)
+    if libc.prctl(4,0,0,0,0)!=0 or libc.prctl(3,0,0,0,0)!=0:fail('SUPERVISOR_DUMP_GUARD_UNKNOWN')
+    resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    if resource.getrlimit(resource.RLIMIT_CORE)!=(0,0):fail('SUPERVISOR_CORE_LIMIT_UNKNOWN')
+def subreaper():
+    libc=ctypes.CDLL(None,use_errno=True);value=ctypes.c_int()
+    if libc.prctl(36,1,0,0,0)!=0 or libc.prctl(37,ctypes.byref(value),0,0,0)!=0 or value.value!=1:
+        fail('SUBREAPER_UNAVAILABLE')
+def info(pid):
+    text=Path(f'/proc/{pid}/stat').read_text(encoding='ascii')
+    fields=text[text.rfind(')')+2:].split()
+    if len(fields)<20 or not fields[19].isdigit(): fail('PROCESS_IDENTITY_UNAVAILABLE')
+    return {'pid':pid,'start':fields[19],'ppid':int(fields[1]),'state':fields[0]}
+def children(pid):
+    # Children may be created by any thread, not only the thread-group leader.
+    task=Path(f'/proc/{pid}/task'); tids=sorted(p.name for p in task.iterdir() if p.name.isdigit())
+    result=set()
+    for tid in tids:
+        text=(task/tid/'children').read_text(encoding='ascii')
+        result.update(int(x) for x in text.split())
+    if tids!=sorted(p.name for p in task.iterdir() if p.name.isdigit()): fail('PROCESS_TREE_RACE')
+    return result
+def family(root):
+    todo=[root];found={}
+    while todo:
+        pid=todo.pop()
+        if pid in found: continue
+        before=info(pid);found[pid]=before;todo.extend(children(pid))
+        if info(pid)['start']!=before['start']: fail('PROCESS_TREE_RACE')
+        if len(found)>128: fail('PROCESS_TREE_LIMIT')
+    return found
+def command(argv,env,timeout=5,input_bytes=None):
+    p=subprocess.run(argv,env=env,input=input_bytes,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                     timeout=timeout,check=False,preexec_fn=no_core,close_fds=True)
+    if len(p.stdout)>16384 or len(p.stderr)>16384: fail('HELPER_OUTPUT_LIMIT')
+    if p.returncode!=0: fail('HELPER_FAILED')
+    return p.stdout
+def stderr_classes(data,truncated):
+    if truncated:return ['TRUNCATED']
+    if not data:return ['EMPTY']
+    try: lines=data.decode('utf8','strict').splitlines()
+    except UnicodeError:return ['INVALID_UTF8']
+    result=set()
+    for line in lines:
+        if line=='bwrap: Creating new namespace failed: Operation not permitted': result.add('BWRAP_NAMESPACE_EPERM_TEXT')
+        elif line=='bwrap: Creating new namespace failed: nesting depth or /proc/sys/user/max_*_namespaces exceeded (ENOSPC)': result.add('BWRAP_NAMESPACE_ENOSPC_TEXT')
+        elif re.fullmatch(r'bwrap: No permissions to creating new namespace, likely because the kernel does not allow non-privileged user namespaces\..*',line): result.add('BWRAP_NAMESPACE_PERMISSION_TEXT')
+        elif re.fullmatch(r'.{0,256}Failed to read pid from child process',line): result.add('WEBKIT_CHILD_PID_READ_TEXT')
+        elif re.fullmatch(r'.{0,256}Unable to spawn a new child process: .{1,512}',line): result.add('WEBKIT_CHILD_SPAWN_TEXT')
+        elif re.fullmatch(r'.{0,256}Failed to fully launch dbus-proxy: .{1,512}',line): result.add('WEBKIT_DBUS_PROXY_LAUNCH_TEXT')
+        elif re.fullmatch(r'.{0,256}Failed to make syncfds for dbus-proxy: .{1,512}',line): result.add('WEBKIT_DBUS_PROXY_SYNC_TEXT')
+        elif re.fullmatch(r'.{0,256}Failed to start dbus proxy: .{1,512}',line): result.add('WEBKIT_DBUS_PROXY_START_TEXT')
+        elif re.fullmatch(r'bwrap: setting up uid map: (?:Operation not permitted|Permission denied)',line): result.add('BWRAP_UID_MAP_PERMISSION_TEXT')
+        elif re.fullmatch(r'bwrap: setting up gid map: (?:Operation not permitted|Permission denied)',line): result.add('BWRAP_GID_MAP_PERMISSION_TEXT')
+        elif re.fullmatch(r'bwrap: error writing to setgroups: (?:Operation not permitted|Permission denied)',line): result.add('BWRAP_SETGROUPS_PERMISSION_TEXT')
+        else: result.add('UNCLASSIFIED')
+    return sorted(result) if result else ['UNCLASSIFIED']
+
+class Owned:
+    def __init__(self,argv,env,cwd,sel,event_fd=None):
+        self.proc=subprocess.Popen(argv,env=env,cwd=cwd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE,close_fds=True,pass_fds=(() if event_fd is None else (event_fd,)),preexec_fn=no_core)
+        self.start=None;self.setup_ok=True
+        try:self.start=info(self.proc.pid)['start']
+        except (OSError,ValueError,Incomplete):self.setup_ok=False
+        self.buffers={'stdout':bytearray(),'stderr':bytearray()};self.truncated={'stdout':False,'stderr':False};self.eof=set()
+        for name in ('stdout','stderr'):
+            stream=getattr(self.proc,name)
+            try:os.set_blocking(stream.fileno(),False);sel.register(stream,selectors.EVENT_READ,(self,name))
+            except (OSError,ValueError,KeyError):self.setup_ok=False
+    def closed(self): return self.proc.poll() is not None and self.eof=={'stdout','stderr'}
+    def signal_owned(self,sig):
+        if self.proc.poll() is not None:return
+        if info(self.proc.pid)['start']!=self.start: fail('HELPER_IDENTITY_UNKNOWN')
+        os.kill(self.proc.pid,sig)
+
+def pump(sel,timeout=.1):
+    for key,_ in sel.select(timeout):
+        owner,name=key.data
+        try:data=os.read(key.fileobj.fileno(),4096)
+        except BlockingIOError:continue
+        if not data:
+            sel.unregister(key.fileobj);key.fileobj.close();owner.eof.add(name);continue
+        room=LIMIT-len(owner.buffers[name]);owner.buffers[name].extend(data[:room])
+        if len(data)>room:owner.truncated[name]=True
+def wait_for(sel,predicate,seconds):
+    end=time.monotonic()+seconds
+    while time.monotonic()<end:
+        pump(sel)
+        if predicate():return True
+    return False
+def terminal(p):
+    value=p.proc.poll()
+    if value is None:return {'kind':'UNKNOWN','value':None}
+    if value>=0:return {'kind':'EXIT','value':value}
+    try:return {'kind':'SIGNAL','value':signal.Signals(-value).name}
+    except ValueError:return {'kind':'UNKNOWN','value':None}
+def assert_display_owner(xvfb,number):
+    if xvfb.proc.poll() is not None or not xvfb.start or info(xvfb.proc.pid)['start']!=xvfb.start:fail('DISPLAY_IDENTITY_UNKNOWN')
+    if Path(f'/tmp/.X{number}-lock').read_text(encoding='ascii').strip()!=str(xvfb.proc.pid):fail('DISPLAY_IDENTITY_UNKNOWN')
+def finish_foreign(sel,keep,seconds=8):
+    def done():
+        direct=children(os.getpid())
+        for pid,start in keep.items():
+            if pid not in direct or info(pid)['start']!=start:fail('HELPER_IDENTITY_UNKNOWN')
+        for pid in direct-set(keep):
+            try:os.waitpid(pid,os.WNOHANG)
+            except ChildProcessError:fail('CHILD_REAP_UNKNOWN')
+        return children(os.getpid())==set(keep)
+    return wait_for(sel,done,seconds)
+
+def recover_owned(row,sel,app,helpers,env,display_number,launch_attempted):
+    """Bounded graceful cleanup; only direct owned handles may be signalled."""
+    errors=[]
+    def attempt(label,fn):
+        try:fn()
+        except (Incomplete,OSError,ValueError,subprocess.SubprocessError):errors.append(label)
+    if app is not None:
+        if app.proc.poll() is None:
+            def close_app():
+                app.signal_owned(signal.SIGTERM);row['closeMethod']='SIGTERM_RECOVERY'
+            attempt('APP_SIGNAL',close_app)
+        if wait_for(sel,app.closed,8):
+            row['terminal']=terminal(app);row['streamsClosed']=True
+            row['stderrClasses']=stderr_classes(bytes(app.buffers['stderr']),app.truncated['stderr'])
+        else:errors.append('APP_TERMINAL')
+    elif launch_attempted:
+        errors.append('APP_HANDLE')
+    # Signal only the exact retained WM process, never an unbound X server.
+    wm=helpers.get('wm')
+    if wm is not None and wm.proc.poll() is None:
+        attempt('WM_SIGNAL',lambda:wm.signal_owned(signal.SIGTERM))
+    for name in ('bus','xvfb'):
+        helper=helpers.get(name)
+        if helper is not None and helper.proc.poll() is None:attempt(name.upper()+'_SIGNAL',lambda h=helper:h.signal_owned(signal.SIGTERM))
+    for helper in helpers.values():
+        if not wait_for(sel,helper.closed,5):errors.append('HELPER_TERMINAL')
+    # A lost app handle can never be repaired into a positive root receipt.
+    if app is None and launch_attempted:errors.append('APP_LIFECYCLE')
+    if app is not None and not app.closed():errors.append('APP_LIFECYCLE')
+    zero=False
+    direct_closed=(app is None and not launch_attempted or app is not None and app.closed()) and all(h.closed() for h in helpers.values())
+    if direct_closed:
+        try:zero=finish_foreign(sel,{})
+        except (Incomplete,OSError,ValueError):errors.append('FAMILY')
+    if not zero:errors.append('FAMILY')
+    if app is None and not launch_attempted and zero:row['familyZero']=True
+    elif app is not None and app.closed() and zero:row['familyZero']=True
+    display_gone=not Path(f'/tmp/.X11-unix/X{display_number}').exists() and not Path(f'/tmp/.X{display_number}-lock').exists()
+    if not display_gone:errors.append('DISPLAY')
+    if 'xvfb' in helpers and all(h.closed() for h in helpers.values()) and zero and display_gone:row['displayClosed']=True
+    row['recoveryNotes']=sorted(set(errors))
+    row['recovery']='CLOSED' if row['familyZero'] and row['displayClosed'] else 'UNKNOWN'
+
+def case(name,exe,exe_hash,root,control,pattern):
+    row={'case':name,'status':'INCOMPLETE','reason':'INITIAL','sandboxRequested':True,
+         'sandboxReadback':'UNKNOWN','launchEnv':'UNKNOWN','stockContext':'UNKNOWN','windowObserved':False,'load':'UNKNOWN','visible':'UNKNOWN','renderers':[],
+         'rendererPredicates':'UNKNOWN','productRender':'NOT_MEASURED','recovery':'NOT_NEEDED','recoveryNotes':[],'eventEOF':False if control else None,
+         'stderrClasses':[],'glibSites':[],'terminal':{'kind':'UNKNOWN','value':None},
+         'closeMethod':'NONE','streamsClosed':False,'familyZero':False,'displayClosed':False}
+    case_root=root/name;case_root.mkdir(mode=0o700)
+    for item in ('home','data','config','cache','runtime'): (case_root/item).mkdir(mode=0o700)
+    display_number=random.SystemRandom().randrange(100,10000);display=f':{display_number}'
+    if Path(f'/tmp/.X11-unix/X{display_number}').exists() or Path(f'/tmp/.X{display_number}-lock').exists(): fail('DISPLAY_ALREADY_PRESENT')
+    auth=case_root/'xauth';fd=os.open(auth,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600);os.close(fd)
+    env={'PATH':'/usr/bin:/bin','LC_ALL':'C','HOME':str(case_root/'home'),'XDG_DATA_HOME':str(case_root/'data'),
+         'XDG_CONFIG_HOME':str(case_root/'config'),'XDG_CACHE_HOME':str(case_root/'cache'),
+         'XDG_RUNTIME_DIR':str(case_root/'runtime'),'DISPLAY':display,'XAUTHORITY':str(auth)}
+    cookie=os.urandom(16).hex();command(['/usr/bin/xauth','-f',str(auth),'-'],env,input_bytes=f'add {display} . {cookie}\n'.encode('ascii'))
+    sel=selectors.DefaultSelector();owned=[];helpers={};app=None;event_read=None;event_write=None;window=None;launch_attempted=False;events=bytearray();event_eof=not control
+    try:
+        if core_pattern()!=pattern: fail('CORE_PATTERN_CHANGED')
+        xvfb=Owned(['/usr/bin/Xvfb',display,'-auth',str(auth),'-screen','0','1280x800x24','-nolisten','tcp'],env,case_root,sel);owned.append(xvfb);helpers['xvfb']=xvfb
+        if not xvfb.setup_ok:fail('XVFB_HANDLE_UNKNOWN')
+        def display_ready():
+            if xvfb.proc.poll() is not None: fail('XVFB_EXITED')
+            try:
+                lock=Path(f'/tmp/.X{display_number}-lock').read_text(encoding='ascii').strip()
+                if int(lock)!=xvfb.proc.pid:return False
+                command(['/usr/bin/xwininfo','-root'],env,timeout=2);return True
+            except (OSError,ValueError,Incomplete,subprocess.TimeoutExpired):return False
+        if not wait_for(sel,display_ready,8):fail('DISPLAY_UNAVAILABLE')
+        bus_path=case_root/'runtime'/'bus';bus=Owned(['/usr/bin/dbus-daemon','--session','--nofork','--nopidfile','--print-address=1','--address=unix:path='+str(bus_path)],env,case_root,sel);owned.append(bus);helpers['bus']=bus
+        if not bus.setup_ok:fail('BUS_HANDLE_UNKNOWN')
+        def bus_ready():
+            if bus.proc.poll() is not None:fail('BUS_EXITED')
+            return b'\n' in bus.buffers['stdout'] and bus_path.exists() and stat.S_ISSOCK(bus_path.stat().st_mode)
+        if not wait_for(sel,bus_ready,8):fail('BUS_UNAVAILABLE')
+        bus_address=bytes(bus.buffers['stdout']).split(b'\n',1)[0].decode('ascii','strict')
+        if not re.fullmatch(re.escape('unix:path='+str(bus_path))+r'(?:,guid=[0-9a-f]+)?',bus_address):fail('BUS_ADDRESS_UNKNOWN')
+        env['DBUS_SESSION_BUS_ADDRESS']=bus_address
+        wm=Owned(['/usr/bin/openbox'],env,case_root,sel);owned.append(wm);helpers['wm']=wm
+        if not wm.setup_ok:fail('WM_HANDLE_UNKNOWN')
+        def wm_ready():
+            if wm.proc.poll() is not None:fail('WINDOW_MANAGER_EXITED')
+            try:return bool(command(['/usr/bin/xdotool','get_desktop'],env,timeout=2))
+            except (Incomplete,subprocess.TimeoutExpired):return False
+        if not wait_for(sel,wm_ready,5):fail('WINDOW_MANAGER_UNAVAILABLE')
+        # Prove all already-owned infrastructure before the direct launch.
+        keep={p.proc.pid:p.start for p in owned}
+        if children(os.getpid())!=set(keep):fail('PRELAUNCH_OWNERSHIP_UNKNOWN')
+        if core_pattern()!=pattern or digest(exe)!=exe_hash:fail('INPUT_OR_CORE_CHANGED')
+        if control:
+            event_read,event_write=os.pipe2(os.O_CLOEXEC);env['KAR13_EVENT_FD']=str(event_write)
+            os.set_blocking(event_read,False)
+        else:env['WEBKIT_FORCE_SANDBOX']='1'
+        launch_attempted=True;app=Owned([str(exe)],env,case_root,sel,event_write);owned.append(app)
+        if not app.setup_ok:fail('APP_HANDLE_UNKNOWN')
+        if event_write is not None:os.close(event_write);event_write=None
+        deadline=time.monotonic()+18;renderer_ids={}
+        while time.monotonic()<deadline and app.proc.poll() is None:
+            pump(sel)
+            if control:
+                try:
+                    chunk=os.read(event_read,4096)
+                    if not chunk:event_eof=True
+                    elif len(events)+len(chunk)<=4096:events.extend(chunk)
+                    else:fail('CONTROL_EVENT_LIMIT')
+                except BlockingIOError:pass
+            try:
+                appinfo=info(app.proc.pid)
+                if appinfo['start']!=app.start or os.readlink(f'/proc/{app.proc.pid}/exe')!=str(exe) or digest(f'/proc/{app.proc.pid}/exe')!=exe_hash:fail('APP_IDENTITY_UNKNOWN')
+                procenv=Path(f'/proc/{app.proc.pid}/environ').read_bytes().split(b'\0')
+                expected_env={k.encode()+b'='+v.encode() for k,v in env.items()}
+                if set(x for x in procenv if x)!=expected_env or len([x for x in procenv if x])!=len(expected_env):fail('APP_ENV_UNKNOWN')
+                row['launchEnv']='MATCHED'
+                status=Path(f'/proc/{app.proc.pid}/status').read_text(encoding='ascii')
+                ownstatus=Path('/proc/self/status').read_text(encoding='ascii')
+                def field(text,key):
+                    match=re.search(r'^'+key+r':\s*(.+)$',text,re.M)
+                    if not match:fail('APP_CONTEXT_UNKNOWN')
+                    return match.group(1).strip()
+                if field(status,'Uid').split()[:2]!=[str(os.getuid()),str(os.geteuid())] or not re.fullmatch('0+',field(status,'CapEff')) or field(status,'NoNewPrivs')!=field(ownstatus,'NoNewPrivs'):
+                    fail('APP_CONTEXT_UNKNOWN')
+                if any(os.readlink(f'/proc/{app.proc.pid}/ns/{n}')!=os.readlink(f'/proc/self/ns/{n}') for n in ('pid','mnt','net')):fail('APP_CONTEXT_UNKNOWN')
+                limits=Path(f'/proc/{app.proc.pid}/limits').read_text(encoding='ascii')
+                if not re.search(r'^Max core file size\s+0\s+0\s+',limits,re.M):fail('APP_CORE_LIMIT_UNKNOWN')
+                row['stockContext']='MATCHED'
+                members=family(app.proc.pid)
+                current=[];current_ids={}
+                for pid,p in members.items():
+                    memberstatus=Path(f'/proc/{pid}/status').read_text(encoding='ascii')
+                    if field(memberstatus,'Uid').split()[:2]!=[str(os.getuid()),str(os.geteuid())] or not re.fullmatch('0+',field(memberstatus,'CapEff')):
+                        fail('FAMILY_PRIVILEGE_UNAVAILABLE')
+                    if not re.search(r'^Max core file size\s+0\s+0\s+',Path(f'/proc/{pid}/limits').read_text(encoding='ascii'),re.M):fail('FAMILY_CORE_LIMIT_UNKNOWN')
+                    executable=os.readlink(f'/proc/{pid}/exe')
+                    if Path(executable).name!='WebKitWebProcess':continue
+                    status=Path(f'/proc/{pid}/status').read_text(encoding='ascii')
+                    sec=re.search(r'^Seccomp:\s*([012])$',status,re.M)
+                    if not sec:fail('RENDERER_STATUS_UNKNOWN')
+                    owner=command(['/usr/bin/dpkg-query','-S',executable],env).decode('utf8','strict')
+                    if not re.match(r'^libwebkit2gtk-4\.1-0(?::amd64)?: ',owner):fail('RENDERER_PACKAGE_UNKNOWN')
+                    before=info(pid)
+                    relation=os.readlink(f'/proc/{pid}/ns/mnt')!=os.readlink(f'/proc/{app.proc.pid}/ns/mnt')
+                    renderer_hash=digest(f'/proc/{pid}/exe')
+                    if before['start']!=p['start'] or info(pid)['start']!=p['start']:fail('RENDERER_CHANGED')
+                    current.append({'seccomp':int(sec.group(1)),'mountDifferent':relation,'sha256':renderer_hash})
+                    current_ids[pid]=(p['start'],int(sec.group(1)),os.readlink(f'/proc/{pid}/ns/mnt'))
+                row['renderers']=current;renderer_ids=current_ids
+                row['rendererPredicates']=('ALL_MATCH' if all(x['seccomp']==2 and x['mountDifferent'] for x in current) else 'MISMATCH') if current else 'UNKNOWN'
+                text=command(['/usr/bin/xdotool','search','--onlyvisible','--pid',str(app.proc.pid)],env,timeout=2).decode('ascii').split()
+                if len(text)==1 and text[0].isdigit():window=text[0];row['windowObserved']=True
+            except Incomplete as error:
+                if str(error) in ('APP_IDENTITY_UNKNOWN','APP_ENV_UNKNOWN','APP_CONTEXT_UNKNOWN','APP_CORE_LIMIT_UNKNOWN','FAMILY_PRIVILEGE_UNAVAILABLE','FAMILY_CORE_LIMIT_UNKNOWN'):
+                    raise
+            except (FileNotFoundError,ProcessLookupError,subprocess.TimeoutExpired,UnicodeError):pass
+            if control and b'CONTROL_SANDBOX_ENABLED\n' in events:row['sandboxReadback']='ENABLED'
+            if control and b'CONTROL_LOAD_FINISHED\n' in events:row['load']='FINISHED'
+            if window and row['renderers'] and (not control or b'CONTROL_RENDER_READY\n' in events):break
+        if window and app.proc.poll() is None:
+            assert_display_owner(xvfb,display_number)
+            command(['/usr/bin/xdotool','windowactivate','--sync',window],env)
+            if command(['/usr/bin/xdotool','getactivewindow'],env).decode('ascii').strip()!=window or command(['/usr/bin/xdotool','getwindowfocus'],env).decode('ascii').strip()!=window:fail('WINDOW_FOCUS_UNKNOWN')
+            if control and b'CONTROL_RENDER_READY\n' in events:
+                proof=['/usr/bin/python3',str(Path(__file__).with_name('x11-proof.py')),window,str(app.proc.pid)]
+                before=command(proof,env);geometry=json.loads(before)
+                if all(type(geometry.get(k)) is int for k in ('x','y','width','height')) and geometry['width']>=240 and geometry['height']>=160:
+                    crop=f"1x1+{geometry['x']+80}+{geometry['y']+80}"
+                    pixel=command(['/usr/bin/import','-window','root','-crop',crop,'-depth','8','rgb:-'],env)
+                    after=command(proof,env)
+                    live=family(app.proc.pid)
+                    actual_renderers={pid:p['start'] for pid,p in live.items() if Path(os.readlink(f'/proc/{pid}/exe')).name=='WebKitWebProcess'}
+                    def stable_renderer(pid,identity):
+                        if pid not in live or live[pid]['start']!=identity[0] or os.readlink(f'/proc/{pid}/ns/mnt')!=identity[2]:return False
+                        state=Path(f'/proc/{pid}/status').read_text(encoding='ascii')
+                        return re.search(r'^Seccomp:\s*'+str(identity[1])+r'$',state,re.M) is not None
+                    stable=actual_renderers=={pid:identity[0] for pid,identity in renderer_ids.items()} and all(stable_renderer(pid,identity) for pid,identity in renderer_ids.items())
+                    if pixel==bytes((17,43,91)) and before==after and stable and renderer_ids:row['visible']='OBSERVED'
+            assert_display_owner(xvfb,display_number);command(['/usr/bin/xdotool','key','Alt+F4'],env)
+            row['closeMethod']='ALT_F4'
+        elif app.proc.poll() is None:
+            # Only the exact owned root, after PID/start validation; never a
+            # process-name search or a forced stop of the family.
+            app.signal_owned(signal.SIGTERM);row['closeMethod']='SIGTERM_NO_WINDOW'
+        if not wait_for(sel,app.closed,12):fail('APP_TERMINAL_UNKNOWN')
+        row['terminal']=terminal(app);row['streamsClosed']=True
+        if control:
+            while not event_eof:
+                try:
+                    chunk=os.read(event_read,4096)
+                    if not chunk:event_eof=True;break
+                    if len(events)+len(chunk)>4096:fail('CONTROL_EVENT_LIMIT')
+                    events.extend(chunk)
+                except BlockingIOError:fail('CONTROL_EVENT_EOF_UNKNOWN')
+            valid={b'CONTROL_SANDBOX_ENABLED',b'CONTROL_LOAD_FINISHED',b'CONTROL_RENDER_READY',b'CONTROL_RENDER_UNAVAILABLE',b'CONTROL_GTK_UNAVAILABLE',b'CONTROL_SANDBOX_UNAVAILABLE',b'SITE=WEBKIT_PROCESS_LAUNCHER_PID_READ',b'SITE=WEBKIT_DBUS_PROXY_LAUNCH',b'SITE=WEBKIT_DBUS_PROXY_SYNC',b'SITE=WEBKIT_DBUS_PROXY_START'}
+            entries=events.splitlines()
+            if any(x not in valid for x in entries):fail('CONTROL_EVENT_INVALID')
+            row['eventEOF']=event_eof
+            if b'CONTROL_SANDBOX_ENABLED' in entries:row['sandboxReadback']='ENABLED'
+            if b'CONTROL_LOAD_FINISHED' in entries:row['load']='FINISHED'
+            row['glibSites']=sorted(x.decode('ascii')[5:] for x in set(entries) if x.startswith(b'SITE='))
+        row['stderrClasses']=stderr_classes(bytes(app.buffers['stderr']),app.truncated['stderr'])
+        if not finish_foreign(sel,keep):fail('APP_FAMILY_UNKNOWN')
+        row['familyZero']=True
+        wm.signal_owned(signal.SIGTERM)
+        if not wait_for(sel,wm.closed,5):fail('WM_CLOSE_UNKNOWN')
+        bus.signal_owned(signal.SIGTERM);xvfb.signal_owned(signal.SIGTERM)
+        if not wait_for(sel,lambda:bus.closed() and xvfb.closed(),8):fail('DISPLAY_CLOSE_UNKNOWN')
+        if not wait_for(sel,lambda:not Path(f'/tmp/.X11-unix/X{display_number}').exists() and not Path(f'/tmp/.X{display_number}-lock').exists(),5):fail('DISPLAY_CLOSE_UNKNOWN')
+        if not finish_foreign(sel,{}):fail('HELPER_FAMILY_UNKNOWN')
+        row['displayClosed']=True
+        if core_pattern()!=pattern:fail('CORE_PATTERN_CHANGED')
+        if control:
+            if row['sandboxReadback']!='ENABLED' or row['launchEnv']!='MATCHED' or row['stockContext']!='MATCHED' or row['load']!='FINISHED' or row['visible']!='OBSERVED' or not row['renderers'] or any(x['seccomp']!=2 or not x['mountDifferent'] for x in row['renderers']) or row['terminal']!={'kind':'EXIT','value':0}:fail('CONTROL_NOT_QUALIFIED')
+        elif row['launchEnv']!='MATCHED' or row['stockContext']!='MATCHED' or not row['windowObserved'] or not row['renderers'] or row['terminal']!={'kind':'EXIT','value':0}:fail('PRODUCT_STARTUP_INCOMPLETE')
+        else:fail('PRODUCT_RENDER_NOT_MEASURED')
+        row['status']='OBSERVED';row['reason']='NONE'
+    except (Incomplete,OSError,ValueError,UnicodeError,subprocess.SubprocessError) as error:
+        row['reason']=str(error) if isinstance(error,Incomplete) else 'CASE_OPERATION_UNAVAILABLE'
+    finally:
+        if event_write is not None:os.close(event_write)
+        if not row['displayClosed'] or (launch_attempted and not row['familyZero']):
+            try:recover_owned(row,sel,app,helpers,env,display_number,launch_attempted)
+            except (Incomplete,OSError,ValueError,subprocess.SubprocessError):row['recovery']='UNKNOWN'
+        if event_read is not None:
+            try:
+                while not event_eof:
+                    chunk=os.read(event_read,4096)
+                    if not chunk:event_eof=True;break
+                    if len(events)+len(chunk)>4096:raise ValueError('event limit')
+                    events.extend(chunk)
+                valid={b'CONTROL_SANDBOX_ENABLED',b'CONTROL_LOAD_FINISHED',b'CONTROL_RENDER_READY',b'CONTROL_RENDER_UNAVAILABLE',b'CONTROL_GTK_UNAVAILABLE',b'CONTROL_SANDBOX_UNAVAILABLE',b'SITE=WEBKIT_PROCESS_LAUNCHER_PID_READ',b'SITE=WEBKIT_DBUS_PROXY_LAUNCH',b'SITE=WEBKIT_DBUS_PROXY_SYNC',b'SITE=WEBKIT_DBUS_PROXY_START'}
+                entries=events.splitlines()
+                if any(x not in valid for x in entries):raise ValueError('event invalid')
+                row['eventEOF']=event_eof
+                if b'CONTROL_SANDBOX_ENABLED' in entries:row['sandboxReadback']='ENABLED'
+                if b'CONTROL_LOAD_FINISHED' in entries:row['load']='FINISHED'
+                row['glibSites']=sorted(x.decode('ascii')[5:] for x in set(entries) if x.startswith(b'SITE='))
+            except (OSError,ValueError,UnicodeError):row['eventEOF']=False
+            if not row['eventEOF'] and row['recovery']=='CLOSED':row['recovery']='UNKNOWN'
+            os.close(event_read)
+        sel.close()
+    return row
+
+def main():
+    facts={'schema':'kar13-stock-sandbox-v1','outcome':'INCOMPLETE','appAcceptance':'NOT_EVALUATED','a3':'NOT_RUN','a6':'NOT_RUN','cases':[]}
+    try:
+        if os.getuid()==0:fail('RUNNER_IS_ROOT')
+        protect_supervisor()
+        facts['kernel']=os.uname().release if re.fullmatch(r'[A-Za-z0-9._+~-]{1,128}',os.uname().release) else 'UNKNOWN'
+        pattern=core_pattern();facts['coreGuard']='FILE_LIMIT_ZERO'
+        repo=Path.cwd();baseline.guard_checkout(repo);baseline.guard_verification(repo)
+        artifact=Path(os.environ['KAR13_ARTIFACT']).resolve(strict=True)
+        if os.environ['KAR13_ARTIFACT_SHA']!=PIN or digest(artifact)!=PIN:fail('ARTIFACT_MISMATCH')
+        for executable in (artifact,Path('/usr/bin/bwrap'),Path('/usr/bin/xdg-dbus-proxy')):unprivileged_executable(executable)
+        root=Path(tempfile.mkdtemp(prefix='kar13-stock-',dir=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)));root.chmod(0o700)
+        env={'PATH':'/usr/bin:/bin','LC_ALL':'C','HOME':str(root)}
+        runtime=command(['/usr/bin/dpkg-query','-W','-f=${Version}|${Architecture}|${db:Status-Status}\n','libwebkit2gtk-4.1-0'],env).decode('ascii','strict').strip()
+        if not re.fullmatch(r'[A-Za-z0-9.+:~_-]{1,80}\|amd64\|installed',runtime):fail('WEBKIT_PACKAGE_UNKNOWN')
+        facts['webkitPackage']=runtime
+        flags=command(['/usr/bin/pkg-config','--cflags','--libs','webkit2gtk-4.1','gtk+-3.0'],env).decode('ascii','strict').split()
+        control=root/'control';source=repo/'tests/linux-desktop/stock-control.c'
+        command(['/usr/bin/cc','-O2','-o',str(control),str(source),*flags],env,timeout=60)
+        if not control.is_file() or control.is_symlink():fail('CONTROL_BUILD_UNKNOWN')
+        unprivileged_executable(control)
+        control_hash=digest(control);facts['controlSha256']=control_hash;facts['artifactSha256']=PIN
+        subreaper()
+        if children(os.getpid()):fail('PREEXISTING_CHILDREN_UNKNOWN')
+        first=case('control',control,control_hash,root,True,pattern);facts['cases'].append(first)
+        if first['status']=='OBSERVED' and first['familyZero'] and first['displayClosed']:
+            facts['cases'].append(case('product',artifact,PIN,root,False,pattern))
+        baseline.guard_checkout(repo);baseline.guard_verification(repo)
+        if len(facts['cases'])==2 and all(r['familyZero'] and r['displayClosed'] for r in facts['cases']):facts['outcome']='COLLECTED'
+    except (Incomplete,baseline.GuardError,OSError,ValueError,UnicodeError,subprocess.SubprocessError,KeyError) as error:
+        facts['reason']=str(error) if isinstance(error,(Incomplete,baseline.GuardError)) else 'SETUP_UNAVAILABLE'
+    print(json.dumps(facts,sort_keys=True))
+    return 0 if facts['outcome']=='COLLECTED' else 1
+if __name__=='__main__':sys.exit(main())
