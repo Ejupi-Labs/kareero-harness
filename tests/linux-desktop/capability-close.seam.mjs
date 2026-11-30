@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CapabilityUnavailable} from './binding.mjs';
 import {runCases,createOrdinaryCapability,ordinaryLifecycleReason} from './cases.mjs';
-import {settleOwnedDriver,armStartupSampler,matchesStartupSample} from './owner.mjs';
+import {settleOwnedDriver,armStartupSampler,armMotionStartupSampler,matchesStartupSample,filterMotionStartupCandidates} from './owner.mjs';
 import {createDriver} from './driver.mjs';
 import http from 'node:http';
-import {validatePairedFocusBindings,validateNarrowFocusFrame,createRecorder} from './recorder.mjs';
+import {validatePairedFocusBindings,validateNarrowFocusFrame,validateLogoReview,createRecorder} from './recorder.mjs';
+import {deflateSync} from 'node:zlib';
+import {createHash} from 'node:crypto';
 
 const sha='a'.repeat(64);
 test('scope ownership remains primary over a separately failed settings close',()=>{assert.equal(ordinaryLifecycleReason(true,false),'OWNED_LIFECYCLE_UNKNOWN');assert.equal(ordinaryLifecycleReason(true,true),'OWNED_LIFECYCLE_UNKNOWN');assert.equal(ordinaryLifecycleReason(false,true),'XSETTINGS_LIFECYCLE_UNKNOWN');assert.equal(ordinaryLifecycleReason(false,false),null)});
@@ -92,6 +94,16 @@ test('remainder starts only its four ordered scenarios and binds capability to i
   const bad=createOrdinaryCapability(async()=>{throw Error('must not launch')},sha,'a6-inflight');await assert.rejects(()=>bad.startSession({scenario:'a6-early'}),e=>e.code==='A6_SELECTION_INVALID');await assert.rejects(()=>bad.startSession({scenario:'a6-inflight'}),e=>e.code==='A6_SELECTION_INVALID');
 });
 
+test('motion permits only in-flight then reduced startup and rejects extra starts',async()=>{
+  const receipt=await settleOwnedDriver(ops());let t=0;const starts=[];
+  const start=async({scenario})=>{starts.push(scenario);return {bind:async()=>({sessionId:'s',appSha256:sha,appPid:12,windowId:'123',displayId:':1',targetId:'t',profileId:scenario,origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++t}),close:async()=>receipt}};
+  const tracker=createOrdinaryCapability(start,sha,'a6-inflight','motion-review');
+  for(const scenario of ['a6-inflight','a6-reduced-startup']){const session=await tracker.startSession({scenario});if(scenario==='a6-inflight')await session.bind();await session.close()}
+  assert.equal(tracker.result.status,'PASS');assert.deepEqual(starts,['a6-inflight','a6-reduced-startup']);
+  await assert.rejects(()=>tracker.startSession({scenario:'a6-600x480'}),e=>e.code==='A6_SELECTION_INVALID'&&e.ownedLaunchState==='not-launched');assert.equal(starts.length,2);
+  const wrong=createOrdinaryCapability(start,sha,'a6-inflight','motion-review');await assert.rejects(()=>wrong.startSession({scenario:'a6-reduced-startup'}),e=>e.code==='A6_SELECTION_INVALID'&&e.ownedLaunchState==='not-launched');assert.equal(starts.length,2);
+});
+
 test('narrow-focus rejects wrong scenario before spawn and binds capability to narrow',async()=>{
   const receipt=await settleOwnedDriver(ops());let starts=0,t=0;
   const start=async({scenario})=>{starts++;return {bind:async()=>({sessionId:'s',appSha256:sha,appPid:12,windowId:'123',displayId:':1',targetId:'t',profileId:scenario,origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++t}),close:async()=>receipt}};
@@ -145,11 +157,43 @@ test('prelaunch sampler requires empty baseline and drains only its in-flight at
   const noSample=await armStartupSampler({baseline:async()=>true,sample:async()=>{calls++;enteredNull();return pendingNull}});await enterNull;const drained=noSample.stop();stopNull(null);assert.equal(await drained,null);assert.equal(calls,2);
 });
 
+test('motion sampler requires empty baseline, bounded polling and drains an in-flight candidate',async()=>{
+  let calls=0;const unavailable=await armMotionStartupSampler({baseline:async()=>false,sample:async()=>{calls++;return {}}});assert.deepEqual(await unavailable.stop(),{armedBeforeLaunch:false,attempts:0,candidates:[]});assert.equal(calls,0);
+  let clock=0;const sampled=await armMotionStartupSampler({baseline:async()=>true,clock:()=>clock,pause:async ms=>{clock+=ms},sample:async()=>{calls++;return calls<=3?{classification:'ELIGIBLE',candidate:{number:calls}}:null}});
+  const result=await sampled.stop();assert.equal(result.armedBeforeLaunch,true);assert.equal(result.candidates.length,3);assert.equal(result.attempts,3);
+  let entered,release;const ready=new Promise(r=>{entered=r}),pending=new Promise(r=>{release=r});
+  const draining=await armMotionStartupSampler({baseline:async()=>true,sample:async()=>{entered();return pending}});await ready;const stopped=draining.stop({graceMs:0});release({classification:'ELIGIBLE',candidate:{number:4}});assert.equal((await stopped).candidates.length,1);
+});
+
 test('prelaunch sample must retrospectively match exact app, XID and bounded request time',()=>{
   const sample={pid:12,start:'123',inode:'456',windowId:'789',sampleStarted:110,sampleEnded:330,sampleCount:1},scope={appPid:12,appStart:'123',inode:'456',windowId:'789',requestAt:100,returnedAt:230};
   assert.equal(matchesStartupSample(sample,scope),true);
   for(const bad of [{...scope,appPid:13},{...scope,appStart:'124'},{...scope,inode:'457'},{...scope,windowId:'790'},{...scope,requestAt:111},{...scope,returnedAt:99}])assert.equal(matchesStartupSample(sample,bad),false);
   assert.equal(matchesStartupSample({...sample,sampleEnded:30101},scope),false);
+});
+
+test('startup matching keeps only individually verified candidates in capture order',()=>{
+  const counts={APP_UNAVAILABLE:1,WINDOW_UNAVAILABLE:0,VISIBILITY_UNAVAILABLE:0,IDENTITY_UNAVAILABLE:0,UNAVAILABLE:0,ELIGIBLE:3,POST_IDENTITY_MISMATCH:0,POST_GEOMETRY_MISMATCH:0};
+  const match={appPid:12,appStart:'123',inode:'456',windowId:'789',requestAt:100,returnedAt:230};
+  const sample=(pid,x,at)=>({pid,start:'123',inode:'456',windowId:'789',sampleStarted:at,sampleEnded:at+10,sampleCount:1,physical:{geometry:{x}}});
+  const batch={armedBeforeLaunch:true,attempts:4,counts,candidates:[sample(99,0,110),sample(12,1,130),sample(12,2,150)]};
+  const identity=filterMotionStartupCandidates(batch,s=>matchesStartupSample(s,match),'POST_IDENTITY_MISMATCH');
+  const geometry=filterMotionStartupCandidates(identity,s=>s.physical.geometry.x===2,'POST_GEOMETRY_MISMATCH');
+  assert.deepEqual(geometry.candidates,[batch.candidates[2]]);assert.equal(geometry.counts.POST_IDENTITY_MISMATCH,1);assert.equal(geometry.counts.POST_GEOMETRY_MISMATCH,1);assert.equal(geometry.counts.ELIGIBLE,1);
+  assert.equal(Object.values(geometry.counts).reduce((a,b)=>a+b,0),geometry.attempts);assert.equal(batch.candidates.length,3);assert.equal(batch.counts.ELIGIBLE,3);
+  assert.throws(()=>filterMotionStartupCandidates(batch,()=>true,'UNAVAILABLE'),e=>e.code==='STARTUP_SAMPLE_UNAVAILABLE');
+});
+
+test('motion startup candidates carry private retrieval bindings and bounded native capture intervals',async()=>{
+  const server=http.createServer((request,response)=>{request.resume();request.on('end',()=>{response.writeHead(200,{'content-type':'application/json'});response.end(JSON.stringify({value:{width:1280,height:800,dpr:1}}))})});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try{
+    let t=0;const b=()=>({sessionId:'s',appSha256:sha,appPid:12,windowId:'123',displayId:':1',targetId:'t',profileId:'a6-reduced-startup',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++t});
+    const png=Buffer.alloc(24);Buffer.from('89504e470d0a1a0a','hex').copy(png);png.writeUInt32BE(1280,16);png.writeUInt32BE(800,20);
+    const owner={sessionId:'s',appSha256:sha,port:server.address().port,bind:async()=>b(),startupPaintCandidates:async()=>({armedBeforeLaunch:true,attempts:5,counts:{APP_UNAVAILABLE:2,WINDOW_UNAVAILABLE:1,VISIBILITY_UNAVAILABLE:1,IDENTITY_UNAVAILABLE:0,UNAVAILABLE:0,ELIGIBLE:1,POST_IDENTITY_MISMATCH:0,POST_GEOMETRY_MISMATCH:0},candidates:[{png,geometry:{width:1280,height:800},compositor:'owned-client-composited',elapsedStartMs:50,elapsedEndMs:100,samplePhase:'AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'}]}),close:async()=>({rootExited:true,ownedProcessesZero:true})};
+    const session=await createDriver({openOwner:async()=>owner})({scenario:'a6-reduced-startup'});await session.bind();const result=await session.startupPaintCandidates();
+    assert.equal(result.coverage.attempts,5);assert.equal(result.candidates[0].elapsedStartMs,50);assert.equal(result.candidates[0].geometry.pixelWidth,1280);assert.ok(result.bindingBefore.monotonicMs<result.bindingAfter.monotonicMs);await session.close();
+  }finally{await new Promise(resolve=>server.close(resolve))}
 });
 
 test('unavailable startup sample preserves good bindings but not a failed owner guard',async()=>{
@@ -168,4 +212,33 @@ test('public startup and restoration checkpoints require bounded typed evidence'
   await record({scenario:'a6-inflight',status:'blocked',cleanup:'closed',nativeBindingVerified:true,evidence:{checkpoints:{restoreObservation:restore}}});assert.deepEqual(rows[1].evidence.checkpoints.restoreObservation,restore);
   const invalid=createRecorder({artifactSha256:sha,emit:()=>{throw Error('must not emit')}});
   await assert.rejects(()=>invalid({scenario:'a6-inflight',status:'blocked',cleanup:'closed',nativeBindingVerified:true,evidence:{checkpoints:{restoreObservation:{...restore,elapsedMs:1501}}}}),/CHECKPOINT_INVALID/);
+});
+
+test('startup coverage retains bounded unknowns but selected sample requires custody',async()=>{
+  const rows=[],record=createRecorder({artifactSha256:sha,emit:text=>rows.push(JSON.parse(text))});
+  const coverage={source:'x11-root-prelaunch-sampled',armedBeforeLaunch:true,attempts:3,counts:{APP_UNAVAILABLE:1,WINDOW_UNAVAILABLE:0,VISIBILITY_UNAVAILABLE:0,IDENTITY_UNAVAILABLE:0,UNAVAILABLE:0,ELIGIBLE:1,POST_IDENTITY_MISMATCH:1,POST_GEOMETRY_MISMATCH:0},earlier:['UNKNOWN']};
+  await record({scenario:'a6-reduced-startup',status:'blocked',cleanup:'closed',nativeBindingVerified:true,evidence:{checkpoints:{startupLogoCoverage:coverage}}});assert.deepEqual(rows[0].evidence.checkpoints.startupLogoCoverage,coverage);
+  const selected={...coverage,earlier:[],selected:{selectedIndex:0,elapsedStartMs:50,elapsedEndMs:100,samplePhase:'AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'}};
+  const emitted=[],next=createRecorder({artifactSha256:sha,emit:line=>emitted.push(JSON.parse(line))});
+  await next({scenario:'a6-reduced-startup',status:'blocked',cleanup:'closed',nativeBindingVerified:true,evidence:{checkpoints:{startupLogoCoverage:selected}}});assert.equal(emitted[0].evidence.checkpoints.startupLogoCoverage.selected,undefined);
+  const invalid=createRecorder({artifactSha256:sha,emit:()=>{throw Error('must not emit')}});
+  await assert.rejects(()=>invalid({scenario:'a6-reduced-startup',status:'blocked',cleanup:'closed',nativeBindingVerified:true,evidence:{checkpoints:{startupLogoCoverage:{...coverage,attempts:4}}}}),/CHECKPOINT_INVALID/);
+});
+
+test('logo review validates role, same target, native ordering and same geometry',()=>{
+  const crc=bytes=>{let c=0xffffffff;for(const x of bytes){c^=x;for(let i=0;i<8;i++)c=(c>>>1)^(0xedb88320&-(c&1))}return (c^0xffffffff)>>>0};
+  const chunk=(name,data)=>{const b=Buffer.alloc(data.length+12);b.writeUInt32BE(data.length);b.write(name,4,4,'ascii');data.copy(b,8);b.writeUInt32BE(crc(b.subarray(4,8+data.length)),8+data.length);return b};
+  const h=Buffer.alloc(13);h.writeUInt32BE(128);h.writeUInt32BE(128,4);h[8]=8;h[9]=2;const png=Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',h),chunk('IDAT',deflateSync(Buffer.alloc(128*(128*3+1)))),chunk('IEND',Buffer.alloc(0))]);
+  const digest=createHash('sha256').update(png).digest('hex'),b=n=>({sessionId:'s',appSha256:sha,appPid:12,windowId:'123',displayId:':1',targetId:'t',profileId:'a6-inflight',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:n});
+  const geometry={viewportWidth:1280,viewportHeight:800,cropWidth:128,cropHeight:128,dpr:1},frame=(role,a,z)=>({role,png,sha256:digest,parentSha256:'c'.repeat(64),bindingBefore:b(a),bindingAfter:b(z),geometry:{...geometry},bracket:{before:a,after:z,timeOrigin:1}});
+  const result={scenario:'a6-inflight',status:'blocked',cleanup:'closed',nativeBindingVerified:true,evidence:{checkpoints:{effectiveReducedMotion:{animatedElementAbsent:true},staticPaint:true}}};
+  const review={frames:[frame('MOTION_BEFORE_1',10,20),frame('STATIC_AFTER_REDUCE',40,50)],transition:{bindingBefore:b(25),bindingAfter:b(35),appliedMonotonicMs:30}};
+  assert.equal(validateLogoReview(result,review,sha).length,2);
+  const wrong={...review,frames:[review.frames[0],{...review.frames[1],geometry:{...geometry,dpr:2}}]};assert.throws(()=>validateLogoReview(result,wrong,sha));
+  const reordered={...review,frames:[{...review.frames[0],bindingAfter:b(31)},review.frames[1]]};assert.throws(()=>validateLogoReview(result,reordered,sha));
+  const foreign={...review,frames:[{...review.frames[0],bindingAfter:{...b(20),targetId:'other'}},review.frames[1]]};assert.throws(()=>validateLogoReview(result,foreign,sha));
+  const sb=n=>({...b(n),profileId:'a6-reduced-startup'}),counts={APP_UNAVAILABLE:1,WINDOW_UNAVAILABLE:0,VISIBILITY_UNAVAILABLE:0,IDENTITY_UNAVAILABLE:0,UNAVAILABLE:0,ELIGIBLE:1,POST_IDENTITY_MISMATCH:0,POST_GEOMETRY_MISMATCH:0},sample={elapsedStartMs:50,elapsedEndMs:100,samplePhase:'AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'};
+  const coverage={source:'x11-root-prelaunch-sampled',armedBeforeLaunch:true,attempts:2,counts,earlier:[],selected:{selectedIndex:0,...sample}},startupResult={scenario:'a6-reduced-startup',status:'blocked',cleanup:'closed',nativeBindingVerified:true,evidence:{checkpoints:{startupLogoCoverage:coverage}}};
+  const startup={frames:[{role:'PRESET_VISIBLE_SAMPLE',png,sha256:digest,parentSha256:'c'.repeat(64),bindingBefore:sb(10),bindingAfter:sb(20),geometry,sample}],startup:{source:coverage.source,armedBeforeLaunch:true,attempts:2,counts,selectedIndex:0,earlier:[],lateStatic:{bindingBefore:sb(30),bindingAfter:sb(40),parentSha256:'d'.repeat(64),cropSha256:digest}}};
+  assert.equal(validateLogoReview(startupResult,startup,sha).length,1);const invalid={...startup,startup:{...startup.startup,lateStatic:{...startup.startup.lateStatic,cropSha256:'f'.repeat(64)}}};assert.throws(()=>validateLogoReview(startupResult,invalid,sha));
 });

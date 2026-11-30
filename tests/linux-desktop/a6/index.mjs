@@ -5,6 +5,7 @@ import { compareArt, compareStatic, crc32, decodePng, deriveArtwork, paintedFocu
 import { buildReference, matchIntermediate } from './reference.mjs';
 import { verifyAlignment, verifyCreateAlignment, verifyControlAlignment } from './alignment.mjs';
 import { diagnosticFocus, diagnosticNarrow } from './diagnostic.mjs';
+import { LOGO_OBSERVE, extractLogoFrame, compareStartupCandidate } from './logo-review.mjs';
 
 const LIMIT = 4500;
 const MOTION_SOURCES=['os','gtk','gtk-setting','gtk-xsettings','webview-emulation'];
@@ -180,6 +181,7 @@ return {origin:location.origin,documentUrl:location.href,timeOrigin:performance.
  route,anchors,focus:document.activeElement?.dataset.focus??null,
  animated:!!img,animationVisible:visible(img),animationSrc:img?.currentSrc??null,animationRect:ir,staticVisible:visible(stat),staticSrc:stat?.currentSrc??null,staticRect:sr,
  point,actionHit:!!hit&&(hit===action||action.contains(hit)),editor:!!document.querySelector('#goal-form'),witness:window.__kareeroA6Witness??[],createWitness:window.__kareeroA6CreateWitness??[]};`;
+const LOGO_STATE = `const state=(()=>{${STATE}})(); let logo=null; try { logo=(function(){${LOGO_OBSERVE}}).call(null,arguments[0]); } catch {} return {...state,logoProof:logo};`;
 
 const WITNESS = `/* A6_WITNESS */
 window.__kareeroA6Witness=[];
@@ -313,15 +315,15 @@ function startTiming(timing,initial) {
   const start=clockStart(initial);timing.source=Number.isFinite(initial.resourceStart)?'resource-start':'navigation-start';
   timing.capturesCompleted=0;noteTime(timing,'initial','initialElapsedMs',initial.now,start);return start;
 }
-async function capturedFrame(session,base,previous,start,timing,index) {
+async function capturedFrame(session,base,previous,start,timing,index,review=false) {
   timing.sampleIndex=index;delete timing.sampleBeforeElapsedMs;delete timing.sampleAfterElapsedMs;timing.phase='sample-before';
-  const before=state(await read(session,base,STATE),base);artStable(previous,before);
+  const before=state(await read(session,base,review?LOGO_STATE:STATE,review?['motion']:[]),base);artStable(previous,before);
   noteTime(timing,'sample-before','sampleBeforeElapsedMs',before.now,start);
   check(before.now-start<LIMIT,'entrance ended before a frame');
   timing.phase='sample-capture';
   const shot=await capture(session,base,before);
   timing.sampleIndex=index;timing.capturesCompleted=index+1;
-  const after=state(await read(session,base,STATE),base);artStable(before,after);
+  const after=state(await read(session,base,review?LOGO_STATE:STATE,review?['motion']:[]),base);artStable(before,after);
   noteTime(timing,'sample-after','sampleAfterElapsedMs',after.now,start);
   check(after.now-start<LIMIT,'entrance ended during capture');
   return {...shot,before,after,frame:{before:before.now,after:after.now,timeOrigin:before.timeOrigin,source:'approved-animated-artwork',geometry:{...before.animationRect},viewport:{width:before.width,height:before.height}}};
@@ -338,11 +340,11 @@ function referenceProof(base,sample,initial,ref) {
   } catch {throw visualIssue('ARTWORK_DERIVATIVE');}
 }
 
-async function collectMotion(session,base,initial,timing,start) {
-  const first=await capturedFrame(session,base,initial,start,timing,0);let second=null,after=first.after;
+async function collectMotion(session,base,initial,timing,start,review=false) {
+  const first=await capturedFrame(session,base,initial,start,timing,0,review);let second=null,after=first.after;
   const remaining=LIMIT-(first.after.now-start),duration=first.after.now-first.frame.before;
   if(remaining>Math.max(250,duration)+1000) {
-    try {second=await capturedFrame(session,base,first.after,start,timing,1);after=second.after;}
+    try {second=await capturedFrame(session,base,first.after,start,timing,1,review);after=second.after;}
     catch(e) {if(!e?.recoverable)throw e;if(e.visualFailure)base.visualFailures.add(e.visualFailure);timing.sampleIndex=0;timing.sampleBeforeElapsedMs=first.frame.before-start;timing.sampleAfterElapsedMs=first.frame.after-start;after=state(await read(session,base,STATE),base);artStable(first.after,after);check(after.now-start<LIMIT,'entrance ended after optional capture');}
   }
   return {first,second,after,start};
@@ -425,6 +427,10 @@ async function staticComparison(shot,s,after,master) {
   try { return {...compareStatic(png,master,{width:s.width,height:s.height},s.staticRect),captureSha256:createHash('sha256').update(png).digest('hex')}; }
   catch(e) {throw visualIssue('STATIC_MATCH',e.message==='Composited static artwork does not match master'?'fail':'blocked');}
 }
+function qualifyReviewStatic(shot,before,after,reference) {
+  try {extractLogoFrame({shot,before:before.logoProof,after:after.logoProof,role:'STATIC_AFTER_REDUCE',reference});}
+  catch {qualifyCapture(shot,before,after);}
+}
 async function startupVisibleSample(session,base,observed,checkpoints) {
   if(typeof session.startupPaintSample!=='function')return;
   let sample;
@@ -443,7 +449,7 @@ async function startupVisibleSample(session,base,observed,checkpoints) {
     checkpoints.startupVisibleSample={source:c.source,armedBeforeLaunch:true,sampleCount:c.sampleCount,samplePhase:c.samplePhase,elapsedFromSessionRequestMs:c.elapsedFromSessionRequestMs,staticPainted:true};
   } catch {/* An unavailable or unmatched sample remains unqualified; live startup checks are independent. */}
 }
-async function startup(session,base,_ref,_timing,checkpoints) {
+async function startup(session,base,_ref,_timing,checkpoints,review=false) {
   const proof=session.startupMotionEvidence,setup=session.startupMotionSetup;
   const setupValid=setup?.source==='gtk-xsettings'&&setup.readbackBeforeLaunch===true;
   const proofValid=!!proof&&MOTION_SOURCES.includes(proof.source)&&proof.observedFromBeforeMount===true&&proof.effectiveBeforeMount===true&&typeof proof.animationInserted==='boolean'&&typeof proof.animationRequested==='boolean'&&finite(proof.rendererTimeOrigin);
@@ -454,8 +460,31 @@ async function startup(session,base,_ref,_timing,checkpoints) {
   check(observed.reduced===true,'startup reduced preference not observed');checkpoints.startupRendererReduced=true;
   let deferred,staticProof,staticReady=true;
   try{staticState(observed);}catch(e){staticReady=false;deferred=e;}
-  if(staticReady)await startupVisibleSample(session,base,observed,checkpoints);
-  if(staticReady)try{staticProof=await staticCapture(session,base,observed);checkpoints.staticPaint=true;}catch(e){if(!recordVisual(base,e))throw e;deferred??=e;}
+  if(review && staticReady && typeof session.startupPaintCandidates==='function') {
+    try {
+      const sample=await session.startupPaintCandidates();pair(base,sample?.bindingBefore,sample?.bindingAfter);
+      const c=sample?.coverage,keys=['APP_UNAVAILABLE','WINDOW_UNAVAILABLE','VISIBILITY_UNAVAILABLE','IDENTITY_UNAVAILABLE','UNAVAILABLE','ELIGIBLE','POST_IDENTITY_MISMATCH','POST_GEOMETRY_MISMATCH'];
+      if(c?.source==='x11-root-prelaunch-sampled'&&c.armedBeforeLaunch===true&&Number.isSafeInteger(c.attempts)&&c.attempts>=1&&c.attempts<=120&&c.counts&&Object.keys(c.counts).sort().join()===keys.slice().sort().join()&&keys.every(k=>Number.isSafeInteger(c.counts[k])&&c.counts[k]>=0)&&keys.reduce((n,k)=>n+c.counts[k],0)===c.attempts&&Array.isArray(sample.candidates)&&sample.candidates.length<=3&&sample.candidates.length===c.counts.ELIGIBLE) {
+        let last=-1,phase='BEFORE_SESSION_RETURN';const valid=sample.candidates.every(x=>{const ok=Buffer.isBuffer(x?.png)&&finite(x.elapsedStartMs,x.elapsedEndMs)&&x.elapsedStartMs>=last&&x.elapsedEndMs>=x.elapsedStartMs&&x.elapsedEndMs<=30000&&['BEFORE_SESSION_RETURN','AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'].includes(x.samplePhase)&&!(phase==='AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'&&x.samplePhase==='BEFORE_SESSION_RETURN');last=x.elapsedEndMs;phase=x.samplePhase;return ok;});
+        if(valid)base.startupReview={sample,coverage:{source:c.source,armedBeforeLaunch:true,attempts:c.attempts,counts:Object.fromEntries(keys.map(k=>[k,c.counts[k]]))}};
+      }
+    } catch(e) {
+      if(e?.code==='STARTUP_SAMPLE_UNAVAILABLE'&&e?.guardStage==='REQUEST'){try{pair(base,e.bindingBefore,e.bindingAfter);}catch(error){base.scopeInvalid=true;throw error;}}
+      else if(e?.code!=='STARTUP_SAMPLE_UNAVAILABLE'||e?.guardStage!==undefined){base.scopeInvalid=true;throw e;}
+    }
+  }
+  if(staticReady&&!review)await startupVisibleSample(session,base,observed,checkpoints);
+  if(staticReady)try{
+    if(review) {
+      const beforeStatic=state(await read(session,base,LOGO_STATE,['static']),base);sameRenderer(observed,beforeStatic);staticState(beforeStatic);
+      const shot=await capture(session,base,beforeStatic);
+      const afterStatic=state(await read(session,base,LOGO_STATE,['static']),base);sameRenderer(beforeStatic,afterStatic);staticState(afterStatic);
+      qualifyReviewStatic(shot,beforeStatic,afterStatic,_ref);
+      staticProof=await staticComparison(shot,beforeStatic,afterStatic);
+      if(base.startupReview)base.startupReview.late={shot,before:beforeStatic,after:afterStatic};
+    } else staticProof=await staticCapture(session,base,observed);
+    checkpoints.staticPaint=true;
+  }catch(e){if(!recordVisual(base,e))throw e;deferred??=e;}
   check(observed.actionHit,'Create unavailable on reduced startup');
   const installed=await read(session,base,WITNESS);
   if(!installed || installed.timeOrigin!==observed.timeOrigin) blocked('startup keyboard witness unavailable');
@@ -469,15 +498,16 @@ async function startup(session,base,_ref,_timing,checkpoints) {
   if(keyboard)checkpoints.trustedKeyboard=true;
   check(keyboard && reached,'keyboard could not reach Create on reduced startup');
   if(deferred)throw deferred;
+  if(review)blocked('private startup review pending');
   if(!setupValid||!proofValid)blocked('before-mount complete startup observation unavailable');
   check(observed.timeOrigin===proof.rendererTimeOrigin,'startup receipt is for a different navigation');
   check(!proof.animationInserted && !proof.animationRequested,'animation inserted or requested during reduced startup');
   return {preferenceSource:proof.source,viewport:{width:observed.width,height:observed.height},composite:staticProof};
 }
-async function dynamic(session,base,ref,timing,checkpoints) {
+async function dynamic(session,base,ref,timing,checkpoints,review=false) {
   const initial=state(await read(session,base,STATE),base);
   wide(initial); const start=startTiming(timing,initial);
-  const motion=await collectMotion(session,base,initial,timing,start);
+  const motion=await collectMotion(session,base,initial,timing,start,review);
   const before=motion.after;
   noteTime(timing,'pre-input','beforeInputElapsedMs',before.now,start);
   check(before.now-start<LIMIT,'media change unavailable before entrance ended'); timing.phase='trusted-input';
@@ -486,13 +516,30 @@ async function dynamic(session,base,ref,timing,checkpoints) {
   const media=await boundCall(base,'reduce media',()=>session.setMediaBound('prefers-reduced-motion','reduce',timedOptions));
   const result=media?.value;
   if(!result || result.source!=='gtk-xsettings' || !finite(result.appliedMonotonicMs) || result.appliedMonotonicMs<reduceStarted || result.appliedMonotonicMs>performance.now()) blocked('media change provenance unavailable');
-  const reduced=await observePreference(session,base,before,true,start+LIMIT);
-  noteTime(timing,'post-input','afterInputElapsedMs',reduced.now,start);await auditTimed(session,base);timing.phase='compare';
+  const reduced=await observePreference(session,base,before,true,start+LIMIT,review);
+  noteTime(timing,'post-input','afterInputElapsedMs',reduced.now,start);
+  if(review)base.logoReview={motion,transition:{bindingBefore:media.bindingBefore,bindingAfter:media.bindingAfter,appliedMonotonicMs:result.appliedMonotonicMs},start,reduced};
+  if(review)try {
+    staticState(reduced);
+    const shot=await capture(session,base,reduced);
+    const afterStatic=state(await read(session,base,LOGO_STATE,['static']),base);sameRenderer(reduced,afterStatic);staticState(afterStatic);
+    if(afterStatic.now-start<LIMIT)base.logoReview.staticFrame={...shot,before:reduced,after:afterStatic};
+  } catch(e) {if(!recordVisual(base,e))throw e;}
+  await auditTimed(session,base);timing.phase='compare';
   if(result.source==='gtk-xsettings')checkpoints.effectiveReducedMotion={source:'gtk-xsettings',observedElapsedMs:reduced.now-start,animatedElementAbsent:true,staticElementVisible:true};
   let proof,visualError,staticProof;
-  try {proof=motionProof(base,motion,initial,ref);}catch(e){if(!recordVisual(base,e))throw e;visualError=e;}
+  if(!review)try {proof=motionProof(base,motion,initial,ref);}catch(e){if(!recordVisual(base,e))throw e;visualError=e;}
   let staticReady=true;try {staticState(reduced);check(reduced.actionHit,'Create unavailable after reducing motion');}catch(e){staticReady=false;visualError??=e;}
-  if(staticReady)try {staticProof=await staticCapture(session,base,reduced);checkpoints.staticPaint=true;}
+  if(staticReady)try {
+    if(review) {
+      const sample=base.logoReview.staticFrame;
+      if(!sample)throw visualIssue('STATIC_MATCH');
+      qualifyReviewStatic(sample,sample.before,sample.after,ref);
+      staticProof=await staticComparison(sample,sample.before,sample.after);
+      base.logoReview.staticVerified=true;
+    } else staticProof=await staticCapture(session,base,reduced);
+    checkpoints.staticPaint=true;
+  }
   catch(e){if(!recordVisual(base,e))throw e;visualError??=e;}
   const beforeRestore=state(await read(session,base,STATE),base);sameRenderer(reduced,beforeRestore);
   let restore,restoreStarted;try {
@@ -506,6 +553,7 @@ async function dynamic(session,base,ref,timing,checkpoints) {
   check(!restored.animated && restored.staticVisible && restored.actionHit,'animation restarted or action became unavailable');
   checkpoints.restoredNoRestart=true;
   if(visualError)throw visualError;
+  if(review)blocked('private motion review pending');
   const {artworkFrames,...motionComposite}=proof;
   Object.assign(motionComposite,{start,preferenceObservedAt:reduced.now,preferenceTimeOrigin:reduced.timeOrigin});
   return {preferenceSource:result.source,elapsedMs:reduced.now-start,motionComposite,staticComposite:staticProof,artworkFrames};
@@ -534,10 +582,10 @@ async function observeRestore(session,base,previous,applied,checkpoints) {
   blocked('restore preference or static artwork not observed within bounded reads');
 }
 
-async function observePreference(session,base,previous,expected,deadline) {
+async function observePreference(session,base,previous,expected,deadline,review=false) {
   let last=previous;
   for(let i=0;i<16;i++) {
-    const next=state(await read(session,base,STATE),base);sameRenderer(last,next);
+    const next=state(await read(session,base,review?LOGO_STATE:STATE,review?['static']:[]),base);sameRenderer(last,next);
     if(next.now>=deadline) blocked('effective media change not observed within its deadline');
     if(!expected && next.reduced===false && next.animated) fail('animation restarted after preference restoration');
     if(next.reduced===expected && !next.animated && next.staticVisible) return next;
@@ -753,7 +801,7 @@ async function reflow(session,base,mode,checkpoints,targeted=false,focusOnly=fal
 
 export async function runA6({startSession,record,selection}) {
   if(typeof startSession!=='function' || typeof record!=='function') throw new TypeError('A6 requires startSession and record');
-  if(selection!==undefined && !['remainder','narrow-focus'].includes(selection)) throw new TypeError('unknown A6 selection');
+  if(selection!==undefined && !['remainder','narrow-focus','motion-review'].includes(selection)) throw new TypeError('unknown A6 selection');
   let reference=null;
   const animatedPath=process.env.KAR13_A6_ANIMATED_ART, staticPath=process.env.KAR13_A6_STATIC_ART;
   if(animatedPath!==undefined && isAbsolute(animatedPath) && (staticPath===undefined || isAbsolute(staticPath))) {
@@ -763,7 +811,7 @@ export async function runA6({startSession,record,selection}) {
   const all=[
     ['a6-early','system',early], ['a6-reduced-startup','reduce',startup], ['a6-inflight','system',dynamic], ['a6-600x480','system',(s,b,_r,_t,c)=>reflow(s,b,'600x480',c,selection==='remainder')], ['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,selection==='remainder')]
   ];
-  const selected=selection==='narrow-focus'?[['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,true,true)]]:selection==='remainder'?[all[2],all[1],all[3],all[4]]:all;
+  const selected=selection==='motion-review'?[['a6-inflight','system',(s,b,r,t,c)=>dynamic(s,b,r,t,c,true)],['a6-reduced-startup','reduce',(s,b,r,t,c)=>startup(s,b,r,t,c,true)]]:selection==='narrow-focus'?[['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,true,true)]]:selection==='remainder'?[all[2],all[1],all[3],all[4]]:all;
   for(const [scenario,startupMotion,run] of selected) {
     if(ownershipUnconfirmed) {
       await record({scenario,status:'blocked',reason:'withheld: previous session ownership unconfirmed',cleanup:'withheld'});
@@ -824,6 +872,54 @@ export async function runA6({startSession,record,selection}) {
       if(result.status==='pass'){result.status='blocked';result.reason='session binding or closure unconfirmed';attachments=undefined;keepPartial(result);}
       withholdScene(result);
     }
+    let logoReview;
+    if(selection==='motion-review' && scenario==='a6-inflight' && result.status!=='pass' && result.cleanup==='closed' && result.nativeBindingVerified===true && base?.auditValid===true && base.timedCloseValid===true && !base.scopeInvalid && !base.timedInvalid && base.logoReview && reference) {
+      try {
+        const {motion,transition,staticFrame,start,reduced}=base.logoReview, frames=[];
+        const samples=[[motion.first,'MOTION_BEFORE_1'],[motion.second,'MOTION_BEFORE_2'],[base.logoReview.staticVerified?staticFrame:null,'STATIC_AFTER_REDUCE']];
+        let lastNative=-1,lastRenderer=-1,earlyRegion;
+        for(const [sample,role] of samples) {
+          if(!sample)continue;
+          try {
+            const before=sample.before.logoProof,after=sample.after.logoProof;
+            if(!before||!after||before.timeOrigin!==reduced.timeOrigin||after.timeOrigin!==reduced.timeOrigin||before.now<lastRenderer||after.now-start>=LIMIT||role.startsWith('MOTION')&&after.now>=reduced.now||role==='STATIC_AFTER_REDUCE'&&before.now<reduced.now)throw Error('unordered renderer');
+            const frame=extractLogoFrame({shot:sample,before,after,role,reference});
+            if(frame.bindingBefore.monotonicMs<lastNative)throw Error('unordered capture');
+            if(role.startsWith('MOTION')&&frame.bindingAfter.monotonicMs>transition.bindingBefore.monotonicMs||role==='STATIC_AFTER_REDUCE'&&frame.bindingBefore.monotonicMs<transition.bindingAfter.monotonicMs)throw Error('unordered transition');
+            if(role==='STATIC_AFTER_REDUCE') {
+              if(!earlyRegion || ['width','height','dpr','scrollY'].some(k=>before[k]!==earlyRegion.proof[k]) || ['x','y','width','height'].some(k=>before.rect[k]!==earlyRegion.proof.rect[k]) || ['viewportWidth','viewportHeight','cropWidth','cropHeight','dpr'].some(k=>frame.geometry[k]!==earlyRegion.geometry[k]))throw Error('artwork region changed');
+            } else if(!earlyRegion)earlyRegion={proof:before,geometry:frame.geometry};
+            lastNative=frame.bindingAfter.monotonicMs;lastRenderer=after.now;frames.push(frame);
+          } catch {/* A locally unqualified frame is never exported. */}
+        }
+        if(frames.length && transition.bindingBefore.monotonicMs<=transition.appliedMonotonicMs && transition.appliedMonotonicMs<=transition.bindingAfter.monotonicMs)logoReview={frames,transition};
+      } catch {/* No private packet is emitted without positive scope and chronology. */}
+    }
+    if(selection==='motion-review' && scenario==='a6-reduced-startup' && result.cleanup==='closed' && result.nativeBindingVerified===true && !base?.scopeInvalid && base?.startupReview) {
+      const {sample,coverage,late}=base.startupReview,earlier=[];let selected;
+      if(result.status==='blocked' && late && reference && sameIdentity(sample.bindingAfter,late.shot.bindingBefore) && sample.bindingAfter.monotonicMs<=late.shot.bindingBefore.monotonicMs) {
+        try {
+          const master=await staticMaster();
+          for(let index=0;index<sample.candidates.length;index++) {
+            const candidate=sample.candidates[index];
+            try {
+              const crop=compareStartupCandidate({candidate,lateShot:late.shot,before:late.before.logoProof,after:late.after.logoProof,reference,staticMaster:master});
+              const lateCrop=extractLogoFrame({shot:late.shot,before:late.before.logoProof,after:late.after.logoProof,role:'STATIC_AFTER_REDUCE',reference});
+              if(crop.sha256!==lateCrop.sha256)throw Error('crop digest differs');
+              selected={selectedIndex:index,elapsedStartMs:candidate.elapsedStartMs,elapsedEndMs:candidate.elapsedEndMs,samplePhase:candidate.samplePhase};
+              if(result.status==='blocked') {
+                const frame={role:'PRESET_VISIBLE_SAMPLE',...crop,bindingBefore:sample.bindingBefore,bindingAfter:sample.bindingAfter,sample:{elapsedStartMs:candidate.elapsedStartMs,elapsedEndMs:candidate.elapsedEndMs,samplePhase:candidate.samplePhase}};
+                logoReview={frames:[frame],startup:{...coverage,selectedIndex:index,earlier:[...earlier],lateStatic:{bindingBefore:late.shot.bindingBefore,bindingAfter:late.shot.bindingAfter,parentSha256:lateCrop.parentSha256,cropSha256:lateCrop.sha256}}};
+              }
+              break;
+            } catch {/* A nonmatching or unqualified earlier image remains unknown. */}
+            earlier.push('UNKNOWN');
+          }
+        } catch {/* No selection is inferred without the approved late static. */}
+      }
+      if(!selected)while(earlier.length<sample.candidates.length)earlier.push('UNKNOWN');
+      ((result.evidence??={}).checkpoints??={}).startupLogoCoverage={...coverage,earlier,...(selected?{selected}:{})};
+    }
     const diagnosticFrames=[];
     if(selection==='narrow-focus' && session && result.cleanup==='closed' && result.nativeBindingVerified===true && base?.timedCloseValid && !base.scopeInvalid && !base.timedInvalid && base.narrowCandidates?.length) {
       for(const role of ['create','save'])try {
@@ -852,7 +948,10 @@ export async function runA6({startSession,record,selection}) {
         diagnosticFrames.push({kind,stage,png,sha256:createHash('sha256').update(png).digest('hex'),parentSha256:createHash('sha256').update(shot.png).digest('hex'),frameIndex:diagnosticFrames.length,geometry:{viewportWidth:before.width,viewportHeight:before.height,maskWidth:128,maskHeight:128},bracket:{before:before.now,after:after.now,timeOrigin:before.timeOrigin}});
       } catch {/* No derivative is retained without a closed, bounded mask. */}
     }
-    if(result.status==='pass'&&attachments?.artworkFrames) {
+    if(logoReview) {
+      // The common recorder owns validation, encryption, and one-outcome custody.
+      await record(result,{logoReview});
+    } else if(result.status==='pass'&&attachments?.artworkFrames) {
       let receipt;try{receipt=await record(result,attachments);}catch{/* The common one-outcome guard rejects any ambiguous second emission. */}
       if(receipt?.artworkFramesRetained!==true){keepPartial(result);result.status='blocked';result.reason='derived artwork evidence custody unavailable';await record(result);}
     } else await record(result,diagnosticFrames.length?{diagnosticFrames}:undefined);

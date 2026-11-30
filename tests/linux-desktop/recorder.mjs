@@ -11,6 +11,7 @@ for(const key of ['visualFailures','effectiveReducedMotion','observedElapsedMs',
 for(const key of ['createInitial','createPointerAfterScroll','createKeyboardFocus','createKeyboardScroll','createFocusPainted','createTrustedEnter','saveFocusPair','restoreObservation','preference','motion'])fields.add(key);
 for(const key of ['startupVisibleSample','armedBeforeLaunch','sampleCount','elapsedFromSessionRequestMs','samplePhase','staticPainted'])fields.add(key);
 for(const key of ['focusObservations','create','save','asTabbed','afterScroll','registration','paint'])fields.add(key);
+for(const key of ['startupLogoCoverage','attempts','counts','earlier','selected','selectedIndex','elapsedStartMs','elapsedEndMs','APP_UNAVAILABLE','WINDOW_UNAVAILABLE','VISIBILITY_UNAVAILABLE','IDENTITY_UNAVAILABLE','UNAVAILABLE','ELIGIBLE','POST_IDENTITY_MISMATCH','POST_GEOMETRY_MISMATCH'])fields.add(key);
 function digest(data){return createHash('sha256').update(data).digest('hex');}
 function clean(value,depth=0){
   if(depth>8)throw Error('EVIDENCE_DEPTH');
@@ -59,7 +60,7 @@ function validateX11Diagnostic(x){
      t.intersecting>t.inspected||t.full+t.partial!==t.intersecting||t.sameClient+t.otherClient+t.ownershipUnknown>t.full)throw Error('X11_DIAGNOSTIC_INVALID');
 }
 function validateCheckpoints(c,scenario,timing){
-  const motion=['trustedCreateWithinLimit'],layout=['effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus','createInitial','createPointerAfterScroll','createKeyboardFocus','createKeyboardScroll','createFocusPainted','createTrustedEnter','saveFocusPair','focusObservations'],extra=['effectiveReducedMotion','startupMotionSetup','startupRendererReduced','staticPaint','restoredNoRestart','rootCaptureBound','textScale','editorTitleFocus','restoreObservation','startupVisibleSample'];
+  const motion=['trustedCreateWithinLimit'],layout=['effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus','createInitial','createPointerAfterScroll','createKeyboardFocus','createKeyboardScroll','createFocusPainted','createTrustedEnter','saveFocusPair','focusObservations'],extra=['effectiveReducedMotion','startupMotionSetup','startupRendererReduced','staticPaint','restoredNoRestart','rootCaptureBound','textScale','editorTitleFocus','restoreObservation','startupVisibleSample','startupLogoCoverage'];
   if(!c||typeof c!=='object'||Array.isArray(c)||Object.keys(c).some(k=>!motion.includes(k)&&!layout.includes(k)&&!extra.includes(k)))throw Error('CHECKPOINT_INVALID');
   for(const [k,v] of Object.entries(c)){
     if(motion.includes(k)&&scenario!=='a6-early')throw Error('CHECKPOINT_INVALID');
@@ -72,6 +73,12 @@ function validateCheckpoints(c,scenario,timing){
     if(k==='textScale'){validateScale(v,scenario);continue}
     if(k==='startupVisibleSample'){
       if(scenario!=='a6-reduced-startup'||!v||Object.keys(v).sort().join()!=='armedBeforeLaunch,elapsedFromSessionRequestMs,sampleCount,samplePhase,source,staticPainted'||v.source!=='x11-root-prelaunch-sampled'||v.armedBeforeLaunch!==true||v.staticPainted!==true||!Number.isSafeInteger(v.sampleCount)||v.sampleCount<1||v.sampleCount>8||!Number.isFinite(v.elapsedFromSessionRequestMs)||v.elapsedFromSessionRequestMs<0||v.elapsedFromSessionRequestMs>30000||!['BEFORE_SESSION_RETURN','AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'].includes(v.samplePhase))throw Error('CHECKPOINT_INVALID');
+      continue;
+    }
+    if(k==='startupLogoCoverage'){
+      const countKeys=['APP_UNAVAILABLE','WINDOW_UNAVAILABLE','VISIBILITY_UNAVAILABLE','IDENTITY_UNAVAILABLE','UNAVAILABLE','ELIGIBLE','POST_IDENTITY_MISMATCH','POST_GEOMETRY_MISMATCH'];
+      if(scenario!=='a6-reduced-startup'||!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).some(key=>!['source','armedBeforeLaunch','attempts','counts','earlier','selected'].includes(key))||!['source','armedBeforeLaunch','attempts','counts','earlier'].every(key=>Object.hasOwn(v,key))||v.source!=='x11-root-prelaunch-sampled'||v.armedBeforeLaunch!==true||!Number.isSafeInteger(v.attempts)||v.attempts<1||v.attempts>120||!v.counts||typeof v.counts!=='object'||Array.isArray(v.counts)||Object.keys(v.counts).sort().join()!==[...countKeys].sort().join()||countKeys.some(key=>!Number.isSafeInteger(v.counts[key])||v.counts[key]<0)||countKeys.reduce((n,key)=>n+v.counts[key],0)!==v.attempts||v.counts.ELIGIBLE>3||!Array.isArray(v.earlier)||v.earlier.length>v.counts.ELIGIBLE||v.earlier.some(x=>!['BLANK','UNKNOWN'].includes(x)))throw Error('CHECKPOINT_INVALID');
+      if(Object.hasOwn(v,'selected')){const s=v.selected;if(!s||typeof s!=='object'||Array.isArray(s)||Object.keys(s).sort().join()!=='elapsedEndMs,elapsedStartMs,samplePhase,selectedIndex'||!Number.isSafeInteger(s.selectedIndex)||s.selectedIndex!==v.earlier.length||s.selectedIndex>2||s.selectedIndex>=v.counts.ELIGIBLE||![s.elapsedStartMs,s.elapsedEndMs].every(Number.isFinite)||s.elapsedStartMs<0||s.elapsedEndMs<s.elapsedStartMs||s.elapsedEndMs>30000||!['BEFORE_SESSION_RETURN','AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'].includes(s.samplePhase))throw Error('CHECKPOINT_INVALID')}
       continue;
     }
     if(k==='focusObservations'){
@@ -151,6 +158,37 @@ function validatePng(png,diagnosticKind=null){
   if(!diagnosticKind&&(!cream||!orange))throw Error('ARTWORK_COLOR_INVALID');
 }
 export function validateDiagnosticPng(png,kind){if(kind!=='FOCUS_BANDS')throw Error('DIAGNOSTIC_KIND_INVALID');validatePng(png,kind)}
+const logoNames={MOTION_BEFORE_1:'motion-before-1.png',MOTION_BEFORE_2:'motion-before-2.png',STATIC_AFTER_REDUCE:'static-after-reduce.png',PRESET_VISIBLE_SAMPLE:'preset-visible-sample.png'};
+export function validateLogoPng(png,width,height){
+  if(!Buffer.isBuffer(png)||png.length<45||png.length>262144||png.subarray(0,8).toString('hex')!=='89504e470d0a1a0a'||!Number.isSafeInteger(width)||width<1||width>256||width!==height)throw Error('LOGO_PNG_INVALID');
+  let at=8,phase=0;const data=[];
+  while(at+12<=png.length){const n=png.readUInt32BE(at),end=at+12+n;if(end>png.length)throw Error('LOGO_PNG_INVALID');const name=png.toString('ascii',at+4,at+8),p=png.subarray(at+8,at+8+n);if(crc32(png.subarray(at+4,at+8+n))!==png.readUInt32BE(at+8+n))throw Error('LOGO_PNG_INVALID');
+    if(name==='IHDR'&&phase===0&&n===13&&p.readUInt32BE(0)===width&&p.readUInt32BE(4)===height&&p[8]===8&&p[9]===2&&!p[10]&&!p[11]&&!p[12])phase=1;
+    else if(name==='IDAT'&&phase===1)data.push(p);
+    else if(name==='IEND'&&phase===1&&n===0&&data.length&&end===png.length){phase=2;at=end;break}else throw Error('LOGO_PNG_INVALID');at=end;
+  }
+  if(phase!==2||at!==png.length)throw Error('LOGO_PNG_INVALID');const row=width*3+1,raw=inflateSync(Buffer.concat(data),{maxOutputLength:row*height});if(raw.length!==row*height)throw Error('LOGO_PNG_INVALID');for(let y=0;y<height;y++)if(raw[y*row]!==0)throw Error('LOGO_PNG_INVALID');
+}
+export function validateLogoReview(result,review,artifactSha256){
+  if(!result||!['a6-inflight','a6-reduced-startup'].includes(result.scenario)||!(result.scenario==='a6-inflight'?['blocked','fail']:['blocked']).includes(result.status)||result.cleanup!=='closed'||result.nativeBindingVerified!==true||!review||typeof review!=='object'||!Array.isArray(review.frames)||review.frames.length<1||review.frames.length>(result.scenario==='a6-inflight'?3:1))throw Error('LOGO_REVIEW_INVALID');
+  const live=result.scenario==='a6-inflight',expected=live?'frames,transition':'frames,startup';if(Object.keys(review).sort().join()!==expected)throw Error('LOGO_REVIEW_INVALID');
+  const roles=live?['MOTION_BEFORE_1','MOTION_BEFORE_2','STATIC_AFTER_REDUCE']:['PRESET_VISIBLE_SAMPLE'];let priorRole=-1,priorNative=null,priorRenderer=-1,origin=null,priorGeometry=null;const metadata=[];
+  const checkPair=(a,b)=>{const before=validateBinding(a,artifactSha256),after=validateBinding(b,artifactSha256);if(before.profileId!==result.scenario||!sameBinding(before,after))throw Error('LOGO_BINDING_INVALID');return {before,after}};
+  let transition;
+  if(live){const t=review.transition;if(!t||Object.keys(t).sort().join()!=='appliedMonotonicMs,bindingAfter,bindingBefore'||!Number.isFinite(t.appliedMonotonicMs))throw Error('LOGO_REVIEW_INVALID');transition=checkPair(t.bindingBefore,t.bindingAfter);if(t.appliedMonotonicMs<transition.before.monotonicMs||t.appliedMonotonicMs>transition.after.monotonicMs||result.evidence?.checkpoints?.effectiveReducedMotion?.animatedElementAbsent!==true)throw Error('LOGO_REVIEW_INVALID')}
+  for(const f of review.frames){
+    const keys=live?'bindingAfter,bindingBefore,bracket,geometry,parentSha256,png,role,sha256':'bindingAfter,bindingBefore,geometry,parentSha256,png,role,sample,sha256';
+    if(!f||Object.keys(f).sort().join()!==keys||!roles.includes(f.role)||roles.indexOf(f.role)<=priorRole||!hex.test(f.sha256)||!hex.test(f.parentSha256)||digest(f.png)!==f.sha256)throw Error('LOGO_REVIEW_INVALID');priorRole=roles.indexOf(f.role);
+    const g=f.geometry;if(!g||Object.keys(g).sort().join()!=='cropHeight,cropWidth,dpr,viewportHeight,viewportWidth'||![g.viewportWidth,g.viewportHeight,g.dpr].every(n=>Number.isFinite(n)&&n>0&&n<=4096)||!Number.isSafeInteger(g.cropWidth)||g.cropWidth!==g.cropHeight||g.cropWidth>256)throw Error('LOGO_REVIEW_INVALID');validateLogoPng(f.png,g.cropWidth,g.cropHeight);
+    if(live&&priorGeometry&&Object.keys(g).some(k=>g[k]!==priorGeometry[k]))throw Error('LOGO_REVIEW_INVALID');priorGeometry=g;
+    const pair=checkPair(f.bindingBefore,f.bindingAfter);if(priorNative&&!sameBinding(priorNative,pair.before))throw Error('LOGO_BINDING_INVALID');priorNative=pair.after;
+    if(live){const b=f.bracket;if(!b||Object.keys(b).sort().join()!=='after,before,timeOrigin'||![b.before,b.after,b.timeOrigin].every(n=>Number.isFinite(n)&&n>=0)||b.before>b.after||b.after>120000||b.before<priorRenderer||(origin!==null&&origin!==b.timeOrigin))throw Error('LOGO_REVIEW_INVALID');origin=b.timeOrigin;priorRenderer=b.after;if(f.role.startsWith('MOTION')&&!sameBinding(pair.after,transition.before)||f.role==='STATIC_AFTER_REDUCE'&&(!sameBinding(transition.after,pair.before)||result.evidence?.checkpoints?.staticPaint!==true))throw Error('LOGO_REVIEW_INVALID')}
+    else {const s=f.sample;if(!s||Object.keys(s).sort().join()!=='elapsedEndMs,elapsedStartMs,samplePhase'||![s.elapsedStartMs,s.elapsedEndMs].every(Number.isFinite)||s.elapsedStartMs<0||s.elapsedEndMs<s.elapsedStartMs||s.elapsedEndMs>30000||!['BEFORE_SESSION_RETURN','AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'].includes(s.samplePhase))throw Error('LOGO_REVIEW_INVALID')}
+    metadata.push({role:f.role,sha256:f.sha256,parentSha256:f.parentSha256,geometry:g,...(!live?{sample:f.sample}:{})});
+  }
+  if(!live){const s=review.startup,c=result.evidence?.checkpoints?.startupLogoCoverage,f=review.frames[0];if(!s||Object.keys(s).sort().join()!=='armedBeforeLaunch,attempts,counts,earlier,lateStatic,selectedIndex,source'||!c||s.source!==c.source||s.armedBeforeLaunch!==true||s.attempts!==c.attempts||JSON.stringify(s.counts)!==JSON.stringify(c.counts)||JSON.stringify(s.earlier)!==JSON.stringify(c.earlier)||s.selectedIndex!==c.selected?.selectedIndex||JSON.stringify(f.sample)!==JSON.stringify({elapsedStartMs:c.selected?.elapsedStartMs,elapsedEndMs:c.selected?.elapsedEndMs,samplePhase:c.selected?.samplePhase}))throw Error('LOGO_REVIEW_INVALID');const late=s.lateStatic;if(!late||Object.keys(late).sort().join()!=='bindingAfter,bindingBefore,cropSha256,parentSha256'||!hex.test(late.parentSha256)||late.cropSha256!==f.sha256)throw Error('LOGO_REVIEW_INVALID');const p=checkPair(late.bindingBefore,late.bindingAfter);if(!sameBinding(priorNative,p.before))throw Error('LOGO_BINDING_INVALID')}
+  return metadata;
+}
 export function validatePairedFocusBindings(frames,artifactSha256,scenario,{allowSameSchematic=false}={}){
   if(!Array.isArray(frames)||frames.length!==2)throw Error('DIAGNOSTIC_BINDING_INVALID');
   let previous;
@@ -193,7 +231,7 @@ export async function promoteArtwork(stage,leaf,names){
 // Visual output directory is a fresh private leaf chosen by the supervisor.
 // Parent image digests are source-correlated by the reviewed A6 producer; this
 // sink does not claim to reconstruct the source screenshot from a derivative.
-export function createRecorder({artifactSha256,visualDirectory,diagnosticDirectory,emit=console.log}){
+export function createRecorder({artifactSha256,visualDirectory,diagnosticDirectory,logoDirectory,emit=console.log}){
   if(!hex.test(artifactSha256)||typeof emit!=='function')throw Error('RECORDER_CONFIG');
   const retained=new Set(),diagnosticRetained=new Set(),outcomes=new Map();
   return async function record(result,options={}){
@@ -277,6 +315,22 @@ export function createRecorder({artifactSha256,visualDirectory,diagnosticDirecto
       if(await readFile(join(stage,'diagnostic.json'),'utf8')!==receipt)throw Error('DIAGNOSTIC_CUSTODY_UNKNOWN');
       await promoteArtwork(stage,join(diagnosticDirectory,result.scenario),names);diagnosticRetained.add(result.scenario);out.diagnosticFramesRetained=true;out.diagnostic=metadata;if(paired)out.diagnosticSameDocument=true;
     }catch{out.diagnosticUnavailable=true}
+    if(options.logoReview!==undefined)try{
+      if(!isAbsolute(logoDirectory||''))throw Error('LOGO_DIRECTORY_INVALID');
+      const metadata=validateLogoReview(result,options.logoReview,artifactSha256),dir=await lstat(logoDirectory),prior=await readdir(logoDirectory);
+      if(!dir.isDirectory()||dir.isSymbolicLink()||(dir.mode&0o077)!==0||dir.uid!==process.getuid()||prior.some(n=>!['a6-inflight','a6-reduced-startup'].includes(n)))throw Error('LOGO_DIRECTORY_INVALID');
+      const stage=await mkdtemp(join(dirname(logoDirectory),'.kar13-logo-stage-')),names=metadata.map(f=>logoNames[f.role]);names.push('manifest.json');
+      for(let i=0;i<metadata.length;i++)await writeFile(join(stage,names[i]),options.logoReview.frames[i].png,{flag:'wx',mode:0o600});
+      const privateFrames=metadata.map((frame,i)=>{if(result.scenario!=='a6-inflight')return frame;const actual=options.logoReview.frames[i],applied=options.logoReview.transition.appliedMonotonicMs;return {...frame,rendererBeforeMs:actual.bracket.before,rendererAfterMs:actual.bracket.after,nativeBeforeFromApplyMs:actual.bindingBefore.monotonicMs-applied,nativeAfterFromApplyMs:actual.bindingAfter.monotonicMs-applied}});
+      const manifest=JSON.stringify({schema:'kar13-logo-review-v1',scenario:result.scenario,frames:privateFrames});await writeFile(join(stage,'manifest.json'),manifest,{flag:'wx',mode:0o600});
+      if(JSON.stringify((await readdir(stage)).sort())!==JSON.stringify([...names].sort()))throw Error('LOGO_CUSTODY_UNKNOWN');
+      for(let i=0;i<metadata.length;i++)if(digest(await readFile(join(stage,names[i])))!==metadata[i].sha256)throw Error('LOGO_CUSTODY_UNKNOWN');
+      if(await readFile(join(stage,'manifest.json'),'utf8')!==manifest)throw Error('LOGO_CUSTODY_UNKNOWN');
+      await promoteArtwork(stage,join(logoDirectory,result.scenario),names);
+      for(const name of names)await unlink(join(stage,name));await rmdir(stage);
+      out.logoReviewRetained=true;out.logoReview=metadata;
+    }catch{out.logoReviewUnavailable=true}
+    if(out.evidence?.checkpoints?.startupLogoCoverage?.selected!==undefined&&!out.logoReviewRetained)delete out.evidence.checkpoints.startupLogoCoverage.selected;
     // Once emission is attempted, an exception makes delivery unknown; a
     // caller's fallback must not emit a contradictory second row.
     outcomes.set(result.scenario,'unknown');

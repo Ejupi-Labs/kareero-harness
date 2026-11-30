@@ -137,6 +137,26 @@ export function createDriver({openOwner}) {
         return {png,bindingBefore:r.before,bindingAfter:r.after,geometry:{cssWidth:metrics.width,cssHeight:metrics.height,pixelWidth,pixelHeight,surfaceKind:physical.compositor},coverage:c};
         }catch(error){const guardedError=guardError(error,'REQUEST');guardedError.bindingBefore=r.before;guardedError.bindingAfter=r.after;throw guardedError}
       },
+      // These bindings bracket retrieval, not the earlier passive captures.
+      async startupPaintCandidates(){
+        if(scenario!=='a6-reduced-startup'||!anchor)fail('STARTUP_SAMPLE_GUARD_FAILED');
+        let r;try{r=await guarded(async()=>{if(typeof owner.startupPaintCandidates!=='function')fail('STARTUP_SAMPLE_UNAVAILABLE');const observed=await owner.startupPaintCandidates();const metrics=await call('POST','/execute/sync',{script:'return {width:window.innerWidth,height:window.innerHeight,dpr:window.devicePixelRatio};',args:[]});return {observed,metrics}})}
+        catch(error){if(error?.code==='STARTUP_SAMPLE_UNAVAILABLE'&&['BEFORE_BIND','AFTER_BIND'].includes(error.guardStage))error.code='STARTUP_SAMPLE_GUARD_FAILED';throw error}
+        try{
+          const {observed,metrics}=r.value;
+          const countKeys=['APP_UNAVAILABLE','WINDOW_UNAVAILABLE','VISIBILITY_UNAVAILABLE','IDENTITY_UNAVAILABLE','UNAVAILABLE','ELIGIBLE','POST_IDENTITY_MISMATCH','POST_GEOMETRY_MISMATCH'];
+          if(!observed||observed.armedBeforeLaunch!==true||!Number.isSafeInteger(observed.attempts)||observed.attempts<1||observed.attempts>120||!observed.counts||Object.keys(observed.counts).sort().join()!==[...countKeys].sort().join()||countKeys.some(k=>!Number.isSafeInteger(observed.counts[k])||observed.counts[k]<0)||countKeys.reduce((n,k)=>n+observed.counts[k],0)!==observed.attempts||!Array.isArray(observed.candidates)||observed.candidates.length>3||observed.counts.ELIGIBLE!==observed.candidates.length||!Number.isFinite(metrics?.width)||metrics.width<=0||!Number.isFinite(metrics?.height)||metrics.height<=0||!Number.isFinite(metrics?.dpr)||metrics.dpr<=0)fail('STARTUP_SAMPLE_UNAVAILABLE');
+          let previous=-1;
+          const candidates=observed.candidates.map(item=>{
+            const png=item?.png;if(!Buffer.isBuffer(png)||png.length<24||!png.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')))fail('STARTUP_SAMPLE_UNAVAILABLE');
+            const pixelWidth=png.readUInt32BE(16),pixelHeight=png.readUInt32BE(20);
+            if(pixelWidth!==item.geometry?.width||pixelHeight!==item.geometry?.height||Math.abs(pixelWidth-metrics.width*metrics.dpr)>1||Math.abs(pixelHeight-metrics.height*metrics.dpr)>1||!['owned-client-composited','owned-content-child'].includes(item.compositor)||!Number.isFinite(item.elapsedStartMs)||!Number.isFinite(item.elapsedEndMs)||item.elapsedStartMs<0||item.elapsedStartMs<previous||item.elapsedEndMs<item.elapsedStartMs||item.elapsedEndMs>30000||!['BEFORE_SESSION_RETURN','AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'].includes(item.samplePhase))fail('STARTUP_SAMPLE_UNAVAILABLE');
+            previous=item.elapsedEndMs;
+            return {png,geometry:{cssWidth:metrics.width,cssHeight:metrics.height,pixelWidth,pixelHeight,dpr:metrics.dpr,surfaceKind:item.compositor},elapsedStartMs:item.elapsedStartMs,elapsedEndMs:item.elapsedEndMs,samplePhase:item.samplePhase};
+          });
+          return {bindingBefore:r.before,bindingAfter:r.after,coverage:{source:'x11-root-prelaunch-sampled',armedBeforeLaunch:true,attempts:observed.attempts,counts:observed.counts},candidates};
+        }catch(error){const guardedError=guardError(error,'REQUEST');guardedError.bindingBefore=r.before;guardedError.bindingAfter=r.after;throw guardedError}
+      },
       async input(actions,options) {
         const start=performance.now();
         try{

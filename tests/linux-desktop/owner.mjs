@@ -302,15 +302,39 @@ async function physicalProof(pid,id,work,stage){
   try{const {stdout}=await exec('/usr/bin/python3',[join(work,'fixture','x11-proof.py'),id,String(pid),'--topology-diagnostic','--client-painted'],{timeout:5000,maxBuffer:1024});return JSON.parse(stdout)}
   catch(error){const detail=parseX11Diagnostic(error?.stderr,stage);x11Failure(detail.stage,detail.phase,detail.topology)}
 }
-async function capturePhysicalX11(pid,id,work,onCaptured=()=>{}){
-  if(!await foreground(id)||!await activeWindow(id))x11Failure('foreground-before');
+async function capturePhysicalX11(pid,id,work,onCaptured=()=>{},{passive=false}={}){
+  if(!passive&&(!await foreground(id)||!await activeWindow(id)))x11Failure('foreground-before');
   const before=await physicalProof(pid,id,work,'proof-before');
   if(!['owned-client-composited','owned-content-child'].includes(before?.mode)||!Number.isSafeInteger(before?.x)||!Number.isSafeInteger(before?.y)||!Number.isSafeInteger(before?.width)||!Number.isSafeInteger(before?.height)||before.x<0||before.y<0||before.width<1||before.height<1||before.width>4096||before.height>4096)x11Failure('geometry','GEOMETRY');
   let png;try{({stdout:png}=await exec('/usr/bin/import',['-window','root','-crop',`${before.width}x${before.height}+${before.x}+${before.y}`,'+repage','-depth','8','PNG32:-'],{timeout:5000,maxBuffer:12*1024*1024,encoding:'buffer'}));onCaptured()}catch{x11Failure('capture')}
   const after=await physicalProof(pid,id,work,'proof-after');
   if(JSON.stringify(before)!==JSON.stringify(after))x11Failure('proof-changed');
-  if(!await foreground(id)||!await activeWindow(id))x11Failure('foreground-after');
+  if(!passive&&(!await foreground(id)||!await activeWindow(id)))x11Failure('foreground-after');
   return {png,geometry:before,compositor:before.mode};
+}
+// Review-only sampling never activates the window. Every retained candidate
+// still carries the full before/after X11 ownership and visibility proof.
+export async function armMotionStartupSampler({baseline,sample,clock=()=>performance.now(),pause=delay}){
+  let empty=false;try{empty=await baseline()===true}catch{}
+  if(!empty)return {stop:async()=>({armedBeforeLaunch:false,attempts:0,candidates:[]})};
+  const armedAt=clock();let deadline=armedAt+15000,attempts=0,stopping=false;const candidates=[];
+  const counts={APP_UNAVAILABLE:0,WINDOW_UNAVAILABLE:0,VISIBILITY_UNAVAILABLE:0,IDENTITY_UNAVAILABLE:0,UNAVAILABLE:0,ELIGIBLE:0,POST_IDENTITY_MISMATCH:0,POST_GEOMETRY_MISMATCH:0};
+  const task=(async()=>{
+    while(attempts<120&&candidates.length<3&&clock()<deadline){
+      attempts++;let result;try{result=await sample()}catch{/* A failed observation is not an eligible sample. */}
+      const classification=Object.hasOwn(counts,result?.classification)?result.classification:'UNAVAILABLE';
+      if(classification==='ELIGIBLE'&&result?.candidate)candidates.push(result.candidate);
+      else if(classification==='ELIGIBLE'){counts.UNAVAILABLE++;continue}
+      counts[classification]++;
+      if(candidates.length<3&&clock()<deadline)await pause(50);
+    }
+  })();
+  return {async stop({graceMs=2000}={}){
+    if(stopping)fail('STARTUP_SAMPLE_UNAVAILABLE');stopping=true;
+    if(!Number.isFinite(graceMs)||graceMs<0||graceMs>2000)fail('STARTUP_SAMPLE_UNAVAILABLE');
+    deadline=Math.min(deadline,clock()+graceMs);await task;
+    return {armedBeforeLaunch:true,attempts,counts,candidates};
+  }};
 }
 // The sampler starts before the session request and is always drained before
 // the normal process inventory. It never activates a window or injects input.
@@ -331,6 +355,14 @@ export async function armStartupSampler({baseline,sample,clock=()=>performance.n
 }
 export function matchesStartupSample(sample,{appPid,appStart,inode,windowId,requestAt,returnedAt}){
   return !!sample&&sample.pid===appPid&&sample.start===appStart&&sample.inode===inode&&sample.windowId===windowId&&Number.isSafeInteger(sample.sampleCount)&&sample.sampleCount>=1&&sample.sampleCount<=8&&[sample.sampleStarted,sample.sampleEnded,requestAt,returnedAt].every(Number.isFinite)&&returnedAt>=requestAt&&sample.sampleStarted>=requestAt&&sample.sampleEnded>=sample.sampleStarted&&sample.sampleEnded-requestAt<=30000;
+}
+// Reclassify only the independently rejected candidates; later samples retain
+// their original order and never become a claim about the earliest paint.
+export function filterMotionStartupCandidates(batch,predicate,reason){
+  if(!batch||!Array.isArray(batch.candidates)||!batch.counts||typeof predicate!=='function'||!['POST_IDENTITY_MISMATCH','POST_GEOMETRY_MISMATCH'].includes(reason)||batch.counts.ELIGIBLE!==batch.candidates.length||!Number.isSafeInteger(batch.counts[reason])||batch.counts[reason]<0)fail('STARTUP_SAMPLE_UNAVAILABLE');
+  const counts={...batch.counts},candidates=[];
+  for(const sample of batch.candidates){if(predicate(sample))candidates.push(sample);else{counts.ELIGIBLE--;counts[reason]++}}
+  return {...batch,counts,candidates};
 }
 async function waitUntil(fn,ms){const end=performance.now()+ms;let last;while(performance.now()<end){try{last=await fn();if(last)return last}catch(e){if(e?.code==='OFFLINE_DIAGNOSTIC_CAPTURED')throw e;last=e}await delay(100)}if(last instanceof Error)throw last;fail('OWNED_WAIT_TIMEOUT')}
 async function restrictedNetwork(pid,requireLoopback=false){
@@ -545,7 +577,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
       await phase('driver-ready');
       if(mode==='ordinary')custody=await prepareLibraryCustody();
       await phase('session-request');
-      let sampler=null,startupSample=null,created,sessionRequestAt,sessionReturnedAt;
+      let sampler=null,startupSample=null,startupCandidates=null,created,sessionRequestAt,sessionReturnedAt;
       if(observeStartup&&mode==='ordinary'&&scenario==='a6-reduced-startup'&&startupMotion==='reduce'){
         let sampleCount=0;
         const verifyWrapper=async()=>{
@@ -553,24 +585,27 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
           if(p.start!==wrapperStart||inode!==wrapperInode||p.ppid!==process.pid||p.uid!==process.getuid()||p.exe!==driver||p.net!==networkId||await readlink(`/proc/${child.pid}/ns/pid`)!==await readlink('/proc/self/ns/pid')||await hash(`/proc/${child.pid}/exe`)!==driverSha256)fail('DRIVER_IDENTITY_UNAVAILABLE');
         };
         const descendants=async()=>{const ids=await tree(child.pid);if(ids.length>256)fail('PID_INVENTORY_UNAVAILABLE');const result=[];for(const pid of ids){const p=await processInfo(pid);if(await processStart(pid)!==p.start)fail('PID_INVENTORY_UNAVAILABLE');result.push(p)}return result};
-        sampler=await armStartupSampler({
+        const review=observeStartup==='review';
+        sampler=await (review?armMotionStartupSampler:armStartupSampler)({
           baseline:async()=>{await verifyWrapper();const a=await descendants(),b=await descendants();await verifyWrapper();return !a.some(p=>p.exe===artifact)&&!b.some(p=>p.exe===artifact)&&JSON.stringify(a.map(p=>[p.pid,p.start]).sort())===JSON.stringify(b.map(p=>[p.pid,p.start]).sort())},
           sample:async()=>{
-            if(sampleCount>=8)return null;
+            if(sampleCount>=(review?3:8))return null;
             await verifyWrapper();const matches=(await descendants()).filter(p=>p.exe===artifact&&p.uid===process.getuid()&&p.net===networkId);
-            if(matches.length!==1)return null;
-            const app=matches[0],inode=(await stat(`/proc/${app.pid}`,{bigint:true})).ino.toString();if(inode==='0'||await hash(`/proc/${app.pid}/exe`)!==artifactSha256||await processStart(app.pid)!==app.start)return null;
-            let id;try{id=await windowFor(app.pid)}catch{return null}
-            if(!await foreground(id)||!await activeWindow(id))return null;
-            const sampleStarted=performance.now(),physical=await capturePhysicalX11(app.pid,id,work,()=>{sampleCount++}),sampleEnded=performance.now();
+            if(matches.length!==1)return review?{classification:'APP_UNAVAILABLE'}:null;
+            const app=matches[0],inode=(await stat(`/proc/${app.pid}`,{bigint:true})).ino.toString();if(inode==='0'||await hash(`/proc/${app.pid}/exe`)!==artifactSha256||await processStart(app.pid)!==app.start)return review?{classification:'IDENTITY_UNAVAILABLE'}:null;
+            let id;try{id=await windowFor(app.pid)}catch{return review?{classification:'WINDOW_UNAVAILABLE'}:null}
+            if(!review&&(!await foreground(id)||!await activeWindow(id)))return null;
+            const sampleStarted=performance.now();let physical;try{physical=await capturePhysicalX11(app.pid,id,work,()=>{if(!review)sampleCount++},{passive:review})}catch(error){if(review)return {classification:'VISIBILITY_UNAVAILABLE'};throw error}const sampleEnded=performance.now();
             const after=await processInfo(app.pid);await verifyWrapper();
-            if(after.start!==app.start||after.exe!==artifact||after.uid!==process.getuid()||after.net!==networkId||(await stat(`/proc/${app.pid}`,{bigint:true})).ino.toString()!==inode||await hash(`/proc/${app.pid}/exe`)!==artifactSha256||!(await tree(child.pid)).includes(app.pid))return null;
-            return {pid:app.pid,start:app.start,inode,windowId:id,physical,sampleStarted,sampleEnded,sampleCount};
+            if(after.start!==app.start||after.exe!==artifact||after.uid!==process.getuid()||after.net!==networkId||(await stat(`/proc/${app.pid}`,{bigint:true})).ino.toString()!==inode||await hash(`/proc/${app.pid}/exe`)!==artifactSha256||!(await tree(child.pid)).includes(app.pid))return review?{classification:'IDENTITY_UNAVAILABLE'}:null;
+            if(review)sampleCount++;
+            const candidate={pid:app.pid,start:app.start,inode,windowId:id,physical,sampleStarted,sampleEnded,sampleCount};
+            return review?{classification:'ELIGIBLE',candidate}:candidate;
           }
         });
       }
       sessionRequestAt=performance.now();
-      try{created=await request(ports[0],'POST','/session',{capabilities:{alwaysMatch:{browserName:'wry','tauri:options':{application:artifact,args:[]}}}},30000);sessionReturnedAt=performance.now()}finally{if(sampler)startupSample=await sampler.stop()}
+      try{created=await request(ports[0],'POST','/session',{capabilities:{alwaysMatch:{browserName:'wry','tauri:options':{application:artifact,args:[]}}}},30000);sessionReturnedAt=performance.now()}finally{if(sampler){if(observeStartup==='review')startupCandidates=await sampler.stop({graceMs:sessionReturnedAt===undefined?0:2000});else startupSample=await sampler.stop()}}
       const sessionRequestMs=sessionReturnedAt-sessionRequestAt;
       sessionId=created?.sessionId;if(typeof sessionId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId))fail('DRIVER_SESSION_UNAVAILABLE');
       await phase('session-created');
@@ -598,6 +633,10 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
       await phase('audit-passed');
       appPid=scope.app.pid;windowId=await waitUntil(async()=>{try{return await windowFor(appPid)}catch{return null}},5000);
       if(startupSample&&!matchesStartupSample(startupSample,{appPid,appStart:scope.app.start,inode:capabilityAppAnchor?.inode,windowId,requestAt:sessionRequestAt,returnedAt:sessionReturnedAt}))startupSample=null;
+      if(startupCandidates){
+        const match={appPid,appStart:scope.app.start,inode:capabilityAppAnchor?.inode,windowId,requestAt:sessionRequestAt,returnedAt:sessionReturnedAt};
+        startupCandidates=startupCandidates.armedBeforeLaunch?filterMotionStartupCandidates(startupCandidates,sample=>matchesStartupSample(sample,match),'POST_IDENTITY_MISMATCH'):null;
+      }
       await exec('/usr/bin/xdotool',['windowactivate','--sync',windowId],{timeout:3000,maxBuffer:1024});
       targetId=await request(ports[0],'GET',`/session/${sessionId}/window`);
       if(typeof targetId!=='string'||!targetId)fail('WEBVIEW_TARGET_UNAVAILABLE');
@@ -625,6 +664,13 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
         async bind(){return binding(false)},
         async bindTimed(){return binding(true)},
         async capturePhysical(){return capturePhysicalX11(appPid,windowId,work)},
+        async startupPaintCandidates(){
+          if(!startupCandidates?.armedBeforeLaunch)fail('STARTUP_SAMPLE_UNAVAILABLE');
+          let saved=startupCandidates;startupCandidates=null;
+          try{if(!await foreground(windowId)||!await activeWindow(windowId))fail('STARTUP_SAMPLE_UNAVAILABLE');const current=await physicalProof(appPid,windowId,work,'proof-before');saved=filterMotionStartupCandidates(saved,sample=>JSON.stringify(current)===JSON.stringify(sample.physical.geometry),'POST_GEOMETRY_MISMATCH')}
+          catch{fail('STARTUP_SAMPLE_UNAVAILABLE')}
+          return {armedBeforeLaunch:true,attempts:saved.attempts,counts:saved.counts,candidates:saved.candidates.map(sample=>({...sample.physical,elapsedStartMs:sample.sampleStarted-sessionRequestAt,elapsedEndMs:sample.sampleEnded-sessionRequestAt,samplePhase:sample.sampleEnded<=sessionReturnedAt?'BEFORE_SESSION_RETURN':'AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'}))};
+        },
         async startupPaintSample(){
           if(!startupSample)fail('STARTUP_SAMPLE_UNAVAILABLE');
           const saved=startupSample;startupSample=null;

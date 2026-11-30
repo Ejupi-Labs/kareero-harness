@@ -67,6 +67,22 @@ class OrdinaryProjection(unittest.TestCase):
         self.assertFalse(subject.artwork_publication_eligible(1,'CLOSED',isolated,replay,rows,'remainder'))
         with self.assertRaises(subject.ScopeError):subject.validate_a6(rows,replay,SHA,{},'remainder')
 
+    def test_motion_has_only_two_ordered_rows_and_untouched_other_cases(self):
+        names=('a6-inflight','a6-reduced-startup')
+        rows=[{'scenario':n,'status':'blocked','cleanup':'closed','artifactSha256':SHA} for n in names]
+        cases={n:'BLOCKED' for n in names};cases.update({'capability':'PASS','a6-early':'NOT_RUN','a6-600x480':'NOT_RUN','a6-narrow':'NOT_RUN'})
+        evidence={'capabilityStartup':'VERIFIED','capability':{'liveBinding':True,'loopbackListenersOwned':True,'rendererSandboxObserved':True,'normalCloseAndFamilyZero':True},'ordinaryCloseTraces':{'a6-inflight':close_trace()}}
+        subject.validate_ordinary_evidence(cases,evidence,'a6-inflight')
+        subject.validate_a6(rows,cases,SHA,{},'motion-review')
+        isolated={'outcome':'INCOMPLETE','reason':'SCENARIOS_INCOMPLETE','xsettings':'CLOSED'}
+        self.assertTrue(subject.artwork_publication_eligible(1,'CLOSED',isolated,cases,rows,'motion-review'))
+        with self.assertRaises(subject.ScopeError):subject.validate_a6(list(reversed(rows)),cases,SHA,{},'motion-review')
+        for name in ('a6-early','a6-600x480','a6-narrow'):
+            replay=dict(cases);replay[name]='PASS'
+            with self.assertRaises(subject.ScopeError):subject.validate_a6(rows,replay,SHA,{},'motion-review')
+            self.assertFalse(subject.artwork_publication_eligible(1,'CLOSED',isolated,replay,rows,'motion-review'))
+        with self.assertRaises(subject.ScopeError):subject.validate_a6(rows+[{'scenario':'a6-narrow'}],cases,SHA,{},'motion-review')
+
     def test_paired_focus_requires_closed_same_document_ordered_distinct_receipt(self):
         g={'viewportWidth':600,'viewportHeight':480,'maskWidth':128,'maskHeight':128}
         frames=[{'kind':'FOCUS_BANDS','stage':'PAIRED_FOCUS','frameIndex':0,'sha256':'a'*64,'parentSha256':'b'*64,'geometry':g,'before':10,'after':20},{'kind':'FOCUS_BANDS','stage':'PAIRED_FOCUS','frameIndex':1,'sha256':'c'*64,'parentSha256':'d'*64,'geometry':dict(g),'before':21,'after':30}]
@@ -129,6 +145,38 @@ class OrdinaryProjection(unittest.TestCase):
             result=subject.export_diagnostics(source,temp,[row]);self.assertEqual((result/row['scenario']/'diagnostic-0.png').read_bytes(),(result/row['scenario']/'diagnostic-1.png').read_bytes())
             (leaf/'diagnostic-1.png').write_bytes(b'bad')
             with self.assertRaises(subject.ScopeError):subject.export_diagnostics(source,temp,[row])
+
+    def test_logo_metadata_and_rgb_png_reject_mismatch(self):
+        def chunk(kind,data):return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
+        raw=bytes((128*3+1)*128);png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',128,128,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b'')
+        subject.validate_logo_png(png,128,128)
+        with self.assertRaises(subject.ScopeError):subject.validate_logo_png(png+b'extra',128,128)
+        with self.assertRaises(subject.ScopeError):subject.validate_logo_png(png,128,127)
+        geometry={'viewportWidth':1280,'viewportHeight':800,'cropWidth':128,'cropHeight':128,'dpr':1}
+        frames=[{'role':'MOTION_BEFORE_1','sha256':hashlib.sha256(png).hexdigest(),'parentSha256':'b'*64,'geometry':geometry},{'role':'STATIC_AFTER_REDUCE','sha256':hashlib.sha256(png).hexdigest(),'parentSha256':'c'*64,'geometry':dict(geometry)}]
+        row={'scenario':'a6-inflight','status':'blocked','cleanup':'closed','nativeBindingVerified':True,'logoReviewRetained':True,'logoReview':frames,'evidence':{'checkpoints':{'effectiveReducedMotion':{'animatedElementAbsent':True},'staticPaint':True}}}
+        subject.validate_logo_metadata(row)
+        private=[dict(frames[0],rendererBeforeMs=10,rendererAfterMs=20,nativeBeforeFromApplyMs=-30,nativeAfterFromApplyMs=-20),dict(frames[1],rendererBeforeMs=40,rendererAfterMs=50,nativeBeforeFromApplyMs=10,nativeAfterFromApplyMs=20)]
+        manifest={'schema':'kar13-logo-review-v1','scenario':'a6-inflight','frames':private};subject.validate_logo_private_manifest('a6-inflight',frames,manifest)
+        for edit in (lambda x:x['frames'][0].update(nativeAfterFromApplyMs=1),lambda x:x['frames'][1].update(rendererBeforeMs=9),lambda x:x['frames'][1].update(nativeBeforeFromApplyMs=-1),lambda x:x['frames'][0].update(sha256='f'*64)):
+            bad=copy.deepcopy(manifest);edit(bad)
+            with self.assertRaises(subject.ScopeError):subject.validate_logo_private_manifest('a6-inflight',frames,bad)
+        bad=copy.deepcopy(row);bad['logoReview'][1]['geometry']['dpr']=2
+        with self.assertRaises(subject.ScopeError):subject.validate_logo_metadata(bad)
+        bad=copy.deepcopy(row);bad['cleanup']='unconfirmed'
+        with self.assertRaises(subject.ScopeError):subject.validate_logo_metadata(bad)
+
+    def test_startup_logo_coverage_requires_bounded_counts_and_selected_custody(self):
+        counts={'APP_UNAVAILABLE':1,'WINDOW_UNAVAILABLE':0,'VISIBILITY_UNAVAILABLE':0,'IDENTITY_UNAVAILABLE':0,'UNAVAILABLE':0,'ELIGIBLE':1,'POST_IDENTITY_MISMATCH':1,'POST_GEOMETRY_MISMATCH':0}
+        coverage={'source':'x11-root-prelaunch-sampled','armedBeforeLaunch':True,'attempts':3,'counts':counts,'earlier':['UNKNOWN']}
+        subject.validate_optional_a6({'checkpoints':{'startupLogoCoverage':coverage}},'a6-reduced-startup')
+        bad=copy.deepcopy(coverage);bad['attempts']=4
+        with self.assertRaises(subject.ScopeError):subject.validate_optional_a6({'checkpoints':{'startupLogoCoverage':bad}},'a6-reduced-startup')
+        selected=dict(coverage,earlier=[],selected={'selectedIndex':0,'elapsedStartMs':50,'elapsedEndMs':100,'samplePhase':'AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'})
+        subject.validate_optional_a6({'checkpoints':{'startupLogoCoverage':selected}},'a6-reduced-startup')
+        rows=[{'scenario':'a6-inflight','status':'blocked','cleanup':'closed','artifactSha256':SHA},{'scenario':'a6-reduced-startup','status':'blocked','cleanup':'closed','nativeBindingVerified':True,'artifactSha256':SHA,'evidence':{'checkpoints':{'startupLogoCoverage':selected}}}]
+        cases={'a6-inflight':'BLOCKED','a6-reduced-startup':'BLOCKED','a6-early':'NOT_RUN','a6-600x480':'NOT_RUN','a6-narrow':'NOT_RUN'}
+        with self.assertRaises(subject.ScopeError):subject.validate_a6(rows,cases,SHA,{},'motion-review')
 
     def test_startup_visible_sample_and_restore_are_bounded(self):
         sample={'source':'x11-root-prelaunch-sampled','armedBeforeLaunch':True,'sampleCount':1,'samplePhase':'AFTER_SESSION_RETURN_BEFORE_OWNER_BIND','elapsedFromSessionRequestMs':400,'staticPainted':True}
