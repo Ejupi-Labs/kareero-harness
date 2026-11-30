@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [offline-acceptance]
+        scope: [ordinary-a6]
     timeout-minutes: 60
     env:
       PYTHONDONTWRITEBYTECODE: '1'
@@ -36,6 +36,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential curl pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf webkitgtk-webdriver xvfb xauth xdotool x11-utils libxres1 imagemagick dbus-x11 bubblewrap xdg-dbus-proxy tini openbox iproute2 libglib2.0-bin gsettings-desktop-schemas
+      - name: Install scoped XSettings controller dependency
+        if: ${{ matrix.scope == 'ordinary-a6' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends xsettingsd
       - name: Build frozen product once
         id: build
         run: python3 tests/linux-desktop/build.py
@@ -56,6 +61,14 @@ jobs:
         with:
           name: kar13-synthetic-artwork
           path: ${{ steps.scope.outputs.artwork }}
+          retention-days: 1
+          if-no-files-found: error
+      - name: Retain review-only A6 diagnostic derivatives
+        if: ${{ always() && matrix.scope == 'ordinary-a6' && steps.scope.outputs.diagnostic_artwork != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kar13-a6-review-only
+          path: ${{ steps.scope.outputs.diagnostic_artwork }}
           retention-days: 1
           if-no-files-found: error
       - name: State scope disposition

@@ -76,7 +76,8 @@ try {
     result.xsettings='UNAVAILABLE';
   }
   const visualDirectory=join(work,'artwork');await mkdir(visualDirectory,{mode:0o700});
-  const record=createRecorder({artifactSha256:process.env.KAR13_ARTIFACT_SHA,visualDirectory,emit:text=>rows.push(JSON.parse(text))});
+  const diagnosticDirectory=join(work,'diagnostics');await mkdir(diagnosticDirectory,{mode:0o700});
+  const record=createRecorder({artifactSha256:process.env.KAR13_ARTIFACT_SHA,visualDirectory,diagnosticDirectory,emit:text=>rows.push(JSON.parse(text))});
   let a6Error=null,mediaCloseError=false;
   await progress('a6-start');
   try{await runA6({startSession,record})}catch(error){a6Error=error}

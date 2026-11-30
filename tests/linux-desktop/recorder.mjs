@@ -6,12 +6,13 @@ import { join, dirname, isAbsolute } from 'node:path';
 const hex=/^[a-f0-9]{64}$/;
 const scenarios=new Set(['a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow']);
 const fields=new Set(['clock','source','start','witnessInstalled','beforeInput','pointerEvent','pointerListener','clickEvent','clickListener','afterInput','timeOrigin','elapsedMs','composite','motionComposite','staticComposite','frames','before','after','sha256','geometry','viewport','width','height','x','y','crop','left','right','top','bottom','changed','orangeA','orangeB','paleA','paleB','preferenceSource','preferenceObservedAt','preferenceTimeOrigin','kind','method','nativeClient','baseline','visualWidth','visualHeight','clientWidth','scrollWidth','scrollBefore','scrollAfter','focusPixels','captureSha256','foreground','foregroundMatch','background','backgroundMatch','devicePixelRatio','timing','phase','initialElapsedMs','witnessElapsedMs','sampleIndex','capturesCompleted','sampleBeforeElapsedMs','sampleAfterElapsedMs','beforeInputElapsedMs','afterInputElapsedMs','ownerTiming','bindCount','bindTotalMs','bindMaxMs','captureMs','inputMs','startSessionMs','sessionRequestMs','initialAuditMs','reference','assetSha256','staticSha256','referenceFirst','referenceLast','matchDistance','exclusionDistance','foregroundSupport','backgroundSupport','x11Diagnostic','stage','topology','inspected','intersecting','full','partial','sameClient','otherClient','ownershipUnknown','complete','checkpoints','trustedCreateWithinLimit','editorTitleFocus','effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus']);
+for(const key of ['visualFailures','effectiveReducedMotion','observedElapsedMs','animatedElementAbsent','staticElementVisible','startupMotionSetup','readbackBeforeLaunch','startupRendererReduced','staticPaint','restoredNoRestart','rootCaptureBound','textScale','setting','requested','observed','units','dpr','rootFontPx','controlFontPx','glyphWidthPx','glyphHeightPx','qualification'])fields.add(key);
 function digest(data){return createHash('sha256').update(data).digest('hex');}
 function clean(value,depth=0){
   if(depth>8)throw Error('EVIDENCE_DEPTH');
   if(value===null||typeof value==='boolean')return value;
   if(typeof value==='number'){if(!Number.isFinite(value))throw Error('EVIDENCE_NUMBER');return value;}
-  if(typeof value==='string'){if(value.length>128||!(/^[A-Za-z0-9 _.,:-]+$/.test(value)))throw Error('EVIDENCE_STRING');return value;}
+  if(typeof value==='string'){if(value.length>128||(value!=='Xft/DPI'&&!(/^[A-Za-z0-9 _.,:-]+$/.test(value))))throw Error('EVIDENCE_STRING');return value;}
   if(Array.isArray(value)){if(value.length>8)throw Error('EVIDENCE_ARRAY');return value.map(v=>clean(v,depth+1));}
   if(!value||typeof value!=='object'||Buffer.isBuffer(value))throw Error('EVIDENCE_TYPE');
   const result={};for(const [key,v] of Object.entries(value)){if(fields.has(key))result[key]=clean(v,depth+1);}return result;
@@ -53,16 +54,30 @@ function validateX11Diagnostic(x){
      keys.slice(0,-1).some(k=>!Number.isSafeInteger(t[k])||t[k]<0||t[k]>256)||typeof t.complete!=='boolean'||
      t.intersecting>t.inspected||t.full+t.partial!==t.intersecting||t.sameClient+t.otherClient+t.ownershipUnknown>t.full)throw Error('X11_DIAGNOSTIC_INVALID');
 }
-function validateCheckpoints(c,scenario){
-  const motion=['trustedCreateWithinLimit','editorTitleFocus'],layout=['effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus'];
-  if(!c||typeof c!=='object'||Array.isArray(c)||Object.keys(c).some(k=>!motion.includes(k)&&!layout.includes(k)))throw Error('CHECKPOINT_INVALID');
+function validateCheckpoints(c,scenario,timing){
+  const motion=['trustedCreateWithinLimit','editorTitleFocus'],layout=['effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus'],extra=['effectiveReducedMotion','startupMotionSetup','startupRendererReduced','staticPaint','restoredNoRestart','rootCaptureBound','textScale'];
+  if(!c||typeof c!=='object'||Array.isArray(c)||Object.keys(c).some(k=>!motion.includes(k)&&!layout.includes(k)&&!extra.includes(k)))throw Error('CHECKPOINT_INVALID');
   for(const [k,v] of Object.entries(c)){
     if(motion.includes(k)&&scenario!=='a6-early')throw Error('CHECKPOINT_INVALID');
-    if(layout.includes(k)&&!['a6-600x480','a6-narrow'].includes(scenario))throw Error('CHECKPOINT_INVALID');
+    if(layout.includes(k)&&!['a6-600x480','a6-narrow'].includes(scenario)&&!(k==='trustedKeyboard'&&scenario==='a6-reduced-startup'))throw Error('CHECKPOINT_INVALID');
+    if(k==='effectiveReducedMotion'){
+      if(scenario!=='a6-inflight'||!v||Object.keys(v).sort().join()!=='animatedElementAbsent,observedElapsedMs,source,staticElementVisible'||v.source!=='gtk-xsettings'||v.animatedElementAbsent!==true||v.staticElementVisible!==true||!Number.isFinite(v.observedElapsedMs)||v.observedElapsedMs<0||v.observedElapsedMs>=4500||v.observedElapsedMs!==timing?.afterInputElapsedMs||!Number.isFinite(timing?.sampleAfterElapsedMs)||timing.sampleAfterElapsedMs>v.observedElapsedMs)throw Error('CHECKPOINT_INVALID');
+      continue;
+    }
+    if(k==='startupMotionSetup'){if(scenario!=='a6-reduced-startup'||!v||Object.keys(v).sort().join()!=='readbackBeforeLaunch,source'||v.source!=='gtk-xsettings'||v.readbackBeforeLaunch!==true)throw Error('CHECKPOINT_INVALID');continue}
+    if(k==='textScale'){validateScale(v,scenario);continue}
+    if(k==='startupRendererReduced'&&scenario!=='a6-reduced-startup'||k==='staticPaint'&&!['a6-reduced-startup','a6-inflight'].includes(scenario)||k==='restoredNoRestart'&&scenario!=='a6-inflight'||k==='rootCaptureBound'&&!['a6-600x480','a6-narrow'].includes(scenario))throw Error('CHECKPOINT_INVALID');
     if(k==='effectiveViewport'){
       if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join()!=='height,width'||!Number.isSafeInteger(v.width)||!Number.isSafeInteger(v.height)||v.width<1||v.height<1||v.width>4096||v.height>4096)throw Error('CHECKPOINT_INVALID');
     }else if(v!==true)throw Error('CHECKPOINT_INVALID');
   }
+}
+function validateScale(s,scenario){
+  const keys=['source','setting','requested','observed','units','nativeClient','before','after','qualification'],metrics=['width','height','dpr','rootFontPx','controlFontPx','glyphWidthPx','glyphHeightPx'];
+  if(scenario!=='a6-narrow'||!s||Object.keys(s).sort().join()!==keys.sort().join()||s.source!=='gtk-xsettings'||s.setting!=='Xft/DPI'||s.requested!==196608||s.observed!==196608||s.units!=='dpi-times-1024'||s.nativeClient?.width!==600||s.nativeClient?.height!==480||Object.keys(s.nativeClient||{}).sort().join()!=='height,width'||!['TEXT_200','NARROWER_CSS','NOT_EFFECTIVE'].includes(s.qualification))throw Error('TEXT_SCALE_INVALID');
+  for(const p of [s.before,s.after])if(!p||Object.keys(p).sort().join()!==[...metrics].sort().join()||metrics.some(k=>!Number.isFinite(p[k])||p[k]<=0||p[k]>10000))throw Error('TEXT_SCALE_INVALID');
+  if(s.qualification==='TEXT_200'&&!['rootFontPx','controlFontPx','glyphWidthPx','glyphHeightPx'].every(k=>s.after[k]>=2*s.before[k]))throw Error('TEXT_SCALE_INVALID');
+  if(s.qualification==='NARROWER_CSS'&&!(s.after.width<600&&s.after.width<s.before.width))throw Error('TEXT_SCALE_INVALID');
 }
 export function validateMotionEvidence(result,frames){
   const e=result.evidence,composite=result.scenario==='a6-early'?e?.composite:e?.motionComposite;
@@ -86,7 +101,7 @@ export function validateMotionEvidence(result,frames){
   return {kind,count,composite};
 }
 function crc32(bytes){let c=0xffffffff;for(const x of bytes){c^=x;for(let i=0;i<8;i++)c=(c>>>1)^(0xedb88320&-(c&1));}return (c^0xffffffff)>>>0;}
-function validatePng(png){
+function validatePng(png,diagnosticKind=null){
   if(!Buffer.isBuffer(png)||png.length>16384||png.length<45||png.subarray(0,8).toString('hex')!=='89504e470d0a1a0a')throw Error('ARTWORK_PNG_INVALID');
   let at=8,phase=0,raw;const data=[];
   while(at+12<=png.length){
@@ -101,13 +116,20 @@ function validatePng(png){
   }
   if(phase!==2||at!==png.length)throw Error('ARTWORK_PNG_INVALID');
   const row=128*3+1;raw=inflateSync(Buffer.concat(data),{maxOutputLength:row*128});if(raw.length!==row*128)throw Error('ARTWORK_PNG_INVALID');
-  let cream=0,orange=0;
+  let cream=0,orange=0;const focusTiles=[[28,12],[56,12],[84,12],[28,100],[56,100],[84,100],[12,28],[12,56],[12,84],[100,28],[100,56],[100,84]],tileColors=new Map();
   for(let y=0;y<128;y++){if(raw[y*row]!==0)throw Error('ARTWORK_PNG_INVALID');for(let x=0;x<128;x++){
     const i=y*row+1+x*3,r=raw[i],g=raw[i+1],b=raw[i+2];
-    if(r===255&&g===225&&b===203)cream++;else if(r===212&&g===92&&b===47)orange++;else throw Error('ARTWORK_COLOR_INVALID');
+    const color=`${r},${g},${b}`;
+    if(diagnosticKind==='FOCUS_BANDS'){
+      if(!['21,78,117','96,96,96'].includes(color))throw Error('ARTWORK_COLOR_INVALID');
+      const tile=focusTiles.findIndex(([tx,ty])=>x>=tx&&x<tx+16&&y>=ty&&y<ty+16);
+      if(tile<0&&color!=='96,96,96'||tile>=0&&tileColors.has(tile)&&tileColors.get(tile)!==color)throw Error('ARTWORK_MASK_INVALID');
+      if(tile>=0)tileColors.set(tile,color);
+    }else if(r===255&&g===225&&b===203)cream++;else if(r===212&&g===92&&b===47)orange++;else if(diagnosticKind&&color==='96,96,96'){}else throw Error('ARTWORK_COLOR_INVALID');
   }}
-  if(!cream||!orange)throw Error('ARTWORK_COLOR_INVALID');
+  if(!diagnosticKind&&(!cream||!orange))throw Error('ARTWORK_COLOR_INVALID');
 }
+export function validateDiagnosticPng(png,kind){if(kind!=='FOCUS_BANDS')throw Error('DIAGNOSTIC_KIND_INVALID');validatePng(png,kind)}
 
 // Link only verified staged files into an exclusively created leaf. If a
 // promotion fails, remove only links still matching this owned leaf and stage.
@@ -137,9 +159,9 @@ export async function promoteArtwork(stage,leaf,names){
 // Visual output directory is a fresh private leaf chosen by the supervisor.
 // Parent image digests are source-correlated by the reviewed A6 producer; this
 // sink does not claim to reconstruct the source screenshot from a derivative.
-export function createRecorder({artifactSha256,visualDirectory,emit=console.log}){
+export function createRecorder({artifactSha256,visualDirectory,diagnosticDirectory,emit=console.log}){
   if(!hex.test(artifactSha256)||typeof emit!=='function')throw Error('RECORDER_CONFIG');
-  const retained=new Set(), outcomes=new Map();
+  const retained=new Set(),diagnosticRetained=new Set(),outcomes=new Map();
   return async function record(result,options={}){
     if(!result||!scenarios.has(result.scenario)||!['pass','fail','blocked'].includes(result.status))throw Error('RESULT_INVALID');
     if(outcomes.has(result.scenario))throw Error('RESULT_ALREADY_COMMITTED_OR_UNKNOWN');
@@ -148,10 +170,12 @@ export function createRecorder({artifactSha256,visualDirectory,emit=console.log}
     if(result.nativeBindingVerified===true)out.nativeBindingVerified=true;
     if(result.reason!==undefined)out.reason=typeof result.reason==='string'&&/^[A-Za-z][A-Za-z0-9 _.,:'-]{0,159}$/.test(result.reason)?result.reason:'CASE_NOT_QUALIFIED';
     if(result.evidence!==undefined){
+      if(result.evidence?.checkpoints&&Object.keys(result.evidence.checkpoints).length&&(result.cleanup!=='closed'||result.nativeBindingVerified!==true))throw Error('CHECKPOINT_LIFECYCLE_INVALID');
       if(result.evidence?.timing!==undefined)validateTiming(result.evidence.timing);
       if(result.evidence?.ownerTiming!==undefined)validateOwnerTiming(result.evidence.ownerTiming);
       if(result.evidence?.x11Diagnostic!==undefined)validateX11Diagnostic(result.evidence.x11Diagnostic);
-      if(result.evidence?.checkpoints!==undefined)validateCheckpoints(result.evidence.checkpoints,result.scenario);
+      if(result.evidence?.checkpoints!==undefined)validateCheckpoints(result.evidence.checkpoints,result.scenario,result.evidence.timing);
+      if(result.evidence?.visualFailures!==undefined){const v=result.evidence.visualFailures;if(!Array.isArray(v)||v.length>8||new Set(v).size!==v.length||v.some(x=>!['OWNER_WINDOW','NATIVE_VISIBILITY','CLIENT_ALIGNMENT','INTERMEDIATE_MATCH','MOTION_PAIR','ARTWORK_DERIVATIVE','STATIC_MATCH','PAINTED_FOCUS'].includes(x)))throw Error('VISUAL_FAILURE_INVALID')}
       out.evidence=clean(result.evidence);
     }
     if(result.status==='pass'&&['a6-early','a6-inflight'].includes(result.scenario)&&!Array.isArray(options.artworkFrames))throw Error('ARTWORK_SCOPE_INVALID');
@@ -181,11 +205,32 @@ export function createRecorder({artifactSha256,visualDirectory,emit=console.log}
       const leaf=join(visualDirectory,result.scenario);await promoteArtwork(stage,leaf,names);
       retained.add(result.scenario);out.artworkFramesRetained=true;out.artwork=metadata;
     }
+    if(options.diagnosticFrames!==undefined&&result.status==='pass')out.diagnosticUnavailable=true;
+    if(options.diagnosticFrames!==undefined&&result.status!=='pass')try{
+      const failures=result.evidence?.visualFailures,frames=options.diagnosticFrames;
+      if(result.status==='pass'||result.cleanup!=='closed'||result.nativeBindingVerified!==true||!Array.isArray(failures)||failures.includes('OWNER_WINDOW')||failures.includes('NATIVE_VISIBILITY')||!Array.isArray(frames)||frames.length!==1||diagnosticRetained.has(result.scenario)||!isAbsolute(diagnosticDirectory||''))throw Error('DIAGNOSTIC_SCOPE_INVALID');
+      const allowed={FOCUS_BANDS:{cases:['a6-600x480','a6-narrow'],stages:['CLIENT_ALIGNMENT','PAINTED_FOCUS']}};
+      const metadata=[];
+      for(let i=0;i<frames.length;i++){
+        const f=frames[i],g=f?.geometry,b=f?.bracket,rule=allowed[f?.kind];
+        if(!f||Object.keys(f).sort().join()!=='bracket,frameIndex,geometry,kind,parentSha256,png,sha256,stage'||!rule||!rule.cases.includes(result.scenario)||!rule.stages.includes(f.stage)||!failures.includes(f.stage)||f.frameIndex!==i||!hex.test(f.sha256)||!hex.test(f.parentSha256)||f.sha256!==digest(f.png)||!g||Object.keys(g).sort().join()!=='maskHeight,maskWidth,viewportHeight,viewportWidth'||Object.values(g).some(n=>!Number.isFinite(n)||n<=0||n>4096)||g.maskWidth>g.viewportWidth||g.maskHeight>g.viewportHeight||!b||Object.keys(b).sort().join()!=='after,before,timeOrigin'||![b.before,b.after,b.timeOrigin].every(n=>Number.isFinite(n)&&n>=0)||b.before>b.after||b.after>120000)throw Error('DIAGNOSTIC_METADATA_INVALID');
+        validateDiagnosticPng(f.png,f.kind);metadata.push({kind:f.kind,stage:f.stage,frameIndex:i,sha256:f.sha256,parentSha256:f.parentSha256,geometry:g,before:b.before,after:b.after});
+      }
+      const d=await lstat(diagnosticDirectory),prior=await readdir(diagnosticDirectory);if(!d.isDirectory()||d.isSymbolicLink()||(d.mode&0o077)!==0||d.uid!==process.getuid()||prior.some(n=>!diagnosticRetained.has(n)))throw Error('DIAGNOSTIC_DIRECTORY_INVALID');
+      const stage=await mkdtemp(join(dirname(diagnosticDirectory),'.kar13-diagnostic-stage-'));
+      const names=[...frames.map((_,i)=>`diagnostic-${i}.png`),'diagnostic.json'];
+      for(let i=0;i<frames.length;i++)await writeFile(join(stage,names[i]),frames[i].png,{flag:'wx',mode:0o600});
+      const receipt=JSON.stringify({schema:'kar13-a6-diagnostic-v1',scenario:result.scenario,frames:metadata});await writeFile(join(stage,'diagnostic.json'),receipt,{flag:'wx',mode:0o600});
+      if(JSON.stringify((await readdir(stage)).sort())!==JSON.stringify([...names].sort()))throw Error('DIAGNOSTIC_CUSTODY_UNKNOWN');
+      for(let i=0;i<frames.length;i++)if(digest(await readFile(join(stage,names[i])))!==metadata[i].sha256)throw Error('DIAGNOSTIC_CUSTODY_UNKNOWN');
+      if(await readFile(join(stage,'diagnostic.json'),'utf8')!==receipt)throw Error('DIAGNOSTIC_CUSTODY_UNKNOWN');
+      await promoteArtwork(stage,join(diagnosticDirectory,result.scenario),names);diagnosticRetained.add(result.scenario);out.diagnosticFramesRetained=true;out.diagnostic=metadata;
+    }catch{out.diagnosticUnavailable=true}
     // Once emission is attempted, an exception makes delivery unknown; a
     // caller's fallback must not emit a contradictory second row.
     outcomes.set(result.scenario,'unknown');
     emit(JSON.stringify(out));
     outcomes.set(result.scenario,'committed');
-    return {artworkFramesRetained:out.artworkFramesRetained===true};
+    return {artworkFramesRetained:out.artworkFramesRetained===true,diagnosticFramesRetained:out.diagnosticFramesRetained===true};
   };
 }

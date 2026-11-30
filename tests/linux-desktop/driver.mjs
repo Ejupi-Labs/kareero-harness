@@ -79,10 +79,11 @@ export function createDriver({openOwner}) {
       try{value=await fn();}catch(e){error=e;}
       let after;try{after=await bind(fast)}catch(guard){throw guardError(guard,'AFTER_BIND',error,!error)}
       if(!sameBinding(before,after)){if(fast)timedInvalid=true;throw guardError(new CapabilityUnavailable('BINDING_CHANGED'),'AFTER_BIND',error,!error)}
-      if(error)throw guardError(error,'REQUEST');return {value,before,after};
+      if(error){const guardedError=guardError(error,'REQUEST');guardedError.bindingBefore=before;guardedError.bindingAfter=after;throw guardedError}return {value,before,after};
     }
     return Object.freeze({
       startupMotionEvidence:owner.startupMotionEvidence,
+      startupMotionSetup:owner.startupMotionSetup,
       bind:()=>bind(false),
       timing(){
         if(!timingValid||Object.values(timing).some(n=>!Number.isFinite(n)||n<0||n>120000))fail('TIMING_UNAVAILABLE');
@@ -109,6 +110,7 @@ export function createDriver({openOwner}) {
           const after=await call('POST','/execute/sync',{script:metricScript,args:[]});
           return {metrics,physical,after};
         },options);
+        try{
         const {metrics,physical,after}=r.value;
         const png=physical?.png;
         if(!Buffer.isBuffer(png))fail('CAPTURE_INVALID');
@@ -120,6 +122,7 @@ export function createDriver({openOwner}) {
            Math.abs(pixelWidth-metrics.width*metrics.dpr)>1||Math.abs(pixelHeight-metrics.height*metrics.dpr)>1)fail('CAPTURE_GEOMETRY_UNAVAILABLE');
         if(!['owned-client-composited','owned-content-child'].includes(physical?.compositor))fail('CAPTURE_SURFACE_UNAVAILABLE');
         return {png,bindingBefore:r.before,bindingAfter:r.after,geometry:{cssWidth:metrics.width,cssHeight:metrics.height,pixelWidth,pixelHeight,surfaceKind:physical.compositor}};
+        }catch(error){const guardedError=guardError(error,'REQUEST');guardedError.bindingBefore=r.before;guardedError.bindingAfter=r.after;throw guardedError}
         }finally{timing.captureMs+=performance.now()-start}
       },
       async input(actions,options) {
@@ -158,6 +161,10 @@ export function createDriver({openOwner}) {
         if(!r.value||typeof r.value.source!=='string'||typeof r.value.method!=='string'||
            !Number.isFinite(r.value.clientWidth)||!Number.isFinite(r.value.clientHeight))fail('VIEWPORT_UNAVAILABLE');
         return r.value;
+      },
+      async setTextScale(setting) {
+        if(setting!=='gtk-xft-192'||typeof owner.setTextScale!=='function')fail('TEXT_SCALE_UNAVAILABLE');
+        return (await guarded(()=>owner.setTextScale(setting))).value;
       },
       async close() {
         if(closed)fail('SESSION_CLOSED');

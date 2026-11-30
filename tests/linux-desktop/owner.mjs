@@ -426,7 +426,8 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
   const profiles=new Map();let active=false,launchCount=0;
   return async function openOwner({scenario,startupMotion}){
     if(!allowedScenario.test(scenario||''))fail('SCENARIO_INVALID','not-launched');
-    if(startupMotion!=='system')fail('STARTUP_MOTION_UNAVAILABLE','not-launched');
+    if(!['system','reduce'].includes(startupMotion))fail('STARTUP_MOTION_UNAVAILABLE','not-launched');
+    if(startupMotion==='reduce'&&(mode!=='ordinary'||scenario!=='a6-reduced-startup'||!media?.controller))fail('STARTUP_MOTION_UNAVAILABLE','not-launched');
     if(active)fail('PRIOR_OWNER_ACTIVE','not-launched');
     if(await hash(artifact)!==artifactSha256)fail('ARTIFACT_CHANGED','not-launched');
     if(await hash(driver)!==driverSha256)fail('DRIVER_CHANGED','not-launched');
@@ -444,6 +445,13 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
     if(mode==='ordinary')await requireUnprivilegedInventory(baseline);
     await phase('baseline-ready');
     const auxiliary=new Map();
+    let settingsDirty=false,startupMotionSetup;
+    async function restoreSettings(){if(settingsDirty){if(!media?.controller||!(await media.controller.reset())?.restored)fail('XSETTINGS_RESTORE_UNKNOWN');settingsDirty=false}}
+    if(startupMotion==='reduce'){
+      settingsDirty=true;
+      try{await media.controller.set('prefers-reduced-motion','reduce');startupMotionSetup={source:'gtk-xsettings',readbackBeforeLaunch:true}}
+      catch{try{await restoreSettings()}catch{active=true;fail('XSETTINGS_RESTORE_UNKNOWN','unknown')}fail('STARTUP_MOTION_UNAVAILABLE','not-launched')}
+    }
     active=true;
     const child=spawn(driver,['--port',String(ports[0]),'--native-port',String(ports[1]),'--native-host','127.0.0.1','--native-driver','/usr/bin/WebKitWebDriver'],{env,stdio:['ignore','pipe','pipe']});
     const spawned=new Promise(resolve=>{child.once('spawn',()=>resolve(true));child.once('error',()=>resolve(false))});
@@ -523,7 +531,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
         return {sessionId,appSha256:artifactSha256,appPid,windowId,displayId:process.env.DISPLAY,targetId,profileId:scenario,origin:doc?.origin,documentUrl:doc?.documentUrl,foreground:await foreground(windowId)&&await activeWindow(windowId),monotonicMs:performance.now()};
       }
       return {
-        port:ports[0],sessionId,appSha256:artifactSha256,profileId:scenario,startupTiming:{sessionRequestMs,initialAuditMs},
+        port:ports[0],sessionId,appSha256:artifactSha256,profileId:scenario,startupMotionSetup,startupTiming:{sessionRequestMs,initialAuditMs},
         async bind(){return binding(false)},
         async bindTimed(){return binding(true)},
         async capturePhysical(){
@@ -553,7 +561,18 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
         },
         async setMedia(feature,value){
           if(!media?.controller)fail('MEDIA_UNAVAILABLE');
+          settingsDirty=true;
           return media.controller.set(feature,value);
+        },
+        async setTextScale(setting){
+          if(mode!=='ordinary'||scenario!=='a6-narrow'||setting!=='gtk-xft-192'||!media?.controller)fail('TEXT_SCALE_UNAVAILABLE');
+          const geometry=async()=>{const {stdout}=await exec('/usr/bin/xdotool',['getwindowgeometry','--shell',windowId],{timeout:3000,maxBuffer:1024});return {width:Number(stdout.match(/^WIDTH=(\d+)$/m)?.[1]),height:Number(stdout.match(/^HEIGHT=(\d+)$/m)?.[1])}};
+          const before=await geometry();if(before.width!==600||before.height!==480)fail('VIEWPORT_UNAVAILABLE');
+          settingsDirty=true;const settingReceipt=await media.controller.setTextScale(setting);
+          const after=await geometry();if(after.width!==600||after.height!==480)fail('VIEWPORT_UNAVAILABLE');
+          const metrics=await request(ports[0],'POST',base+'/execute/sync',{script:'return {width:innerWidth,height:innerHeight,dpr:devicePixelRatio};',args:[]});
+          if(!Number.isFinite(metrics?.width)||metrics.width<=0||!Number.isFinite(metrics?.height)||metrics.height<=0||!Number.isFinite(metrics?.dpr)||metrics.dpr<=0)fail('VIEWPORT_SCALE_UNAVAILABLE');
+          return {...settingReceipt,clientWidth:after.width,clientHeight:after.height,devicePixelRatio:metrics.dpr};
         },
         async registerLockHelper(helper){
           if(scenario!=='core'||auxiliary.size!==0||!helper||!helper.stdout||!helper.stderr||!Number.isSafeInteger(helper.pid)||helper.pid<=0||helper.exitCode!==null||helper.signalCode!==null||
@@ -621,7 +640,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
             waitZero:async()=>{try{await waitUntil(async()=>sameInventory(baseline,await namespaceInventory()),5000);return true}catch{return false}},
             finalize:async()=>{if(custody){const owned=custody;custody=null;await owned.finish();await waitUntil(async()=>sameInventory(baseline,await namespaceInventory()),5000)}await phase('close-done')}
           });
-          active=false;return receipt;
+          await restoreSettings();active=false;return receipt;
         }
       };
     }catch(error){
@@ -633,6 +652,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
         waitDriver:async()=>{await Promise.race([close,delay(5000)]);return exited&&closed&&stdoutEof&&stderrEof},
         waitZero:async()=>{await waitUntil(async()=>sameInventory(baseline,await namespaceInventory()),5000);return true}});
       if(custody){const owned=custody;custody=null;try{await owned.finish()}catch{disposition='unknown'}}
+      if(disposition==='closed')try{await restoreSettings()}catch{disposition='unknown'}
       if(disposition==='closed')active=false;
       const reported=new CapabilityUnavailable(error?.code||'OWNER_START_FAILED',disposition);
       if(error?.socketDiagnostic)reported.socketDiagnostic=error.socketDiagnostic;

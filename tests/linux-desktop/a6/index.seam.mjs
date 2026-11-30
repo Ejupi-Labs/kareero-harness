@@ -9,9 +9,10 @@ import { createHash } from 'node:crypto';
 import { runA6 as runAssertions } from './index.mjs';
 import { buildReference, matchIntermediate } from './reference.mjs';
 import { verifyAlignment } from './alignment.mjs';
+import { diagnosticFocus } from './diagnostic.mjs';
 import { compareArt, compareStatic, crc32, decodePng, paintedFocus } from './pixels.mjs';
 import { createDriver } from '../driver.mjs';
-import { createRecorder } from '../recorder.mjs';
+import { createRecorder, validateDiagnosticPng } from '../recorder.mjs';
 import { CapabilityUnavailable } from '../binding.mjs';
 
 // Adapt the synthetic sessions to the common bound-observation ABI.
@@ -176,6 +177,21 @@ test('focus proof requires the measured solid outline on separated horizontal an
   assert.throws(()=>paintedFocus(focusPng(),view,box,{...outline,offset:0}),/mapping unavailable/);
   assert.throws(()=>paintedFocus(focusPng(),view,box,{...outline,style:'dotted'}),/mapping unavailable/);
 });
+function diagnosticFocusState(now=100) {
+  const a=alignmentAnchors('editor');a[0].box={x:30,y:230,width:130,height:40};a[0].outset=6;a[1].box={x:174.4,y:230,width:110,height:40};
+  return {route:'editor',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now,width:400,height:300,dpr:1,saveFocused:true,outlineStyle:'solid',outlineWidth:3,outlineOffset:3,outlineColor:[21,78,117],focusRect:{...a[0].box},anchors:a};
+}
+test('focus review image is only the exact fixed 12-tile schematic, not source pixels',()=>{
+  const before=diagnosticFocusState(),after=diagnosticFocusState(110),shot={png:focusPng()},out=decodePng(diagnosticFocus(shot,before,after));let blue=0;
+  const rectangles=[];for(const x of [28,56,84])for(const y of [12,100])rectangles.push([x,y]);for(const x of [12,100])for(const y of [28,56,84])rectangles.push([x,y]);
+  for(let y=0;y<128;y++)for(let x=0;x<128;x++){const i=(y*128+x)*3,inside=rectangles.some(([u,v])=>x>=u&&x<u+16&&y>=v&&y<v+16),rgb=[out.pixels[i],out.pixels[i+1],out.pixels[i+2]];
+    if(inside){assert.deepEqual(rgb,[21,78,117]);blue++;}else assert.deepEqual(rgb,[96,96,96]);}
+  assert.equal(blue,12*16*16);
+  assert.doesNotThrow(()=>validateDiagnosticPng(diagnosticFocus(shot,before,after),'FOCUS_BANDS'));
+  assert.throws(()=>validateDiagnosticPng(diagnosticFocus(shot,before,after),'MOTION_ART'));
+  for(const [x,y] of [[50,240],[180,240]])assert.deepEqual(diagnosticFocus({png:overlayGlyph(shot.png,x,y,[21,78,117])},before,after),diagnosticFocus(shot,before,after));
+  const overlap=structuredClone(before);overlap.anchors[1].box.x=161;assert.throws(()=>diagnosticFocus(shot,overlap,overlap));
+});
 test('an unrelated moving blue overlay over static artwork is not branded motion',()=>{
   assert.throws(()=>compareArt(frames[0],png(0,null,true),{width:960,height:700},art),/No independently changing/);
 });
@@ -193,7 +209,7 @@ function fake({changing=true,foreground=true,late=false,staleEvent=false,coarseT
     input:async actions=>{used++;assert.equal(actions[0].type,'pointer');const before=bind();route='editor';renderer=late?4600:renderer+20;witness=[{type:'pointerdown',trusted:true,eventTime:staleEvent==='down'?1:renderer-2,listenerTime:coarseTimer?renderer+1:renderer-1,timeOrigin:5000,action:'create'},{type:'click',trusted:true,eventTime:staleEvent==='click'?1:coarseTimer?renderer-2:renderer-1,listenerTime:coarseTimer?renderer+2:renderer,timeOrigin:5000,action:'create'}];return {bindingBefore:before,bindingAfter:bind()};},
     close:async()=>closed()
   };
-  return {session,used:()=>used};
+  return {session,used:()=>used,shots:()=>shots};
 }
 function addLandmarks(bytes,anchors) {
   const p=decodePng(bytes),row=p.width*3+1,raw=Buffer.alloc(row*p.height);
@@ -202,6 +218,13 @@ function addLandmarks(bytes,anchors) {
     for(const a of anchors) {const r=a.box;if(x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height)c=a.fill;}
     raw[j]=c[0];raw[j+1]=c[1];raw[j+2]=c[2];
   }
+  const chunk=(name,data)=>{const b=Buffer.alloc(data.length+12);b.writeUInt32BE(data.length);b.write(name,4,4,'ascii');data.copy(b,8);b.writeUInt32BE(crc32(b.subarray(4,8+data.length)),8+data.length);return b;};
+  const h=Buffer.alloc(13);h.writeUInt32BE(p.width);h.writeUInt32BE(p.height,4);h[8]=8;h[9]=2;
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',h),chunk('IDAT',deflateSync(raw)),chunk('IEND',Buffer.alloc(0))]);
+}
+function overlayGlyph(bytes,gx,gy,color) {
+  const p=decodePng(bytes),row=p.width*3+1,raw=Buffer.alloc(row*p.height),glyph=['11111','10000','10000','11110','10000','10000','11111'];
+  for(let y=0;y<p.height;y++)for(let x=0;x<p.width;x++) {const i=(y*p.width+x)*p.channels,j=y*row+1+x*3,dx=x-gx,dy=y-gy,c=dy>=0&&dy<7&&dx>=0&&dx<5&&glyph[dy][dx]==='1'?color:[p.pixels[i],p.pixels[i+1],p.pixels[i+2]];raw[j]=c[0];raw[j+1]=c[1];raw[j+2]=c[2];}
   const chunk=(name,data)=>{const b=Buffer.alloc(data.length+12);b.writeUInt32BE(data.length);b.write(name,4,4,'ascii');data.copy(b,8);b.writeUInt32BE(crc32(b.subarray(4,8+data.length)),8+data.length);return b;};
   const h=Buffer.alloc(13);h.writeUInt32BE(p.width);h.writeUInt32BE(p.height,4);h[8]=8;h[9]=2;
   return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',h),chunk('IDAT',deflateSync(raw)),chunk('IEND',Buffer.alloc(0))]);
@@ -254,6 +277,7 @@ test('timed binding rejection and failed post-audit never produce a pass and sti
     s.capture=async options=>{assert.deepEqual(options,{guard:'timed'});if(mode==='abort')throw Object.assign(Error('private'),{code:'SYNTHETIC_CAPTURE'});return capture();};
     s.close=async()=>{events.push('close');return close();};
     const row=(await execute(f))[0];assert.notEqual(row.status,'pass');assert.equal(row.cleanup,'closed');assert.equal(events[0],'full-bind');assert.equal(events.at(-2),'full-bind');assert.equal(events.at(-1),'close');
+    if(mode==='post-audit'||mode==='post-missing'){assert.equal(f.used(),1);assert.equal(row.nativeBindingVerified,undefined);assert.equal(row.evidence?.checkpoints,undefined);assert.ok(row.evidence?.timing);}
     if(mode==='abort')assert.match(row.reason,/SYNTHETIC_CAPTURE/);
   }
 });
@@ -267,11 +291,19 @@ test('timed close requires VALID without discarding closed ownership or later ro
       await runA6({startSession:async({scenario})=>{if(scenario==='a6-early')return f.session;if(scenario==='a6-600x480')return six;throw unsupported();},record:async(result,artwork)=>{rows.push(structuredClone(result));if(artwork){attachments.push(artwork);return {artworkFramesRetained:true};}}});
       assert.equal(rows[0].cleanup,'closed');assert.equal(rows[3].status,'pass');
       if(mode==='VALID'){assert.equal(rows[0].status,'pass');assert.equal(rows[0].nativeBindingVerified,true);assert.equal(attachments.length,1);}
-      else {assert.equal(rows[0].status,'blocked');assert.equal(Object.hasOwn(rows[0],'nativeBindingVerified'),false);assert.match(rows[0].reason,/timed close/);assert.equal(attachments.length,0);assert.deepEqual(Object.keys(rows[0].evidence).sort(),['checkpoints','ownerTiming','timing']);assert.equal(rows[0].evidence.checkpoints.editorTitleFocus,true);}
+      else {assert.equal(rows[0].status,'blocked');assert.equal(Object.hasOwn(rows[0],'nativeBindingVerified'),false);assert.match(rows[0].reason,/timed close/);assert.equal(attachments.length,0);assert.deepEqual(Object.keys(rows[0].evidence).sort(),['ownerTiming','timing']);}
     }
     const failed=fake({late:true});failed.session.close=async()=>({rootExited:true,ownedProcessesZero:true,timedEvidence:'INVALID'});
     const row=(await execute(failed))[0];assert.equal(row.status,'fail');assert.equal(row.cleanup,'closed');assert.match(row.reason,/trusted input timing/);
   } finally {if(old===undefined)delete process.env.KAR13_A6_ANIMATED_ART;else process.env.KAR13_A6_ANIMATED_ART=old;}
+});
+test('early post-audit failure with valid close publishes no scene checkpoints',async()=>{
+  const f=fake(),s=f.session,stamp=s.bind,observe=s.observeRenderer;let full=0;const rows=[];
+  s.bind=async()=>{if(++full===2)throw Error('audit unavailable');return stamp();};
+  s.observeRendererBound=async(script,args)=>{const bindingBefore=await stamp(),value=await observe(script,args),bindingAfter=await stamp();if(value.dpr===undefined)value.dpr=1;return {value,bindingBefore,bindingAfter};};
+  const sink=createRecorder({artifactSha256:'a'.repeat(64),emit:line=>rows.push(JSON.parse(line))});
+  await runA6({startSession:async({scenario})=>{if(scenario==='a6-early')return s;throw unsupported();},record:sink});
+  const row=rows[0];assert.equal(f.used(),1);assert.equal(row.status,'blocked');assert.equal(row.cleanup,'closed');assert.equal(row.nativeBindingVerified,undefined);assert.equal(row.evidence?.checkpoints,undefined);assert.ok(row.evidence?.timing);assert.match(row.reason,/post-timed audit/);
 });
 test('missing timed in-flight media bracket is withheld and full audit precedes close',async()=>{
   const f=fake(),s=f.session,stamp=s.bind,close=s.close,events=[],records=[];
@@ -290,7 +322,7 @@ test('one matched physical sample is verified after timely trusted Create and wi
     assert.equal(records[0].status,'pass');assert.equal(f.used(),1);
     assert.equal(records[0].evidence.composite.kind,'asset-matched-intermediate');
     assert.equal(records[0].evidence.composite.frames.length,1);
-    assert.equal(records[0].evidence.timing.capturesCompleted,1);
+    assert.equal(records[0].evidence.timing.capturesCompleted,2);
     assert.equal(records[0].evidence.checkpoints.trustedCreateWithinLimit,true);
     assert.equal(records[0].evidence.checkpoints.editorTitleFocus,true);
     const late=fake({sequence:[sample],late:true}),lateRecords=await execute(late);
@@ -298,8 +330,27 @@ test('one matched physical sample is verified after timely trusted Create and wi
     assert.notEqual(lateRecords[0].evidence?.checkpoints?.trustedCreateWithinLimit,true);
     process.env.KAR13_A6_ANIMATED_ART='relative-unapproved.png';
     const invalid=fake({sequence:[sample]}),invalidRecords=await execute(invalid);
-    assert.notEqual(invalidRecords[0].status,'pass');assert.equal(invalid.used(),0);
+    assert.notEqual(invalidRecords[0].status,'pass');assert.equal(invalid.used(),1);
   } finally { if(old===undefined)delete process.env.KAR13_A6_ANIMATED_ART;else process.env.KAR13_A6_ANIMATED_ART=old; }
+});
+test('optional second capture respects the measured budget and never gates the single frame on a qualified request failure',async()=>{
+  const old=process.env.KAR13_A6_ANIMATED_ART,ref=buildReference(readFileSync(assetPath),masterBytes),sample=png(0,null,false,false,cleaned(ref.frames[80]));
+  try {process.env.KAR13_A6_ANIMATED_ART=assetPath;
+    const near=fake({sequence:[sample],initialTime:3250}),rows=await execute(near);assert.equal(near.shots(),1);assert.equal(near.used(),1);assert.equal(rows[0].status,'pass');
+    for(const mode of ['qualified','corrupt','local-format']) {
+      const f=fake({sequence:[sample]}),capture=f.session.capture,stamp=f.session.bind;let calls=0;
+      f.session.capture=async(...args)=>{if(++calls===2){if(mode==='local-format')return {...await capture(...args),png:Buffer.from('invalid')};const bindingBefore=await stamp(),bindingAfter=await stamp();if(mode==='corrupt')bindingAfter.targetId='other';throw Object.assign(Error('private'),{code:'CAPTURE_INVALID',guardStage:'REQUEST',bindingBefore,bindingAfter});}return capture(...args);};
+      const r=await execute(f);assert.equal(f.used(),mode==='corrupt'?0:1);assert.equal(r[0].status,mode==='corrupt'?'fail':'pass');
+      if(mode!=='corrupt'){assert.equal(r[0].evidence.timing.capturesCompleted,1);assert.equal(r[0].evidence.timing.sampleIndex,0);assert.ok(r[0].evidence.timing.sampleAfterElapsedMs<=r[0].evidence.timing.beforeInputElapsedMs);}
+    }
+  }finally{if(old===undefined)delete process.env.KAR13_A6_ANIMATED_ART;else process.env.KAR13_A6_ANIMATED_ART=old;}
+});
+test('failed optional pair followed by a valid reference pass submits only accepted artwork',async()=>{
+  const old=process.env.KAR13_A6_ANIMATED_ART,ref=buildReference(readFileSync(assetPath),masterBytes),sample=png(0,null,false,false,cleaned(ref.frames[80])),f=fake({sequence:[sample]}),seen=[];
+  try {process.env.KAR13_A6_ANIMATED_ART=assetPath;
+    await runA6({startSession:async({scenario})=>{if(scenario==='a6-early')return f.session;throw unsupported();},record:async(result,extra)=>{seen.push({result,extra});return extra?.artworkFrames?{artworkFramesRetained:true}:undefined;}});
+    assert.equal(seen[0].result.status,'pass');assert.equal(seen[0].result.evidence.composite.kind,'asset-matched-intermediate');assert.ok(seen[0].result.evidence.visualFailures.includes('MOTION_PAIR'));assert.equal(seen[0].extra.artworkFrames.length,1);assert.equal(seen[0].extra.diagnosticFrames,undefined);
+  }finally{if(old===undefined)delete process.env.KAR13_A6_ANIMATED_ART;else process.env.KAR13_A6_ANIMATED_ART=old;}
 });
 test('deadline before first capture retains zero and the actual sample index',async()=>{
   const old=process.env.KAR13_A6_ANIMATED_ART;
@@ -308,8 +359,8 @@ test('deadline before first capture retains zero and the actual sample index',as
     const first=await execute(fake({initialTime:4550}));
     assert.notEqual(first[0].status,'pass');assert.equal(first[0].evidence.timing.sampleIndex,0);assert.equal(first[0].evidence.timing.capturesCompleted,0);
     const later=await execute(fake({advanceShot:4360}));
-    assert.notEqual(later[0].status,'pass');assert.equal(later[0].evidence.timing.sampleIndex,1);assert.equal(later[0].evidence.timing.capturesCompleted,1);
-    assert.ok(later[0].evidence.timing.sampleBeforeElapsedMs>=0);assert.equal(Object.hasOwn(later[0].evidence.timing,'sampleAfterElapsedMs'),false);
+    assert.notEqual(later[0].status,'pass');assert.equal(later[0].evidence.timing.sampleIndex,0);assert.equal(later[0].evidence.timing.capturesCompleted,1);
+    assert.ok(later[0].evidence.timing.sampleBeforeElapsedMs<=later[0].evidence.timing.sampleAfterElapsedMs);
     const output=[];await createRecorder({artifactSha256:'a'.repeat(64),emit:r=>output.push(r)})(later[0]);assert.equal(output.length,1);
   } finally {if(old===undefined)delete process.env.KAR13_A6_ANIMATED_ART;else process.env.KAR13_A6_ANIMATED_ART=old;}
 });
@@ -376,7 +427,7 @@ test('artwork sink gets only bounded two-color derivatives tied to frame times a
   }
   assert.doesNotMatch(JSON.stringify(result),/synthetic-session|synthetic-profile|vortex-test\.png/);
 });
-test('missing or rejected visual custody withholds the early visual pass',async()=>{
+test('unacknowledged artwork custody downgrades once before result emission',async()=>{
   for(const mode of ['absent','false','throw']) {
     const f=fake(),published=[];
     f.session.timing=()=>({bindCount:4,bindTotalMs:20,bindMaxMs:9,captureMs:10,inputMs:2});
@@ -385,8 +436,6 @@ test('missing or rejected visual custody withholds the early visual pass',async(
     }});
     assert.equal(published.length,5);assert.equal(published[0].status,'blocked');assert.match(published[0].reason,/custody/);
     assert.deepEqual(Object.keys(published[0].evidence).sort(),['checkpoints','ownerTiming','timing']);
-    assert.equal(published[0].evidence.checkpoints.trustedCreateWithinLimit,true);assert.equal(published[0].evidence.checkpoints.editorTitleFocus,true);
-    assert.equal(published[0].evidence.ownerTiming.bindCount,4);
   }
 });
 test('opaque origin cannot make an unbundled document or asset acceptable',async()=>{
@@ -402,8 +451,8 @@ test('capture pixel geometry must match the declared viewport before input',asyn
   f.session.capture=async()=>{const c=await original();c.geometry.pixelWidth=1;return c;};
   const r=await execute(f);assert.equal(r[0].status,'blocked');assert.match(r[0].reason,/geometry/);assert.equal(f.used(),0);
 });
-test('unchanging frames and missing foreground cannot trigger input',async()=>{
-  const still=fake({changing:false}),a=await execute(still);assert.equal(a[0].status,'fail');assert.equal(still.used(),0);
+test('unchanging frames withhold visual acceptance while foreground remains required for input',async()=>{
+  const still=fake({changing:false}),a=await execute(still);assert.equal(a[0].status,'fail');assert.equal(still.used(),1);assert.equal(a[0].evidence.checkpoints.editorTitleFocus,true);
   const unowned=fake({foreground:false}),b=await execute(unowned);assert.equal(b[0].status,'blocked');assert.equal(unowned.used(),0);
 });
 test('changed capture custody fails before user-equivalent input',async()=>{
@@ -423,17 +472,29 @@ test('a trusted event observed outside the bound fails timing',async()=>{
 test('a stale event timestamp cannot pass through a later capture listener',async()=>{
   for(const staleEvent of ['down','click']) {const stale=fake({staleEvent}),r=await execute(stale);assert.equal(r[0].status,'fail');assert.match(r[0].reason,/timing/);}
 });
-test('a weak downsample is skipped until later frames produce reviewable motion',async()=>{
+test('weak optional pair is not retained or replaced by a third capture',async()=>{
   const weak=png(0,null,false,true);
   assert.ok(compareArt(frames[0],weak,{width:960,height:700},art).changed>=32);
   const f=fake({sequence:[frames[0],weak,frames[1]]}),r=await execute(f);
-  assert.equal(r[0].status,'pass');assert.equal(f.used(),1);
-  assert.equal(r[0].evidence.composite.frames[0].sha256,createHash('sha256').update(weak).digest('hex'));
+  assert.equal(r[0].status,'blocked');assert.equal(f.used(),1);assert.equal(f.shots(),2);assert.ok(r[0].evidence.visualFailures.includes('ARTWORK_DERIVATIVE'));
 });
-test('an unqualified derivative is not retained or used for input after bounded samples',async()=>{
-  const weak=png(0,null,false,true),f=fake({sequence:[frames[0],weak]}),records=[];let attachments=0;
-  await runA6({startSession:async({scenario})=>{if(scenario==='a6-early')return f.session;throw unsupported();},record:async(result,extra)=>{if(extra)attachments++;records.push({...result});return extra?{artworkFramesRetained:true}:undefined;}});
-  assert.equal(records[0].status,'blocked');assert.match(records[0].reason,/derived artwork proof/);assert.equal(f.used(),0);assert.equal(attachments,0);
+test('an unqualified motion derivative emits no spatial diagnostic after the trusted action',async()=>{
+  const weak=png(0,null,false,true),f=fake({sequence:[frames[0],weak]}),records=[];let artwork=0,diagnostics=0;
+  await runA6({startSession:async({scenario})=>{if(scenario==='a6-early')return f.session;throw unsupported();},record:async(result,extra)=>{if(extra?.artworkFrames)artwork++;if(extra?.diagnosticFrames)diagnostics+=extra.diagnosticFrames.length;records.push({...result});return {diagnosticFramesRetained:true};}});
+  assert.equal(records[0].status,'blocked');assert.ok(records[0].evidence.visualFailures.includes('ARTWORK_DERIVATIVE'));assert.equal(f.used(),1);assert.equal(artwork,0);assert.equal(diagnostics,0);
+});
+test('synthetic colored glyphs inside or outside the artwork never become failed-art diagnostics',async()=>{
+  const old=process.env.KAR13_A6_ANIMATED_ART;
+  try {delete process.env.KAR13_A6_ANIMATED_ART;
+    for(const [x,y,color] of [[550,150,[255,225,203]],[90,80,[21,78,117]]]) {
+      const image=overlayGlyph(frames[0],x,y,color),f=fake({sequence:[image,image]}),rows=[];
+      await runA6({startSession:async({scenario})=>{if(scenario==='a6-early')return f.session;throw unsupported();},record:async(result,extra)=>{rows.push({result,extra});return {artworkFramesRetained:true,diagnosticFramesRetained:true};}});
+      assert.equal(rows[0].result.status,'fail');assert.equal(f.used(),1);assert.equal(rows[0].extra?.diagnosticFrames,undefined);
+      const s=startupSession(),capture=s.capture,staticRows=[];s.capture=async()=>({...await capture(),png:image});
+      await runA6({startSession:async({scenario})=>{if(scenario==='a6-reduced-startup')return s;throw unsupported();},record:async(result,extra)=>{staticRows.push({result,extra});return {diagnosticFramesRetained:true};}});
+      assert.notEqual(staticRows[1].result.status,'pass');assert.equal(staticRows[1].extra?.diagnosticFrames,undefined);assert.equal(staticRows[1].result.evidence.checkpoints.trustedKeyboard,true);
+    }
+  }finally{if(old===undefined)delete process.env.KAR13_A6_ANIMATED_ART;else process.env.KAR13_A6_ANIMATED_ART=old;}
 });
 test('trusted events sharing a coarse native tick do not require click event time after the first listener',async()=>{
   const f=fake({coarseTimer:true}),r=await execute(f);assert.equal(r[0].status,'pass');assert.equal(f.used(),1);
@@ -446,6 +507,7 @@ test('withholds every later launch when close throws or lacks a positive owned t
     await runA6({startSession:async({scenario})=>{started.push(scenario);return f.session;},record:recorder(records)});
     assert.deepEqual(started,['a6-early']);assert.equal(records.length,5);
     assert.equal(records[0].status,'blocked');assert.equal(records[0].cleanup,'unconfirmed');
+    assert.ok(records[0].evidence?.timing);assert.equal(records[0].evidence?.checkpoints,undefined);
     assert.ok(records.slice(1).every(r=>r.status==='blocked'&&/withheld/i.test(r.reason)));
   }
 });
@@ -498,7 +560,7 @@ test('different bound binaries cannot form one A6 result',async()=>{
 function startupSession(sha='b') {
   let tick=0,renderer=100,focused=false,witness=[];
   const bind=()=>({sessionId:'startup-session',appSha256:sha.repeat(64),appPid:101,displayId:':99',windowId:'124',targetId:'startup-target',profileId:'startup-profile',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
-  return {startupMotionEvidence:{source:'webview-emulation',effectiveBeforeMount:true,observedFromBeforeMount:true,animationInserted:false,animationRequested:false,rendererTimeOrigin:5000},
+  return {startupMotionSetup:{source:'gtk-xsettings',readbackBeforeLaunch:true},startupMotionEvidence:{source:'webview-emulation',effectiveBeforeMount:true,observedFromBeforeMount:true,animationInserted:false,animationRequested:false,rendererTimeOrigin:5000},
     bind:async()=>bind(),observeRenderer:async script=>script.includes('A6_WITNESS')?{timeOrigin:5000,now:renderer+=10}:{origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,width:960,height:700,reduced:true,constrained:false,route:'today',animated:false,staticVisible:true,staticSrc:'tauri://localhost/assets/vortex-static-test.png',staticRect:art,unobscured:true,actionHit:true,focus:focused?'create':null,witness},
     capture:async()=>({png:staticFrame,geometry:{cssWidth:960,cssHeight:700,pixelWidth:960,pixelHeight:700},bindingBefore:bind(),bindingAfter:bind()}),
     input:async a=>{assert.equal(a[0].type,'key');focused=true;witness=[{type:'keydown',trusted:true,timeOrigin:5000}];return {bindingBefore:bind(),bindingAfter:bind()};},close:async()=>closed()};
@@ -508,12 +570,37 @@ test('reduced startup requires pre-mount receipt, painted static master and trus
   await runA6({startSession:async({scenario})=>{if(scenario==='a6-reduced-startup')return session;throw unsupported();},record:recorder(records)});
   assert.equal(records[1].status,'pass');assert.equal(records[1].evidence.preferenceSource,'webview-emulation');
 });
+test('startup setup preserves first-bound static and keyboard partials without claiming pre-mount absence',async()=>{
+  const old=process.env.KAR13_A6_STATIC_ART;
+  try {for(const badStatic of [false,true]) {
+    const records=[],session=startupSession();delete session.startupMotionEvidence;if(badStatic)process.env.KAR13_A6_STATIC_ART='relative-private.png';else delete process.env.KAR13_A6_STATIC_ART;
+    await runA6({startSession:async({scenario})=>{if(scenario==='a6-reduced-startup')return session;throw unsupported();},record:recorder(records)});
+    const row=records[1];assert.equal(row.status,'blocked');assert.equal(row.nativeBindingVerified,true);assert.equal(row.evidence.checkpoints.startupMotionSetup.readbackBeforeLaunch,true);assert.equal(row.evidence.checkpoints.startupRendererReduced,true);assert.equal(row.evidence.checkpoints.trustedKeyboard,true);
+    if(badStatic){assert.equal(row.evidence.checkpoints.staticPaint,undefined);assert.ok(row.evidence.visualFailures.includes('STATIC_MATCH'));}else assert.equal(row.evidence.checkpoints.staticPaint,true);
+  }}finally{if(old===undefined)delete process.env.KAR13_A6_STATIC_ART;else process.env.KAR13_A6_STATIC_ART=old;}
+});
+test('unknown startup and layout close remove all scene checkpoints and focus counts',async()=>{
+  for(const scenario of ['a6-reduced-startup','a6-narrow']) {
+    const rows=[],session=scenario==='a6-reduced-startup'?startupSession():fakeLayout('narrow',{sha:'b',scaleEffect:'none'});
+    if(scenario==='a6-reduced-startup')delete session.startupMotionEvidence;
+    session.close=async()=>undefined;
+    const sink=createRecorder({artifactSha256:'b'.repeat(64),emit:line=>rows.push(JSON.parse(line))});
+    await runA6({startSession:async({scenario:name})=>{if(name===scenario)return session;throw unsupported();},record:sink});
+    const row=rows[scenario==='a6-reduced-startup'?1:4];assert.equal(row.status,'blocked');assert.equal(row.cleanup,'unconfirmed');assert.equal(row.nativeBindingVerified,undefined);assert.equal(row.evidence?.checkpoints,undefined);assert.equal(row.evidence?.focusPixels,undefined);
+    assert.match(row.reason,scenario==='a6-reduced-startup'?/before-mount/:/not effective/);
+  }
+});
+test('complete startup witness alone without owned prelaunch setup cannot pass',async()=>{
+  const records=[],session=startupSession();delete session.startupMotionSetup;
+  await runA6({startSession:async({scenario})=>{if(scenario==='a6-reduced-startup')return session;throw unsupported();},record:recorder(records)});
+  assert.equal(records[1].status,'blocked');assert.equal(records[1].evidence.checkpoints.startupRendererReduced,true);assert.equal(records[1].evidence.checkpoints.trustedKeyboard,true);
+});
 test('staged static art accepts only absolute hash-pinned bytes and leaves later layout independent',async()=>{
-  const directory=mkdtempSync(join(tmpdir(),'kar13-a6-static-')),valid=join(directory,'approved.png'),wrong=join(directory,'wrong.png'),stagedIndex=join(directory,'index.mjs'),stagedPixels=join(directory,'pixels.mjs'),stagedReference=join(directory,'reference.mjs'),stagedAlignment=join(directory,'alignment.mjs');
+  const directory=mkdtempSync(join(tmpdir(),'kar13-a6-static-')),valid=join(directory,'approved.png'),wrong=join(directory,'wrong.png'),stagedIndex=join(directory,'index.mjs'),stagedPixels=join(directory,'pixels.mjs'),stagedReference=join(directory,'reference.mjs'),stagedAlignment=join(directory,'alignment.mjs'),stagedDiagnostic=join(directory,'diagnostic.mjs');
   const original=process.env.KAR13_A6_STATIC_ART;
   try {
     writeFileSync(valid,masterBytes,{flag:'wx'});writeFileSync(wrong,Buffer.from('synthetic wrong artwork'),{flag:'wx'});
-    writeFileSync(stagedIndex,readFileSync(new URL('./index.mjs',import.meta.url)),{flag:'wx'});writeFileSync(stagedPixels,readFileSync(new URL('./pixels.mjs',import.meta.url)),{flag:'wx'});writeFileSync(stagedReference,readFileSync(new URL('./reference.mjs',import.meta.url)),{flag:'wx'});writeFileSync(stagedAlignment,readFileSync(new URL('./alignment.mjs',import.meta.url)),{flag:'wx'});
+    writeFileSync(stagedIndex,readFileSync(new URL('./index.mjs',import.meta.url)),{flag:'wx'});writeFileSync(stagedPixels,readFileSync(new URL('./pixels.mjs',import.meta.url)),{flag:'wx'});writeFileSync(stagedReference,readFileSync(new URL('./reference.mjs',import.meta.url)),{flag:'wx'});writeFileSync(stagedAlignment,readFileSync(new URL('./alignment.mjs',import.meta.url)),{flag:'wx'});writeFileSync(stagedDiagnostic,readFileSync(new URL('./diagnostic.mjs',import.meta.url)),{flag:'wx'});
     const {runA6:packagedA6}=await import(pathToFileURL(stagedIndex).href);
     for(const [path,expected,reason] of [[valid,'pass',null],['relative-art.png','blocked',/not absolute/],['','blocked',/not absolute/],[wrong,'blocked',/hash mismatch/]]) {
       process.env.KAR13_A6_STATIC_ART=path;
@@ -528,7 +615,7 @@ test('staged static art accepts only absolute hash-pinned bytes and leaves later
     assert.equal(fallback[1].status,'pass');
   } finally {
     if(original===undefined) delete process.env.KAR13_A6_STATIC_ART; else process.env.KAR13_A6_STATIC_ART=original;
-    unlinkSync(stagedIndex);unlinkSync(stagedPixels);unlinkSync(stagedReference);unlinkSync(stagedAlignment);unlinkSync(valid);unlinkSync(wrong);rmdirSync(directory);
+    unlinkSync(stagedIndex);unlinkSync(stagedPixels);unlinkSync(stagedReference);unlinkSync(stagedAlignment);unlinkSync(stagedDiagnostic);unlinkSync(valid);unlinkSync(wrong);rmdirSync(directory);
   }
 });
 test('in-flight media change requires two frames then matched static art and no restart',async()=>{
@@ -541,6 +628,29 @@ test('in-flight media change requires two frames then matched static art and no 
   await runA6({startSession:async({scenario})=>{if(scenario==='a6-inflight')return session;throw unsupported();},record:recorder(records)});
   assert.equal(records[2].status,'pass');assert.equal(records[2].evidence.preferenceSource,'webview-emulation');
   assert.deepEqual(mediaGuards,[{guard:'timed'}]);
+});
+test('qualified optional in-flight capture failure preserves live-schema reduction, static and restore checkpoints',async()=>{
+  const old=process.env.KAR13_A6_ANIMATED_ART;
+  try {process.env.KAR13_A6_ANIMATED_ART=assetPath;for(const closeMode of ['VALID','INVALID','UNKNOWN']) {
+    let tick=0,renderer=100,shots=0,reduced=false,stopped=false;const rows=[];
+    const bind=()=>({sessionId:'diagnostic-motion',appSha256:'c'.repeat(64),appPid:102,displayId:':99',windowId:'125',targetId:'motion-target',profileId:'motion-profile',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
+    const session={bind:async()=>bind(),observeRenderer:async()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,resourceStart:50,navStart:0,width:960,height:700,reduced,constrained:false,route:'today',animated:!stopped,animationVisible:!stopped,animationSrc:!stopped?'tauri://localhost/assets/vortex-test.png':null,animationRect:art,staticVisible:true,staticSrc:'tauri://localhost/assets/vortex-static-test.png',staticRect:art,actionHit:true}),
+      capture:async()=>{if(!stopped&&++shots===2)throw Object.assign(Error('private'),{code:'CAPTURE_INVALID',guardStage:'REQUEST',bindingBefore:bind(),bindingAfter:bind()});return {png:staticFrame,geometry:{cssWidth:960,cssHeight:700,pixelWidth:960,pixelHeight:700},bindingBefore:bind(),bindingAfter:bind()};},
+      setMedia:async(_feature,value)=>{reduced=value==='reduce';if(reduced)stopped=true;return {source:'gtk-xsettings'};},close:async()=>closeMode==='UNKNOWN'?undefined:{rootExited:true,ownedProcessesZero:true,timedEvidence:closeMode}};
+    const record=createRecorder({artifactSha256:'c'.repeat(64),emit:line=>rows.push(JSON.parse(line))});
+    await runA6({startSession:async({scenario})=>{if(scenario==='a6-inflight')return session;throw unsupported();},record});
+    const row=rows[2];assert.equal(row.status,'blocked');assert.ok(row.evidence.visualFailures.includes('INTERMEDIATE_MATCH'));
+    if(closeMode==='VALID'){assert.equal(row.nativeBindingVerified,true);assert.equal(row.evidence.checkpoints.effectiveReducedMotion.source,'gtk-xsettings');assert.equal(row.evidence.checkpoints.staticPaint,true);assert.equal(row.evidence.checkpoints.restoredNoRestart,true);assert.equal(row.evidence.timing.sampleIndex,0);}
+    else {assert.equal(row.nativeBindingVerified,undefined);assert.equal(row.evidence.checkpoints,undefined);}
+  }}finally{if(old===undefined)delete process.env.KAR13_A6_ANIMATED_ART;else process.env.KAR13_A6_ANIMATED_ART=old;}
+});
+test('local static-master failure still attempts the independently safe preference restore',async()=>{
+  const old=process.env.KAR13_A6_STATIC_ART;let tick=0,renderer=100,shots=0,reduced=false,stopped=false;const rows=[],settings=[];
+  const bind=()=>({sessionId:'static-failure',appSha256:'c'.repeat(64),appPid:102,displayId:':99',windowId:'125',targetId:'motion-target',profileId:'motion-profile',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
+  const session={bind:async()=>bind(),observeRenderer:async()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,resourceStart:50,navStart:0,width:960,height:700,reduced,constrained:false,route:'today',animated:!stopped,animationVisible:!stopped,animationSrc:!stopped?'tauri://localhost/assets/vortex-test.png':null,animationRect:art,staticVisible:true,staticSrc:'tauri://localhost/assets/vortex-static-test.png',staticRect:art,actionHit:true}),capture:async()=>({png:frames[Math.min(shots++,1)],geometry:{cssWidth:960,cssHeight:700,pixelWidth:960,pixelHeight:700},bindingBefore:bind(),bindingAfter:bind()}),setMedia:async(_feature,value)=>{settings.push(value);reduced=value==='reduce';if(reduced)stopped=true;return {source:'gtk-xsettings'};},close:async()=>closed()};
+  try {process.env.KAR13_A6_STATIC_ART='relative-invalid.png';await runA6({startSession:async({scenario})=>{if(scenario==='a6-inflight')return session;throw unsupported();},record:recorder(rows)});
+    assert.equal(rows[2].status,'blocked');assert.ok(rows[2].evidence.visualFailures.includes('STATIC_MATCH'));assert.equal(rows[2].evidence.checkpoints.restoredNoRestart,true);assert.equal(rows[2].evidence.checkpoints.effectiveReducedMotion.source,'gtk-xsettings');assert.deepEqual(settings,['reduce','no-preference']);
+  }finally{if(old===undefined)delete process.env.KAR13_A6_STATIC_ART;else process.env.KAR13_A6_STATIC_ART=old;}
 });
 test('in-flight single-frame proof requires retained matching art and preserves reduced timing',async()=>{
   const old=process.env.KAR13_A6_ANIMATED_ART;
@@ -555,8 +665,9 @@ test('in-flight single-frame proof requires retained matching art and preserves 
         setMedia:async(_feature,value)=>{reduced=value==='reduce';if(reduced)stopped=true;return {source:'webview-emulation'};},close:async()=>closed()};
       await runA6({startSession:async({scenario})=>{if(scenario==='a6-inflight')return session;throw unsupported();},record:async(result,attachment)=>{records.push({...result});return attachment?{artworkFramesRetained:mode==='retained'}:undefined;}});
       const result=records.at(-3);
-      if(mode==='retained'){assert.equal(result.status,'pass');assert.equal(result.evidence.motionComposite.kind,'asset-matched-intermediate');assert.equal(result.evidence.timing.capturesCompleted,1);assert.equal(result.evidence.motionComposite.preferenceTimeOrigin,5000);}
-      else assert.ok(records.some(r=>r.scenario==='a6-inflight'&&r.status==='blocked'&&(mode==='endpoint'?/intermediate/:/custody/).test(r.reason)));
+      if(mode==='retained'){assert.equal(result.status,'pass');assert.equal(result.evidence.motionComposite.kind,'asset-matched-intermediate');assert.equal(result.evidence.timing.capturesCompleted,2);assert.equal(result.evidence.motionComposite.preferenceTimeOrigin,5000);}
+      else if(mode==='endpoint')assert.ok(records.some(r=>r.scenario==='a6-inflight'&&r.status!=='pass'&&r.evidence.visualFailures.includes('INTERMEDIATE_MATCH')));
+      else assert.ok(records.some(r=>r.scenario==='a6-inflight'&&r.status==='blocked'&&/custody/.test(r.reason)));
     }
   } finally {if(old===undefined)delete process.env.KAR13_A6_ANIMATED_ART;else process.env.KAR13_A6_ANIMATED_ART=old;}
 });
@@ -576,17 +687,18 @@ test('media that never propagates blocks within bounded reads without a repeated
   await runA6({startSession:async({scenario})=>{if(scenario==='a6-inflight')return f.session;throw unsupported();},record:recorder(records)});
   assert.equal(records[2].status,'blocked');assert.match(records[2].reason,/bounded reads/);assert.deepEqual(settings,['reduce']);assert.ok(reads<32);
 });
-function fakeLayout(mode,{native=true,sha='d',devicePixelRatio}={}) {
-  let tick=0,renderer=100,route='today',focus=null,tabs=0,keyboard=false,overridden=false;
-  const width=mode==='600x480'?600:400,height=mode==='600x480'?480:300;
+function fakeLayout(mode,{native=true,sha='d',devicePixelRatio,scaleEffect='narrow'}={}) {
+  let tick=0,renderer=100,route='today',focus=null,tabs=0,keyboard=false,overridden=false,scaled=false;
+  const width=()=>overridden?(mode==='narrow'&&scaled&&scaleEffect==='narrow'?400:600):960,height=()=>overridden?(mode==='narrow'&&scaled&&scaleEffect==='narrow'?300:480):700;
   const bind=()=>({sessionId:`${mode}-session`,appSha256:sha.repeat(64),appPid:103,displayId:':99',windowId:'126',targetId:`${mode}-target`,profileId:`${mode}-profile`,origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
-  const common=()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,width:overridden?width:960,height:overridden?height:700,visualWidth:overridden?width:960,visualHeight:overridden?height:700});
-  return {bind:async()=>bind(),setViewport:async(w,h)=>{assert.equal(w,width);assert.equal(h,height);overridden=true;return native?{source:'os',method:'webkit-zoom',clientWidth:600,clientHeight:480,...(devicePixelRatio===undefined?{}:{devicePixelRatio})}:{source:'os',method:'webkit-zoom'};},observeRenderer:async script=>{
+  const common=()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,width:width(),height:height(),visualWidth:width(),visualHeight:height(),dpr:1});
+  return {bind:async()=>bind(),setViewport:async(w,h)=>{assert.equal(w,600);assert.equal(h,480);overridden=true;return native?{source:'os',method:'webkit-zoom',clientWidth:600,clientHeight:480,...(devicePixelRatio===undefined?{}:{devicePixelRatio})}:{source:'os',method:'webkit-zoom'};},setTextScale:async value=>{assert.equal(value,'gtk-xft-192');scaled=true;return {source:'gtk-xsettings',setting:'Xft/DPI',requested:196608,observed:196608,units:'dpi-times-1024',clientWidth:600,clientHeight:480,devicePixelRatio:1};},observeRenderer:async script=>{
     if(script.includes('A6_WITNESS'))return {timeOrigin:5000,now:renderer+=10};
-    if(script.includes('A6_REFLOW'))return {...common(),route,focus,saveFocused:focus==='save',focusVisible:true,outlineStyle:'solid',outlineWidth:3,outlineOffset:3,outlineColor:[21,78,117],focusRect:{x:30,y:230,width:130,height:40},clientWidth:width,scrollWidth:width,scrollY:focus==='save'?220:0,textareaWidth:350,textareaScrollHeight:400,textareaClientHeight:112,textWidth:1000,aimLength:'Synthetic project evidence '.repeat(12).length,titleLength:'Research operations'.length};
+    if(script.includes('A6_SCALE')){const factor=scaled&&scaleEffect==='text200'?2:1;return {...common(),rootFontPx:16*factor,controlFontPx:16*factor,glyphWidthPx:200*factor,glyphHeightPx:12*factor};}
+    if(script.includes('A6_REFLOW'))return {...common(),route,focus,saveFocused:focus==='save',focusVisible:true,outlineStyle:'solid',outlineWidth:3,outlineOffset:3,outlineColor:[21,78,117],focusRect:{x:30,y:230,width:130,height:40},clientWidth:width(),scrollWidth:width(),scrollY:focus==='save'?220:0,textareaWidth:350,textareaScrollHeight:400,textareaClientHeight:112,textWidth:1000,aimLength:'Synthetic project evidence '.repeat(12).length,titleLength:'Research operations'.length};
     return {...common(),route,editor:route==='editor',focus,point:{x:100,y:100},actionHit:true,witness:keyboard?[{type:'keydown',trusted:true,timeOrigin:5000}]:[]};},
     input:async a=>{assert.ok(a[0].actions.length<=64);const before=bind();if(a[0].type==='pointer'){route='editor';focus='title';}else {keyboard=true;if(a[0].actions[0].value==='\uE004'){tabs++;focus=tabs===1?'aim':'save';}}return {bindingBefore:before,bindingAfter:bind()};},
-    capture:async()=>({png:focusPng(width,height),geometry:{cssWidth:width,cssHeight:height,pixelWidth:width,pixelHeight:height},bindingBefore:bind(),bindingAfter:bind()}),close:async()=>closed()};
+    capture:async()=>({png:focusPng(width(),height()),geometry:{cssWidth:width(),cssHeight:height(),pixelWidth:width(),pixelHeight:height()},bindingBefore:bind(),bindingAfter:bind()}),close:async()=>closed()};
 }
 test('ordinary layout path never requests the timed guard',async()=>{
   const s=fakeLayout('600x480'),stamp=s.bind,observe=s.observeRenderer,capture=s.capture,input=s.input,records=[];
@@ -607,14 +719,33 @@ test('focus outline observations must remain identical across the root capture',
 });
 test('600x480 retains real pre-capture checkpoints and sanitized X11 failure',async()=>{
   const s=fakeLayout('600x480'),records=[];
-  s.capture=async()=>{throw Object.assign(new Error('hidden'),{code:'X11_VISIBILITY_UNAVAILABLE',x11Diagnostic:{stage:'proof-before',phase:'CONTENT_CHILD',topology:null}});};
+  const topology={inspected:1,intersecting:0,full:0,partial:0,sameClient:0,otherClient:0,ownershipUnknown:0,complete:true};
+  s.capture=async()=>{throw Object.assign(new Error('hidden'),{code:'X11_VISIBILITY_UNAVAILABLE',guardStage:'REQUEST',bindingBefore:await s.bind(),bindingAfter:await s.bind(),x11Diagnostic:{stage:'proof-before',phase:'CONTENT_CHILD',topology}});};
   s.timing=()=>({bindCount:12,bindTotalMs:30,bindMaxMs:5,captureMs:7,inputMs:4});
   await runA6({startSession:async({scenario})=>{if(scenario==='a6-600x480')return s;throw unsupported();},record:recorder(records)});
   const row=records[3];assert.equal(row.status,'blocked');assert.equal(row.cleanup,'closed');
-  assert.deepEqual(row.evidence.x11Diagnostic,{stage:'proof-before',phase:'CONTENT_CHILD',topology:null});
+  assert.deepEqual(row.evidence.x11Diagnostic,{stage:'proof-before',phase:'CONTENT_CHILD',topology});assert.equal(row.nativeBindingVerified,true);
   assert.deepEqual(row.evidence.checkpoints,{effectiveViewport:{width:600,height:480},trustedKeyboard:true,wrapping:true,verticalScroll:true,noHorizontalScroll:true,domFocus:true});
   assert.equal(row.evidence.ownerTiming.captureMs,7);
   const output=[];await createRecorder({artifactSha256:'d'.repeat(64),emit:r=>output.push(r)})(row);assert.equal(output.length,1);
+});
+test('bare capture failure cannot publish unqualified layout checkpoints',async()=>{
+  const s=fakeLayout('600x480'),rows=[];
+  s.capture=async()=>{throw Object.assign(Error('hidden'),{code:'X11_VISIBILITY_UNAVAILABLE',x11Diagnostic:{stage:'proof-before',phase:'CONTENT_CHILD',topology:null}});};
+  const sink=createRecorder({artifactSha256:'d'.repeat(64),emit:line=>rows.push(JSON.parse(line))});
+  await runA6({startSession:async({scenario})=>{if(scenario==='a6-600x480')return s;throw unsupported();},record:sink});
+  const row=rows[3];assert.equal(row.status,'blocked');assert.equal(row.cleanup,'closed');assert.equal(row.nativeBindingVerified,undefined);assert.equal(row.evidence?.checkpoints,undefined);assert.equal(row.evidence.x11Diagnostic.phase,'CONTENT_CHILD');
+});
+test('failed focused capture retains only an owned canonical focus schematic',async()=>{
+  const session=fakeLayout('600x480'),observe=session.observeRenderer,capture=session.capture,rows=[];
+  session.observeRenderer=async(...args)=>{const value=await observe(...args);if(args[0].includes('A6_REFLOW')&&value.focus==='save')value.anchors=diagnosticFocusState().anchors;return value;};
+  session.capture=async(...args)=>({...await capture(...args),png:focusPng(600,480,{mode:'fragments'})});
+  await runA6({startSession:async({scenario})=>{if(scenario==='a6-600x480')return session;throw unsupported();},record:async(result,extra)=>{rows.push({result,extra});return {diagnosticFramesRetained:true};}});
+  const {result,extra}=rows[3];assert.equal(result.status,'fail');assert.equal(result.nativeBindingVerified,true);assert.ok(result.evidence.visualFailures.includes('PAINTED_FOCUS'));assert.equal(extra.diagnosticFrames.length,1);
+  const frame=extra.diagnosticFrames[0];assert.equal(frame.kind,'FOCUS_BANDS');assert.equal(frame.stage,'PAINTED_FOCUS');assert.equal(frame.geometry.maskWidth,128);assert.equal(frame.geometry.maskHeight,128);assert.ok(frame.bracket.before<=frame.bracket.after);
+  assert.doesNotMatch(JSON.stringify(result),/"anchors"|"focusRect"|"png"/);
+  const emitted=[],sink=createRecorder({artifactSha256:'d'.repeat(64),emit:line=>emitted.push(JSON.parse(line))});
+  await sink(result,extra);assert.equal(emitted.length,1);assert.equal(emitted[0].status,'fail');assert.equal(emitted[0].diagnosticUnavailable,true);await assert.rejects(sink(result));
 });
 test('600x480 and narrower equivalent independently require trusted keyboard, wrapping, scroll and painted focus',async()=>{
   const records=[],six=fakeLayout('600x480'),narrow=fakeLayout('narrow');
@@ -648,10 +779,28 @@ test('a subminimum native client cannot qualify as a narrow equivalent',async()=
   await runA6({startSession:async({scenario})=>{if(scenario==='a6-narrow')return s;throw unsupported();},record:recorder(records)});
   assert.equal(records[4].status,'blocked');assert.match(records[4].reason,/minimum/);
 });
-test('a 400-pixel override does not establish reflow if the original viewport was already 400 pixels',async()=>{
-  let tick=0,used=0;const records=[];
-  const bind=()=>({sessionId:'baseline-session',appSha256:'e'.repeat(64),appPid:104,displayId:':99',windowId:'127',targetId:'baseline-target',profileId:'baseline-profile',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
-  const session={bind:async()=>bind(),setViewport:async()=>({source:'os',method:'webkit-zoom',clientWidth:600,clientHeight:480}),observeRenderer:async()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:100+tick,width:400,height:300,visualWidth:400,visualHeight:300,route:'today',point:{x:100,y:100},actionHit:true}),input:async()=>{used++;},close:async()=>closed()};
+test('requested DPI alone is not a scale pass, and actual doubled text is separately identified',async()=>{
+  for(const effect of ['none','text200']) {
+    const records=[],session=fakeLayout('narrow',{scaleEffect:effect});
+    await runA6({startSession:async({scenario})=>{if(scenario==='a6-narrow')return session;throw unsupported();},record:recorder(records)});
+    assert.equal(records[4].status,effect==='none'?'blocked':'pass');
+    assert.equal(records[4].evidence.checkpoints.textScale.qualification,effect==='none'?'NOT_EFFECTIVE':'TEXT_200');
+    if(effect==='none'){assert.match(records[4].reason,/not effective/);assert.ok(records[4].evidence.focusPixels>0);}else assert.equal(records[4].evidence.kind,'gtk-text-scale');
+  }
+});
+test('scaled metrics are observed with bounded reads without repeating the setting',async()=>{
+  const session=fakeLayout('narrow'),set=session.setTextScale,observe=session.observeRenderer,records=[];let applied=false,settings=0,reads=0;
+  session.setTextScale=async(...args)=>{settings++;const receipt=await set(...args);applied=true;return receipt;};
+  session.observeRenderer=async(...args)=>{const value=await observe(...args);if(applied&&args[0].includes('A6_SCALE')&&++reads<3){value.width=600;value.height=480;}return value;};
   await runA6({startSession:async({scenario})=>{if(scenario==='a6-narrow')return session;throw unsupported();},record:recorder(records)});
-  assert.equal(records[4].status,'blocked');assert.match(records[4].reason,/narrow/);assert.equal(used,0);
+  assert.equal(settings,1);assert.equal(reads,3);assert.equal(records[4].status,'pass');assert.equal(records[4].evidence.checkpoints.textScale.qualification,'NARROWER_CSS');
+});
+test('measured scale qualifications pass the actual common checkpoint schema',async()=>{
+  for(const scaleEffect of ['narrow','text200','none']) {
+    const rows=[],session=fakeLayout('narrow',{sha:'d',scaleEffect});
+    const sink=createRecorder({artifactSha256:'d'.repeat(64),emit:line=>rows.push(JSON.parse(line))});
+    await runA6({startSession:async({scenario})=>{if(scenario==='a6-narrow')return session;throw unsupported();},record:sink});
+    assert.equal(rows[4].evidence.checkpoints.textScale.qualification,scaleEffect==='narrow'?'NARROWER_CSS':scaleEffect==='text200'?'TEXT_200':'NOT_EFFECTIVE');
+    assert.equal(rows[4].status,scaleEffect==='none'?'blocked':'pass');
+  }
 });
