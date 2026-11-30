@@ -20,7 +20,7 @@ async function db(path){const {stdout}=await exec('/usr/bin/python3',[join(proce
 function assert(value,code){if(!value)fail(code)}
 function sameStore(a,b){return a.dev===b.dev&&a.ino===b.ino}
 function validRow(row,title,aim){return Array.isArray(row)&&/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(row[0])&&row[1]===title&&row[2]===aim}
-async function normalClose(session){const r=await session.close();assert(r?.rootExited===true&&r?.ownedProcessesZero===true,'APP_CLOSE_UNKNOWN')}
+async function normalClose(session){const r=await session.close();assert(r?.rootExited===true&&r?.ownedProcessesZero===true,'APP_CLOSE_UNKNOWN');return r}
 
 export async function settleFailedLock(child,terminal,state,wait=sleep){
   try{child.stdin.end('release\n')}catch{}
@@ -55,10 +55,15 @@ async function lock(path){
 export async function runCases({startSession,record,capabilityOnly=false,offlineAcceptance=false}){
   const status={capability:'NOT_RUN',A1:'NOT_RUN',A2:'NOT_RUN',A3:'NOT_RUN',A4:'NOT_RUN'};
   const evidence={};if(offlineAcceptance)evidence.offlineChecks={};
-  let session=null,held=null,auxRegistered=false,ownership='known',stage='capability',reason=null,socketDiagnostic=null;const validationTrace={phase:'NOT_REACHED',focusReady:false,actionReturned:false,validationObserved:false};
+  let session=null,held=null,auxRegistered=false,ownership='known',stage='capability',reason=null,socketDiagnostic=null,closeAttempted=false;const validationTrace={phase:'NOT_REACHED',focusReady:false,actionReturned:false,validationObserved:false};
   const path=join(process.env.KAR13_WORK,'profiles','core','data','com.ejupilabs.kareero','goals.sqlite3');
   const emit=(name,value)=>{status[name]=value;record({scenario:name,status:value})};
-  const closeSession=async()=>{const current=session;session=null;try{await normalClose(current)}catch(e){ownership='unknown';throw e}};
+  const closeSession=async()=>{
+    if(!session||closeAttempted){ownership='unknown';fail('APP_CLOSE_UNKNOWN')}
+    const current=session;closeAttempted=true;
+    try{const receipt=await normalClose(current);if(offlineAcceptance&&receipt.closeTrace)(evidence.closeTraces??=[]).push({case:stage,...receipt.closeTrace});session=null;closeAttempted=false}
+    catch(e){if(offlineAcceptance&&e?.closeTrace)(evidence.closeTraces??=[]).push({case:stage,...e.closeTrace});ownership='unknown';throw e}
+  };
   const releaseLock=async()=>{const current=held;held=null;try{await current.release();if(auxRegistered){await session.releaseLockHelper(current.child);auxRegistered=false}}catch(e){ownership='unknown';throw e}};
   const checkpoint=async name=>{
     if(!offlineAcceptance)return;
@@ -148,11 +153,11 @@ export async function runCases({startSession,record,capabilityOnly=false,offline
     }
     const hadSession=!!session;
     if(held){try{await releaseLock()}catch{ownership='unknown'}}
-    if(session){try{await closeSession()}catch{ownership='unknown'}}
+    if(session&&!closeAttempted){try{await closeSession()}catch{ownership='unknown'}}
     if(['LOCK_START_UNKNOWN','LOCK_CLOSE_UNKNOWN'].includes(reason))ownership='unknown';
     if(!hadSession&&error?.ownedLaunchState!=='not-launched'&&error?.ownedLaunchState!=='closed')ownership='unknown';
     status[stage]=/MISMATCH|WROTE_ROW|CHANGED_STORE/.test(reason)?'FAIL':'BLOCKED';
     record({scenario:'case-limit',status:'INCOMPLETE',reason,ownership});
   }
-  return {status,evidence,ownership,reason,socketDiagnostic};
+  return {status,evidence,ownership,reason,socketDiagnostic,...(ownership==='unknown'&&session?{unsettledSession:session}:{})};
 }

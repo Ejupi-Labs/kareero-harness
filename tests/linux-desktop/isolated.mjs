@@ -14,7 +14,7 @@ import {promisify} from 'node:util';
 const work=process.env.KAR13_WORK;
 const sha=async p=>createHash('sha256').update(await readFile(p)).digest('hex');
 const valid=/^[a-f0-9]{64}$/;
-const rows=[];
+const rows=[];let unsettledOwner=null;
 const diagnostic=process.env.KAR13_MODE==='offline-diagnostic',acceptance=process.env.KAR13_MODE==='offline-acceptance',offline=diagnostic||acceptance;
 const result={schema:'kar13-linux-isolated-v1',mode:offline?process.env.KAR13_MODE:'ordinary',outcome:'INCOMPLETE',reason:'INITIAL',loopbackOnly:offline?null:false,restrictedControl:'NOT_RUN',caseStatus:offline?{capability:'NOT_RUN',A1:'NOT_RUN',A2:'NOT_RUN',A3:'NOT_RUN',A4:'NOT_RUN'}:{},...(offline?{ownedLaunchState:'not-launched'}:{})};
 function stop(code){throw Object.assign(new Error(code),{code})}
@@ -40,6 +40,7 @@ try {
       await progress('cases-start');
       result.ownedLaunchState='unknown';
       const core=await runCases({startSession,record:row=>rows.push(row),offlineAcceptance:true});
+      if(core.unsettledSession){unsettledOwner=core.unsettledSession;process.once('exit',()=>{void unsettledOwner})}
       await progress('cases-complete');
       result.caseStatus=core.status;result.caseEvidence=core.evidence;result.ownership=core.ownership;
       result.ownedLaunchState=core.ownership==='known'?'closed':'unknown';

@@ -97,9 +97,27 @@ def validate_protocol_trace(trace):
         p=trace[key];fields={'client','operation','classification','status','webdriverError','requestFinished','responseReceived','responseComplete'}
         if not isinstance(p,dict) or set(p)!=fields or p['client'] not in ('DRIVER','OWNER') or p['operation'] not in ('EXECUTE_SYNC','ACTIONS','STATUS','SESSION_CREATE','WINDOW','SESSION_DELETE','OTHER') or p['classification'] not in ('HTTP_ERROR','MALFORMED_JSON','INVALID_ENVELOPE','INVALID_STATUS','OVERSIZE','INCOMPLETE','TIMEOUT','TRANSPORT') or p['webdriverError'] not in errors or any(type(p[k]) is not bool for k in ('requestFinished','responseReceived','responseComplete')) or (p['status'] is not None and (type(p['status']) is not int or not 100<=p['status']<=599)) or (p['responseComplete'] and not p['responseReceived']) or (p['responseReceived'] and p['status'] is None):raise ScopeError('OFFLINE_RECEIPT_INVALID')
 
+def validate_close_traces(traces):
+    fields={'case','appAbsent','sessionDelete','deleteClass','deleteStatus','signal','driverExitObserved','driverExitCode','driverExitSignal','driverClose','stdoutEof','stderrEof','native','recovery','familyZero','postflight','settlement'}
+    if not isinstance(traces,list) or len(traces)>5:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    qualified=[]
+    for t in traces:
+        if not isinstance(t,dict) or set(t)!=fields or t['case'] not in ('capability','A1','A2','A3','A4') or any(type(t[k]) is not bool for k in ('appAbsent','driverExitObserved','driverClose','stdoutEof','stderrEof','familyZero')):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+        if t['sessionDelete'] not in ('NOT_ATTEMPTED','RETURNED','REJECTED','UNKNOWN') or t['deleteClass'] not in ('NOT_OBSERVED','HTTP_ERROR','MALFORMED_JSON','INVALID_ENVELOPE','INVALID_STATUS','OVERSIZE','INCOMPLETE','TIMEOUT','TRANSPORT') or (t['deleteStatus'] is not None and (type(t['deleteStatus']) is not int or not 100<=t['deleteStatus']<=599)) or t['signal'] not in ('NOT_ATTEMPTED','SENT','NOT_SENT','ALREADY_EXITED','UNKNOWN') or t['native'] not in ('UNKNOWN','PRESENT','ABSENT') or t['recovery'] not in ('NOT_NEEDED','ALREADY_ABSENT','ALREADY_EXITED','SIGNALED_EXITED','SIGNALED_PENDING','UNKNOWN') or t['postflight'] not in ('NOT_RUN','PASS') or t['settlement'] not in ('UNKNOWN','NORMAL','DRIVER_RECOVERY'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+        if (t['driverExitCode'] is not None and (type(t['driverExitCode']) is not int or not 0<=t['driverExitCode']<=255)) or t['driverExitSignal'] not in (None,'SIGTERM','SIGKILL','SIGINT','SIGQUIT','SIGABRT','SIGSEGV','SIGPIPE','SIGHUP','OTHER'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+        if not t['driverExitObserved'] and (t['driverExitCode'] is not None or t['driverExitSignal'] is not None or t['driverClose']):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+        terminal=t['driverExitObserved'] and ((t['driverExitCode'] is not None) != (t['driverExitSignal'] is not None))
+        ok=t['appAbsent'] and t['signal'] in ('SENT','ALREADY_EXITED','NOT_SENT') and terminal and t['driverClose'] and t['stdoutEof'] and t['stderrEof'] and t['native']=='ABSENT' and t['recovery']!='UNKNOWN' and t['familyZero'] and t['postflight']=='PASS' and t['settlement'] in ('NORMAL','DRIVER_RECOVERY')
+        if t['settlement']=='NORMAL' and (t['sessionDelete']!='RETURNED' or t['recovery']!='NOT_NEEDED' or t['driverExitCode']!=0 or t['signal']=='NOT_SENT'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+        if t['postflight']!='PASS' and t['settlement']!='UNKNOWN':raise ScopeError('OFFLINE_RECEIPT_INVALID')
+        if t['postflight']=='PASS' and not ok:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+        qualified.append(ok)
+    return qualified
+
 def validate_acceptance_receipt(isolated):
     names=('capability','A1','A2','A3','A4');cases=isolated.get('caseStatus');evidence=isolated.get('caseEvidence')
-    if not isinstance(cases,dict) or set(cases)!=set(names) or any(v not in ('PASS','FAIL','BLOCKED','NOT_RUN') for v in cases.values()) or not isinstance(evidence,dict) or set(evidence)-{'offlineChecks','A3','A4','validationTrace'}:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    if not isinstance(cases,dict) or set(cases)!=set(names) or any(v not in ('PASS','FAIL','BLOCKED','NOT_RUN') for v in cases.values()) or not isinstance(evidence,dict) or set(evidence)-{'offlineChecks','A3','A4','validationTrace','closeTraces'}:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    traces=evidence.get('closeTraces',[]);closed=validate_close_traces(traces)
     if 'validationTrace' in evidence:
         if cases['A1'] in ('PASS','NOT_RUN'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
         validate_protocol_trace(evidence['validationTrace'])
@@ -115,10 +133,10 @@ def validate_acceptance_receipt(isolated):
     if cases['A2']=='PASS' and (cases['A1']!='PASS' or not a2<=set(checks)):raise ScopeError('OFFLINE_RECEIPT_INVALID')
     if cases['A3']=='PASS':
         row=evidence.get('A3');keys={'sameStore','stableIdsAndFields','coldExits','rowCounts','titleOnlyMostRecent','multilineMostRecent'}
-        if cases['A2']!='PASS' or not a3<=set(checks) or not isinstance(row,dict) or set(row)!=keys or any(row[k] is not True for k in ('sameStore','stableIdsAndFields','titleOnlyMostRecent','multilineMostRecent')) or type(row['coldExits']) is not int or row['coldExits']!=2 or not isinstance(row['rowCounts'],list) or len(row['rowCounts'])!=3 or any(type(n) is not int for n in row['rowCounts']) or row['rowCounts']!=[0,1,2]:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+        if cases['A2']!='PASS' or not a3<=set(checks) or len(traces)<4 or [t['case'] for t in traces[:4]]!=['capability','A3','A3','A3'] or not all(closed[:4]) or not isinstance(row,dict) or set(row)!=keys or any(row[k] is not True for k in ('sameStore','stableIdsAndFields','titleOnlyMostRecent','multilineMostRecent')) or type(row['coldExits']) is not int or row['coldExits']!=2 or not isinstance(row['rowCounts'],list) or len(row['rowCounts'])!=3 or any(type(n) is not int for n in row['rowCounts']) or row['rowCounts']!=[0,1,2]:raise ScopeError('OFFLINE_RECEIPT_INVALID')
     if cases['A4']=='PASS':
         row=evidence.get('A4')
-        if cases['A3']!='PASS' or not expected<=set(checks) or not isinstance(row,dict) or set(row)!={'holdMs','lockLiveThroughReadback','unchangedWhileLocked','oneRetryRow','existingRowsPreserved','unchangedFormRetry','beforeRows','afterRows'} or not finite_number(row['holdMs']) or row['holdMs']<500 or any(row[k] is not True for k in ('lockLiveThroughReadback','unchangedWhileLocked','oneRetryRow','existingRowsPreserved','unchangedFormRetry')) or type(row['beforeRows']) is not int or row['beforeRows']!=2 or type(row['afterRows']) is not int or row['afterRows']!=3:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+        if cases['A3']!='PASS' or not expected<=set(checks) or len(traces)!=5 or traces[4]['case']!='A4' or not closed[4] or not isinstance(row,dict) or set(row)!={'holdMs','lockLiveThroughReadback','unchangedWhileLocked','oneRetryRow','existingRowsPreserved','unchangedFormRetry','beforeRows','afterRows'} or not finite_number(row['holdMs']) or row['holdMs']<500 or any(row[k] is not True for k in ('lockLiveThroughReadback','unchangedWhileLocked','oneRetryRow','existingRowsPreserved','unchangedFormRetry')) or type(row['beforeRows']) is not int or row['beforeRows']!=2 or type(row['afterRows']) is not int or row['afterRows']!=3:raise ScopeError('OFFLINE_RECEIPT_INVALID')
     limit=isolated.get('caseLimit')
     if limit is not None and (not isinstance(limit,str) or not re.fullmatch('[A-Z0-9_]{1,64}',limit)):raise ScopeError('OFFLINE_RECEIPT_INVALID')
     return cases,evidence,limit

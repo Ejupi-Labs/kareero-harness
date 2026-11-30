@@ -6,7 +6,7 @@ import {promisify} from 'node:util';
 import http from 'node:http';
 import {createServer} from 'node:net';
 import {join,basename,dirname} from 'node:path';
-import {CapabilityUnavailable,fail,sameBinding,decodeWebDriverEnvelope,protocolError} from './binding.mjs';
+import {CapabilityUnavailable,fail,sameBinding,validateBinding,decodeWebDriverEnvelope,protocolError} from './binding.mjs';
 import {progress} from './progress.mjs';
 const exec=promisify(execFile),delay=ms=>new Promise(r=>setTimeout(r,ms));
 const hash=async p=>createHash('sha256').update(await readFile(p)).digest('hex');
@@ -173,6 +173,47 @@ export async function recoverStartup({sessionId,mark,deleteSession,signalDriver,
     try{zero=await waitZero();if(zero)await checkpoint('startup-scope-zero')}catch{}
   }
   return deleted&&marksOk&&signalOk&&driverDone&&zero?'closed':'unknown';
+}
+// This routine owns only the two test drivers. App exit is requested and
+// observed first; a failed or ambiguous step cannot qualify a cold reopen.
+export async function settleOwnedDriver(ops){
+  const trace={appAbsent:false,sessionDelete:'NOT_ATTEMPTED',deleteClass:'NOT_OBSERVED',deleteStatus:null,signal:'NOT_ATTEMPTED',driverExitObserved:false,driverExitCode:null,driverExitSignal:null,driverClose:false,stdoutEof:false,stderrEof:false,native:'UNKNOWN',recovery:'NOT_NEEDED',familyZero:false,postflight:'NOT_RUN',settlement:'UNKNOWN'};
+  const safeSignal=value=>value===null?null:['SIGTERM','SIGKILL','SIGINT','SIGQUIT','SIGABRT','SIGSEGV','SIGPIPE','SIGHUP'].includes(value)?value:'OTHER';
+  const update=()=>{
+    const s=ops.state();trace.driverExitObserved=s.exitObserved===true;
+    trace.driverExitCode=Number.isInteger(s.exitCode)&&s.exitCode>=0&&s.exitCode<=255?s.exitCode:null;
+    trace.driverExitSignal=s.exitObserved?safeSignal(s.exitSignal):null;
+    trace.driverClose=s.closeObserved===true&&s.exitObserved===true&&s.closeCode===s.exitCode&&s.closeSignal===s.exitSignal;
+    trace.stdoutEof=s.stdoutEof===true;trace.stderrEof=s.stderrEof===true;
+  };
+  try{
+    await ops.closeApp();trace.appAbsent=true;
+    try{await ops.deleteSession();trace.sessionDelete='RETURNED'}catch(error){
+      const classification=error?.protocol?.classification,status=error?.protocol?.status;
+      trace.sessionDelete=classification==='HTTP_ERROR'?'REJECTED':'UNKNOWN';
+      if(['HTTP_ERROR','MALFORMED_JSON','INVALID_ENVELOPE','INVALID_STATUS','OVERSIZE','INCOMPLETE','TIMEOUT','TRANSPORT'].includes(classification))trace.deleteClass=classification;
+      if(Number.isInteger(status)&&status>=100&&status<=599)trace.deleteStatus=status;
+    }
+    update();
+    if(trace.driverExitObserved)trace.signal='ALREADY_EXITED';
+    else{try{trace.signal=(await ops.signalDriver())?'SENT':'NOT_SENT'}catch{trace.signal='UNKNOWN'}}
+    await ops.waitDriver();update();trace.native=await ops.nativeState();
+    if(trace.native==='PRESENT'&&(trace.signal==='SENT'||trace.driverExitObserved)){
+      try{trace.recovery=await ops.recoverNative(trace.driverExitObserved)}catch{trace.recovery='UNKNOWN'}
+      if(!['ALREADY_ABSENT','ALREADY_EXITED','SIGNALED_EXITED','SIGNALED_PENDING'].includes(trace.recovery))trace.recovery='UNKNOWN';
+      await ops.waitDriver();update();
+    }
+    if(trace.native==='PRESENT')trace.native=await ops.waitNative();
+    update();
+    const terminal=trace.driverExitObserved&&((trace.driverExitCode!==null&&trace.driverExitSignal===null)||(trace.driverExitCode===null&&trace.driverExitSignal!==null));
+    if(!terminal||!trace.driverClose||!trace.stdoutEof||!trace.stderrEof||trace.native!=='ABSENT'||trace.recovery==='UNKNOWN'||trace.signal==='UNKNOWN')throw new CapabilityUnavailable('DRIVER_CLOSE_UNKNOWN');
+    trace.familyZero=await ops.waitZero();if(!trace.familyZero)throw new CapabilityUnavailable('DRIVER_CLOSE_UNKNOWN');
+    await ops.finalize();trace.postflight='PASS';
+    trace.settlement=trace.recovery==='NOT_NEEDED'&&trace.sessionDelete==='RETURNED'&&trace.driverExitCode===0&&trace.signal!=='NOT_SENT'?'NORMAL':'DRIVER_RECOVERY';
+    return {rootExited:true,ownedProcessesZero:true,closeTrace:trace};
+  }catch(error){
+    const result=error instanceof CapabilityUnavailable?error:new CapabilityUnavailable('DRIVER_CLOSE_UNKNOWN');result.closeTrace=trace;throw result;
+  }
 }
 async function tree(root){
   const queue=[root],seen=new Set();
@@ -406,13 +447,33 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
     active=true;
     const child=spawn(driver,['--port',String(ports[0]),'--native-port',String(ports[1]),'--native-host','127.0.0.1','--native-driver','/usr/bin/WebKitWebDriver'],{env,stdio:['ignore','pipe','pipe']});
     const spawned=new Promise(resolve=>{child.once('spawn',()=>resolve(true));child.once('error',()=>resolve(false))});
-    let exited=false,closed=false,stdoutEof=false,stderrEof=false;
-    const exit=new Promise(resolve=>{child.once('error',()=>{exited=true;resolve(false)});child.once('exit',()=>{exited=true;resolve(true)})});
-    const close=new Promise(resolve=>child.once('close',()=>{closed=true;resolve()}));
+    let exited=false,closed=false,stdoutEof=false,stderrEof=false,exitCode=null,exitSignal=null,closeCode=null,closeSignal=null;
+    child.on('error',()=>{});child.once('exit',(code,signal)=>{exited=true;exitCode=code;exitSignal=signal});
+    const close=new Promise(resolve=>child.once('close',(code,signal)=>{closed=true;closeCode=code;closeSignal=signal;resolve()}));
     let logBytes=0;for(const [stream,mark] of [[child.stdout,()=>stdoutEof=true],[child.stderr,()=>stderrEof=true]]){stream.on('data',b=>{logBytes+=b.length});stream.once('end',mark)}
-    let appPid,windowId,sessionId,targetId,custody;
+    let appPid,windowId,sessionId,targetId,custody,wrapperStart=null,wrapperInode=null;const pendingHelpers=new Set();
+    async function signalHelper(args){
+      const helper=spawn('/usr/bin/python3',[join(work,'fixture','driver-settle.py'),...args],{env,stdio:['ignore','pipe','pipe']});pendingHelpers.add(helper);
+      let helperExit=false,helperClose=false,helperCode=null,helperSignal=null,closeCode=null,closeSignal=null,outEof=false,errEof=false,overflow=false,out='',outBytes=0,errBytes=0;
+      helper.on('error',()=>{});helper.once('exit',(code,signal)=>{helperExit=true;helperCode=code;helperSignal=signal});
+      const done=new Promise(resolve=>helper.once('close',(code,signal)=>{helperClose=true;closeCode=code;closeSignal=signal;resolve()}));
+      helper.stdout.on('data',b=>{outBytes+=b.length;if(outBytes>512)overflow=true;else out+=b.toString('utf8')});helper.stdout.once('end',()=>outEof=true);
+      helper.stderr.on('data',b=>{errBytes+=b.length;if(errBytes>512)overflow=true});helper.stderr.once('end',()=>errEof=true);
+      let timer;try{await Promise.race([done,new Promise(resolve=>{timer=setTimeout(resolve,7000)})])}finally{clearTimeout(timer)}
+      if(!helperExit||!helperClose||helperCode!==0||helperSignal!==null||closeCode!==helperCode||closeSignal!==helperSignal||!outEof||!errEof||overflow)fail('DRIVER_SIGNAL_HELPER_UNKNOWN');
+      let value;try{value=JSON.parse(out)}catch{fail('DRIVER_SIGNAL_HELPER_UNKNOWN')}
+      if(!value||Object.keys(value).join()!=='result'||!['ALREADY_ABSENT','ALREADY_EXITED','SIGNALED_EXITED','SIGNALED_PENDING','IDENTITY_UNKNOWN','UNAVAILABLE'].includes(value.result))fail('DRIVER_SIGNAL_HELPER_UNKNOWN');
+      pendingHelpers.delete(helper);return value.result;
+    }
+    async function signalWrapper(){
+      if(!wrapperStart||!wrapperInode)fail('DRIVER_IDENTITY_UNAVAILABLE');
+      const outcome=await signalHelper(['--wrapper',String(child.pid),wrapperStart,wrapperInode,String(process.pid),driver,driverSha256]);
+      if(['SIGNALED_EXITED','SIGNALED_PENDING'].includes(outcome))return true;
+      if(['ALREADY_ABSENT','ALREADY_EXITED'].includes(outcome))return false;
+      fail('DRIVER_SIGNAL_UNKNOWN');
+    }
     try{
-      if(!await spawned)fail('DRIVER_SPAWN_FAILED');await phase('driver-spawned');
+      if(!await spawned)fail('DRIVER_SPAWN_FAILED');wrapperStart=await processStart(child.pid);wrapperInode=(await stat(`/proc/${child.pid}`,{bigint:true})).ino.toString();if(wrapperInode==='0'||await processStart(child.pid)!==wrapperStart)fail('DRIVER_IDENTITY_UNAVAILABLE');await phase('driver-spawned');
       await waitUntil(async()=>{if(exited)fail('DRIVER_EXITED');if(['ordinary','offline-diagnostic','offline-acceptance'].includes(mode))await ownedLoopbackListeners(child.pid,ports[0],ports[1],nativeDriverSha256);try{await request(ports[0],'GET','/status');return true}catch{return false}},10000);
       await phase('driver-ready');
       if(mode==='ordinary')custody=await prepareLibraryCustody();
@@ -424,6 +485,11 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
       await phase('session-created');
       const initialAuditAt=performance.now();
       const scope=await waitUntil(()=>audit(child.pid,artifact,artifactSha256,networkId,baseline,auxiliary,work,mode,ports,nativeDriverSha256,custody,driver,driverSha256),15000);
+      if(scope.driverStart!==wrapperStart)fail('DRIVER_IDENTITY_UNAVAILABLE');
+      const nativeAnchor=scope.listeners?.[1];
+      if(!nativeAnchor)fail('NATIVE_DRIVER_IDENTITY_UNAVAILABLE');
+      const nativeInode=(await stat(`/proc/${nativeAnchor.pid}`,{bigint:true})).ino.toString();
+      if(nativeInode==='0'||await processStart(nativeAnchor.pid)!==nativeAnchor.start)fail('NATIVE_DRIVER_IDENTITY_UNAVAILABLE');
       const initialAuditMs=performance.now()-initialAuditAt;
       const webIdentity=scope.web.map(p=>[p.pid,p.start,p.exe,p.sha256,p.seccomp,p.mnt]).sort((a,b)=>a[0]-b[0]);
       let fastState=null;
@@ -528,16 +594,34 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
         async close(){
           if(auxiliary.size)fail('LOCK_HELPER_CLOSE_UNKNOWN');
           await phase('close-start');
-          if(!await foreground(windowId))fail('FOREGROUND_LOST');
-          await exec('/usr/bin/xdotool',['key','Alt+F4'],{timeout:3000,maxBuffer:1024});
-          await waitUntil(async()=>!await exists(appPid),10000);
-          try{if(['ordinary','offline-acceptance'].includes(mode))await ownedLoopbackListeners(child.pid,ports[0],ports[1],nativeDriverSha256);await request(ports[0],'DELETE',base)}catch{/* normal app exit precedes session cleanup */}
-          child.kill('SIGTERM');await Promise.race([close,delay(5000)]);
-          if(!exited||!closed||!stdoutEof||!stderrEof)fail('DRIVER_CLOSE_UNKNOWN');
-          await waitUntil(async()=>sameInventory(baseline,await namespaceInventory()),5000);
-          if(custody){const owned=custody;custody=null;await owned.finish();await waitUntil(async()=>sameInventory(baseline,await namespaceInventory()),5000)}
-          await phase('close-done');
-          active=false;return {rootExited:true,ownedProcessesZero:true};
+          const native=scope.listeners?.[1];
+          const nativeState=async()=>{
+            if(!native)return 'UNKNOWN';
+            try{const text=await readFile(`/proc/${native.pid}/stat`,'utf8');const start=text.slice(text.lastIndexOf(')')+2).trim().split(/\s+/)[19];const inode=(await stat(`/proc/${native.pid}`,{bigint:true})).ino.toString();return start===native.start&&inode===nativeInode?'PRESENT':'UNKNOWN'}
+            catch(error){return error?.code==='ENOENT'?'ABSENT':'UNKNOWN'}
+          };
+          const receipt=await settleOwnedDriver({
+            closeApp:async()=>{
+              if(!native)fail('DRIVER_IDENTITY_UNAVAILABLE');
+              const current=validateBinding(await binding(false),artifactSha256);
+              if(!current.foreground||current.appPid!==appPid||current.windowId!==windowId||current.targetId!==targetId)fail('FOREGROUND_LOST');
+              await exec('/usr/bin/xdotool',['key','Alt+F4'],{timeout:3000,maxBuffer:1024});
+              await waitUntil(async()=>!await exists(appPid),10000);
+            },
+            deleteSession:async()=>{
+              const current=await ownedLoopbackListeners(child.pid,ports[0],ports[1],nativeDriverSha256);
+              if(!sameListenerReceipts(current,scope.listeners))fail('DRIVER_IDENTITY_UNAVAILABLE');
+              return request(ports[0],'DELETE',base);
+            },
+            signalDriver:()=>signalWrapper(),
+            state:()=>({exitObserved:exited,exitCode,exitSignal,closeObserved:closed,closeCode,closeSignal,stdoutEof,stderrEof}),
+            waitDriver:()=>Promise.race([close,delay(5000)]),nativeState,
+            recoverNative:driverExited=>signalHelper([String(native.pid),native.start,nativeInode,String(child.pid),scope.driverStart,driverExited?'1':'0',nativeDriverSha256]),
+            waitNative:async()=>{for(let i=0;i<50;i++){const value=await nativeState();if(value!=='PRESENT')return value;await delay(100)}return 'PRESENT'},
+            waitZero:async()=>{try{await waitUntil(async()=>sameInventory(baseline,await namespaceInventory()),5000);return true}catch{return false}},
+            finalize:async()=>{if(custody){const owned=custody;custody=null;await owned.finish();await waitUntil(async()=>sameInventory(baseline,await namespaceInventory()),5000)}await phase('close-done')}
+          });
+          active=false;return receipt;
         }
       };
     }catch(error){
@@ -545,7 +629,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
       // A DELETE response alone never establishes process or stream closure.
       let disposition=await recoverStartup({sessionId,mark:phase,
         deleteSession:async id=>{if(['ordinary','offline-diagnostic','offline-acceptance'].includes(mode))await ownedLoopbackListeners(child.pid,ports[0],ports[1],nativeDriverSha256);return request(ports[0],'DELETE',`/session/${encodeURIComponent(id)}`,undefined,5000)},
-        signalDriver:()=>{if(exited)return false;if(!child.kill('SIGTERM'))fail('DRIVER_SIGNAL_UNKNOWN');return true},
+        signalDriver:()=>{if(exited)return false;return signalWrapper()},
         waitDriver:async()=>{await Promise.race([close,delay(5000)]);return exited&&closed&&stdoutEof&&stderrEof},
         waitZero:async()=>{await waitUntil(async()=>sameInventory(baseline,await namespaceInventory()),5000);return true}});
       if(custody){const owned=custody;custody=null;try{await owned.finish()}catch{disposition='unknown'}}
