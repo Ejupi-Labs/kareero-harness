@@ -15,6 +15,7 @@ import time
 import uuid
 import struct
 import zlib
+from fractions import Fraction
 import baseline
 
 class ScopeError(Exception):
@@ -26,6 +27,33 @@ def sha(path):
         for b in iter(lambda:f.read(65536),b''):
             h.update(b)
     return h.hexdigest()
+
+def verify_animated_asset(path):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size>4*1024*1024 or sha(path)!='ba8861e982324c7c5d2bde8c4a10d7dee36da909b778016f1b29cf69008ce02d':
+        raise ScopeError('ANIMATED_ART_IDENTITY_MISMATCH')
+    data=path.read_bytes()
+    if data[:8]!=b'\x89PNG\r\n\x1a\n':raise ScopeError('ANIMATED_ART_METADATA_INVALID')
+    at=8;header=False;animation=None;durations=[];ended=False
+    while at+12<=len(data):
+        size=struct.unpack_from('>I',data,at)[0];end=at+size+12
+        if end>len(data):raise ScopeError('ANIMATED_ART_METADATA_INVALID')
+        kind=data[at+4:at+8];value=data[at+8:at+8+size]
+        if zlib.crc32(kind+value)&0xffffffff!=struct.unpack_from('>I',data,at+8+size)[0]:raise ScopeError('ANIMATED_ART_METADATA_INVALID')
+        if kind==b'IHDR':
+            if header or at!=8 or len(value)!=13 or struct.unpack_from('>II',value)!=(640,640):raise ScopeError('ANIMATED_ART_METADATA_INVALID')
+            header=True
+        elif kind==b'acTL':
+            if animation is not None or len(value)!=8:raise ScopeError('ANIMATED_ART_METADATA_INVALID')
+            animation=struct.unpack('>II',value)
+        elif kind==b'fcTL':
+            if len(value)!=26:raise ScopeError('ANIMATED_ART_METADATA_INVALID')
+            num,den=struct.unpack_from('>HH',value,20);durations.append(Fraction(num,den or 100))
+        elif kind==b'IEND':
+            if size or end!=len(data):raise ScopeError('ANIMATED_ART_METADATA_INVALID')
+            ended=True
+        at=end
+        if ended:break
+    if not header or not ended or animation!=(171,1) or len(durations)!=171 or sum(durations,Fraction())!=Fraction(9,2):raise ScopeError('ANIMATED_ART_METADATA_INVALID')
 
 def owned_copy(source,destination):
     if source.is_symlink() or not source.is_file():
@@ -69,26 +97,34 @@ def read_progress(directory):
     return valid
 
 def export_artwork(source, temp, statuses, a6_rows):
-    if not source.is_dir() or source.is_symlink(): return None
+    expected={name for name in ('a6-early','a6-inflight') if statuses.get(name)=='PASS'}
+    if source.is_symlink(): raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+    if not source.is_dir():
+        if expected or source.exists(): raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+        return None
     leaves=sorted(p.name for p in source.iterdir())
+    if set(leaves)!=expected: raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
     if not leaves: return None
-    if len(leaves)>2 or any(x not in ('a6-early','a6-inflight') or statuses.get(x)!='PASS' for x in leaves):
-        raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
     out=Path(tempfile.mkdtemp(prefix='kar13-artwork-',dir=temp));out.chmod(0o700)
     for name in leaves:
         src=source/name;dst=out/name
-        if src.is_symlink() or not src.is_dir() or sorted(x.name for x in src.iterdir())!=['a6-artwork-0.png','a6-artwork-1.png','a6-artwork.json']:
-            raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+        if src.is_symlink() or not src.is_dir():raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
         meta_path=src/'a6-artwork.json'
         if meta_path.is_symlink() or meta_path.stat().st_size>4096: raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
         meta=json.loads(meta_path.read_text(encoding='utf8'))
-        if set(meta)!= {'schema','scenario','frames'} or meta['schema']!='kar13-artwork-v1' or meta['scenario']!=name or len(meta['frames'])!=2:
+        if not isinstance(meta,dict):raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+        kind=meta.get('kind');count=1 if kind=='asset-matched-intermediate' else 2 if kind=='distinct-pair' else 0
+        expected_keys={'schema','scenario','kind','frames'}|({'reference'} if count==1 else set())
+        expected_names=sorted([f'a6-artwork-{i}.png' for i in range(count)]+['a6-artwork.json'])
+        if not count or sorted(x.name for x in src.iterdir())!=expected_names or set(meta)!=expected_keys or meta['schema']!='kar13-artwork-v2' or meta['scenario']!=name or not isinstance(meta['frames'],list) or len(meta['frames'])!=count:
             raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
         row=next((x for x in a6_rows if x['scenario']==name),None)
         if not row or row.get('artworkFramesRetained') is not True or row.get('artwork')!=meta['frames']:
             raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
+        composite=row.get('evidence',{}).get('composite' if name=='a6-early' else 'motionComposite',{})
+        if composite.get('kind')!=kind or (count==1 and composite.get('reference')!=meta.get('reference')):raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
         dst.mkdir(mode=0o700)
-        for i in range(2):
+        for i in range(count):
             f=meta['frames'][i];p=src/f'a6-artwork-{i}.png'
             if set(f)!= {'frameIndex','sha256','parentSha256','before','after','timeOrigin'} or f['frameIndex']!=i or not all(re.fullmatch('[0-9a-f]{64}',f[k]) for k in ('sha256','parentSha256')):
                 raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
@@ -119,14 +155,76 @@ def export_artwork(source, temp, statuses, a6_rows):
                 colors.update(row[j:j+3] for j in range(1,385,3))
             if colors!={bytes((255,225,203)),bytes((212,92,47))}: raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
             owned_copy(p,dst/p.name)
-        if meta['frames'][0]['timeOrigin']!=meta['frames'][1]['timeOrigin'] or meta['frames'][0]['after']>meta['frames'][1]['before']:
+        if count==2 and (meta['frames'][0]['timeOrigin']!=meta['frames'][1]['timeOrigin'] or meta['frames'][0]['after']>meta['frames'][1]['before']):
             raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
         owned_copy(meta_path,dst/meta_path.name)
     return out
 
+def finite_number(value):
+    return isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value)
+
+def validate_motion(row):
+    evidence=row.get('evidence');scenario=row['scenario']
+    if not isinstance(evidence,dict):raise ScopeError('A6_RECEIPT_INVALID')
+    composite=evidence.get('composite' if scenario=='a6-early' else 'motionComposite')
+    if not isinstance(composite,dict):raise ScopeError('A6_RECEIPT_INVALID')
+    kind=composite.get('kind');count=1 if kind=='asset-matched-intermediate' else 2 if kind=='distinct-pair' else 0
+    frames=composite.get('frames');start=composite.get('start')
+    if not count or not isinstance(frames,list) or len(frames)!=count or not finite_number(start) or start<0:raise ScopeError('A6_RECEIPT_INVALID')
+    if count==1:
+        r=composite.get('reference');keys={'assetSha256','staticSha256','referenceFirst','referenceLast','matchDistance','exclusionDistance','foregroundSupport','backgroundSupport'}
+        if not isinstance(r,dict) or set(r)!=keys or r['assetSha256']!='ba8861e982324c7c5d2bde8c4a10d7dee36da909b778016f1b29cf69008ce02d' or r['staticSha256']!='ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20':raise ScopeError('A6_RECEIPT_INVALID')
+        if type(r['referenceFirst']) is not int or type(r['referenceLast']) is not int or not 1<=r['referenceFirst']<=r['referenceLast']<=169:raise ScopeError('A6_RECEIPT_INVALID')
+        if not finite_number(r['matchDistance']) or not finite_number(r['exclusionDistance']) or not 0<=r['matchDistance']<=0.10 or not 0.25<=r['exclusionDistance']<=1 or r['matchDistance']>=r['exclusionDistance']:raise ScopeError('A6_RECEIPT_INVALID')
+        if type(r['foregroundSupport']) is not int or not 32<=r['foregroundSupport']<=16384 or type(r['backgroundSupport']) is not int or not 1024<=r['backgroundSupport']<=16384:raise ScopeError('A6_RECEIPT_INVALID')
+        if not 14746<=r['foregroundSupport']+r['backgroundSupport']<=16384:raise ScopeError('A6_RECEIPT_INVALID')
+    elif 'reference' in composite:raise ScopeError('A6_RECEIPT_INVALID')
+    for frame in frames:
+        if not isinstance(frame,dict) or any(not finite_number(frame.get(k)) for k in ('before','after','timeOrigin')) or frame['timeOrigin']<0 or not start<=frame['before']<=frame['after'] or frame['after']-start>=4500 or not isinstance(frame.get('sha256'),str) or not re.fullmatch('[0-9a-f]{64}',frame['sha256']):raise ScopeError('A6_RECEIPT_INVALID')
+        g=frame.get('geometry');v=frame.get('viewport')
+        if frame.get('source')!='approved-animated-artwork' or not isinstance(g,dict) or not isinstance(v,dict) or any(not finite_number(g.get(k)) for k in ('x','y','width','height')) or any(not finite_number(v.get(k)) for k in ('width','height')) or g['x']<0 or g['y']<0 or g['width']<=0 or g['height']<=0 or not 0<v['width']<=10000 or not 0<v['height']<=10000 or g['x']+g['width']>v['width'] or g['y']+g['height']>v['height']:raise ScopeError('A6_RECEIPT_INVALID')
+    if count==2 and (frames[0]['timeOrigin']!=frames[1]['timeOrigin'] or frames[0]['after']>frames[1]['before']):raise ScopeError('A6_RECEIPT_INVALID')
+    if scenario=='a6-early':
+        c=evidence.get('clock');keys=('start','timeOrigin','beforeInput','pointerEvent','pointerListener','clickEvent','clickListener','afterInput')
+        if not isinstance(c,dict) or any(not finite_number(c.get(k)) for k in keys) or c['start']!=start or c['timeOrigin']!=frames[-1]['timeOrigin'] or frames[-1]['after']>c['beforeInput'] or not c['beforeInput']<=c['pointerEvent']<=c['clickEvent']<=c['clickListener']<=c['afterInput'] or not c['pointerEvent']<=c['pointerListener']<=c['clickListener'] or c['clickListener']-start>=4500:raise ScopeError('A6_RECEIPT_INVALID')
+    else:
+        elapsed=evidence.get('elapsedMs')
+        observed=composite.get('preferenceObservedAt');origin=composite.get('preferenceTimeOrigin')
+        if not finite_number(elapsed) or not 0<=elapsed<4500 or not finite_number(observed) or not finite_number(origin) or origin!=frames[-1]['timeOrigin'] or frames[-1]['after']>observed or abs(observed-start-elapsed)>0.000001:raise ScopeError('A6_RECEIPT_INVALID')
+    artwork=row.get('artwork')
+    if not isinstance(artwork,list) or len(artwork)!=count:raise ScopeError('A6_RECEIPT_INVALID')
+    for i,(meta,frame) in enumerate(zip(artwork,frames)):
+        if not isinstance(meta,dict) or set(meta)!={'frameIndex','sha256','parentSha256','before','after','timeOrigin'} or type(meta['frameIndex']) is not int or meta['frameIndex']!=i or meta['parentSha256']!=frame['sha256'] or any(not finite_number(meta[k]) or meta[k]!=frame[k] for k in ('before','after','timeOrigin')) or not isinstance(meta['sha256'],str) or not re.fullmatch('[0-9a-f]{64}',meta['sha256']):raise ScopeError('A6_RECEIPT_INVALID')
+
+def validate_optional_a6(evidence,scenario):
+    if not isinstance(evidence,dict):raise ScopeError('A6_RECEIPT_INVALID')
+    if 'timing' in evidence:
+        t=evidence['timing'];keys={'source','phase','initialElapsedMs','witnessElapsedMs','sampleIndex','capturesCompleted','sampleBeforeElapsedMs','sampleAfterElapsedMs','beforeInputElapsedMs','afterInputElapsedMs'}
+        if not isinstance(t,dict) or set(t)-keys or ('source' in t and t['source'] not in ('resource-start','navigation-start')) or ('phase' in t and t['phase'] not in ('initial','witness','sample-before','sample-capture','sample-after','pre-input','trusted-input','post-input','compare')):raise ScopeError('A6_RECEIPT_INVALID')
+        for k,v in t.items():
+            if k in ('source','phase'):continue
+            if not finite_number(v) or not 0<=v<=120000 or (k=='sampleIndex' and (type(v) is not int or v>8)) or (k=='capturesCompleted' and (type(v) is not int or v>9)):raise ScopeError('A6_RECEIPT_INVALID')
+        if 'sampleBeforeElapsedMs' in t and 'sampleAfterElapsedMs' in t and t['sampleBeforeElapsedMs']>t['sampleAfterElapsedMs']:raise ScopeError('A6_RECEIPT_INVALID')
+    if 'ownerTiming' in evidence:
+        t=evidence['ownerTiming'];keys={'bindCount','bindTotalMs','bindMaxMs','captureMs','inputMs'}
+        optional={'startSessionMs','sessionRequestMs','initialAuditMs'}
+        if not isinstance(t,dict) or not keys<=set(t) or set(t)-(keys|optional) or type(t['bindCount']) is not int or not 0<=t['bindCount']<=1000 or any(not finite_number(t[k]) or not 0<=t[k]<=120000 for k in set(t)-{'bindCount'}) or t['bindMaxMs']>t['bindTotalMs']:raise ScopeError('A6_RECEIPT_INVALID')
+    if 'x11Diagnostic' in evidence:
+        x=evidence['x11Diagnostic']
+        if not isinstance(x,dict) or set(x)!={'stage','phase','topology'} or x['stage'] not in ('foreground-before','geometry','proof-before','capture','proof-after','proof-changed','foreground-after') or x['phase'] not in ('UNAVAILABLE','OWNERSHIP','GEOMETRY','STACKING','CONTENT_CHILD'):raise ScopeError('A6_RECEIPT_INVALID')
+        t=x['topology'];keys={'inspected','intersecting','full','partial','sameClient','otherClient','ownershipUnknown','complete'}
+        if t is not None and (not isinstance(t,dict) or set(t)!=keys or type(t['complete']) is not bool or any(type(t[k]) is not int or not 0<=t[k]<=256 for k in keys-{'complete'}) or t['intersecting']>t['inspected'] or t['full']+t['partial']!=t['intersecting'] or t['sameClient']+t['otherClient']+t['ownershipUnknown']>t['full']):raise ScopeError('A6_RECEIPT_INVALID')
+    if 'checkpoints' in evidence:
+        c=evidence['checkpoints'];motion={'trustedCreateWithinLimit','editorTitleFocus'};layout={'effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus'}
+        if not isinstance(c,dict) or set(c)-(motion|layout) or (set(c)&motion and scenario!='a6-early') or (set(c)&layout and scenario not in ('a6-600x480','a6-narrow')):raise ScopeError('A6_RECEIPT_INVALID')
+        for k,v in c.items():
+            if k=='effectiveViewport':
+                if not isinstance(v,dict) or set(v)!={'width','height'} or any(type(v[x]) is not int or not 1<=v[x]<=4096 for x in ('width','height')):raise ScopeError('A6_RECEIPT_INVALID')
+            elif v is not True:raise ScopeError('A6_RECEIPT_INVALID')
+
 def validate_a6(rows, cases, artifact_sha):
     scenarios={'a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow'}
-    fields={'clock','source','start','witnessInstalled','beforeInput','pointerEvent','pointerListener','clickEvent','clickListener','afterInput','timeOrigin','elapsedMs','composite','motionComposite','staticComposite','frames','before','after','sha256','geometry','viewport','width','height','x','y','crop','left','right','top','bottom','changed','orangeA','orangeB','paleA','paleB','preferenceSource','kind','method','nativeClient','baseline','visualWidth','visualHeight','clientWidth','scrollWidth','scrollBefore','scrollAfter','focusPixels','captureSha256','foreground','foregroundMatch','background','backgroundMatch','frameIndex','parentSha256','devicePixelRatio'}
+    fields={'clock','source','start','witnessInstalled','beforeInput','pointerEvent','pointerListener','clickEvent','clickListener','afterInput','timeOrigin','elapsedMs','composite','motionComposite','staticComposite','frames','before','after','sha256','geometry','viewport','width','height','x','y','crop','left','right','top','bottom','changed','orangeA','orangeB','paleA','paleB','preferenceSource','preferenceObservedAt','preferenceTimeOrigin','kind','method','nativeClient','baseline','visualWidth','visualHeight','clientWidth','scrollWidth','scrollBefore','scrollAfter','focusPixels','captureSha256','foreground','foregroundMatch','background','backgroundMatch','frameIndex','parentSha256','devicePixelRatio','timing','phase','initialElapsedMs','witnessElapsedMs','sampleIndex','capturesCompleted','sampleBeforeElapsedMs','sampleAfterElapsedMs','beforeInputElapsedMs','afterInputElapsedMs','ownerTiming','bindCount','bindTotalMs','bindMaxMs','captureMs','inputMs','startSessionMs','sessionRequestMs','initialAuditMs','reference','assetSha256','staticSha256','referenceFirst','referenceLast','matchDistance','exclusionDistance','foregroundSupport','backgroundSupport','x11Diagnostic','stage','topology','inspected','intersecting','full','partial','sameClient','otherClient','ownershipUnknown','complete','checkpoints','trustedCreateWithinLimit','editorTitleFocus','effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus'}
     def value(v,depth=0):
         if depth>9: raise ScopeError('A6_RECEIPT_INVALID')
         if v is None or isinstance(v,bool): return
@@ -153,7 +251,9 @@ def validate_a6(rows, cases, artifact_sha):
         if status=='pass' and row.get('nativeBindingVerified') is not True: raise ScopeError('A6_RECEIPT_INVALID')
         for k in ('reason','evidence','artwork'):
             if k in row: value(row[k])
+        if 'evidence' in row:validate_optional_a6(row['evidence'],scenario)
         if scenario in ('a6-early','a6-inflight') and status=='pass' and row.get('artworkFramesRetained') is not True: raise ScopeError('A6_RECEIPT_INVALID')
+        if scenario in ('a6-early','a6-inflight') and status=='pass':validate_motion(row)
     return rows
 
 def artwork_publication_eligible(scope_exit, display_handback, isolated, cases, rows):
@@ -199,8 +299,10 @@ def main():
             raise ScopeError('BUILD_PROVENANCE_MISMATCH')
         static=candidate_source/'src/assets/vortex-static.png'
         if sha(static)!='ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20': raise ScopeError('STATIC_ART_IDENTITY_MISMATCH')
-        for source,name in [(artifact,'kareero'),(driver,'tauri-driver'),(node,'node'),(static,'vortex-static.png')]:
+        animated=candidate_source/'src/assets/vortex.png';verify_animated_asset(animated)
+        for source,name in [(artifact,'kareero'),(driver,'tauri-driver'),(node,'node'),(static,'vortex-static.png'),(animated,'vortex.png')]:
             owned_copy(source,work/name)
+        verify_animated_asset(work/'vortex.png')
         target=work/'fixture';target.mkdir(mode=0o700)
         for source in fixture.rglob('*'):
             relative=source.relative_to(fixture)
@@ -306,11 +408,14 @@ def main():
         baseline.verify(candidate_source,baseline.candidate_entries(repo),False);baseline.guard_checkout(repo);baseline.guard_verification(repo)
         if sha(artifact)!=expected_artifact or artifact.stat().st_size!=13756224 or sha(driver)!=expected_driver or sha(Path('/usr/bin/WebKitWebDriver'))!=native_driver_sha:raise ScopeError('BUILD_PROVENANCE_MISMATCH')
         facts['phase']='scope-complete'
-        if artwork_publication_eligible(facts['scopeExit'],facts['displayHandback'],isolated,cases,a6_rows):
+        artwork_eligible=artwork_publication_eligible(facts['scopeExit'],facts['displayHandback'],isolated,cases,a6_rows)
+        if artwork_eligible:
             artwork=export_artwork(work/'artwork',temp,cases,a6_rows)
             if artwork:
                 with Path(os.environ['GITHUB_OUTPUT']).open('a',encoding='utf8') as output: output.write(f'artwork={artwork}\n')
                 facts['artworkReady']=True
+        elif isolated.get('outcome')=='PASS':
+            raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
         if facts['scopeExit'] != 0 or facts['displayHandback']!='CLOSED' or isolated.get('outcome')!='PASS':
             raise ScopeError('SCOPE_OR_CONTROL_INCOMPLETE')
         facts['outcome']='PASS'

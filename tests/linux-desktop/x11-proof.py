@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 phase='UNAVAILABLE'
+topology={'inspected':0,'intersecting':0,'full':0,'partial':0,'sameClient':0,'otherClient':0,'ownershipUnknown':0,'complete':False}
 
 def fail():
     raise ValueError('X11_VISIBILITY_UNAVAILABLE')
@@ -26,7 +27,7 @@ def info(window):
 
 def main():
     global phase
-    if len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3]!='--diagnostic') or any(not re.fullmatch(r'[1-9][0-9]{0,12}',arg) for arg in sys.argv[1:3]): fail()
+    if len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3] not in ('--diagnostic','--topology-diagnostic')) or any(not re.fullmatch(r'[1-9][0-9]{0,12}',arg) for arg in sys.argv[1:3]): fail()
     target=int(sys.argv[1]);expected_pid=int(sys.argv[2]);x=ctypes.CDLL('libX11.so.6');res=ctypes.CDLL('libXRes.so.1')
     class IdSpec(ctypes.Structure):
         _fields_=[('client',ctypes.c_ulong),('mask',ctypes.c_uint)]
@@ -91,11 +92,22 @@ def main():
         while pending:
             window=pending.pop();seen+=1
             if seen>256: fail()
+            topology['inspected']=seen
             child=info(window)
             if child['mapped'] and child['kind']=='InputOutput' and client['x']<child['x']+child['width'] and child['x']<client['x']+client['width'] and client['y']<child['y']+child['height'] and child['y']<client['y']+client['height']:
-                if content is not None or any(child[k]!=client[k] for k in ('x','y','width','height')) or client_identity(window)!=target_client: fail()
+                topology['intersecting']+=1
+                full=not any(child[k]!=client[k] for k in ('x','y','width','height'))
+                topology['full' if full else 'partial']+=1
+                if content is not None or not full: fail()
+                try:child_client=client_identity(window)
+                except (ValueError,OSError,UnicodeError,subprocess.SubprocessError):
+                    topology['ownershipUnknown']+=1;raise
+                if child_client!=target_client:
+                    topology['otherClient']+=1;fail()
+                topology['sameClient']+=1
                 content=window
             _,_,children=tree(window);pending.extend(children)
+        topology['complete']=True
         if content is None: fail()
         print(json.dumps({**{k:client[k] for k in ('x','y','width','height')},'content':content,'client':target_client}))
     finally:
@@ -106,4 +118,6 @@ if __name__=='__main__':
     except (ValueError,OSError,UnicodeError,subprocess.SubprocessError):
         if len(sys.argv)==4 and sys.argv[3]=='--diagnostic':
             print('X11_DIAGNOSTIC='+phase,file=sys.stderr)
+        elif len(sys.argv)==4 and sys.argv[3]=='--topology-diagnostic':
+            print(json.dumps({'phase':phase,'topology':topology},separators=(',',':')),file=sys.stderr)
         sys.exit(1)

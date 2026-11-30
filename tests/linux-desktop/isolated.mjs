@@ -19,7 +19,8 @@ try {
   await progress('node-start');
   if(process.env.KAR13_MODE!=='ordinary'||!work||!valid.test(process.env.KAR13_ARTIFACT_SHA||'')||!valid.test(process.env.KAR13_DRIVER_SHA||'')||!valid.test(process.env.KAR13_NATIVE_DRIVER_SHA||'')||
      await sha(process.env.KAR13_ARTIFACT)!==process.env.KAR13_ARTIFACT_SHA||await sha(process.env.KAR13_DRIVER)!==process.env.KAR13_DRIVER_SHA||
-     await sha(process.env.KAR13_A6_STATIC_ART)!=='ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20')stop('INPUT_IDENTITY_UNAVAILABLE');
+     await sha(process.env.KAR13_A6_STATIC_ART)!=='ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20'||
+     await sha(process.env.KAR13_A6_ANIMATED_ART)!=='ba8861e982324c7c5d2bde8c4a10d7dee36da909b778016f1b29cf69008ce02d')stop('INPUT_IDENTITY_UNAVAILABLE');
   const status=await readFile('/proc/self/status','utf8');
   if(process.getuid()===0||!/^NoNewPrivs:\s*1$/m.test(status)||!/^CapEff:\s*0+$/m.test(status)||
      await readlink('/proc/self/ns/net')!==process.env.KAR13_NET)stop('SCOPE_CREDENTIALS_UNAVAILABLE');

@@ -8,9 +8,15 @@ export function createDriver({openOwner}) {
   return async function startSession({scenario,startupMotion='system'} = {}) {
     if (typeof scenario !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(scenario)) fail('SCENARIO_INVALID','not-launched');
     if (!['system','reduce'].includes(startupMotion)) fail('STARTUP_MOTION_UNSUPPORTED','not-launched');
+    const startSessionAt=performance.now();
     const owner = await openOwner({scenario,startupMotion});
+    const startSessionMs=performance.now()-startSessionAt;
     if (!owner || typeof owner.bind !== 'function' || typeof owner.close !== 'function') fail('OWNER_INVALID');
     let closed = false;
+    const timing={bindCount:0,bindTotalMs:0,bindMaxMs:0,captureMs:0,inputMs:0};let timingValid=true;
+    for(const [key,value] of Object.entries({startSessionMs,...owner.startupTiming})){
+      if(['startSessionMs','sessionRequestMs','initialAuditMs'].includes(key)&&Number.isFinite(value)&&value>=0&&value<=120000)timing[key]=value;
+    }
     const base = `/session/${encodeURIComponent(owner.sessionId)}`;
     const agent = new http.Agent({keepAlive:false, proxyEnv:{}});
     async function call(method,path,body) {
@@ -41,9 +47,16 @@ export function createDriver({openOwner}) {
     }
     async function bind() {
       if(closed)fail('SESSION_CLOSED');
-      const b=validateBinding(await owner.bind(),owner.appSha256);
-      if(b.sessionId!==owner.sessionId)fail('SESSION_CHANGED');
-      return b;
+      const start=performance.now();
+      try{
+        const b=validateBinding(await owner.bind(),owner.appSha256);
+        if(b.sessionId!==owner.sessionId)fail('SESSION_CHANGED');
+        return b;
+      }finally{
+        const elapsed=performance.now()-start;
+        if(!Number.isFinite(elapsed)||elapsed<0||elapsed>120000||++timing.bindCount>1000)timingValid=false;
+        else{timing.bindTotalMs+=elapsed;timing.bindMaxMs=Math.max(timing.bindMaxMs,elapsed)}
+      }
     }
     async function guarded(fn) {
       const before=await bind();let value,error;
@@ -54,12 +67,23 @@ export function createDriver({openOwner}) {
     return Object.freeze({
       startupMotionEvidence:owner.startupMotionEvidence,
       bind,
+      timing(){
+        if(!timingValid||Object.values(timing).some(n=>!Number.isFinite(n)||n<0||n>120000))fail('TIMING_UNAVAILABLE');
+        return {...timing};
+      },
       // Only reviewed read-only observations and passive event witnesses belong here.
       async observeRenderer(script,args=[]) {
         if(typeof script!=='string'||script.length>32768||!Array.isArray(args))fail('OBSERVATION_INVALID');
         return (await guarded(()=>call('POST','/execute/sync',{script,args}))).value;
       },
+      async observeRendererBound(script,args=[]) {
+        if(typeof script!=='string'||script.length>32768||!Array.isArray(args))fail('OBSERVATION_INVALID');
+        const result=await guarded(()=>call('POST','/execute/sync',{script,args}));
+        return {value:result.value,bindingBefore:result.before,bindingAfter:result.after};
+      },
       async capture() {
+        const start=performance.now();
+        try{
         const metricScript='return {width:window.innerWidth,height:window.innerHeight,dpr:window.devicePixelRatio};';
         const r=await guarded(async()=>{
           const metrics=await call('POST','/execute/sync',{script:metricScript,args:[]});
@@ -78,10 +102,14 @@ export function createDriver({openOwner}) {
            pixelWidth!==physical?.geometry?.width||pixelHeight!==physical?.geometry?.height||
            Math.abs(pixelWidth-metrics.width*metrics.dpr)>1||Math.abs(pixelHeight-metrics.height*metrics.dpr)>1)fail('CAPTURE_GEOMETRY_UNAVAILABLE');
         return {png,bindingBefore:r.before,bindingAfter:r.after,geometry:{cssWidth:metrics.width,cssHeight:metrics.height,pixelWidth,pixelHeight}};
+        }finally{timing.captureMs+=performance.now()-start}
       },
       async input(actions) {
+        const start=performance.now();
+        try{
         if(!Array.isArray(actions)||!actions.length||actions.length>4||actions.some(s=>!s||!['pointer','key'].includes(s.type)||!Array.isArray(s.actions)||s.actions.length>64))fail('INPUT_INVALID');
         const r=await guarded(()=>call('POST','/actions',{actions}));return {bindingBefore:r.before,bindingAfter:r.after};
+        }finally{timing.inputMs+=performance.now()-start}
       },
       async setMedia(feature,value) {
         if(typeof owner.setMedia!=='function')fail('MEDIA_UNAVAILABLE');

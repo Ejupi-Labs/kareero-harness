@@ -1,19 +1,39 @@
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
-import { compareArt, compareStatic, decodePng, deriveArtwork, paintedFocus } from './pixels.mjs';
+import { compareArt, compareStatic, crc32, decodePng, deriveArtwork, paintedFocus } from './pixels.mjs';
+import { buildReference, matchIntermediate } from './reference.mjs';
 
 const LIMIT = 4500;
 const MOTION_SOURCES=['os','gtk','gtk-setting','gtk-xsettings','webview-emulation'];
-class A6Issue extends Error { constructor(kind, message) { super(message); this.kind=kind; } }
+class A6Issue extends Error { constructor(kind, message, diagnostic) { super(message); this.kind=kind; this.diagnostic=diagnostic; } }
 const fail = (reason) => { throw new A6Issue('fail',reason); };
-const blocked = (reason) => { throw new A6Issue('blocked',reason); };
+const blocked = (reason,diagnostic) => { throw new A6Issue('blocked',reason,diagnostic); };
 const check = (condition, reason) => { if (!condition) fail(reason); };
 const finite = (...values) => values.every(Number.isFinite);
+function x11Diagnostic(error) {
+  try {
+    const x=error?.x11Diagnostic;
+    if(!x || !['foreground-before','geometry','proof-before','capture','proof-after','proof-changed','foreground-after'].includes(x.stage) || !['UNAVAILABLE','OWNERSHIP','GEOMETRY','STACKING','CONTENT_CHILD'].includes(x.phase)) return;
+    if(x.topology===null) return {stage:x.stage,phase:x.phase,topology:null};
+    const t=x.topology,keys=['inspected','intersecting','full','partial','sameClient','otherClient','ownershipUnknown'];
+    if(!t || keys.some(k=>!Number.isSafeInteger(t[k]) || t[k]<0 || t[k]>256) || typeof t.complete!=='boolean' || t.intersecting>t.inspected || t.full+t.partial!==t.intersecting || t.sameClient+t.otherClient+t.ownershipUnknown>t.full) return;
+    return {stage:x.stage,phase:x.phase,topology:{...Object.fromEntries(keys.map(k=>[k,t[k]])),complete:t.complete}};
+  } catch { return; }
+}
+function ownerTiming(value) {
+  try {
+    const mandatory=['bindTotalMs','bindMaxMs','captureMs','inputMs'],optional=['startSessionMs','sessionRequestMs','initialAuditMs'];
+    if(!value || !Number.isSafeInteger(value.bindCount) || value.bindCount<0 || value.bindCount>1000 || mandatory.some(k=>!Number.isFinite(value[k]) || value[k]<0 || value[k]>120000) || value.bindMaxMs>value.bindTotalMs) return;
+    const result={bindCount:value.bindCount,...Object.fromEntries(mandatory.map(k=>[k,value[k]]))};
+    for(const k of optional) if(Number.isFinite(value[k]) && value[k]>=0 && value[k]<=120000) result[k]=value[k];
+    return result;
+  } catch { return; }
+}
 const sameIdentity = (a,b) => a.appSha256.toLowerCase()===b.appSha256.toLowerCase() && ['sessionId','appPid','windowId','displayId','targetId','profileId','origin','documentUrl'].every(k => a[k]===b[k]);
 async function shared(stage,fn) {
   try { return await fn(); }
-  catch(e) { if(e instanceof A6Issue) throw e; const code=typeof e?.code==='string' && /^[A-Z0-9_]{1,64}$/.test(e.code)?e.code:'UNAVAILABLE'; blocked(`${stage}: ${code}`); }
+  catch(e) { if(e instanceof A6Issue) throw e; let code;try {code=e?.code;}catch{} blocked(`${stage}: ${typeof code==='string' && /^[A-Z0-9_]{1,64}$/.test(code)?code:'UNAVAILABLE'}`,x11Diagnostic(e)); }
 }
 
 function bundledDocument(value) {
@@ -35,18 +55,19 @@ function pair(base,before,after) {
   base.lastMonotonicMs=after.monotonicMs;
 }
 async function read(session,base,script,args=[]) {
-  const before=await shared('observation binding',()=>session.bind()); pair(base,before,before);
-  const result=await shared('renderer observation',()=>session.observeRenderer(script,args));
-  const after=await shared('observation binding',()=>session.bind()); pair(base,before,after);
-  return result;
+  if(typeof session.observeRendererBound!=='function') blocked('bound renderer observation unavailable');
+  const result=await shared('renderer observation',()=>session.observeRendererBound(script,args));
+  pair(base,result?.bindingBefore,result?.bindingAfter);
+  return result.value;
 }
 async function capture(session,base,s) {
   const result=await shared('composited capture',()=>session.capture()); pair(base,result?.bindingBefore,result?.bindingAfter);
   if (!Buffer.isBuffer(result.png)) blocked('composited PNG capture unavailable');
   const g=result.geometry;
   if(!g || !finite(g.cssWidth,g.cssHeight,g.pixelWidth,g.pixelHeight) || g.cssWidth!==s.width || g.cssHeight!==s.height || (g.cssX??0)!==0 || (g.cssY??0)!==0) blocked('full viewport capture-to-CSS mapping unavailable');
-  let p;try {p=decodePng(result.png);} catch {blocked('composited PNG format unavailable');}
-  if(p.width!==g.pixelWidth || p.height!==g.pixelHeight) blocked('capture pixel geometry mismatch');
+  const p=result.png;
+  if(p.length<33 || p.subarray(0,8).toString('hex')!=='89504e470d0a1a0a' || p.readUInt32BE(8)!==13 || p.toString('ascii',12,16)!=='IHDR' || crc32(p.subarray(12,29))!==p.readUInt32BE(29)) blocked('composited PNG format unavailable');
+  if(p.readUInt32BE(16)!==g.pixelWidth || p.readUInt32BE(20)!==g.pixelHeight || !finite(s.dpr) || s.dpr<=0 || Math.abs(g.pixelWidth-s.width*s.dpr)>1 || Math.abs(g.pixelHeight-s.height*s.dpr)>1) blocked('capture pixel geometry mismatch');
   return result.png;
 }
 async function input(session,base,actions) {
@@ -64,7 +85,7 @@ const hit=point&&document.elementFromPoint(point.x,point.y);
 const resources=img?performance.getEntriesByName(img.currentSrc).filter(e=>e.entryType==='resource'):[];
 const nav=performance.getEntriesByType('navigation')[0];
 return {origin:location.origin,documentUrl:location.href,timeOrigin:performance.timeOrigin,now:performance.now(),navStart:nav?.startTime??null,resourceStart:resources.at(-1)?.startTime??null,
- width:innerWidth,height:innerHeight,visualWidth:visualViewport?.width??null,visualHeight:visualViewport?.height??null,
+ width:innerWidth,height:innerHeight,dpr:devicePixelRatio,visualWidth:visualViewport?.width??null,visualHeight:visualViewport?.height??null,
  reduced:matchMedia('(prefers-reduced-motion: reduce)').matches,constrained:matchMedia('(max-width: 900px), (max-height: 600px)').matches,
  route:document.querySelector('.app-shell')?.dataset.route,focus:document.activeElement?.dataset.focus??null,
  animated:!!img,animationVisible:visible(img),animationSrc:img?.currentSrc??null,animationRect:ir,staticVisible:visible(stat),staticSrc:stat?.currentSrc??null,staticRect:sr,
@@ -81,7 +102,7 @@ const rect=e=>{if(!e)return null;const r=e.getBoundingClientRect();return {x:r.x
 const cs=area&&getComputedStyle(area), fs=focus&&getComputedStyle(focus),canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
 if(ctx&&cs)ctx.font=cs.font;
 const rgb=fs?.outlineColor?.match(/^rgb\\((\\d+),\\s*(\\d+),\\s*(\\d+)\\)$/)?.slice(1).map(Number)??null;
-return {origin:location.origin,documentUrl:location.href,timeOrigin:performance.timeOrigin,now:performance.now(),route:document.querySelector('.app-shell')?.dataset.route,width:innerWidth,height:innerHeight,visualWidth:visualViewport?.width??null,visualHeight:visualViewport?.height??null,
+return {origin:location.origin,documentUrl:location.href,timeOrigin:performance.timeOrigin,now:performance.now(),route:document.querySelector('.app-shell')?.dataset.route,width:innerWidth,height:innerHeight,dpr:devicePixelRatio,visualWidth:visualViewport?.width??null,visualHeight:visualViewport?.height??null,
  clientWidth:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth,scrollY,focus:focus?.dataset.focus??null,
  focusVisible:!!focus?.matches(':focus-visible'),outlineStyle:fs?.outlineStyle??null,outlineWidth:parseFloat(fs?.outlineWidth??'0'),outlineColor:rgb,focusRect:rect(focus),
  textareaWidth:area?.clientWidth??0,textareaScrollHeight:area?.scrollHeight??0,textareaClientHeight:area?.clientHeight??0,
@@ -111,7 +132,7 @@ function sameRenderer(a,b) {
 }
 function artStable(a,b) {
   sameRenderer(a,b);
-  check(a.width===b.width && a.height===b.height && a.animationSrc===b.animationSrc && b.animated && b.animationVisible,'viewport or animation changed or became invisible');
+  check(a.width===b.width && a.height===b.height && a.dpr===b.dpr && a.animationSrc===b.animationSrc && b.animated && b.animationVisible,'viewport or animation changed or became invisible');
   for(const k of ['x','y','width','height']) check(finite(a.animationRect?.[k],b.animationRect?.[k]) && Math.abs(a.animationRect[k]-b.animationRect[k])<.05,'artwork geometry changed');
 }
 function pointer(x,y) { return [{type:'pointer',id:'a6-pointer',parameters:{pointerType:'mouse'},actions:[{type:'pointerMove',duration:0,origin:'viewport',x,y},{type:'pointerDown',button:0},{type:'pointerUp',button:0}]}]; }
@@ -121,18 +142,56 @@ async function typeText(session,base,text) {
   for(let i=0;i<characters.length;i+=32) await input(session,base,keys(characters.slice(i,i+32).join('')));
 }
 
-async function motionEvidence(session,base,initial) {
+function noteTime(timing,phase,key,now,start) {
+  const value=now-start;
+  if(!finite(value) || value<0 || value>120000) blocked('renderer elapsed timing unavailable');
+  timing.phase=phase;if(key)timing[key]=value;
+}
+function startTiming(timing,initial) {
+  const start=clockStart(initial);timing.source=Number.isFinite(initial.resourceStart)?'resource-start':'navigation-start';
+  timing.capturesCompleted=0;noteTime(timing,'initial','initialElapsedMs',initial.now,start);return start;
+}
+async function capturedFrame(session,base,previous,start,timing,index) {
+  timing.sampleIndex=index;delete timing.sampleBeforeElapsedMs;delete timing.sampleAfterElapsedMs;timing.phase='sample-before';
+  const before=state(await read(session,base,STATE),base);artStable(previous,before);
+  noteTime(timing,'sample-before','sampleBeforeElapsedMs',before.now,start);
+  check(before.now-start<LIMIT,'entrance ended before a frame');
+  timing.phase='sample-capture';
+  const png=await capture(session,base,before);
+  timing.sampleIndex=index;timing.capturesCompleted=index+1;
+  const after=state(await read(session,base,STATE),base);artStable(before,after);
+  noteTime(timing,'sample-after','sampleAfterElapsedMs',after.now,start);
+  check(after.now-start<LIMIT,'entrance ended during capture');
+  return {png,after,frame:{before:before.now,after:after.now,timeOrigin:before.timeOrigin,source:'approved-animated-artwork',geometry:{...before.animationRect},viewport:{width:before.width,height:before.height}}};
+}
+function referenceProof(sample,initial,ref) {
+  try {
+    const reference=matchIntermediate(sample.png,{width:initial.width,height:initial.height},initial.animationRect,ref);
+    const proof=deriveArtwork(sample.png,{width:initial.width,height:initial.height},initial.animationRect);
+    const parentSha256=createHash('sha256').update(sample.png).digest('hex');
+    const artworkFrames=[{png:proof.png,sha256:createHash('sha256').update(proof.png).digest('hex'),parentSha256,frameIndex:0}];
+    return {kind:'asset-matched-intermediate',frames:[{...sample.frame,sha256:parentSha256}],reference,artworkFrames};
+  } catch { blocked('asset-matched intermediate unavailable or ambiguous'); }
+}
+
+async function motionEvidence(session,base,initial,timing) {
   wide(initial); const start=clockStart(initial);
+  timing.sampleIndex=0;
   check(initial.now-start<LIMIT,'entrance timing window already missed');
   let weakProof=false;
   function withinWindow(now,reason) {
     if(now-start>=LIMIT) { if(weakProof) blocked('derived artwork proof did not qualify before the deadline'); fail(reason); }
   }
   async function sample(previous) {
+    timing.sampleIndex=timing.capturesCompleted;delete timing.sampleBeforeElapsedMs;delete timing.sampleAfterElapsedMs;timing.phase='sample-before';
     const before=state(await read(session,base,STATE),base); artStable(previous,before);
+    noteTime(timing,'sample-before','sampleBeforeElapsedMs',before.now,start);
     withinWindow(before.now,'entrance ended before a frame');
+    timing.phase='sample-capture';
     const png=await capture(session,base,before);
+    timing.capturesCompleted++;
     const after=state(await read(session,base,STATE),base); artStable(before,after);
+    noteTime(timing,'sample-after','sampleAfterElapsedMs',after.now,start);
     withinWindow(after.now,'entrance ended during capture');
     return {png,after,frame:{before:before.now,after:after.now,timeOrigin:before.timeOrigin,sha256:createHash('sha256').update(png).digest('hex'),source:'approved-animated-artwork',geometry:{...before.animationRect},viewport:{width:before.width,height:before.height}}};
   }
@@ -149,7 +208,7 @@ async function motionEvidence(session,base,initial) {
       const proofA=decodePng(artworkFrames[0].png),proofB=decodePng(artworkFrames[1].png);
       let proofChanges=0;for(let i=0;i<proofA.pixels.length;i+=3) if(proofA.pixels[i]!==proofB.pixels[i] || proofA.pixels[i+1]!==proofB.pixels[i+1] || proofA.pixels[i+2]!==proofB.pixels[i+2]) proofChanges++;
       if(proofChanges<32) { weakProof=true;first=second;continue; }
-      return {start,after:second.after,pixels,source:Number.isFinite(initial.resourceStart)?'resource-start':'navigation-start',frames:[first.frame,second.frame],artworkFrames};
+      return {kind:'distinct-pair',start,after:second.after,pixels,source:Number.isFinite(initial.resourceStart)?'resource-start':'navigation-start',frames:[first.frame,second.frame],artworkFrames};
     } catch(e) {
       if(e instanceof A6Issue) throw e;
       if(e.message==='Artwork proof classification unavailable') { weakProof=true;first=second;continue; }
@@ -161,22 +220,32 @@ async function motionEvidence(session,base,initial) {
   fail('no changing composited artwork before deadline');
 }
 
-async function early(session,base) {
+async function early(session,base,ref,timing,checkpoints) {
   const initial=state(await read(session,base,STATE),base); wide(initial);
+  const start=startTiming(timing,initial);
   const installed=await read(session,base,WITNESS);
   if(!installed || !finite(installed.now,installed.timeOrigin)) blocked('trusted-event witness unavailable');
   check(installed.timeOrigin===initial.timeOrigin && installed.now>=initial.now,'witness not on initial navigation');
-  const motion=await motionEvidence(session,base,initial);
-  const before=state(await read(session,base,STATE),base); artStable(motion.after,before);
-  check(before.actionHit && before.point && before.now-motion.start<LIMIT,'Create unavailable before entrance ended');
+  noteTime(timing,'witness','witnessElapsedMs',installed.now,start);
+  const motion=ref?await capturedFrame(session,base,initial,start,timing,0):await motionEvidence(session,base,initial,timing);
+  const before=ref?motion.after:state(await read(session,base,STATE),base); artStable(motion.after,before);
+  noteTime(timing,'pre-input','beforeInputElapsedMs',before.now,start);
+  check(before.actionHit && before.point && before.now-start<LIMIT,'Create unavailable before entrance ended');
+  timing.phase='trusted-input';
   await input(session,base,pointer(before.point.x,before.point.y));
   const after=state(await read(session,base,STATE),base); sameRenderer(before,after);
   const down=after.witness.find(e=>e.type==='pointerdown'&&e.action==='create'&&e.trusted===true);
   const click=after.witness.find(e=>e.type==='click'&&e.action==='create'&&e.trusted===true);
   check(!!down && !!click && down.timeOrigin===initial.timeOrigin && click.timeOrigin===initial.timeOrigin,'trusted Create events missing');
-  check(finite(down.eventTime,down.listenerTime,click.eventTime,click.listenerTime) && down.eventTime>=before.now && click.eventTime>=down.eventTime && down.listenerTime>=down.eventTime && click.listenerTime>=click.eventTime && click.listenerTime>=down.listenerTime && after.now>=click.listenerTime && down.eventTime-motion.start<LIMIT && click.eventTime-motion.start<LIMIT && click.listenerTime-motion.start<LIMIT,'trusted input timing not proven');
+  noteTime(timing,'post-input','afterInputElapsedMs',after.now,start);
+  check(finite(down.eventTime,down.listenerTime,click.eventTime,click.listenerTime) && down.eventTime>=before.now && click.eventTime>=down.eventTime && down.listenerTime>=down.eventTime && click.listenerTime>=click.eventTime && click.listenerTime>=down.listenerTime && after.now>=click.listenerTime && down.eventTime-start<LIMIT && click.eventTime-start<LIMIT && click.listenerTime-start<LIMIT,'trusted input timing not proven');
+  checkpoints.trustedCreateWithinLimit=true;
   check(after.route==='editor' && after.editor && after.focus==='title' && !after.animated,'Create, title focus or dismissal not established');
-  return {clock:{source:motion.source,start:motion.start,witnessInstalled:installed.now,beforeInput:before.now,pointerEvent:down.eventTime,pointerListener:down.listenerTime,clickEvent:click.eventTime,clickListener:click.listenerTime,afterInput:after.now,timeOrigin:initial.timeOrigin},elapsedMs:click.listenerTime-motion.start,composite:{...motion.pixels,frames:motion.frames},viewport:{width:initial.width,height:initial.height},artworkFrames:motion.artworkFrames};
+  checkpoints.editorTitleFocus=true; timing.phase='compare';
+  const proof=ref?referenceProof(motion,initial,ref):{kind:motion.kind,frames:motion.frames,artworkFrames:motion.artworkFrames,...motion.pixels};
+  const {artworkFrames,...composite}=proof;
+  composite.start=start;
+  return {clock:{source:timing.source,start,witnessInstalled:installed.now,beforeInput:before.now,pointerEvent:down.eventTime,pointerListener:down.listenerTime,clickEvent:click.eventTime,clickListener:click.listenerTime,afterInput:after.now,timeOrigin:initial.timeOrigin},elapsedMs:click.listenerTime-start,composite,viewport:{width:initial.width,height:initial.height},artworkFrames};
 }
 
 function staticState(s) {
@@ -218,16 +287,23 @@ async function startup(session,base) {
   check(keyboard && reached,'keyboard could not reach Create on reduced startup');
   return {preferenceSource:proof.source,viewport:{width:observed.width,height:observed.height},composite:staticProof};
 }
-async function dynamic(session,base) {
+async function dynamic(session,base,ref,timing) {
   const initial=state(await read(session,base,STATE),base);
-  const motion=await motionEvidence(session,base,initial);
-  const before=state(await read(session,base,STATE),base); artStable(motion.after,before);
+  wide(initial); const start=startTiming(timing,initial);
+  const motion=ref?await capturedFrame(session,base,initial,start,timing,0):await motionEvidence(session,base,initial,timing);
+  const before=ref?motion.after:state(await read(session,base,STATE),base); artStable(motion.after,before);
+  noteTime(timing,'pre-input','beforeInputElapsedMs',before.now,start);
+  check(before.now-start<LIMIT,'media change unavailable before entrance ended'); timing.phase='trusted-input';
   if(typeof session.setMedia!=='function') blocked('media emulation unavailable');
   const bindingBefore=await shared('media binding',()=>session.bind()); pair(base,bindingBefore,bindingBefore);
   const result=await shared('reduce media',()=>session.setMedia('prefers-reduced-motion','reduce'));
   const bindingAfter=await shared('media binding',()=>session.bind()); pair(base,bindingBefore,bindingAfter);
   if(!result || !MOTION_SOURCES.includes(result.source)) blocked('media change provenance unavailable');
-  const reduced=await observePreference(session,base,before,true,motion.start+LIMIT);
+  const reduced=await observePreference(session,base,before,true,start+LIMIT);
+  noteTime(timing,'post-input','afterInputElapsedMs',reduced.now,start); timing.phase='compare';
+  const proof=ref?referenceProof(motion,initial,ref):{kind:motion.kind,frames:motion.frames,artworkFrames:motion.artworkFrames,...motion.pixels};
+  const {artworkFrames,...motionComposite}=proof;
+  Object.assign(motionComposite,{start,preferenceObservedAt:reduced.now,preferenceTimeOrigin:reduced.timeOrigin});
   staticState(reduced); check(reduced.actionHit,'Create unavailable after reducing motion'); const staticProof=await staticCapture(session,base,reduced);
   const beforeRestore=state(await read(session,base,STATE),base);sameRenderer(reduced,beforeRestore);staticState(beforeRestore);
   const restoreBefore=await shared('media binding',()=>session.bind());pair(base,restoreBefore,restoreBefore);
@@ -236,7 +312,7 @@ async function dynamic(session,base) {
   if(!restore || !MOTION_SOURCES.includes(restore.source)) blocked('media restoration provenance unavailable');
   const restored=await observePreference(session,base,beforeRestore,false,beforeRestore.now+1500);
   check(!restored.reduced && !restored.animated && restored.staticVisible && restored.actionHit,'animation restarted or action became unavailable');
-  return {preferenceSource:result.source,elapsedMs:reduced.now-motion.start,motionComposite:{...motion.pixels,frames:motion.frames},staticComposite:staticProof,artworkFrames:motion.artworkFrames};
+  return {preferenceSource:result.source,elapsedMs:reduced.now-start,motionComposite,staticComposite:staticProof,artworkFrames};
 }
 
 async function observePreference(session,base,previous,expected,deadline) {
@@ -251,7 +327,7 @@ async function observePreference(session,base,previous,expected,deadline) {
   blocked('effective media change not observed within bounded reads');
 }
 
-async function reflow(session,base,mode) {
+async function reflow(session,base,mode,checkpoints) {
   if(typeof session.setViewport!=='function') blocked('CSS viewport override unavailable');
   const baseline=state(await read(session,base,STATE),base);
   if(!finite(baseline.visualWidth,baseline.visualHeight)) blocked('baseline visual viewport dimensions unavailable');
@@ -264,6 +340,7 @@ async function reflow(session,base,mode) {
   sameRenderer(baseline,first);
   if(mode==='600x480') { if(first.width!==600 || first.height!==480) blocked('effective 600x480 viewport unavailable'); }
   else if(!(first.width<600 && first.width<baseline.width)) blocked('genuinely narrower CSS viewport unavailable');
+  if(Number.isInteger(first.width)&&Number.isInteger(first.height)&&first.width>0&&first.height>0&&first.width<=4096&&first.height<=4096) checkpoints.effectiveViewport={width:first.width,height:first.height};
   check(first.width>0 && first.height>0 && first.actionHit,'viewport or Create unavailable');
   await input(session,base,pointer(first.point.x,first.point.y));
   const opened=state(await read(session,base,STATE),base); sameRenderer(first,opened); check(opened.editor&&opened.focus==='title','keyboard starting focus unavailable');
@@ -274,11 +351,14 @@ async function reflow(session,base,mode) {
   const prior=state(await read(session,base,REFLOW),base); sameRenderer(opened,prior);
   const keyboardState=state(await read(session,base,STATE),base); sameRenderer(prior,keyboardState);
   check(keyboardState.witness.some(e=>e.type==='keydown'&&e.trusted===true&&e.timeOrigin===opened.timeOrigin),'trusted keyboard input not observed');
+  checkpoints.trustedKeyboard=true;
   check(prior.route==='editor' && prior.focus==='aim' && prior.titleLength==='Research operations'.length && prior.aimLength==='Synthetic project evidence '.repeat(12).length && prior.textWidth>prior.textareaWidth && prior.textareaScrollHeight>prior.textareaClientHeight,'long synthetic aim wrapping not observed');
+  checkpoints.wrapping=true;
   await input(session,base,keys('\uE004'));
   const after=state(await read(session,base,REFLOW),base); sameRenderer(keyboardState,after);
   if(!after || !finite(after.width,after.height,after.visualWidth,after.visualHeight,after.clientWidth,after.scrollWidth,after.scrollY,prior.scrollY)) blocked('reflow or scroll dimensions unavailable');
   check((mode==='600x480' ? after.width===600 && after.height===480 : after.width<600 && after.width<baseline.width) && after.scrollWidth<=after.clientWidth && after.focus==='save' && after.focusVisible && after.outlineStyle!=='none' && after.outlineWidth>=2 && after.scrollY>prior.scrollY,'reflow, keyboard focus or vertical scroll not established');
+  Object.assign(checkpoints,{verticalScroll:true,noHorizontalScroll:true,domFocus:true});
   const image=await capture(session,base,after);
   const final=state(await read(session,base,REFLOW),base); sameRenderer(after,final);
   check(final?.focus==='save' && final.focusVisible && final.scrollY===after.scrollY && ['x','y','width','height'].every(k=>finite(final.focusRect?.[k],after.focusRect?.[k]) && Math.abs(final.focusRect[k]-after.focusRect[k])<.05),'focus or scroll changed during capture');
@@ -289,22 +369,28 @@ async function reflow(session,base,mode) {
 
 export async function runA6({startSession,record}) {
   if(typeof startSession!=='function' || typeof record!=='function') throw new TypeError('A6 requires startSession and record');
+  let reference=null;
+  const animatedPath=process.env.KAR13_A6_ANIMATED_ART, staticPath=process.env.KAR13_A6_STATIC_ART;
+  if(animatedPath!==undefined && isAbsolute(animatedPath) && (staticPath===undefined || isAbsolute(staticPath))) {
+    try { reference=buildReference(await readFile(animatedPath),await readFile(staticPath===undefined?new URL('../../../src/assets/vortex-static.png',import.meta.url):staticPath)); } catch { /* The independent two-frame route remains available. */ }
+  }
   const seenSessions=new Set(); let expectedArtifact, ownershipUnconfirmed=false;
   for(const [scenario,startupMotion,run] of [
-    ['a6-early','system',early], ['a6-reduced-startup','reduce',startup], ['a6-inflight','system',dynamic], ['a6-600x480','system',(s,b)=>reflow(s,b,'600x480')], ['a6-narrow','system',(s,b)=>reflow(s,b,'narrow')]
+    ['a6-early','system',early], ['a6-reduced-startup','reduce',startup], ['a6-inflight','system',dynamic], ['a6-600x480','system',(s,b,_r,_t,c)=>reflow(s,b,'600x480',c)], ['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c)]
   ]) {
     if(ownershipUnconfirmed) {
       await record({scenario,status:'blocked',reason:'withheld: previous session ownership unconfirmed',cleanup:'withheld'});
       continue;
     }
     let session, artifactSha256, attachments, startState='unknown', result={scenario,status:'blocked',reason:'session unavailable'};
+    const timing={},checkpoints={};
     try {
       try { session=await startSession({scenario,startupMotion}); }
       catch(e) {
         let receipt; try { receipt=e?.ownedLaunchState; } catch { /* Unknown ownership remains a hold. */ }
         if(receipt==='not-launched' || receipt==='closed') startState=receipt;
         let code; try { code=e?.code; } catch { /* Do not expose arbitrary error content. */ }
-        blocked(`session start: ${typeof code==='string' && /^[A-Z0-9_]{1,64}$/.test(code)?code:'UNAVAILABLE'}`);
+        blocked(`session start: ${typeof code==='string' && /^[A-Z0-9_]{1,64}$/.test(code)?code:'UNAVAILABLE'}`,x11Diagnostic(e));
       }
       if(!session || typeof session.bind!=='function') blocked('shared session unavailable');
       const base={...await shared('initial binding',()=>session.bind())}; if(!validBinding(base)) blocked('initial foreground/session binding unavailable');
@@ -313,18 +399,23 @@ export async function runA6({startSession,record}) {
       expectedArtifact=artifactSha256;
       if(seenSessions.has(base.sessionId)) fail('session reused between A6 rows');
       seenSessions.add(base.sessionId);
-      const {artworkFrames,...evidence}=await run(session,base);
+      const {artworkFrames,...evidence}=await run(session,base,reference,timing,checkpoints);
+      if(Object.keys(timing).length) evidence.timing={...timing};
+      if(Object.keys(checkpoints).length) evidence.checkpoints={...checkpoints};
       if(artworkFrames) attachments={artworkFrames};
       result={scenario,status:'pass',artifactSha256:base.appSha256.toLowerCase(),nativeBindingVerified:true,evidence};
     } catch(e) {
-      result={scenario,status:e instanceof A6Issue?e.kind:'blocked',reason:e instanceof A6Issue?e.message:'shared capability or observation unavailable',...(artifactSha256?{artifactSha256}:{})};
+      const diagnostic=e instanceof A6Issue?e.diagnostic:x11Diagnostic(e);
+      const partial={...(Object.keys(timing).length?{timing:{...timing}}:{}),...(Object.keys(checkpoints).length?{checkpoints:{...checkpoints}}:{}),...(diagnostic?{x11Diagnostic:diagnostic}:{})};
+      result={scenario,status:e instanceof A6Issue?e.kind:'blocked',reason:e instanceof A6Issue?e.message:'shared capability or observation unavailable',...(artifactSha256?{artifactSha256}:{}),...(Object.keys(partial).length?{evidence:partial}:{})};
     } finally {
       if(session) {
         try {
           const receipt=await session.close();
           if(!receipt || receipt.rootExited!==true || receipt.ownedProcessesZero!==true) throw Error('unconfirmed');
           result.cleanup='closed';
-        } catch { ownershipUnconfirmed=true; result.cleanup='unconfirmed'; if(result.status==='pass') { result.status='blocked'; result.reason='owned teardown unconfirmed'; delete result.evidence; } }
+        } catch(e) { ownershipUnconfirmed=true; result.cleanup='unconfirmed'; if(result.status==='pass') { result.status='blocked'; result.reason='owned teardown unconfirmed'; delete result.evidence; } const diagnostic=x11Diagnostic(e);if(diagnostic && !result.evidence?.x11Diagnostic) (result.evidence??={}).x11Diagnostic=diagnostic; }
+        try { if(typeof session.timing==='function') {const observed=ownerTiming(await session.timing());if(observed)(result.evidence??={}).ownerTiming=observed;} } catch { /* Optional diagnostics never alter the outcome or teardown. */ }
       } else if(startState==='not-launched') result.cleanup='not-opened';
       else if(startState==='closed') result.cleanup='closed-during-start';
       else { ownershipUnconfirmed=true; result.cleanup='unconfirmed'; }
@@ -332,7 +423,10 @@ export async function runA6({startSession,record}) {
     if(result.status==='pass' && attachments) {
       let receipt; try { receipt=await record(result,attachments); } catch { /* Missing custody is not a visual pass. */ }
       if(receipt?.artworkFramesRetained!==true) {
-        delete result.evidence; result.status='blocked';result.reason='derived artwork evidence custody unavailable';
+        const {timing:safeTiming,checkpoints:safeCheckpoints,ownerTiming:safeOwnerTiming}=result.evidence??{};
+        const safe={...(safeTiming?{timing:safeTiming}:{}),...(safeCheckpoints?{checkpoints:safeCheckpoints}:{}),...(safeOwnerTiming?{ownerTiming:safeOwnerTiming}:{})};
+        if(Object.keys(safe).length) result.evidence=safe;else delete result.evidence;
+        result.status='blocked';result.reason='derived artwork evidence custody unavailable';
         await record(result);
       }
     } else await record(result);

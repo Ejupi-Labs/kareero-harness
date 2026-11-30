@@ -4,27 +4,48 @@ import { deflateSync } from 'node:zlib';
 import { readFileSync, mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { runA6 } from './index.mjs';
+import { runA6 as runAssertions } from './index.mjs';
+import { buildReference, matchIntermediate } from './reference.mjs';
 import { compareArt, compareStatic, crc32, decodePng, paintedFocus } from './pixels.mjs';
 import { createDriver } from '../driver.mjs';
+import { createRecorder } from '../recorder.mjs';
 import { CapabilityUnavailable } from '../binding.mjs';
 
+// Adapt the synthetic sessions to the common bound-observation ABI.
+const adaptedStart=startSession=>async options=>{
+  const session=await startSession(options);
+  if(session && !session.observeRendererBound && session.observeRenderer) session.observeRendererBound=async(script,args=[])=>{
+    const bindingBefore=await session.bind(),value=await session.observeRenderer(script,args),bindingAfter=await session.bind();
+    if(value && typeof value==='object' && value.dpr===undefined)value.dpr=1;
+    return {value,bindingBefore,bindingAfter};
+  };
+  return session;
+};
+const runA6=({startSession,record})=>runAssertions({record,startSession:adaptedStart(startSession)});
+
 // Synthetic PNGs exercise the gate only; they are not app or compositor evidence.
-function png(shift=0, master=null, blueOverlay=false, creamPatch=false) {
+function png(shift=0, master=null, blueOverlay=false, creamPatch=false, mask=null) {
   const width=960,height=700,rows=Buffer.alloc((width*3+1)*height,255);
   for(let y=0;y<height;y++) {
     const start=y*(width*3+1); rows[start]=0;
     for(let x=500;x<700;x++) if(y>=100&&y<300) {
       const i=start+1+x*3, pale=x>=550+shift&&x<590+shift&&y>=150&&y<220;
-      if(master) {
+      if(mask) {
+        const mx=Math.floor((x-500)/200*128),my=Math.floor((y-100)/200*128),v=mask[my*128+mx];
+        rows[i]=v===1?255:v===2?0:212;rows[i+1]=v===1?225:v===2?100:92;rows[i+2]=v===1?203:v===2?255:47;
+      } else if(master) {
         const mx=Math.floor((x-500)/200*master.width),my=Math.floor((y-100)/200*master.height),j=(my*master.width+mx)*master.channels;
         rows[i]=master.pixels[j];rows[i+1]=master.pixels[j+1];rows[i+2]=master.pixels[j+2];
       } else {rows[i]=pale?255:212;rows[i+1]=pale?225:92;rows[i+2]=pale?203:47;}
       if(blueOverlay && x>=620&&x<627&&y>=200&&y<206) {rows[i]=0;rows[i+1]=100;rows[i+2]=255;}
       if(creamPatch && x>=620&&x<628&&y>=200&&y<205) {rows[i]=255;rows[i+1]=225;rows[i+2]=203;}
     }
+  }
+  if(mask) for(let y=0;y<128;y++)for(let x=0;x<128;x++) {
+    const px=Math.floor(500+(x+.5)*200/128),py=Math.floor(100+(y+.5)*200/128),i=py*(width*3+1)+1+px*3,v=mask[y*128+x];
+    rows[i]=v===1?255:v===2?0:212;rows[i+1]=v===1?225:v===2?100:92;rows[i+2]=v===1?203:v===2?255:47;
   }
   const chunk=(name,data)=>{const b=Buffer.alloc(data.length+12);b.writeUInt32BE(data.length);b.write(name,4,4,'ascii');data.copy(b,8);b.writeUInt32BE(crc32(b.subarray(4,8+data.length)),8+data.length);return b;};
   const ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(width);ihdr.writeUInt32BE(height,4);ihdr[8]=8;ihdr[9]=2;
@@ -37,6 +58,30 @@ const unsupported = () => Object.assign(new Error('synthetic unsupported'),{code
 const masterBytes=readFileSync(new URL('../../../src/assets/vortex-static.png',import.meta.url));
 const staticFrame=png(0,decodePng(masterBytes));
 const art={x:500,y:100,width:200,height:200};
+const assetPath=fileURLToPath(new URL('../../../src/assets/vortex.png',import.meta.url));
+const cleaned=mask=>Uint8Array.from(mask,v=>v===1?1:0);
+test('approved APNG supplies distinguishable intermediate masks',()=>{
+  const ref=buildReference(readFileSync(new URL('../../../src/assets/vortex.png',import.meta.url)),masterBytes);
+  const matches=[],errors=[];
+  for(const index of [20,40,60,80,100,120,140,160]) {
+    try { const result=matchIntermediate(png(0,null,false,false,cleaned(ref.frames[index])),{width:960,height:700},art,ref);matches.push([index,result]); } catch(e) {errors.push([index,e.message]);}
+  }
+  assert.ok(matches.length>0,JSON.stringify(errors));
+});
+test('single-frame matching rejects endpoints, blank, unrelated and obscured silhouette',()=>{
+  const bytes=readFileSync(assetPath),ref=buildReference(bytes,masterBytes),view={width:960,height:700};
+  const image=mask=>png(0,null,false,false,mask);
+  const candidate=cleaned(ref.frames[80]);
+  assert.ok(matchIntermediate(image(candidate),view,art,ref).exclusionDistance>=.25);
+  for(const mask of [cleaned(ref.frames[0]),cleaned(ref.frames[170]),cleaned(ref.staticMask),new Uint8Array(128*128)]) assert.throws(()=>matchIntermediate(image(mask),view,art,ref));
+  assert.throws(()=>matchIntermediate(frames[0],view,art,ref));
+  assert.throws(()=>matchIntermediate(image(candidate),view,{...art,width:199},ref));
+  const hidden=Uint8Array.from(candidate);let marked=0,total=candidate.reduce((n,v)=>n+(v===1),0);
+  for(let i=0;i<hidden.length && marked<Math.ceil(total*.1);i++)if(hidden[i]===1){hidden[i]=2;marked++;}
+  assert.throws(()=>matchIntermediate(image(hidden),view,art,ref));
+  const corrupt=Buffer.from(bytes);corrupt[100]^=1;assert.throws(()=>buildReference(corrupt,masterBytes),/hash/);
+  assert.throws(()=>buildReference(bytes,Buffer.from('wrong')),/hash/);
+});
 function focusPng(width=400,height=300) {
   const row=width*3+1,raw=Buffer.alloc(row*height,255);
   for(let y=0;y<height;y++){raw[y*row]=0;for(let x=0;x<width;x++) if(((x>=25&&x<=165)&&(y>=225&&y<=275))&&!(x>28&&x<162&&y>228&&y<272)) {const i=y*row+1+x*3;raw[i]=21;raw[i+1]=78;raw[i+2]=117;}}
@@ -60,8 +105,8 @@ test('an unrelated moving blue overlay over static artwork is not branded motion
   assert.throws(()=>compareArt(frames[0],png(0,null,true),{width:960,height:700},art),/No independently changing/);
 });
 
-function fake({changing=true,foreground=true,late=false,staleEvent=false,coarseTimer=false,sequence=null}={}) {
-  let clock=0,renderer=100,shots=0,route='today',used=0,witness=[];
+function fake({changing=true,foreground=true,late=false,staleEvent=false,coarseTimer=false,sequence=null,initialTime=100,advanceShot=0}={}) {
+  let clock=0,renderer=initialTime,shots=0,route='today',used=0,witness=[];
   const bind=()=>({sessionId:'synthetic-session',appSha256:'a'.repeat(64),appPid:100,displayId:':99',windowId:'123',targetId:'synthetic-target',profileId:'synthetic-profile',origin:'null',documentUrl:'tauri://localhost/index.html',foreground,monotonicMs:++clock});
   const state=()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=20,navStart:0,resourceStart:50,width:960,height:700,visualWidth:960,visualHeight:700,reduced:false,constrained:false,
     route,focus:route==='editor'?'title':null,animated:route==='today',animationVisible:route==='today',animationSrc:'tauri://localhost/assets/vortex-test.png',animationRect:art,staticVisible:true,
@@ -69,7 +114,7 @@ function fake({changing=true,foreground=true,late=false,staleEvent=false,coarseT
   const session={
     bind:async()=>bind(),
     observeRenderer:async script=>script.includes('A6_WITNESS')?{timeOrigin:5000,now:renderer+=20}:state(),
-    capture:async()=>({png:sequence?sequence[Math.min(shots++,sequence.length-1)]:frames[changing?Math.min(shots++,1):0],geometry:{cssWidth:960,cssHeight:700,pixelWidth:960,pixelHeight:700},bindingBefore:bind(),bindingAfter:bind()}),
+    capture:async()=>{const bindingBefore=bind(),image=sequence?sequence[Math.min(shots++,sequence.length-1)]:frames[changing?Math.min(shots++,1):0];renderer+=advanceShot;return {png:image,geometry:{cssWidth:960,cssHeight:700,pixelWidth:960,pixelHeight:700},bindingBefore,bindingAfter:bind()};},
     input:async actions=>{used++;assert.equal(actions[0].type,'pointer');const before=bind();route='editor';renderer=late?4600:renderer+20;witness=[{type:'pointerdown',trusted:true,eventTime:staleEvent==='down'?1:renderer-2,listenerTime:coarseTimer?renderer+1:renderer-1,timeOrigin:5000,action:'create'},{type:'click',trusted:true,eventTime:staleEvent==='click'?1:coarseTimer?renderer-2:renderer-1,listenerTime:coarseTimer?renderer+2:renderer,timeOrigin:5000,action:'create'}];return {bindingBefore:before,bindingAfter:bind()};},
     close:async()=>closed()
   };
@@ -80,6 +125,76 @@ async function execute(first) {
   await runA6({startSession:async({scenario})=>{if(scenario==='a6-early')return first.session;throw unsupported();},record:recorder(records)});
   return records;
 }
+test('one matched physical sample is verified after timely trusted Create and withheld on late input or bad provenance',async()=>{
+  const old=process.env.KAR13_A6_ANIMATED_ART;
+  const ref=buildReference(readFileSync(assetPath),masterBytes),sample=png(0,null,false,false,cleaned(ref.frames[80]));
+  try {
+    process.env.KAR13_A6_ANIMATED_ART=assetPath;
+    const f=fake({sequence:[sample]}),records=await execute(f);
+    assert.equal(records[0].status,'pass');assert.equal(f.used(),1);
+    assert.equal(records[0].evidence.composite.kind,'asset-matched-intermediate');
+    assert.equal(records[0].evidence.composite.frames.length,1);
+    assert.equal(records[0].evidence.timing.capturesCompleted,1);
+    assert.equal(records[0].evidence.checkpoints.trustedCreateWithinLimit,true);
+    assert.equal(records[0].evidence.checkpoints.editorTitleFocus,true);
+    const late=fake({sequence:[sample],late:true}),lateRecords=await execute(late);
+    assert.notEqual(lateRecords[0].status,'pass');assert.equal(late.used(),1);
+    assert.notEqual(lateRecords[0].evidence?.checkpoints?.trustedCreateWithinLimit,true);
+    process.env.KAR13_A6_ANIMATED_ART='relative-unapproved.png';
+    const invalid=fake({sequence:[sample]}),invalidRecords=await execute(invalid);
+    assert.notEqual(invalidRecords[0].status,'pass');assert.equal(invalid.used(),0);
+  } finally { if(old===undefined)delete process.env.KAR13_A6_ANIMATED_ART;else process.env.KAR13_A6_ANIMATED_ART=old; }
+});
+test('deadline before first capture retains zero and the actual sample index',async()=>{
+  const old=process.env.KAR13_A6_ANIMATED_ART;
+  try {
+    delete process.env.KAR13_A6_ANIMATED_ART;
+    const first=await execute(fake({initialTime:4550}));
+    assert.notEqual(first[0].status,'pass');assert.equal(first[0].evidence.timing.sampleIndex,0);assert.equal(first[0].evidence.timing.capturesCompleted,0);
+    const later=await execute(fake({advanceShot:4360}));
+    assert.notEqual(later[0].status,'pass');assert.equal(later[0].evidence.timing.sampleIndex,1);assert.equal(later[0].evidence.timing.capturesCompleted,1);
+    assert.ok(later[0].evidence.timing.sampleBeforeElapsedMs>=0);assert.equal(Object.hasOwn(later[0].evidence.timing,'sampleAfterElapsedMs'),false);
+    const output=[];await createRecorder({artifactSha256:'a'.repeat(64),emit:r=>output.push(r)})(later[0]);assert.equal(output.length,1);
+  } finally {if(old===undefined)delete process.env.KAR13_A6_ANIMATED_ART;else process.env.KAR13_A6_ANIMATED_ART=old;}
+});
+test('second capture failure keeps only current timing and bounded owner and X11 diagnostics',async()=>{
+  const f=fake(),capture=f.session.capture;let calls=0;
+  const topology={inspected:4,intersecting:2,full:1,partial:1,sameClient:1,otherClient:0,ownershipUnknown:0,complete:true,privateValue:'discard'};
+  f.session.capture=async()=>{if(++calls===2)throw Object.assign(new Error('private error'),{code:'X11_VISIBILITY_UNAVAILABLE',x11Diagnostic:{stage:'capture',phase:'STACKING',topology,privateValue:'discard'}});return capture();};
+  f.session.timing=()=>({bindCount:7,bindTotalMs:55,bindMaxMs:20,captureMs:31,inputMs:0,startSessionMs:100,sessionRequestMs:-1,initialAuditMs:20,privateValue:'discard'});
+  const records=await execute(f),row=records[0];
+  assert.equal(row.status,'blocked');assert.equal(row.cleanup,'closed');assert.equal(row.evidence.timing.sampleIndex,1);assert.equal(row.evidence.timing.capturesCompleted,1);
+  assert.equal(Object.hasOwn(row.evidence.timing,'sampleAfterElapsedMs'),false);assert.equal(row.evidence.timing.phase,'sample-capture');
+  assert.deepEqual(row.evidence.x11Diagnostic,{stage:'capture',phase:'STACKING',topology:{inspected:4,intersecting:2,full:1,partial:1,sameClient:1,otherClient:0,ownershipUnknown:0,complete:true}});
+  assert.deepEqual(row.evidence.ownerTiming,{bindCount:7,bindTotalMs:55,bindMaxMs:20,captureMs:31,inputMs:0,startSessionMs:100,initialAuditMs:20});
+  assert.doesNotMatch(JSON.stringify(row),/private/);
+  const output=[];await createRecorder({artifactSha256:'a'.repeat(64),emit:r=>output.push(r)})(row);assert.equal(output.length,1);
+});
+test('malformed optional diagnostics do not alter failure, cleanup or later rows',async()=>{
+  const f=fake();f.session.capture=async()=>{throw Object.assign(new Error('hidden'),{code:'X11_VISIBILITY_UNAVAILABLE',x11Diagnostic:{stage:'capture',phase:'STACKING',topology:{inspected:1}}});};
+  f.session.timing=()=>({bindCount:1,bindTotalMs:1,bindMaxMs:2,captureMs:0,inputMs:0});
+  const row=(await execute(f))[0];assert.equal(row.status,'blocked');assert.equal(row.cleanup,'closed');assert.match(row.reason,/X11_VISIBILITY_UNAVAILABLE/);
+  assert.equal(row.evidence?.x11Diagnostic,undefined);assert.equal(row.evidence?.ownerTiming,undefined);
+  const throws=fake();throws.session.capture=async()=>{const error=Object.assign(new Error('hidden'),{code:'X11_VISIBILITY_UNAVAILABLE'});Object.defineProperty(error,'x11Diagnostic',{get(){throw Error('hidden')}});throw error;};
+  throws.session.timing=()=>{throw Error('hidden')};const second=(await execute(throws))[0];
+  assert.equal(second.status,'blocked');assert.equal(second.cleanup,'closed');assert.match(second.reason,/X11_VISIBILITY_UNAVAILABLE/);
+  assert.equal(second.evidence?.x11Diagnostic,undefined);assert.equal(second.evidence?.ownerTiming,undefined);
+});
+test('qualified failed start retains only valid X11 data without changing launch disposition',async()=>{
+  const rows=[];await runA6({startSession:async({scenario})=>{if(scenario==='a6-early')throw Object.assign(unsupported(),{x11Diagnostic:{stage:'foreground-before',phase:'OWNERSHIP',topology:null,privateValue:'discard'}});throw unsupported();},record:recorder(rows)});
+  assert.equal(rows[0].cleanup,'not-opened');assert.equal(rows[0].status,'blocked');assert.deepEqual(rows[0].evidence.x11Diagnostic,{stage:'foreground-before',phase:'OWNERSHIP',topology:null});assert.doesNotMatch(JSON.stringify(rows),/privateValue/);
+});
+test('single-frame endpoints and missing custody withhold acceptance without losing valid input checkpoints',async()=>{
+  const old=process.env.KAR13_A6_ANIMATED_ART,ref=buildReference(readFileSync(assetPath),masterBytes);
+  try {
+    process.env.KAR13_A6_ANIMATED_ART=assetPath;
+    const endpoint=fake({sequence:[png(0,null,false,false,cleaned(ref.frames[170]))]}),endRecords=await execute(endpoint);
+    assert.notEqual(endRecords[0].status,'pass');assert.equal(endpoint.used(),1);assert.equal(endRecords[0].evidence.checkpoints.editorTitleFocus,true);
+    const owned=fake({sequence:[png(0,null,false,false,cleaned(ref.frames[80]))]}),records=[];
+    await runA6({startSession:async({scenario})=>{if(scenario==='a6-early')return owned.session;throw unsupported();},record:async result=>{records.push({...result});}});
+    assert.ok(records.some(r=>r.scenario==='a6-early'&&r.status==='blocked'&&/custody/.test(r.reason)));
+  } finally {if(old===undefined)delete process.env.KAR13_A6_ANIMATED_ART;else process.env.KAR13_A6_ANIMATED_ART=old;}
+});
 test('early action occurs only after changing frames and records sanitized result',async()=>{
   const f=fake(),r=await execute(f);assert.equal(r.length,5);assert.equal(r[0].status,'pass');assert.equal(f.used(),1);
   const [first,second]=r[0].evidence.composite.frames;assert.equal(first.timeOrigin,5000);assert.equal(second.timeOrigin,5000);
@@ -108,10 +223,14 @@ test('artwork sink gets only bounded two-color derivatives tied to frame times a
 test('missing or rejected visual custody withholds the early visual pass',async()=>{
   for(const mode of ['absent','false','throw']) {
     const f=fake(),published=[];
+    f.session.timing=()=>({bindCount:4,bindTotalMs:20,bindMaxMs:9,captureMs:10,inputMs:2});
     await runA6({startSession:async({scenario})=>{if(scenario==='a6-early')return f.session;throw unsupported();},record:async(result,attachments)=>{
       if(attachments){if(mode==='throw')throw Error('private');return mode==='false'?{artworkFramesRetained:false}:undefined;}published.push({...result});
     }});
     assert.equal(published.length,5);assert.equal(published[0].status,'blocked');assert.match(published[0].reason,/custody/);
+    assert.deepEqual(Object.keys(published[0].evidence).sort(),['checkpoints','ownerTiming','timing']);
+    assert.equal(published[0].evidence.checkpoints.trustedCreateWithinLimit,true);assert.equal(published[0].evidence.checkpoints.editorTitleFocus,true);
+    assert.equal(published[0].evidence.ownerTiming.bindCount,4);
   }
 });
 test('opaque origin cannot make an unbundled document or asset acceptable',async()=>{
@@ -234,16 +353,16 @@ test('reduced startup requires pre-mount receipt, painted static master and trus
   assert.equal(records[1].status,'pass');assert.equal(records[1].evidence.preferenceSource,'webview-emulation');
 });
 test('staged static art accepts only absolute hash-pinned bytes and leaves later layout independent',async()=>{
-  const directory=mkdtempSync(join(tmpdir(),'kar13-a6-static-')),valid=join(directory,'approved.png'),wrong=join(directory,'wrong.png'),stagedIndex=join(directory,'index.mjs'),stagedPixels=join(directory,'pixels.mjs');
+  const directory=mkdtempSync(join(tmpdir(),'kar13-a6-static-')),valid=join(directory,'approved.png'),wrong=join(directory,'wrong.png'),stagedIndex=join(directory,'index.mjs'),stagedPixels=join(directory,'pixels.mjs'),stagedReference=join(directory,'reference.mjs');
   const original=process.env.KAR13_A6_STATIC_ART;
   try {
     writeFileSync(valid,masterBytes,{flag:'wx'});writeFileSync(wrong,Buffer.from('synthetic wrong artwork'),{flag:'wx'});
-    writeFileSync(stagedIndex,readFileSync(new URL('./index.mjs',import.meta.url)),{flag:'wx'});writeFileSync(stagedPixels,readFileSync(new URL('./pixels.mjs',import.meta.url)),{flag:'wx'});
+    writeFileSync(stagedIndex,readFileSync(new URL('./index.mjs',import.meta.url)),{flag:'wx'});writeFileSync(stagedPixels,readFileSync(new URL('./pixels.mjs',import.meta.url)),{flag:'wx'});writeFileSync(stagedReference,readFileSync(new URL('./reference.mjs',import.meta.url)),{flag:'wx'});
     const {runA6:packagedA6}=await import(pathToFileURL(stagedIndex).href);
     for(const [path,expected,reason] of [[valid,'pass',null],['relative-art.png','blocked',/not absolute/],['','blocked',/not absolute/],[wrong,'blocked',/hash mismatch/]]) {
       process.env.KAR13_A6_STATIC_ART=path;
       const records=[],session=startupSession('d'),six=fakeLayout('600x480');
-      await packagedA6({startSession:async({scenario})=>{if(scenario==='a6-reduced-startup')return session;if(scenario==='a6-600x480')return six;throw unsupported();},record:recorder(records)});
+      await packagedA6({startSession:adaptedStart(async({scenario})=>{if(scenario==='a6-reduced-startup')return session;if(scenario==='a6-600x480')return six;throw unsupported();}),record:recorder(records)});
       assert.equal(records[1].status,expected);assert.equal(records[3].status,'pass');
       if(expected==='blocked'){assert.match(records[1].reason,reason);assert.doesNotMatch(JSON.stringify(records),/relative-art\.png|synthetic wrong artwork|kar13-a6-static-/);}
     }
@@ -253,7 +372,7 @@ test('staged static art accepts only absolute hash-pinned bytes and leaves later
     assert.equal(fallback[1].status,'pass');
   } finally {
     if(original===undefined) delete process.env.KAR13_A6_STATIC_ART; else process.env.KAR13_A6_STATIC_ART=original;
-    unlinkSync(stagedIndex);unlinkSync(stagedPixels);unlinkSync(valid);unlinkSync(wrong);rmdirSync(directory);
+    unlinkSync(stagedIndex);unlinkSync(stagedPixels);unlinkSync(stagedReference);unlinkSync(valid);unlinkSync(wrong);rmdirSync(directory);
   }
 });
 test('in-flight media change requires two frames then matched static art and no restart',async()=>{
@@ -264,6 +383,24 @@ test('in-flight media change requires two frames then matched static art and no 
     setMedia:async(_feature,value)=>{reduced=value==='reduce';if(reduced)stopped=true;return {source:'webview-emulation'};},close:async()=>closed()};
   await runA6({startSession:async({scenario})=>{if(scenario==='a6-inflight')return session;throw unsupported();},record:recorder(records)});
   assert.equal(records[2].status,'pass');assert.equal(records[2].evidence.preferenceSource,'webview-emulation');
+});
+test('in-flight single-frame proof requires retained matching art and preserves reduced timing',async()=>{
+  const old=process.env.KAR13_A6_ANIMATED_ART;
+  const ref=buildReference(readFileSync(assetPath),masterBytes),sample=png(0,null,false,false,cleaned(ref.frames[80]));
+  try {
+    process.env.KAR13_A6_ANIMATED_ART=assetPath;
+    for(const mode of ['retained','unavailable','endpoint']) {
+      let tick=0,renderer=100,reduced=false,stopped=false;const records=[];
+      const bind=()=>({sessionId:'synthetic-motion',appSha256:'c'.repeat(64),appPid:102,displayId:':99',windowId:'125',targetId:'motion-target',profileId:'motion-profile',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
+      const session={bind:async()=>bind(),observeRenderer:async()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,resourceStart:50,navStart:0,width:960,height:700,reduced,constrained:false,route:'today',animated:!stopped,animationVisible:!stopped,animationSrc:!stopped?'tauri://localhost/assets/vortex-test.png':null,animationRect:art,staticVisible:true,staticSrc:'tauri://localhost/assets/vortex-static-test.png',staticRect:art,actionHit:true}),
+        capture:async()=>({png:stopped||mode==='endpoint'?staticFrame:sample,geometry:{cssWidth:960,cssHeight:700,pixelWidth:960,pixelHeight:700},bindingBefore:bind(),bindingAfter:bind()}),
+        setMedia:async(_feature,value)=>{reduced=value==='reduce';if(reduced)stopped=true;return {source:'webview-emulation'};},close:async()=>closed()};
+      await runA6({startSession:async({scenario})=>{if(scenario==='a6-inflight')return session;throw unsupported();},record:async(result,attachment)=>{records.push({...result});return attachment?{artworkFramesRetained:mode==='retained'}:undefined;}});
+      const result=records.at(-3);
+      if(mode==='retained'){assert.equal(result.status,'pass');assert.equal(result.evidence.motionComposite.kind,'asset-matched-intermediate');assert.equal(result.evidence.timing.capturesCompleted,1);assert.equal(result.evidence.motionComposite.preferenceTimeOrigin,5000);}
+      else assert.ok(records.some(r=>r.scenario==='a6-inflight'&&r.status==='blocked'&&(mode==='endpoint'?/intermediate/:/custody/).test(r.reason)));
+    }
+  } finally {if(old===undefined)delete process.env.KAR13_A6_ANIMATED_ART;else process.env.KAR13_A6_ANIMATED_ART=old;}
 });
 test('media propagation is observed in bounded reads without repeating the setting action',async()=>{
   let tick=0,renderer=100,shots=0,reduced=false,stopped=false,pending=null,reads=0;const records=[],settings=[];
@@ -293,6 +430,17 @@ function fakeLayout(mode,{native=true,sha='d',devicePixelRatio}={}) {
     input:async a=>{assert.ok(a[0].actions.length<=64);const before=bind();if(a[0].type==='pointer'){route='editor';focus='title';}else {keyboard=true;if(a[0].actions[0].value==='\uE004'){tabs++;focus=tabs===1?'aim':'save';}}return {bindingBefore:before,bindingAfter:bind()};},
     capture:async()=>({png:focusPng(width,height),geometry:{cssWidth:width,cssHeight:height,pixelWidth:width,pixelHeight:height},bindingBefore:bind(),bindingAfter:bind()}),close:async()=>closed()};
 }
+test('600x480 retains real pre-capture checkpoints and sanitized X11 failure',async()=>{
+  const s=fakeLayout('600x480'),records=[];
+  s.capture=async()=>{throw Object.assign(new Error('hidden'),{code:'X11_VISIBILITY_UNAVAILABLE',x11Diagnostic:{stage:'proof-before',phase:'CONTENT_CHILD',topology:null}});};
+  s.timing=()=>({bindCount:12,bindTotalMs:30,bindMaxMs:5,captureMs:7,inputMs:4});
+  await runA6({startSession:async({scenario})=>{if(scenario==='a6-600x480')return s;throw unsupported();},record:recorder(records)});
+  const row=records[3];assert.equal(row.status,'blocked');assert.equal(row.cleanup,'closed');
+  assert.deepEqual(row.evidence.x11Diagnostic,{stage:'proof-before',phase:'CONTENT_CHILD',topology:null});
+  assert.deepEqual(row.evidence.checkpoints,{effectiveViewport:{width:600,height:480},trustedKeyboard:true,wrapping:true,verticalScroll:true,noHorizontalScroll:true,domFocus:true});
+  assert.equal(row.evidence.ownerTiming.captureMs,7);
+  const output=[];await createRecorder({artifactSha256:'d'.repeat(64),emit:r=>output.push(r)})(row);assert.equal(output.length,1);
+});
 test('600x480 and narrower equivalent independently require trusted keyboard, wrapping, scroll and painted focus',async()=>{
   const records=[],six=fakeLayout('600x480'),narrow=fakeLayout('narrow');
   await runA6({startSession:async({scenario})=>{if(scenario==='a6-600x480')return six;if(scenario==='a6-narrow')return narrow;throw unsupported();},record:recorder(records)});
