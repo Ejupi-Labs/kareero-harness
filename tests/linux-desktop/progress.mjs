@@ -1,7 +1,7 @@
 import {open} from 'node:fs/promises';
 import {join} from 'node:path';
 
-const fixed=new Set(['node-start','scope-verified','control-complete','cases-start','cases-complete','a6-start','a6-complete','result-ready',
+const fixed=new Set(['node-start','scope-verified','direct-default-start','direct-default-closed','direct-forced-start','direct-forced-closed','control-complete','cases-start','cases-complete','a6-start','a6-complete','result-ready',
   'case-capability-pass','case-A1-start','case-A1-pass','case-A2-start','case-A2-pass','case-A3-first-close','case-A3-first-reopen',
   'case-A3-second-close','case-A3-pass','case-A4-start','case-A4-lock-held','case-A4-save-attempt','case-A4-failure-observed',
   'case-A4-lock-released','case-A4-retry','case-A4-pass']);
