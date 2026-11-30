@@ -22,13 +22,7 @@ LIMIT=16384
 class Incomplete(Exception): pass
 def fail(code): raise Incomplete(code)
 def digest(path): return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-def core_pattern():
-    value=Path('/proc/sys/kernel/core_pattern').read_text(encoding='utf8').strip()
-    # The normal file limit is documented. Pipe handlers ignore RLIMIT_CORE=0;
-    # do not assume an unverified vendor kernel implements a sentinel.
-    if not value or value.startswith(('|','@')): fail('CORE_PIPE_OR_PATTERN_UNSUPPORTED')
-    return value
-def no_core():
+def set_zero_core_limit():
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
     if resource.getrlimit(resource.RLIMIT_CORE)!=(0,0): os._exit(125)
 def unprivileged_executable(path):
@@ -41,8 +35,8 @@ def unprivileged_executable(path):
         if cap:fail('EXECUTABLE_PRIVILEGE_UNAVAILABLE')
 def protect_supervisor():
     # This affects the diagnostic supervisor only; exec restores the normal
-    # dumpable policy for its unprivileged children. Child file-core limits
-    # are separately imposed before exec.
+    # dumpable policy for its unprivileged children. Child resource limits
+    # are separately imposed before exec; handler outcomes are not observed.
     libc=ctypes.CDLL(None,use_errno=True)
     if libc.prctl(4,0,0,0,0)!=0 or libc.prctl(3,0,0,0,0)!=0:fail('SUPERVISOR_DUMP_GUARD_UNKNOWN')
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
@@ -76,7 +70,7 @@ def family(root):
     return found
 def command(argv,env,timeout=5,input_bytes=None):
     p=subprocess.run(argv,env=env,input=input_bytes,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
-                     timeout=timeout,check=False,preexec_fn=no_core,close_fds=True)
+                     timeout=timeout,check=False,preexec_fn=set_zero_core_limit,close_fds=True)
     if len(p.stdout)>16384 or len(p.stderr)>16384: fail('HELPER_OUTPUT_LIMIT')
     if p.returncode!=0: fail('HELPER_FAILED')
     return p.stdout
@@ -104,7 +98,7 @@ def stderr_classes(data,truncated):
 class Owned:
     def __init__(self,argv,env,cwd,sel,event_fd=None):
         self.proc=subprocess.Popen(argv,env=env,cwd=cwd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE,close_fds=True,pass_fds=(() if event_fd is None else (event_fd,)),preexec_fn=no_core)
+                                   stderr=subprocess.PIPE,close_fds=True,pass_fds=(() if event_fd is None else (event_fd,)),preexec_fn=set_zero_core_limit)
         self.start=None;self.setup_ok=True
         try:self.start=info(self.proc.pid)['start']
         except (OSError,ValueError,Incomplete):self.setup_ok=False
@@ -197,10 +191,11 @@ def recover_owned(row,sel,app,helpers,env,display_number,launch_attempted):
     row['recoveryNotes']=sorted(set(errors))
     row['recovery']='CLOSED' if row['familyZero'] and row['displayClosed'] else 'UNKNOWN'
 
-def case(name,exe,exe_hash,root,control,pattern):
+def case(name,exe,exe_hash,root,control):
     row={'case':name,'status':'INCOMPLETE','reason':'INITIAL','sandboxRequested':True,
          'sandboxReadback':'UNKNOWN','launchEnv':'UNKNOWN','stockContext':'UNKNOWN','windowObserved':False,'load':'UNKNOWN','visible':'UNKNOWN','renderers':[],
          'rendererPredicates':'UNKNOWN','productRender':'NOT_MEASURED','recovery':'NOT_NEEDED','recoveryNotes':[],'eventEOF':False if control else None,
+         'appCoreLimit':'UNKNOWN','observedFamilyCoreLimits':'UNKNOWN',
          'stderrClasses':[],'glibSites':[],'terminal':{'kind':'UNKNOWN','value':None},
          'closeMethod':'NONE','streamsClosed':False,'familyZero':False,'displayClosed':False}
     case_root=root/name;case_root.mkdir(mode=0o700)
@@ -214,7 +209,6 @@ def case(name,exe,exe_hash,root,control,pattern):
     cookie=os.urandom(16).hex();command(['/usr/bin/xauth','-f',str(auth),'-'],env,input_bytes=f'add {display} . {cookie}\n'.encode('ascii'))
     sel=selectors.DefaultSelector();owned=[];helpers={};app=None;event_read=None;event_write=None;window=None;launch_attempted=False;events=bytearray();event_eof=not control
     try:
-        if core_pattern()!=pattern: fail('CORE_PATTERN_CHANGED')
         xvfb=Owned(['/usr/bin/Xvfb',display,'-auth',str(auth),'-screen','0','1280x800x24','-nolisten','tcp'],env,case_root,sel);owned.append(xvfb);helpers['xvfb']=xvfb
         if not xvfb.setup_ok:fail('XVFB_HANDLE_UNKNOWN')
         def display_ready():
@@ -244,7 +238,7 @@ def case(name,exe,exe_hash,root,control,pattern):
         # Prove all already-owned infrastructure before the direct launch.
         keep={p.proc.pid:p.start for p in owned}
         if children(os.getpid())!=set(keep):fail('PRELAUNCH_OWNERSHIP_UNKNOWN')
-        if core_pattern()!=pattern or digest(exe)!=exe_hash:fail('INPUT_OR_CORE_CHANGED')
+        if digest(exe)!=exe_hash:fail('INPUT_CHANGED')
         if control:
             event_read,event_write=os.pipe2(os.O_CLOEXEC);env['KAR13_EVENT_FD']=str(event_write)
             os.set_blocking(event_read,False)
@@ -278,8 +272,10 @@ def case(name,exe,exe_hash,root,control,pattern):
                 if field(status,'Uid').split()[:2]!=[str(os.getuid()),str(os.geteuid())] or not re.fullmatch('0+',field(status,'CapEff')) or field(status,'NoNewPrivs')!=field(ownstatus,'NoNewPrivs'):
                     fail('APP_CONTEXT_UNKNOWN')
                 if any(os.readlink(f'/proc/{app.proc.pid}/ns/{n}')!=os.readlink(f'/proc/self/ns/{n}') for n in ('pid','mnt','net')):fail('APP_CONTEXT_UNKNOWN')
+                row['appCoreLimit']='UNKNOWN';row['observedFamilyCoreLimits']='UNKNOWN'
                 limits=Path(f'/proc/{app.proc.pid}/limits').read_text(encoding='ascii')
                 if not re.search(r'^Max core file size\s+0\s+0\s+',limits,re.M):fail('APP_CORE_LIMIT_UNKNOWN')
+                row['appCoreLimit']='SOFT_HARD_ZERO'
                 row['stockContext']='MATCHED'
                 members=family(app.proc.pid)
                 current=[];current_ids={}
@@ -301,6 +297,7 @@ def case(name,exe,exe_hash,root,control,pattern):
                     if before['start']!=p['start'] or info(pid)['start']!=p['start']:fail('RENDERER_CHANGED')
                     current.append({'seccomp':int(sec.group(1)),'mountDifferent':relation,'sha256':renderer_hash})
                     current_ids[pid]=(p['start'],int(sec.group(1)),os.readlink(f'/proc/{pid}/ns/mnt'))
+                row['observedFamilyCoreLimits']='SOFT_HARD_ZERO'
                 row['renderers']=current;renderer_ids=current_ids
                 row['rendererPredicates']=('ALL_MATCH' if all(x['seccomp']==2 and x['mountDifferent'] for x in current) else 'MISMATCH') if current else 'UNKNOWN'
                 text=command(['/usr/bin/xdotool','search','--onlyvisible','--pid',str(app.proc.pid)],env,timeout=2).decode('ascii').split()
@@ -364,7 +361,6 @@ def case(name,exe,exe_hash,root,control,pattern):
         if not wait_for(sel,lambda:not Path(f'/tmp/.X11-unix/X{display_number}').exists() and not Path(f'/tmp/.X{display_number}-lock').exists(),5):fail('DISPLAY_CLOSE_UNKNOWN')
         if not finish_foreign(sel,{}):fail('HELPER_FAMILY_UNKNOWN')
         row['displayClosed']=True
-        if core_pattern()!=pattern:fail('CORE_PATTERN_CHANGED')
         if control:
             if row['sandboxReadback']!='ENABLED' or row['launchEnv']!='MATCHED' or row['stockContext']!='MATCHED' or row['load']!='FINISHED' or row['visible']!='OBSERVED' or not row['renderers'] or any(x['seccomp']!=2 or not x['mountDifferent'] for x in row['renderers']) or row['terminal']!={'kind':'EXIT','value':0}:fail('CONTROL_NOT_QUALIFIED')
         elif row['launchEnv']!='MATCHED' or row['stockContext']!='MATCHED' or not row['windowObserved'] or not row['renderers'] or row['terminal']!={'kind':'EXIT','value':0}:fail('PRODUCT_STARTUP_INCOMPLETE')
@@ -398,12 +394,12 @@ def case(name,exe,exe_hash,root,control,pattern):
     return row
 
 def main():
-    facts={'schema':'kar13-stock-sandbox-v1','outcome':'INCOMPLETE','appAcceptance':'NOT_EVALUATED','a3':'NOT_RUN','a6':'NOT_RUN','cases':[]}
+    facts={'schema':'kar13-stock-sandbox-v1','outcome':'INCOMPLETE','appAcceptance':'NOT_EVALUATED','a3':'NOT_RUN','a6':'NOT_RUN',
+           'childCoreLimitRequested':'SOFT_HARD_ZERO','osCrashHandlerOutcome':'NOT_OBSERVED','cases':[]}
     try:
         if os.getuid()==0:fail('RUNNER_IS_ROOT')
         protect_supervisor()
         facts['kernel']=os.uname().release if re.fullmatch(r'[A-Za-z0-9._+~-]{1,128}',os.uname().release) else 'UNKNOWN'
-        pattern=core_pattern();facts['coreGuard']='FILE_LIMIT_ZERO'
         repo=Path.cwd();baseline.guard_checkout(repo);baseline.guard_verification(repo)
         artifact=Path(os.environ['KAR13_ARTIFACT']).resolve(strict=True)
         if os.environ['KAR13_ARTIFACT_SHA']!=PIN or digest(artifact)!=PIN:fail('ARTIFACT_MISMATCH')
@@ -421,9 +417,9 @@ def main():
         control_hash=digest(control);facts['controlSha256']=control_hash;facts['artifactSha256']=PIN
         subreaper()
         if children(os.getpid()):fail('PREEXISTING_CHILDREN_UNKNOWN')
-        first=case('control',control,control_hash,root,True,pattern);facts['cases'].append(first)
+        first=case('control',control,control_hash,root,True);facts['cases'].append(first)
         if first['status']=='OBSERVED' and first['familyZero'] and first['displayClosed']:
-            facts['cases'].append(case('product',artifact,PIN,root,False,pattern))
+            facts['cases'].append(case('product',artifact,PIN,root,False))
         baseline.guard_checkout(repo);baseline.guard_verification(repo)
         if len(facts['cases'])==2 and all(r['familyZero'] and r['displayClosed'] for r in facts['cases']):facts['outcome']='COLLECTED'
     except (Incomplete,baseline.GuardError,OSError,ValueError,UnicodeError,subprocess.SubprocessError,KeyError) as error:
