@@ -4,7 +4,7 @@ $baseline = '4a8b6e2eed1e9a575887f2d0ea774b2a64f31bc0'
 $checkout = (Get-Location).Path
 $exclude = @(':(exclude)specs/001-local-career-goal/quickstart.md',':(exclude)specs/001-local-career-goal/hosted-desktop-verification.md',':(exclude).github/workflows/hosted-desktop.yml',':(exclude)tests/hosted-desktop/build.ps1',':(exclude)tests/hosted-desktop/runner-preflight.ps1')
 $codes = [ordered]@{ gitBaseline=$null; gitTreeBefore=$null; gitWorktreeBefore=$null; gitIndexBefore=$null; gitUntrackedBefore=$null; gitManifest=$null; gitArchive=$null; rustupInstall=$null; rustupTarget=$null; nodeVersion=$null; npmVersion=$null; nodeArch=$null; rustVersion=$null; rustHost=$null; cargoVersion=$null; npmCi=$null; tauriBuild=$null; gitTreeAfter=$null; gitWorktreeAfter=$null; gitIndexAfter=$null; gitUntrackedAfter=$null }
-$facts = [ordered]@{ schema='kar13-build-v3'; baseline=$baseline; stage='initial'; outcome='INCOMPLETE'; reason=$null; commandExits=$codes; productInputsMatched=$false; archiveBlobsMatched=$false; failurePostAudit='NOT_NEEDED'; cargoLockedForwarding=$false; artifactSha256=$null; artifactBytes=$null; node=$null; npm=$null; nodeArch=$null; rust=$null; rustHost=$null; cargo=$null }
+$facts = [ordered]@{ schema='kar13-build-v3'; baseline=$baseline; stage='initial'; outcome='INCOMPLETE'; reason=$null; commandExits=$codes; productInputsMatched=$false; archiveBlobsMatched=$false; archiveMismatch=$null; failurePostAudit='NOT_NEEDED'; cargoLockedForwarding=$false; artifactSha256=$null; artifactBytes=$null; node=$null; npm=$null; nodeArch=$null; rust=$null; rustHost=$null; cargo=$null }
 $runRoot = $null
 function Invoke-Tracked([string]$Name,[scriptblock]$Command) {
   $facts.stage=$Name
@@ -47,14 +47,19 @@ function Get-GitBlobHash([string]$Path) {
   }finally{$hash.Dispose();$file.Dispose()}
 }
 function Assert-Archive([string]$Root,[hashtable]$Entries) {
-  foreach($relative in $Entries.Keys) {
+  foreach($relative in @($Entries.Keys | Sort-Object -CaseSensitive)) {
     $current=$Root
     foreach($part in $relative.Split('/')) {
       $current=Join-Path $current $part
       $item=Get-Item -LiteralPath $current -Force
       if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'ARCHIVE_REPARSE'}
     }
-    if($item.PSIsContainer -or (Get-GitBlobHash $current) -cne $Entries[$relative]){throw 'ARCHIVE_BLOB_MISMATCH'}
+    if($item.PSIsContainer){throw 'ARCHIVE_ENTRY_NOT_FILE'}
+    $actual=Get-GitBlobHash $current
+    if($actual -cne $Entries[$relative]) {
+      if($null -eq $facts.archiveMismatch){$facts.archiveMismatch=[ordered]@{path=$relative;expectedBlob=$Entries[$relative];actualBlob=$actual}}
+      throw 'ARCHIVE_BLOB_MISMATCH'
+    }
   }
 }
 try {
@@ -75,7 +80,7 @@ try {
   }
   if($entries.Count -ne 70){throw 'BASELINE_MEMBERSHIP_UNEXPECTED'}
   $zip=Join-Path $runRoot 'baseline.zip'
-  [void](Invoke-Tracked 'gitArchive' { & git -C $checkout -c core.attributesFile=NUL archive --format=zip "--output=$zip" $baseline })
+  [void](Invoke-Tracked 'gitArchive' { & git -C $checkout -c core.autocrlf=false -c core.eol=lf -c core.attributesFile=NUL archive --format=zip "--output=$zip" $baseline })
   $source=Join-Path $runRoot 'source';Expand-Archive -LiteralPath $zip -DestinationPath $source
   $facts.stage='ARCHIVE_BEFORE';Assert-NoAutomaticInputs $source;Assert-Archive $source $entries
   if(@(Get-ChildItem -LiteralPath $source -Recurse -File -Force).Count -ne $entries.Count){throw 'ARCHIVE_MEMBERSHIP_UNEXPECTED'}
