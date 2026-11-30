@@ -62,6 +62,16 @@ The first stock run reproduced the pinned executable on Ubuntu image `20261122.2
 
 [WebKitGTK 4.1 sandbox API](https://webkitgtk.org/reference/webkit2gtk/stable/method.WebContext.set_sandbox_enabled.html) · [WebKitGTK legacy opt-in](https://github.com/WebKit/WebKit/blob/webkitgtk-2.52.6/Source/WebKit/UIProcess/glib/WebProcessPoolGLib.cpp#L1208-L1239) · [Linux core handling](https://man7.org/linux/man-pages/man5/core.5.html)
 
+## Ubuntu 26.04 LTS release-target canary
+
+The Ubuntu 24.04 stock control read back sandbox enabled before creating its WebView, then exited via `SIGTRAP` before a rendered window or renderer could be established. Its child stderr matched Bubblewrap's UID-map permission error and WebKit's D-Bus proxy launch error. The responsible policy layer and root signal site remain unknown. The joined owned lifecycle closed, and Kareero did not launch. That image remains unqualified. [Ubuntu 24.04 stock result](https://github.com/Ejupi-Labs/kareero-harness/actions/runs/46415377935/job/141836606770)
+
+- Test a fresh standard GitHub-hosted `ubuntu-26.04` x64 runner using the existing static WebKitGTK 4.1 control, ordinary non-root context and private synthetic display and profile. The AppArmor package's Bubblewrap profile is the reason to test this target. Record the actual runner image, OS and distro package/runtime versions, package ownership and profile presence, and whether the relevant loaded profile can be observed read-only. Package evidence alone cannot qualify the runtime. Use the existing stock diagnostic privacy, process-limit and lifecycle rules, with unchanged system policy.
+- Run the vendor control before provisioning or building Kareero. Require positive pre-view sandbox API readback, physically rendered static content, attributed WebKit renderer seccomp and mount-namespace separation, and owned process/display handback. Retain the first measured runner, setup or runtime failure if a condition is unavailable. Keep the prior Ubuntu 24.04 result, and do not repeat that run.
+- A qualified control authorizes the later Ubuntu 26.04 build from the locked product inputs and a direct default-versus-opt-in comparison of that one artifact on this target. Record its own platform and SHA-256. Use a reviewed Linux-only default-enablement change only if the evidence warrants it, then independently verify normal launch without a diagnostic override and qualify A3 and A6 separately. A failed control leaves the product build and comparison unrun and the release target unqualified pending review of the measured blocker.
+
+[Ubuntu AppArmor package files](https://packages.ubuntu.com/resolute/amd64/apparmor/filelist) · [Canonical profile behavior](https://documentation.ubuntu.com/release-notes/25.04/) · [Standard GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+
 ## Applicable acceptance rows
 
 | Row | Linux observation |
