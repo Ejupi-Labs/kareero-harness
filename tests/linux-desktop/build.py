@@ -19,6 +19,56 @@ DRIVER_URL = 'https://static.crates.io/crates/tauri-driver/tauri-driver-2.2.0.cr
 class StageError(Exception):
     pass
 
+def prepare_ordinary_driver(work,run,versions,facts):
+    native=Path('/usr/bin/WebKitWebDriver')
+    if native.is_symlink() or not native.is_file() or not os.access(native,os.X_OK):raise StageError('WEBKIT_DRIVER_FILE_INVALID')
+    native_bytes=native.read_bytes()
+    if len(native_bytes)<20 or native_bytes[:6]!=b'\x7fELF\x02\x01' or struct.unpack('<H',native_bytes[18:20])[0]!=62:raise StageError('WEBKIT_DRIVER_ARCH_INVALID')
+    native_sha=hashlib.sha256(native_bytes).hexdigest()
+    help_text=run('webkit-driver-help',[str(native),'--help']).read_text(encoding='utf8',errors='strict')
+    if '--port' not in help_text or '--host' not in help_text:raise StageError('WEBKIT_DRIVER_HELP_INVALID')
+    owner=run('webkit-driver-owner',['dpkg-query','-S',str(native)]).read_text(encoding='utf8',errors='strict').strip()
+    if owner not in (f'webkit2gtk-driver: {native}',f'webkit2gtk-driver:amd64: {native}'):raise StageError('WEBKIT_DRIVER_OWNER_MISMATCH')
+    names=('webkit2gtk-driver','libwebkit2gtk-4.1-0','libwebkit2gtk-4.1-dev')
+    package_text=run('webkit-package-identities',['dpkg-query','-W','-f=${Package}|${Version}|${Architecture}|${db:Status-Status}\n',*names]).read_text(encoding='utf8',errors='strict')
+    packages={}
+    for line in package_text.splitlines():
+        fields=line.split('|')
+        if len(fields)!=4 or fields[0] not in names or fields[0] in packages or fields[2:]!=['amd64','installed']:raise StageError('WEBKIT_PACKAGE_IDENTITY_MISMATCH')
+        packages[fields[0]]=fields[1]
+    if set(packages)!=set(names) or set(packages.values())!={'2.52.6-0ubuntu0.26.04.2'} or versions['webkit']!='2.52.6':raise StageError('WEBKIT_PACKAGE_VERSION_MISMATCH')
+    library=Path('/usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0').resolve(strict=True)
+    library_sha='1ea3a04e7ba00893d151465847e75dde764798f03ee73beeec063fdec58394fb'
+    if not library.is_file() or hashlib.sha256(library.read_bytes()).hexdigest()!=library_sha:raise StageError('WEBKIT_LIBRARY_IDENTITY_MISMATCH')
+    library_owner=run('webkit-library-owner',['dpkg-query','-S',str(library)]).read_text(encoding='utf8',errors='strict').strip()
+    if library_owner not in (f'libwebkit2gtk-4.1-0: {library}',f'libwebkit2gtk-4.1-0:amd64: {library}'):raise StageError('WEBKIT_LIBRARY_OWNER_MISMATCH')
+    pc_dir=run('webkit-pc-dir',['pkg-config','--variable=pcfiledir','webkit2gtk-4.1']).read_text(encoding='utf8',errors='strict').strip()
+    pc=Path(pc_dir)/'webkit2gtk-4.1.pc'
+    if not pc.is_absolute() or pc.is_symlink() or not pc.is_file():raise StageError('WEBKIT_PC_FILE_INVALID')
+    pc_owner=run('webkit-pc-owner',['dpkg-query','-S',str(pc)]).read_text(encoding='utf8',errors='strict').strip()
+    if pc_owner not in (f'libwebkit2gtk-4.1-dev: {pc}',f'libwebkit2gtk-4.1-dev:amd64: {pc}'):raise StageError('WEBKIT_PC_OWNER_MISMATCH')
+    verified=run('webkit-package-verify',['dpkg','--verify','webkit2gtk-driver']).read_text(encoding='utf8',errors='strict')
+    if verified.strip() or hashlib.sha256(native.read_bytes()).hexdigest()!=native_sha:raise StageError('WEBKIT_DRIVER_PACKAGE_VERIFY_FAILED')
+    facts['webkitBinding']={'pkgConfigVersion':versions['webkit'],'packageVersions':packages,'architecture':'amd64',
+                            'driverBytes':len(native_bytes),'driverSha256':native_sha,'packageVerifyClean':True,
+                            'pcFileSha256':hashlib.sha256(pc.read_bytes()).hexdigest(),'librarySha256':library_sha,'helpOptionsChecked':True}
+    crate=work/'tauri-driver-2.2.0.crate'
+    run('driver-download',['curl','--fail','--silent','--show-error','--location','--proto','=https','--max-time','90','--output',str(crate),DRIVER_URL])
+    if hashlib.sha256(crate.read_bytes()).hexdigest()!=DRIVER_SHA:raise StageError('DRIVER_CRATE_HASH_MISMATCH')
+    extracted=work/'driver-source';extracted.mkdir(mode=0o700)
+    with tarfile.open(crate,'r:gz') as archive:archive.extractall(extracted,filter='data')
+    driver_source=extracted/'tauri-driver-2.2.0'
+    metadata=tomllib.loads((driver_source/'Cargo.toml').read_text(encoding='utf8'))
+    if metadata.get('package',{}).get('name')!='tauri-driver' or metadata.get('package',{}).get('version')!='2.2.0' or not (driver_source/'Cargo.lock').is_file():raise StageError('DRIVER_SOURCE_INVALID')
+    driver_root=work/'driver'
+    run('driver-install',['cargo','install','--locked','--path',str(driver_source),'--root',str(driver_root)])
+    driver=driver_root/'bin/tauri-driver';driver_sha=hashlib.sha256(driver.read_bytes()).hexdigest()
+    facts['driverSha256']=driver_sha;facts['driverCrateSha256']=DRIVER_SHA;facts['driverVersionFromVerifiedCrate']='2.2.0'
+    run('driver-help',[str(driver),'--help'])
+    if hashlib.sha256(driver.read_bytes()).hexdigest()!=driver_sha or hashlib.sha256(native.read_bytes()).hexdigest()!=native_sha:raise StageError('DRIVER_CHANGED')
+    if hashlib.sha256(library.read_bytes()).hexdigest()!=library_sha:raise StageError('WEBKIT_LIBRARY_IDENTITY_MISMATCH')
+    return driver,driver_sha,native_sha
+
 def build_stock26():
     facts={'schema':'kar13-stock26-build-v1','mode':'stock26-product','outcome':'INCOMPLETE','stage':'INITIAL',
            'baseline':baseline.BASELINE,'tree':baseline.TREE,'commands':{},'lockForwarding':False,'archiveRechecked':False,
@@ -64,10 +114,12 @@ def build_stock26():
         data=artifact.read_bytes()
         if len(data)<20 or data[:6]!=b'\x7fELF\x02\x01' or struct.unpack('<H',data[18:20])[0]!=62:raise StageError('ARTIFACT_NOT_ELF_X86_64')
         facts['artifactSha256']=hashlib.sha256(data).hexdigest();facts['artifactBytes']=len(data);facts['elfMachine']='x86_64'
+        if facts['artifactSha256']!='0f724ff930ffd6a65260e8c5a188a51fa72ac6faf2f0379328576309c1401390' or facts['artifactBytes']!=13756224:raise StageError('RELEASE_ARTIFACT_PIN_MISMATCH')
+        facts['stage']='DRIVER_BINDING';driver,driver_sha,native_sha=prepare_ordinary_driver(work,run,versions,facts)
         baseline.verify(source,expected,False);baseline.guard_checkout(repo);baseline.guard_verification(repo)
         if hashlib.sha256(artifact.read_bytes()).hexdigest()!=facts['artifactSha256']:raise StageError('ARTIFACT_CHANGED')
         with open(os.environ['GITHUB_OUTPUT'],'a',encoding='utf8') as out:
-            out.write('artifact={}\nartifact_sha={}\nartifact_bytes={}\nsource={}\n'.format(artifact,facts['artifactSha256'],facts['artifactBytes'],source))
+            out.write('artifact={}\nartifact_sha={}\nartifact_bytes={}\nsource={}\ndriver={}\ndriver_sha={}\nnative_driver_sha={}\n'.format(artifact,facts['artifactSha256'],facts['artifactBytes'],source,driver,driver_sha,native_sha))
         facts['stage']='COMPLETE';facts['outcome']='PASS'
     except (StageError,baseline.GuardError,OSError,ValueError,KeyError,subprocess.SubprocessError,tarfile.TarError) as error:
         facts['reason']=str(error) if isinstance(error,(StageError,baseline.GuardError)) else 'BUILD_IO_OR_PROCESS_ERROR'

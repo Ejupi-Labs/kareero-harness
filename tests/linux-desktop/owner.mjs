@@ -1,5 +1,5 @@
 import {spawn,execFile} from 'node:child_process';
-import {readFile,readlink,readdir,mkdir,realpath} from 'node:fs/promises';
+import {readFile,readlink,readdir,mkdir,realpath,open} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import http from 'node:http';
@@ -30,6 +30,28 @@ async function processStart(pid){
   try{const stat=await readFile(`/proc/${pid}/stat`,'utf8'),tail=stat.slice(stat.lastIndexOf(')')+2).trim().split(/\s+/),start=tail[19];
     if(!/^\d+$/.test(start||''))fail('PID_INVENTORY_UNAVAILABLE');return start;
   }catch(e){if(e instanceof CapabilityUnavailable)throw e;fail('PID_INVENTORY_UNAVAILABLE')}
+}
+async function processFile(pid,name,limit){
+  if(!['environ','maps'].includes(name))fail('PROCESS_READ_UNAVAILABLE');
+  const file=await open(`/proc/${pid}/${name}`,'r'),buffer=Buffer.alloc(limit+1);let size=0;
+  try{
+    while(size<buffer.length){const {bytesRead}=await file.read(buffer,size,buffer.length-size,null);if(!bytesRead)break;size+=bytesRead}
+    if(size>limit)fail('PROCESS_READ_UNAVAILABLE');
+    return buffer.subarray(0,size);
+  }finally{await file.close()}
+}
+async function processEnv(pid){return (await processFile(pid,'environ',65536)).toString('utf8').split('\0')}
+export function hasMappedLibrary(maps,library){
+  return maps.split('\n').some(line=>line.trim().split(/\s+/).slice(5).join(' ')===library);
+}
+async function verifyWebkitPackages(){
+  const names=['webkit2gtk-driver','libwebkit2gtk-4.1-0','libwebkit2gtk-4.1-dev'];let text;
+  try{({stdout:text}=await exec('/usr/bin/dpkg-query',['-W','-f=${Package}|${Version}|${Architecture}|${db:Status-Status}\n',...names],{timeout:3000,maxBuffer:4096}))}catch{fail('WEBKIT_PACKAGE_UNAVAILABLE')}
+  const seen=new Set();for(const line of text.trim().split('\n')){
+    const fields=line.split('|');if(fields.length!==4||!names.includes(fields[0])||seen.has(fields[0])||fields[1]!=='2.52.6-0ubuntu0.26.04.2'||fields[2]!=='amd64'||fields[3]!=='installed')fail('WEBKIT_PACKAGE_UNAVAILABLE');
+    seen.add(fields[0]);
+  }
+  if(seen.size!==names.length)fail('WEBKIT_PACKAGE_UNAVAILABLE');
 }
 // /proc is mounted after entry into the exclusive, fixture-owned PID namespace.
 // Unknown, disappearing or reused identities cannot establish an empty scope.
@@ -169,14 +191,36 @@ async function audit(driverPid,artifact,expectedSha,netId,baseline,auxiliary,wor
   const current=await namespaceInventory(),members=new Map(info.map(p=>[p.pid,p.start]));
   const outer=info.find(p=>p.pid===driverPid);
   if(!outer||outer.net!==netId)fail('SOCKET_OUTER_SCOPE_UNAVAILABLE');
+  const driverEnv=await processEnv(driverPid);
+  if(driverEnv.some(x=>x.startsWith('WEBKIT_FORCE_SANDBOX=')||x.startsWith('WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS='))||await processStart(driverPid)!==outer.start)fail('DRIVER_ENV_UNAVAILABLE');
   for(const entry of auxiliary.values()){
     if(current.get(entry.pid)!==entry.start)fail('LOCK_HELPER_LIFECYCLE_UNKNOWN');
     await verifyAuxiliary(entry,work,netId,outer);
   }
   requireAccountedMembers(current,baseline,members,auxiliary);
   const apps=info.filter(x=>x.exe===artifact);if(apps.length!==1||await hash(`/proc/${apps[0].pid}/exe`)!==expectedSha)fail('APP_IDENTITY_UNAVAILABLE');
+  const appEnv=await processEnv(apps[0].pid);
+  const flags=appEnv.filter(x=>x.startsWith('WEBKIT_FORCE_SANDBOX='));
+  if(flags.length!==1||flags[0]!=='WEBKIT_FORCE_SANDBOX=1'||appEnv.some(x=>x.startsWith('WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS='))||await processStart(apps[0].pid)!==apps[0].start)fail('APP_ENV_UNAVAILABLE');
+  await verifyWebkitPackages();
+  const library=await realpath('/usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0');
+  const librarySha='1ea3a04e7ba00893d151465847e75dde764798f03ee73beeec063fdec58394fb';
+  let libraryOwner;try{({stdout:libraryOwner}=await exec('/usr/bin/dpkg-query',['-S',library],{timeout:3000,maxBuffer:4096}))}catch{fail('WEBKIT_LIBRARY_UNAVAILABLE')}
+  if(![`libwebkit2gtk-4.1-0: ${library}`,`libwebkit2gtk-4.1-0:amd64: ${library}`].includes(libraryOwner.trim())||await hash(library)!==librarySha)fail('WEBKIT_LIBRARY_UNAVAILABLE');
+  const mappings=(await processFile(apps[0].pid,'maps',2097152)).toString('utf8');
+  if(!hasMappedLibrary(mappings,library)||await processStart(apps[0].pid)!==apps[0].start||await readlink(`/proc/${apps[0].pid}/exe`)!==artifact||await hash(library)!==librarySha)fail('WEBKIT_LIBRARY_UNAVAILABLE');
   const web=info.filter(x=>['WebKitWebProcess','WebKitNetworkProcess'].includes(basename(x.exe)));
   if(!web.some(x=>basename(x.exe)==='WebKitWebProcess')||!web.some(x=>basename(x.exe)==='WebKitNetworkProcess'))fail('WEBKIT_FAMILY_UNAVAILABLE');
+  for(const p of web){
+    let packageLine;try{({stdout:packageLine}=await exec('/usr/bin/dpkg-query',['-S',p.exe],{timeout:3000,maxBuffer:4096}))}catch{fail('WEBKIT_PACKAGE_UNAVAILABLE')}
+    if(!/^libwebkit2gtk-4\.1-0(?::amd64)?: /.test(packageLine))fail('WEBKIT_PACKAGE_UNAVAILABLE');
+    p.sha256=await hash(`/proc/${p.pid}/exe`);
+    if(basename(p.exe)==='WebKitWebProcess'){
+      const values=await processEnv(p.pid),force=values.filter(x=>x.startsWith('WEBKIT_FORCE_SANDBOX='));
+      if(force.length!==1||force[0]!=='WEBKIT_FORCE_SANDBOX=1'||values.some(x=>x.startsWith('WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=')))fail('WEBKIT_ENV_UNAVAILABLE');
+    }
+    if(await processStart(p.pid)!==p.start)fail('WEBKIT_IDENTITY_CHANGED');
+  }
   // Audit the entire observed driver descendant tree, not just named WebKit
   // processes. A child may be more restricted than the outer namespace.
   for(const p of info){
@@ -230,6 +274,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
       sessionId=created?.sessionId;if(typeof sessionId!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId))fail('DRIVER_SESSION_UNAVAILABLE');
       await phase('session-created');
       const scope=await waitUntil(()=>audit(child.pid,artifact,artifactSha256,networkId,baseline,auxiliary,work,mode,ports,nativeDriverSha256),15000);
+      const webIdentity=scope.web.map(p=>[p.pid,p.start,p.exe,p.sha256,p.seccomp,p.mnt]).sort((a,b)=>a[0]-b[0]);
       await phase('audit-passed');
       appPid=scope.app.pid;windowId=await waitUntil(async()=>{try{return await windowFor(appPid)}catch{return null}},5000);
       await exec('/usr/bin/xdotool',['windowactivate','--sync',windowId],{timeout:3000,maxBuffer:1024});
@@ -242,6 +287,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
         async bind(){
           const current=await audit(child.pid,artifact,artifactSha256,networkId,baseline,auxiliary,work,mode,ports,nativeDriverSha256);
           if(current.app.pid!==appPid||current.app.start!==scope.app.start||await windowFor(appPid)!==windowId)fail('APP_IDENTITY_CHANGED');
+          if(JSON.stringify(current.web.map(p=>[p.pid,p.start,p.exe,p.sha256,p.seccomp,p.mnt]).sort((a,b)=>a[0]-b[0]))!==JSON.stringify(webIdentity))fail('WEBKIT_IDENTITY_CHANGED');
           const currentTarget=await request(ports[0],'GET',base+'/window');
           const doc=await request(ports[0],'POST',base+'/execute/sync',{script:'return {origin:location.origin,documentUrl:location.href};',args:[]});
           if(currentTarget!==targetId)fail('WEBVIEW_TARGET_CHANGED');

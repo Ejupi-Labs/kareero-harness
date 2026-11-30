@@ -1,4 +1,4 @@
-name: Ubuntu 26.04 direct product sandbox diagnostic
+name: Ubuntu 26.04 ordinary A6 verification
 
 on:
   pull_request:
@@ -29,22 +29,33 @@ jobs:
       - name: Install build, runtime and X11 dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential curl pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf xvfb xauth xdotool x11-utils dbus-x11 bubblewrap xdg-dbus-proxy openbox
+          sudo apt-get install -y --no-install-recommends build-essential curl pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf webkit2gtk-driver xvfb xauth xdotool x11-utils libxres1 imagemagick dbus-x11 bubblewrap xdg-dbus-proxy tini openbox xsettingsd
       - name: Build frozen product once
         id: build
         run: python3 tests/linux-desktop/build.py
-      - name: Compare direct product sandbox modes
+      - name: Run ordinary Linux A6 verification
         id: scope
         env:
           KAR13_ARTIFACT: ${{ steps.build.outputs.artifact }}
           KAR13_ARTIFACT_SHA: ${{ steps.build.outputs.artifact_sha }}
           KAR13_ARTIFACT_BYTES: ${{ steps.build.outputs.artifact_bytes }}
           KAR13_SOURCE: ${{ steps.build.outputs.source }}
-        run: python3 tests/linux-desktop/stock-supervisor.py
+          KAR13_DRIVER: ${{ steps.build.outputs.driver }}
+          KAR13_DRIVER_SHA: ${{ steps.build.outputs.driver_sha }}
+          KAR13_NATIVE_DRIVER_SHA: ${{ steps.build.outputs.native_driver_sha }}
+        run: python3 tests/linux-desktop/supervisor.py
+      - name: Retain validated synthetic artwork for QA
+        if: ${{ always() && steps.scope.outputs.artwork != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kar13-synthetic-artwork
+          path: ${{ steps.scope.outputs.artwork }}
+          retention-days: 1
+          if-no-files-found: error
       - name: State uncompleted scope
         if: always()
         env:
           SCOPE_OUTCOME: ${{ steps.scope.outcome }}
           BUILD_OUTCOME: ${{ steps.build.outcome }}
         run: |
-          python3 -c 'import json,os,sys; d={"schema":"kar13-linux-disposition-v1","mode":"ubuntu-26.04-direct-product","build":os.environ["BUILD_OUTCOME"],"diagnostic":os.environ["SCOPE_OUTCOME"],"productPaint":"NOT_MEASURED","productInput":"NOT_MEASURED","a3":"NOT_RUN","a6":"NOT_RUN","a5":"SEPARATE_PREVIOUS_RUN","independentQa":"PENDING","sonar":"SEPARATE","windows":"SEPARATE"}; print(json.dumps(d,sort_keys=True)); sys.exit(0 if d["build"]=="success" and d["diagnostic"]=="success" else 1)'
+          python3 -c 'import json,os,sys; d={"schema":"kar13-linux-disposition-v1","mode":"ordinary-a6-ubuntu-26.04","build":os.environ["BUILD_OUTCOME"],"scope":os.environ["SCOPE_OUTCOME"],"a3":"NOT_RUN","a5":"SEPARATE_PREVIOUS_RUN","independentQa":"PENDING","sonar":"SEPARATE","windows":"SEPARATE"}; print(json.dumps(d,sort_keys=True)); sys.exit(0 if d["build"]=="success" and d["scope"]=="success" else 1)'
