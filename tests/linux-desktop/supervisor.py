@@ -129,7 +129,7 @@ def validate_a6(rows, cases, artifact_sha):
         scenarios.remove(scenario)
         if row.get('artifactSha256')!=artifact_sha or row.get('cleanup') not in ('closed','not-opened','closed-during-start','unconfirmed','withheld','unknown'): raise ScopeError('A6_RECEIPT_INVALID')
         if status=='pass' and row.get('nativeBindingVerified') is not True: raise ScopeError('A6_RECEIPT_INVALID')
-        for k in ('reason','evidence','artwork'): 
+        for k in ('reason','evidence','artwork'):
             if k in row: value(row[k])
         if scenario in ('a6-early','a6-inflight') and status=='pass' and row.get('artworkFramesRetained') is not True: raise ScopeError('A6_RECEIPT_INVALID')
     return rows

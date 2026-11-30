@@ -58,12 +58,48 @@ def main():
                           ('rustc',['rustc','--version']),('cargo',['cargo','--version']),
                           ('arch',['uname','-m']),('node-arch',['node','-p','process.arch']),
                           ('webkit',['pkg-config','--modversion','webkit2gtk-4.1']),
-                          ('webkit-driver',['/usr/bin/WebKitWebDriver','--version']),
-                          ('packages',['dpkg-query','-W','-f=${Package}=${Version}\n','webkit2gtk-driver','libwebkit2gtk-4.1-dev','xvfb','openbox','bubblewrap','xsettingsd','x11-utils','imagemagick'])]:
+                          ('packages',['dpkg-query','-W','-f=${Package}=${Version}\n','webkit2gtk-driver','libwebkit2gtk-4.1-0','libwebkit2gtk-4.1-dev','xvfb','openbox','bubblewrap','xsettingsd','x11-utils','imagemagick'])]:
             versions[name] = run(name,argv).read_text(encoding='utf8',errors='strict').strip()
         if versions['node'] != 'v24.18.1' or not versions['rustc'].startswith('rustc 1.96.0 ') or versions['arch']!='x86_64' or versions['node-arch']!='x64':
             raise StageError('TOOLCHAIN_VERSION_MISMATCH')
         facts['versions'] = versions
+        stage('webkit-driver-binding')
+        native=Path('/usr/bin/WebKitWebDriver')
+        if native.is_symlink() or not native.is_file() or not os.access(native,os.X_OK):
+            raise StageError('WEBKIT_DRIVER_FILE_INVALID')
+        native_bytes=native.read_bytes()
+        if len(native_bytes)<20 or native_bytes[:6]!=b'\x7fELF\x02\x01' or struct.unpack('<H',native_bytes[18:20])[0]!=62:
+            raise StageError('WEBKIT_DRIVER_ARCH_INVALID')
+        native_sha=hashlib.sha256(native_bytes).hexdigest()
+        help_text=run('webkit-driver-help',[str(native),'--help']).read_text(encoding='utf8',errors='strict')
+        if '--port' not in help_text or '--host' not in help_text:
+            raise StageError('WEBKIT_DRIVER_HELP_INVALID')
+        native_owner=run('webkit-driver-owner',['dpkg-query','-S',str(native)]).read_text(encoding='utf8',errors='strict').strip()
+        if native_owner not in (f'webkit2gtk-driver: {native}',f'webkit2gtk-driver:amd64: {native}'):
+            raise StageError('WEBKIT_DRIVER_OWNER_MISMATCH')
+        package_names=('webkit2gtk-driver','libwebkit2gtk-4.1-0','libwebkit2gtk-4.1-dev')
+        package_text=run('webkit-package-identities',['dpkg-query','-W','-f=${Package}|${Version}|${Architecture}|${db:Status-Status}\n',*package_names]).read_text(encoding='utf8',errors='strict')
+        packages={}
+        for line in package_text.splitlines():
+            fields=line.split('|')
+            if len(fields)!=4 or fields[0] not in package_names or fields[0] in packages or fields[2:]!=['amd64','installed']:
+                raise StageError('WEBKIT_PACKAGE_IDENTITY_MISMATCH')
+            packages[fields[0]]=fields[1]
+        if set(packages)!=set(package_names) or len(set(packages.values()))!=1 or not re.fullmatch(r'(?:\d+:)?'+re.escape(versions['webkit'])+r'(?:[-+~].*)?',packages['webkit2gtk-driver']):
+            raise StageError('WEBKIT_PACKAGE_VERSION_MISMATCH')
+        pc_dir=run('webkit-pc-dir',['pkg-config','--variable=pcfiledir','webkit2gtk-4.1']).read_text(encoding='utf8',errors='strict').strip()
+        pc=Path(pc_dir)/'webkit2gtk-4.1.pc'
+        if not pc.is_absolute() or pc.is_symlink() or not pc.is_file():
+            raise StageError('WEBKIT_PC_FILE_INVALID')
+        pc_owner=run('webkit-pc-owner',['dpkg-query','-S',str(pc)]).read_text(encoding='utf8',errors='strict').strip()
+        if pc_owner not in (f'libwebkit2gtk-4.1-dev: {pc}',f'libwebkit2gtk-4.1-dev:amd64: {pc}'):
+            raise StageError('WEBKIT_PC_OWNER_MISMATCH')
+        verify=run('webkit-package-verify',['dpkg','--verify','webkit2gtk-driver']).read_text(encoding='utf8',errors='strict')
+        if verify.strip() or hashlib.sha256(native.read_bytes()).hexdigest()!=native_sha:
+            raise StageError('WEBKIT_DRIVER_PACKAGE_VERIFY_FAILED')
+        facts['webkitBinding']={'pkgConfigVersion':versions['webkit'],'packageVersions':packages,'architecture':'amd64',
+                                'driverBytes':len(native_bytes),'driverSha256':native_sha,'packageVerifyClean':True,
+                                'pcFileSha256':hashlib.sha256(pc.read_bytes()).hexdigest(),'helpOptionsChecked':True}
         run('npm-ci',['npm','ci','--no-audit','--no-fund'],source)
         log = run('tauri-build',['npm','run','tauri','--','build','--verbose','--target','x86_64-unknown-linux-gnu','--','--locked'],source)
         stage('cargo-forwarding')
