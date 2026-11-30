@@ -5,9 +5,15 @@ set -eu
 [ "$#" -eq 11 ] || exit 80
 uid=$1; gid=$2; work=$3; target=$4; expected_net=$5; host_pid=$6; host_mnt=$7; artifact_sha=$8; driver_sha=$9
 mode=${10}; native_driver_sha=${11}
-[ "$mode" = ordinary ] || exit 86
+[ "$mode" = ordinary ] || [ "$mode" = offline-diagnostic ] || exit 86
 /usr/bin/python3 "$work/fixture/progress.py" "$work" shell-enter
-[ "$(readlink /proc/self/ns/net)" = "$expected_net" ] || exit 83
+if [ "$mode" = ordinary ]; then
+  [ "$(readlink /proc/self/ns/net)" = "$expected_net" ] || exit 83
+else
+  [ "$(readlink /proc/self/ns/net)" != "$expected_net" ] || exit 83
+  /usr/sbin/ip link set dev lo up
+  expected_net=$(readlink /proc/self/ns/net)
+fi
 [ "$(readlink /proc/self/ns/pid)" != "$host_pid" ] || exit 84
 [ "$(readlink /proc/self/ns/mnt)" != "$host_mnt" ] || exit 85
 /usr/bin/python3 "$work/fixture/progress.py" "$work" namespaces-verified

@@ -1,5 +1,6 @@
 """Outer Actions supervisor. No product process runs with setup privilege."""
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -74,6 +75,13 @@ def online(ip):
     try:
         with socket.create_connection((ip,443),timeout=5): return True
     except OSError: return False
+
+def outside_after_due(target,scope_exit,timed_out):
+    return target is not None and scope_exit is not None and not timed_out
+
+def validate_offline_control(loopback,control,owned):
+    if (loopback is not None and loopback is not True) or control not in ('NOT_RUN','NO_ROUTE','REACHABLE','UNKNOWN') or owned not in ('not-launched','closed','unknown') or (control!='NOT_RUN' and loopback is not True):
+        raise ScopeError('OFFLINE_RECEIPT_INVALID')
 
 def read_progress(directory):
     fixed={'shell-enter','namespaces-verified','mounts-ready','drop-attempt','drop-ready','display-ready','display-stop-attempt','display-wm-closed','display-closed',
@@ -277,6 +285,10 @@ def main():
            'connectivity':'NOT_MEASURED','offlineA3':'NOT_RUN','scopeExit':None,'cases':'NOT_RUN'}
     namespace=None;proc=None;work=None;created=False;target_ip=None;timed_out=False;timeout_reason=None
     try:
+        scope_mode=os.environ.get('KAR13_SCOPE_MODE')
+        if scope_mode not in ('ordinary-a6','offline-diagnostic'):raise ScopeError('SCOPE_MODE_UNAVAILABLE')
+        offline=scope_mode=='offline-diagnostic';facts['mode']='offline-diagnostic' if offline else 'ordinary'
+        if offline:facts['outsideAfter']='NOT_RUN'
         if os.getuid()==0: raise ScopeError('RUNNER_IS_ROOT')
         artifact=Path(os.environ['KAR13_ARTIFACT']).resolve(strict=True)
         driver=Path(os.environ['KAR13_DRIVER']).resolve(strict=True)
@@ -317,9 +329,22 @@ def main():
         facts['artifactSha256']=sha(work/'kareero');facts['driverSha256']=sha(work/'tauri-driver')
         net=os.readlink('/proc/self/ns/net');host_pid=os.readlink('/proc/self/ns/pid');host_mnt=os.readlink('/proc/self/ns/mnt')
         if not net.startswith('net:['): raise ScopeError('NAMESPACE_IDENTITY_INVALID')
+        if offline:
+            candidates=[]
+            resolved=subprocess.run(['/usr/bin/getent','ahostsv4','github.com'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=5,check=False)
+            if resolved.returncode or len(resolved.stdout)>8192:raise ScopeError('OUTSIDE_CONTROL_UNAVAILABLE')
+            for line in resolved.stdout.decode('ascii').splitlines():
+                fields=line.split()
+                if not fields:continue
+                ip=fields[0]
+                if ip not in candidates and ipaddress.ip_address(ip).is_global:candidates.append(ip)
+            for ip in candidates[:3]:
+                if online(ip):target_ip=ip;break
+            if target_ip is None:raise ScopeError('OUTSIDE_CONTROL_UNAVAILABLE')
+            facts['outsideBefore']='REACHABLE'
         facts['phase']='isolated-scope'
-        args=['sudo','-n','unshare','--mount','--pid','--fork',
-              '/bin/sh',str(scope),str(os.getuid()),str(os.getgid()),str(work),'0.0.0.0',net,host_pid,host_mnt,expected_artifact,expected_driver,'ordinary',native_driver_sha]
+        args=['sudo','-n','unshare','--mount','--pid','--fork']+(['--net'] if offline else [])+[
+              '/bin/sh',str(scope),str(os.getuid()),str(os.getgid()),str(work),target_ip if offline else '0.0.0.0',net,host_pid,host_mnt,expected_artifact,expected_driver,'offline-diagnostic' if offline else 'ordinary',native_driver_sha]
         with (work/'scope.stdout').open('xb') as out,(work/'scope.stderr').open('xb') as err:
             proc=subprocess.Popen(args,stdout=out,stderr=err)
             started=time.monotonic();heartbeat=started;last_progress=started;result_seen=None;seen=set()
@@ -350,6 +375,8 @@ def main():
                 except subprocess.TimeoutExpired: pass
         facts['scopeTimedOut']=timed_out
         if timed_out: facts['cases']='UNKNOWN'
+        if offline and outside_after_due(target_ip,facts['scopeExit'],timed_out):
+            facts['outsideAfter']='REACHABLE' if online(target_ip) else 'UNAVAILABLE'
         facts['progress']=read_progress(work/'progress')
         facts['progressQualification']='LIVE_SCOPE_SNAPSHOT' if timed_out else 'POST_TERMINAL_SNAPSHOT'
         facts['displayHandback']='CLOSED' if not timed_out and {'display-wm-closed','display-closed'}.issubset(facts['progress']) else 'UNKNOWN'
@@ -366,6 +393,35 @@ def main():
         if not isinstance(isolated,dict) or isolated.get('schema')!='kar13-linux-isolated-v1':
             if timed_out: raise ScopeError(timeout_reason)
             raise ScopeError('SCOPE_EXIT_'+str(facts['scopeExit'])+'_RECEIPT_MISSING')
+        if offline:
+            cases=isolated.get('caseStatus');observation=isolated.get('socketObservation')
+            control=isolated.get('restrictedControl');owned=isolated.get('ownedLaunchState','unknown');loopback=isolated.get('loopbackOnly')
+            if not isinstance(cases,dict) or cases!={k:'NOT_RUN' for k in ('capability','A1','A2','A3','A4')} or isolated.get('mode')!='offline-diagnostic' or isolated.get('outcome')!='INCOMPLETE':
+                raise ScopeError('OFFLINE_RECEIPT_INVALID')
+            validate_offline_control(loopback,control,owned)
+            facts['cases']=cases;facts['restrictedControl']=control;facts['ownedLaunchState']=owned;facts['loopbackOnly']=loopback
+            diagnostic_reason=isolated.get('reason')
+            if not isinstance(diagnostic_reason,str) or not re.fullmatch('[A-Z0-9_]{1,64}',diagnostic_reason):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+            facts['diagnosticReason']=diagnostic_reason
+            if observation is not None:
+                roles=('driver','app','network','renderer','other');keys={'processes','routeRestricted','routeNonloopback','sameNet','differentNet','currentUnix','outerUnix','currentInet','outerInet','currentNetlink','outerNetlink','unmatched','peerOwned','peerUnknown'}
+                if not isinstance(observation,dict) or set(observation)!={'schema','peerDiagnostic','roles'} or observation['schema']!='kar13-offline-observer-v1' or observation['peerDiagnostic'] not in ('AVAILABLE','UNAVAILABLE') or not isinstance(observation['roles'],dict) or set(observation['roles'])!=set(roles):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+                for role in roles:
+                    counts=observation['roles'][role]
+                    if not isinstance(counts,dict) or set(counts)!=keys or any(type(x) is not int or not 0<=x<=4096 for x in counts.values()):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+                    if counts['processes']!=counts['routeRestricted']+counts['routeNonloopback'] or counts['processes']!=counts['sameNet']+counts['differentNet'] or counts['routeNonloopback'] or counts['peerOwned']+counts['peerUnknown']!=counts['currentUnix']+counts['outerUnix']:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+                if any(observation['roles'][role]['processes']<1 for role in ('driver','app','network','renderer')):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+                facts['socketObservation']=observation
+            if timed_out:raise ScopeError(timeout_reason)
+            baseline.verify(candidate_source,baseline.candidate_entries(repo),False);baseline.guard_checkout(repo);baseline.guard_verification(repo)
+            if sha(artifact)!=expected_artifact or artifact.stat().st_size!=13756224 or sha(driver)!=expected_driver or sha(Path('/usr/bin/WebKitWebDriver'))!=native_driver_sha:raise ScopeError('BUILD_PROVENANCE_MISMATCH')
+            if facts['scopeExit']!=1 or facts['displayHandback']!='CLOSED' or facts['outsideAfter']!='REACHABLE' or facts['loopbackOnly'] is not True or facts['restrictedControl']!='NO_ROUTE' or facts['ownedLaunchState']!='closed' or isolated.get('reason')!='OFFLINE_SOCKET_PROOF_HELD' or observation is None:raise ScopeError('OFFLINE_DIAGNOSTIC_INCOMPLETE')
+            facts['diagnosticCollection']='COLLECTED';facts['reason']='OFFLINE_SOCKET_PROOF_HELD';facts['phase']='scope-complete'
+            return_code=0
+        else:
+            return_code=None
+        if offline:
+            return return_code
         allowed={'capability','A1','A2','A3','A4','a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow'}
         cases=isolated.get('caseStatus')
         if not isinstance(cases,dict) or any(k not in allowed or v not in ('PASS','FAIL','BLOCKED','NOT_RUN') for k,v in cases.items()):
@@ -426,6 +482,8 @@ def main():
         else:
             facts['reason']=str(error) if isinstance(error,(ScopeError,baseline.GuardError)) else 'SCOPE_IO_OR_PROCESS_ERROR'
     finally:
+        if facts.get('outsideAfter')=='NOT_RUN' and outside_after_due(target_ip,facts['scopeExit'],timed_out):
+            facts['outsideAfter']='REACHABLE' if online(target_ip) else 'UNAVAILABLE'
         if proc is not None and facts['scopeExit'] is None:
             facts['scopeLifecycle']='UNKNOWN'
             if facts['cases']=='NOT_RUN': facts['cases']='UNKNOWN'

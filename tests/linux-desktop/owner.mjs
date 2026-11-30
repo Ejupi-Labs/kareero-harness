@@ -1,5 +1,5 @@
 import {spawn,execFile} from 'node:child_process';
-import {readFile,readlink,readdir,mkdir,realpath,open,lstat} from 'node:fs/promises';
+import {readFile,readlink,readdir,mkdir,realpath,open,lstat,stat} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {promisify} from 'node:util';
@@ -71,6 +71,20 @@ async function verifyWebkitPackages(){
   if(seen.size!==names.length)fail('WEBKIT_PACKAGE_UNAVAILABLE');
 }
 function fileIdentity(s){return [s.dev,s.ino,s.mode,s.uid,s.gid,s.size,s.nlink,s.mtimeNs,s.ctimeNs].map(String).join(':')}
+async function executableSnapshot(path,rootOwned){
+  const s=await lstat(path,{bigint:true});
+  if(!s.isFile()||s.isSymbolicLink()||(rootOwned&&(s.uid!==0n||(s.mode&0o022n)!==0n)))fail('EXECUTABLE_CUSTODY_UNAVAILABLE');
+  return {path,identity:fileIdentity(s),parents:rootOwned?await protectedParents(path):null};
+}
+async function verifyExecutablePath(snapshot){
+  const named=await lstat(snapshot.path,{bigint:true});
+  if(named.isSymbolicLink()||fileIdentity(named)!==snapshot.identity||
+     (snapshot.parents&&JSON.stringify(await protectedParents(snapshot.path))!==JSON.stringify(snapshot.parents)))fail('EXECUTABLE_CUSTODY_CHANGED');
+}
+async function verifyExecutableSnapshot(snapshot,pid){
+  await verifyExecutablePath(snapshot);
+  if(fileIdentity(await stat(`/proc/${pid}/exe`,{bigint:true}))!==snapshot.identity)fail('EXECUTABLE_CUSTODY_CHANGED');
+}
 async function protectedParents(path){
   const out=[];let current=dirname(path);
   while(true){
@@ -189,16 +203,26 @@ export function loopbackListenerInode(tcp,tcp6,port){
   if(rows.length!==1||rows[0].family!==4||rows[0].fields[1]!==`0100007F:${hex}`||!/^\d+$/.test(rows[0].fields[9]||''))fail('LOOPBACK_LISTENER_UNAVAILABLE');
   return rows[0].fields[9];
 }
-async function ownedLoopbackListeners(driverPid,driverPort,nativePort,nativeSha){
+export function sameListenerReceipts(a,b){
+  if(a===null&&b===null)return true;
+  if(!Array.isArray(a)||!Array.isArray(b)||a.length!==2||b.length!==2)return false;
+  return a.every((x,i)=>x&&b[i]&&Number.isSafeInteger(x.pid)&&x.pid>0&&/^\d+$/.test(x.start||'')&&/^\d+$/.test(x.inode||'')&&x.pid===b[i].pid&&x.start===b[i].start&&x.inode===b[i].inode);
+}
+async function ownedLoopbackListeners(driverPid,driverPort,nativePort,nativeSha,nativeSnapshot=null){
   const processes=[];for(const pid of await tree(driverPid)){try{processes.push(await processInfo(pid))}catch(e){if(e.code!=='ENOENT')throw e}}
   const nativePath=await realpath('/usr/bin/WebKitWebDriver'),native=processes.filter(p=>p.exe===nativePath);
-  if(native.length!==1||await hash(`/proc/${native[0].pid}/exe`)!==nativeSha)fail('NATIVE_DRIVER_IDENTITY_UNAVAILABLE');
+  if(native.length!==1)fail('NATIVE_DRIVER_IDENTITY_UNAVAILABLE');
+  if(nativeSnapshot)await verifyExecutableSnapshot(nativeSnapshot,native[0].pid);
+  else if(await hash(`/proc/${native[0].pid}/exe`)!==nativeSha)fail('NATIVE_DRIVER_IDENTITY_UNAVAILABLE');
   const driver=processes.find(p=>p.pid===driverPid);if(!driver)fail('DRIVER_IDENTITY_UNAVAILABLE');
   const [tcp,tcp6]=await Promise.all(['tcp','tcp6'].map(n=>readFile(`/proc/${driverPid}/net/${n}`,'utf8')));
+  const receipts=[];
   for(const [port,owner] of [[driverPort,driver],[nativePort,native[0]]]){
     const inode=loopbackListenerInode(tcp,tcp6,port),links=await Promise.all((await readdir(`/proc/${owner.pid}/fd`)).map(async n=>{try{return await readlink(`/proc/${owner.pid}/fd/${n}`)}catch(e){if(e.code==='ENOENT')return '';throw e}}));
     if(!links.includes(`socket:[${inode}]`)||await processStart(owner.pid)!==owner.start)fail('LOOPBACK_OWNER_UNAVAILABLE');
+    receipts.push({pid:owner.pid,start:owner.start,inode});
   }
+  return receipts;
 }
 async function windowFor(pid){
   const {stdout}=await exec('/usr/bin/xdotool',['search','--onlyvisible','--pid',String(pid)],{timeout:3000,maxBuffer:4096});
@@ -206,7 +230,7 @@ async function windowFor(pid){
 }
 async function foreground(id){const {stdout}=await exec('/usr/bin/xdotool',['getwindowfocus'],{timeout:3000,maxBuffer:256});return stdout.trim()===id}
 async function activeWindow(id){const {stdout}=await exec('/usr/bin/xdotool',['getactivewindow'],{timeout:3000,maxBuffer:256});return stdout.trim()===id}
-async function waitUntil(fn,ms){const end=performance.now()+ms;let last;while(performance.now()<end){try{last=await fn();if(last)return last}catch(e){last=e}await delay(100)}if(last instanceof Error)throw last;fail('OWNED_WAIT_TIMEOUT')}
+async function waitUntil(fn,ms){const end=performance.now()+ms;let last;while(performance.now()<end){try{last=await fn();if(last)return last}catch(e){if(e?.code==='OFFLINE_DIAGNOSTIC_CAPTURED')throw e;last=e}await delay(100)}if(last instanceof Error)throw last;fail('OWNED_WAIT_TIMEOUT')}
 async function restrictedNetwork(pid){
   try {
     const [dev,v4,v6]=await Promise.all(['dev','route','ipv6_route'].map(n=>readFile(`/proc/${pid}/net/${n}`,'utf8')));
@@ -258,12 +282,15 @@ async function verifyAuxiliary(entry,work,netId,outer){
   if(p.start!==entry.start||p.ppid!==process.pid||p.uid!==process.getuid()||p.exe!==await realpath('/usr/bin/python3')||p.net!==netId||p.nnp!=='1'||!/^0+$/.test(p.caps||'')||JSON.stringify(cmd)!==JSON.stringify(args))fail('LOCK_HELPER_IDENTITY_UNKNOWN');
   await checkSocketPaths(entry.pid,outer,'lock-helper');
 }
-async function audit(driverPid,artifact,expectedSha,netId,baseline,auxiliary,work,mode,ports,nativeSha,custody,driver,driverSha){
+async function audit(driverPid,artifact,expectedSha,netId,baseline,auxiliary,work,mode,ports,nativeSha,custody,driver,driverSha,fastState=null){
   const info=[];for(const pid of await tree(driverPid)){try{info.push(await processInfo(pid))}catch(e){if(e.code!=='ENOENT')throw e}}
   const current=await namespaceInventory(),members=new Map(info.map(p=>[p.pid,p.start]));
   const outer=info.find(p=>p.pid===driverPid);
   if(!outer||outer.net!==netId)fail('SOCKET_OUTER_SCOPE_UNAVAILABLE');
-  if(outer.exe!==driver||await hash(driver)!==driverSha||await hash(`/proc/${driverPid}/exe`)!==driverSha||await processStart(driverPid)!==outer.start)fail('DRIVER_IDENTITY_UNAVAILABLE');
+  if(outer.exe!==driver)fail('DRIVER_IDENTITY_UNAVAILABLE');
+  if(fastState)await verifyExecutableSnapshot(fastState.driver,driverPid);
+  else if(await hash(driver)!==driverSha||await hash(`/proc/${driverPid}/exe`)!==driverSha)fail('DRIVER_IDENTITY_UNAVAILABLE');
+  if(await processStart(driverPid)!==outer.start)fail('DRIVER_IDENTITY_UNAVAILABLE');
   const driverEnv=await processEnv(driverPid);
   if(driverEnv.some(x=>x.startsWith('WEBKIT_FORCE_SANDBOX=')||x.startsWith('WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS='))||await processStart(driverPid)!==outer.start)fail('DRIVER_ENV_UNAVAILABLE');
   for(const entry of auxiliary.values()){
@@ -271,7 +298,9 @@ async function audit(driverPid,artifact,expectedSha,netId,baseline,auxiliary,wor
     await verifyAuxiliary(entry,work,netId,outer);
   }
   requireAccountedMembers(current,baseline,members,auxiliary);
-  const apps=info.filter(x=>x.exe===artifact);if(apps.length!==1||await hash(artifact)!==expectedSha||await hash(`/proc/${apps[0].pid}/exe`)!==expectedSha)fail('APP_IDENTITY_UNAVAILABLE');
+  const apps=info.filter(x=>x.exe===artifact);if(apps.length!==1)fail('APP_IDENTITY_UNAVAILABLE');
+  if(fastState)await verifyExecutableSnapshot(fastState.app,apps[0].pid);
+  else if(await hash(artifact)!==expectedSha||await hash(`/proc/${apps[0].pid}/exe`)!==expectedSha)fail('APP_IDENTITY_UNAVAILABLE');
   const appEnv=await processEnv(apps[0].pid);
   const flags=appEnv.filter(x=>x.startsWith('WEBKIT_FORCE_SANDBOX='));
   if(flags.length!==1||flags[0]!=='WEBKIT_FORCE_SANDBOX=1'||appEnv.some(x=>x.startsWith('WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS='))||await processStart(apps[0].pid)!==apps[0].start)fail('APP_ENV_UNAVAILABLE');
@@ -289,9 +318,14 @@ async function audit(driverPid,artifact,expectedSha,netId,baseline,auxiliary,wor
   const web=info.filter(x=>['WebKitWebProcess','WebKitNetworkProcess'].includes(basename(x.exe)));
   if(!web.some(x=>basename(x.exe)==='WebKitWebProcess')||!web.some(x=>basename(x.exe)==='WebKitNetworkProcess'))fail('WEBKIT_FAMILY_UNAVAILABLE');
   for(const p of web){
-    let packageLine;try{({stdout:packageLine}=await exec('/usr/bin/dpkg-query',['-S',p.exe],{timeout:3000,maxBuffer:4096}))}catch{fail('WEBKIT_PACKAGE_UNAVAILABLE')}
-    if(!/^libwebkit2gtk-4\.1-0(?::amd64)?: /.test(packageLine))fail('WEBKIT_PACKAGE_UNAVAILABLE');
-    p.sha256=await hash(`/proc/${p.pid}/exe`);
+    if(fastState){
+      const saved=fastState.web.get(p.pid);if(!saved||saved.start!==p.start||saved.exe!==p.exe)fail('WEBKIT_IDENTITY_CHANGED');
+      await verifyExecutableSnapshot(saved.snapshot,p.pid);p.sha256=saved.sha256;
+    }else{
+      let packageLine;try{({stdout:packageLine}=await exec('/usr/bin/dpkg-query',['-S',p.exe],{timeout:3000,maxBuffer:4096}))}catch{fail('WEBKIT_PACKAGE_UNAVAILABLE')}
+      if(!/^libwebkit2gtk-4\.1-0(?::amd64)?: /.test(packageLine))fail('WEBKIT_PACKAGE_UNAVAILABLE');
+      p.sha256=await hash(`/proc/${p.pid}/exe`);
+    }
     if(basename(p.exe)==='WebKitWebProcess'){
       const values=await processEnv(p.pid),force=values.filter(x=>x.startsWith('WEBKIT_FORCE_SANDBOX='));
       if(force.length!==1||force[0]!=='WEBKIT_FORCE_SANDBOX=1'||values.some(x=>x.startsWith('WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=')))fail('WEBKIT_ENV_UNAVAILABLE');
@@ -302,18 +336,26 @@ async function audit(driverPid,artifact,expectedSha,netId,baseline,auxiliary,wor
   // processes. A child may be more restricted than the outer namespace.
   for(const p of info){
     if(p.uid!==process.getuid()||p.nnp!=='1'||!/^0+$/.test(p.caps||''))fail('PROCESS_BOUNDARY_UNAVAILABLE');
-    if(mode==='offline'){
+    if(mode==='offline-diagnostic'){
+      await restrictedNetwork(p.pid);
+    }else if(mode==='offline'){
       if((p.pid===apps[0].pid||basename(p.exe)==='WebKitNetworkProcess')&&p.net!==netId)fail('PROCESS_NETWORK_SCOPE_MISMATCH');
       if(p.net!==netId)await restrictedNetwork(p.pid);
       const role=p.pid===driverPid?'driver':p.pid===apps[0].pid?'app':basename(p.exe)==='WebKitNetworkProcess'?'network':basename(p.exe)==='WebKitWebProcess'?'renderer':'other';
       await checkSocketPaths(p.pid,outer,role);
     }
   }
-  if(mode==='ordinary')await ownedLoopbackListeners(driverPid,ports[0],ports[1],nativeSha);
+  const listeners=mode==='ordinary'||mode==='offline-diagnostic'?await ownedLoopbackListeners(driverPid,ports[0],ports[1],nativeSha,fastState?.native):null;
   // seccomp and a separate mount namespace are positive evidence, not a claim
   // that all possible WebKit sandbox policies were independently audited.
   if(web.filter(p=>basename(p.exe)==='WebKitWebProcess').some(p=>p.seccomp!=='2'||p.mnt===apps[0].mnt))fail('WEBKIT_SANDBOX_UNAVAILABLE');
-  return {app:apps[0],web};
+  if(mode==='offline-diagnostic'){
+    const entries=info.map(p=>({pid:p.pid,start:p.start,role:p.pid===driverPid?'driver':p.pid===apps[0].pid?'app':basename(p.exe)==='WebKitNetworkProcess'?'network':basename(p.exe)==='WebKitWebProcess'?'renderer':'other'}));
+    let observation;try{const {stdout}=await exec('/usr/bin/python3',[join(work,'fixture','offline-observer.py'),JSON.stringify(entries),String(driverPid)],{timeout:5000,maxBuffer:16384});observation=JSON.parse(stdout)}catch{fail('OFFLINE_OBSERVER_UNAVAILABLE')}
+    if(observation?.schema!=='kar13-offline-observer-v1')fail('OFFLINE_OBSERVER_UNAVAILABLE');
+    const error=new CapabilityUnavailable('OFFLINE_DIAGNOSTIC_CAPTURED');error.socketObservation=observation;throw error;
+  }
+  return {app:apps[0],web,driverStart:outer.start,listeners};
 }
 export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSha256,nativeDriverSha256,networkId,media,mode='offline'}){
   const profiles=new Map();let active=false,launchCount=0;
@@ -323,7 +365,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
     if(active)fail('PRIOR_OWNER_ACTIVE','not-launched');
     if(await hash(artifact)!==artifactSha256)fail('ARTIFACT_CHANGED','not-launched');
     if(await hash(driver)!==driverSha256)fail('DRIVER_CHANGED','not-launched');
-    if(!['ordinary','offline'].includes(mode))fail('MODE_INVALID','not-launched');
+    if(!['ordinary','offline','offline-diagnostic'].includes(mode))fail('MODE_INVALID','not-launched');
     let profile=profiles.get(scenario);
     if(!profile){await mkdir(join(work,'profiles'),{recursive:true,mode:0o700});profile=join(work,'profiles',scenario);await mkdir(profile,{mode:0o700});for(const n of ['home','data','config','cache','runtime'])await mkdir(join(profile,n),{mode:0o700});profiles.set(scenario,profile)}
     const env={PATH:'/usr/bin:/bin',HOME:join(profile,'home'),XDG_DATA_HOME:join(profile,'data'),XDG_CONFIG_HOME:join(profile,'config'),XDG_CACHE_HOME:join(profile,'cache'),XDG_RUNTIME_DIR:join(profile,'runtime'),DISPLAY:process.env.DISPLAY,XAUTHORITY:process.env.XAUTHORITY,DBUS_SESSION_BUS_ADDRESS:process.env.DBUS_SESSION_BUS_ADDRESS};
@@ -331,7 +373,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
     if(++launchCount>16)fail('LAUNCH_LIMIT','not-launched');
     const phase=name=>progress(`owner-${String(launchCount).padStart(2,'0')}-${scenario}-${name}`);
     await phase('start');
-    const ports=mode==='ordinary'?await allocateLoopbackPorts():[4444,4445];
+    const ports=mode==='ordinary'||mode==='offline-diagnostic'?await allocateLoopbackPorts():[4444,4445];
     const baseline=await namespaceInventory();
     if(mode==='ordinary')await requireUnprivilegedInventory(baseline);
     await phase('baseline-ready');
@@ -346,7 +388,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
     let appPid,windowId,sessionId,targetId,custody;
     try{
       if(!await spawned)fail('DRIVER_SPAWN_FAILED');await phase('driver-spawned');
-      await waitUntil(async()=>{if(exited)fail('DRIVER_EXITED');if(mode==='ordinary')await ownedLoopbackListeners(child.pid,ports[0],ports[1],nativeDriverSha256);try{await request(ports[0],'GET','/status');return true}catch{return false}},10000);
+      await waitUntil(async()=>{if(exited)fail('DRIVER_EXITED');if(mode==='ordinary'||mode==='offline-diagnostic')await ownedLoopbackListeners(child.pid,ports[0],ports[1],nativeDriverSha256);try{await request(ports[0],'GET','/status');return true}catch{return false}},10000);
       await phase('driver-ready');
       if(mode==='ordinary')custody=await prepareLibraryCustody();
       await phase('session-request');
@@ -359,6 +401,12 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
       const scope=await waitUntil(()=>audit(child.pid,artifact,artifactSha256,networkId,baseline,auxiliary,work,mode,ports,nativeDriverSha256,custody,driver,driverSha256),15000);
       const initialAuditMs=performance.now()-initialAuditAt;
       const webIdentity=scope.web.map(p=>[p.pid,p.start,p.exe,p.sha256,p.seccomp,p.mnt]).sort((a,b)=>a[0]-b[0]);
+      let fastState=null;
+      if(mode==='ordinary'&&['a6-early','a6-inflight'].includes(scenario)){
+        fastState={app:await executableSnapshot(artifact,false),driver:await executableSnapshot(driver,false),native:await executableSnapshot(await realpath('/usr/bin/WebKitWebDriver'),true),web:new Map()};
+        await verifyExecutableSnapshot(fastState.app,scope.app.pid);await verifyExecutableSnapshot(fastState.driver,child.pid);
+        for(const p of scope.web){const snapshot=await executableSnapshot(p.exe,true);await verifyExecutableSnapshot(snapshot,p.pid);if(await processStart(p.pid)!==p.start)fail('WEBKIT_IDENTITY_CHANGED');fastState.web.set(p.pid,{start:p.start,exe:p.exe,sha256:p.sha256,snapshot})}
+      }
       await phase('audit-passed');
       appPid=scope.app.pid;windowId=await waitUntil(async()=>{try{return await windowFor(appPid)}catch{return null}},5000);
       await exec('/usr/bin/xdotool',['windowactivate','--sync',windowId],{timeout:3000,maxBuffer:1024});
@@ -366,31 +414,39 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
       if(typeof targetId!=='string'||!targetId)fail('WEBVIEW_TARGET_UNAVAILABLE');
       await phase('window-ready');
       const base=`/session/${sessionId}`;
+      async function binding(fast){
+        if(fast&&!fastState)fail('TIMED_BINDING_UNAVAILABLE');
+        const current=await audit(child.pid,artifact,artifactSha256,networkId,baseline,auxiliary,work,mode,ports,nativeDriverSha256,custody,driver,driverSha256,fast?fastState:null);
+        if(current.app.pid!==appPid||current.app.start!==scope.app.start||await windowFor(appPid)!==windowId)fail('APP_IDENTITY_CHANGED');
+        if(current.driverStart!==scope.driverStart||!sameListenerReceipts(current.listeners,scope.listeners))fail('LOOPBACK_OWNER_CHANGED');
+        if(JSON.stringify(current.web.map(p=>[p.pid,p.start,p.exe,p.sha256,p.seccomp,p.mnt]).sort((a,b)=>a[0]-b[0]))!==JSON.stringify(webIdentity))fail('WEBKIT_IDENTITY_CHANGED');
+        if(fastState&&!fast){
+          await verifyExecutableSnapshot(fastState.app,appPid);await verifyExecutableSnapshot(fastState.driver,child.pid);await verifyExecutablePath(fastState.native);
+          for(const p of current.web){const saved=fastState.web.get(p.pid);if(!saved)fail('WEBKIT_IDENTITY_CHANGED');await verifyExecutableSnapshot(saved.snapshot,p.pid);if(await processStart(p.pid)!==p.start)fail('WEBKIT_IDENTITY_CHANGED')}
+        }
+        const currentTarget=await request(ports[0],'GET',base+'/window');
+        const doc=await request(ports[0],'POST',base+'/execute/sync',{script:'return {origin:location.origin,documentUrl:location.href};',args:[]});
+        if(currentTarget!==targetId)fail('WEBVIEW_TARGET_CHANGED');
+        return {sessionId,appSha256:artifactSha256,appPid,windowId,displayId:process.env.DISPLAY,targetId,profileId:scenario,origin:doc?.origin,documentUrl:doc?.documentUrl,foreground:await foreground(windowId)&&await activeWindow(windowId),monotonicMs:performance.now()};
+      }
       return {
         port:ports[0],sessionId,appSha256:artifactSha256,profileId:scenario,startupTiming:{sessionRequestMs,initialAuditMs},
-        async bind(){
-          const current=await audit(child.pid,artifact,artifactSha256,networkId,baseline,auxiliary,work,mode,ports,nativeDriverSha256,custody,driver,driverSha256);
-          if(current.app.pid!==appPid||current.app.start!==scope.app.start||await windowFor(appPid)!==windowId)fail('APP_IDENTITY_CHANGED');
-          if(JSON.stringify(current.web.map(p=>[p.pid,p.start,p.exe,p.sha256,p.seccomp,p.mnt]).sort((a,b)=>a[0]-b[0]))!==JSON.stringify(webIdentity))fail('WEBKIT_IDENTITY_CHANGED');
-          const currentTarget=await request(ports[0],'GET',base+'/window');
-          const doc=await request(ports[0],'POST',base+'/execute/sync',{script:'return {origin:location.origin,documentUrl:location.href};',args:[]});
-          if(currentTarget!==targetId)fail('WEBVIEW_TARGET_CHANGED');
-          return {sessionId,appSha256:artifactSha256,appPid,windowId,displayId:process.env.DISPLAY,targetId,profileId:scenario,origin:doc?.origin,documentUrl:doc?.documentUrl,foreground:await foreground(windowId)&&await activeWindow(windowId),monotonicMs:performance.now()};
-        },
+        async bind(){return binding(false)},
+        async bindTimed(){return binding(true)},
         async capturePhysical(){
           if(!await foreground(windowId)||!await activeWindow(windowId))x11Failure('foreground-before');
           const proof=async stage=>{
-            try{const {stdout}=await exec('/usr/bin/python3',[join(work,'fixture','x11-proof.py'),windowId,String(appPid),'--topology-diagnostic'],{timeout:5000,maxBuffer:1024});return JSON.parse(stdout)}
+            try{const {stdout}=await exec('/usr/bin/python3',[join(work,'fixture','x11-proof.py'),windowId,String(appPid),'--topology-diagnostic','--client-painted'],{timeout:5000,maxBuffer:1024});return JSON.parse(stdout)}
             catch(error){const detail=parseX11Diagnostic(error?.stderr,stage);x11Failure(detail.stage,detail.phase,detail.topology)}
           };
           const before=await proof('proof-before');
-          if(!Number.isSafeInteger(before?.x)||!Number.isSafeInteger(before?.y)||!Number.isSafeInteger(before?.width)||!Number.isSafeInteger(before?.height)||before.x<0||before.y<0||before.width<1||before.height<1||before.width>4096||before.height>4096)x11Failure('geometry','GEOMETRY');
+          if(!['owned-client-composited','owned-content-child'].includes(before?.mode)||!Number.isSafeInteger(before?.x)||!Number.isSafeInteger(before?.y)||!Number.isSafeInteger(before?.width)||!Number.isSafeInteger(before?.height)||before.x<0||before.y<0||before.width<1||before.height<1||before.width>4096||before.height>4096)x11Failure('geometry','GEOMETRY');
           let png;try{({stdout:png}=await exec('/usr/bin/import',['-window','root','-crop',`${before.width}x${before.height}+${before.x}+${before.y}`,'+repage','-depth','8','PNG32:-'],{timeout:5000,maxBuffer:12*1024*1024,encoding:'buffer'}))}
           catch{x11Failure('capture')}
           const after=await proof('proof-after');
           if(JSON.stringify(before)!==JSON.stringify(after))x11Failure('proof-changed');
           if(!await foreground(windowId)||!await activeWindow(windowId))x11Failure('foreground-after');
-          return {png,geometry:before};
+          return {png,geometry:before,compositor:before.mode};
         },
         async setViewport(width,height){
           if(width!==600||height!==480)fail('VIEWPORT_UNAVAILABLE');
@@ -442,7 +498,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
       // Diagnostic startup recovery is distinct from the normal A3 close gesture.
       // A DELETE response alone never establishes process or stream closure.
       let disposition=await recoverStartup({sessionId,mark:phase,
-        deleteSession:async id=>{if(mode==='ordinary')await ownedLoopbackListeners(child.pid,ports[0],ports[1],nativeDriverSha256);return request(ports[0],'DELETE',`/session/${encodeURIComponent(id)}`,undefined,5000)},
+        deleteSession:async id=>{if(mode==='ordinary'||mode==='offline-diagnostic')await ownedLoopbackListeners(child.pid,ports[0],ports[1],nativeDriverSha256);return request(ports[0],'DELETE',`/session/${encodeURIComponent(id)}`,undefined,5000)},
         signalDriver:()=>{if(exited)return false;if(!child.kill('SIGTERM'))fail('DRIVER_SIGNAL_UNKNOWN');return true},
         waitDriver:async()=>{await Promise.race([close,delay(5000)]);return exited&&closed&&stdoutEof&&stderrEof},
         waitZero:async()=>{await waitUntil(async()=>sameInventory(baseline,await namespaceInventory()),5000);return true}});
@@ -450,6 +506,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
       if(disposition==='closed')active=false;
       const reported=new CapabilityUnavailable(error?.code||'OWNER_START_FAILED',disposition);
       if(error?.socketDiagnostic)reported.socketDiagnostic=error.socketDiagnostic;
+      if(error?.socketObservation)reported.socketObservation=error.socketObservation;
       throw reported;
     }
   };

@@ -8,16 +8,19 @@ import {createRecorder} from './recorder.mjs';
 import {runA6} from './a6/index.mjs';
 import {createMediaController} from './media.mjs';
 import {progress} from './progress.mjs';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 
 const work=process.env.KAR13_WORK;
 const sha=async p=>createHash('sha256').update(await readFile(p)).digest('hex');
 const valid=/^[a-f0-9]{64}$/;
 const rows=[];
-const result={schema:'kar13-linux-isolated-v1',mode:'ordinary',outcome:'INCOMPLETE',reason:'INITIAL',loopbackOnly:false,restrictedControl:'NOT_RUN',caseStatus:{}};
+const offline=process.env.KAR13_MODE==='offline-diagnostic';
+const result={schema:'kar13-linux-isolated-v1',mode:offline?'offline-diagnostic':'ordinary',outcome:'INCOMPLETE',reason:'INITIAL',loopbackOnly:offline?null:false,restrictedControl:'NOT_RUN',caseStatus:offline?{capability:'NOT_RUN',A1:'NOT_RUN',A2:'NOT_RUN',A3:'NOT_RUN',A4:'NOT_RUN'}:{},...(offline?{ownedLaunchState:'not-launched'}:{})};
 function stop(code){throw Object.assign(new Error(code),{code})}
 try {
   await progress('node-start');
-  if(process.env.KAR13_MODE!=='ordinary'||!work||!valid.test(process.env.KAR13_ARTIFACT_SHA||'')||!valid.test(process.env.KAR13_DRIVER_SHA||'')||!valid.test(process.env.KAR13_NATIVE_DRIVER_SHA||'')||
+  if(!['ordinary','offline-diagnostic'].includes(process.env.KAR13_MODE)||!work||!valid.test(process.env.KAR13_ARTIFACT_SHA||'')||!valid.test(process.env.KAR13_DRIVER_SHA||'')||!valid.test(process.env.KAR13_NATIVE_DRIVER_SHA||'')||
      await sha(process.env.KAR13_ARTIFACT)!==process.env.KAR13_ARTIFACT_SHA||await sha(process.env.KAR13_DRIVER)!==process.env.KAR13_DRIVER_SHA||
      await sha(process.env.KAR13_A6_STATIC_ART)!=='ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20'||
      await sha(process.env.KAR13_A6_ANIMATED_ART)!=='ba8861e982324c7c5d2bde8c4a10d7dee36da909b778016f1b29cf69008ce02d')stop('INPUT_IDENTITY_UNAVAILABLE');
@@ -26,7 +29,24 @@ try {
      await readlink('/proc/self/ns/net')!==process.env.KAR13_NET)stop('SCOPE_CREDENTIALS_UNAVAILABLE');
   await progress('scope-verified');
   const media={controller:null};
-  const startSession=createDriver({openOwner:createOwnerFactory({artifact:process.env.KAR13_ARTIFACT,driver:process.env.KAR13_DRIVER,work,artifactSha256:process.env.KAR13_ARTIFACT_SHA,driverSha256:process.env.KAR13_DRIVER_SHA,nativeDriverSha256:process.env.KAR13_NATIVE_DRIVER_SHA,networkId:process.env.KAR13_NET,media,mode:'ordinary'})});
+  const startSession=createDriver({openOwner:createOwnerFactory({artifact:process.env.KAR13_ARTIFACT,driver:process.env.KAR13_DRIVER,work,artifactSha256:process.env.KAR13_ARTIFACT_SHA,driverSha256:process.env.KAR13_DRIVER_SHA,nativeDriverSha256:process.env.KAR13_NATIVE_DRIVER_SHA,networkId:process.env.KAR13_NET,media,mode:offline?'offline-diagnostic':'ordinary'})});
+  if(offline){
+    const {stdout}=await promisify(execFile)('/usr/bin/python3',[join(work,'fixture','offline-observer.py'),'--control',process.env.KAR13_TARGET],{timeout:5000,maxBuffer:1024});
+    const control=JSON.parse(stdout);
+    if(control?.schema!=='kar13-offline-control-v1'||control.loopbackOnly!==true||!['NO_ROUTE','REACHABLE','UNKNOWN'].includes(control.result))stop('OFFLINE_CONTROL_UNAVAILABLE');
+    result.loopbackOnly=true;result.restrictedControl=control.result;
+    if(control.result!=='NO_ROUTE')stop('OFFLINE_CONTROL_UNAVAILABLE');
+    try{
+      result.ownedLaunchState='unknown';
+      const session=await startSession({scenario:'capability',startupMotion:'system'});
+      await session.close();stop('OFFLINE_DIAGNOSTIC_UNEXPECTED_RETURN');
+    }catch(error){
+      if(error?.socketObservation)result.socketObservation=error.socketObservation;
+      result.ownedLaunchState=['not-launched','closed'].includes(error?.ownedLaunchState)?error.ownedLaunchState:'unknown';
+      if(error?.code!=='OFFLINE_DIAGNOSTIC_CAPTURED'||result.ownedLaunchState!=='closed')throw error;
+      result.reason='OFFLINE_SOCKET_PROOF_HELD';
+    }
+  }else{
   const scenarioRecord=row=>{if(!row||typeof row.scenario!=='string'||!['PASS','NOT_RUN','INCOMPLETE'].includes(row.status))stop('CASE_RECEIPT_INVALID');rows.push(row)};
   await progress('cases-start');
   const core=await runCases({startSession,record:scenarioRecord,capabilityOnly:true});
@@ -57,6 +77,7 @@ try {
   if(a6Error)stop('A6_RECEIPT_INCOMPLETE');
   if(core.status.capability!=='PASS'||rows.some(r=>r.status==='blocked'||r.status==='fail'||r.status==='INCOMPLETE'))stop('SCENARIOS_INCOMPLETE');
   result.outcome='PASS';result.reason='NONE';
+  }
 } catch(error){result.reason=typeof error?.code==='string'&&/^[A-Z0-9_]{1,64}$/.test(error.code)?error.code:'ISOLATED_CAPABILITY_UNAVAILABLE'}
 const receipt=await open(join(work,'result.json'),'wx',0o600);
 try{await receipt.writeFile(JSON.stringify(result));await receipt.sync()}finally{await receipt.close()}

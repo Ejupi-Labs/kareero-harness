@@ -11,6 +11,15 @@ topology={'inspected':0,'intersecting':0,'full':0,'partial':0,'sameClient':0,'ot
 def fail():
     raise ValueError('X11_VISIBILITY_UNAVAILABLE')
 
+def content_mode(content, observed, allow_client):
+    if not observed['complete']: fail()
+    if content is not None and observed['intersecting']==1 and observed['full']==1 and observed['partial']==0 and observed['sameClient']==1 and observed['otherClient']==0 and observed['ownershipUnknown']==0: return 'owned-content-child'
+    if content is None and allow_client and observed['intersecting']==0 and observed['ownershipUnknown']==0: return 'owned-client-composited'
+    fail()
+
+def ancestor_contains(client,parent):
+    return parent['mapped'] and parent['kind']=='InputOutput' and parent['x']<=client['x'] and parent['y']<=client['y'] and parent['x']+parent['width']>=client['x']+client['width'] and parent['y']+parent['height']>=client['y']+client['height']
+
 def info(window):
     proc=subprocess.run(['/usr/bin/xwininfo','-id',hex(window)],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=2,check=False)
     if proc.returncode or len(proc.stdout)>65536: fail()
@@ -27,7 +36,8 @@ def info(window):
 
 def main():
     global phase
-    if len(sys.argv) not in (3,4) or (len(sys.argv)==4 and sys.argv[3] not in ('--diagnostic','--topology-diagnostic')) or any(not re.fullmatch(r'[1-9][0-9]{0,12}',arg) for arg in sys.argv[1:3]): fail()
+    if len(sys.argv) not in (3,4,5) or (len(sys.argv)>=4 and sys.argv[3] not in ('--diagnostic','--topology-diagnostic')) or (len(sys.argv)==5 and (sys.argv[3]!='--topology-diagnostic' or sys.argv[4]!='--client-painted')) or any(not re.fullmatch(r'[1-9][0-9]{0,12}',arg) for arg in sys.argv[1:3]): fail()
+    allow_client=len(sys.argv)==5
     target=int(sys.argv[1]);expected_pid=int(sys.argv[2]);x=ctypes.CDLL('libX11.so.6');res=ctypes.CDLL('libXRes.so.1')
     class IdSpec(ctypes.Structure):
         _fields_=[('client',ctypes.c_ulong),('mask',ctypes.c_uint)]
@@ -74,7 +84,7 @@ def main():
                 fail()
         # XQueryTree returns siblings from bottom to top. Check every level,
         # not only the outer frame, for windows above the target's lineage.
-        phase='STACKING';current=target
+        phase='STACKING';current=target;ancestors_contain=True
         for _ in range(16):
             actual_root,parent,_=tree(current)
             if actual_root!=root or not parent: fail()
@@ -82,6 +92,10 @@ def main():
             if current not in siblings: fail()
             for window in siblings[siblings.index(current)+1:]: reject_overlap(window)
             if parent==root: break
+            if allow_client:
+                try:
+                    if not ancestor_contains(client,info(parent)):ancestors_contain=False
+                except (ValueError,OSError,UnicodeError,subprocess.SubprocessError):ancestors_contain=False
             current=parent
         else: fail()
         # Permit exactly one full-client content child only when XRes binds
@@ -108,16 +122,18 @@ def main():
                 content=window
             _,_,children=tree(window);pending.extend(children)
         topology['complete']=True
-        if content is None: fail()
-        print(json.dumps({**{k:client[k] for k in ('x','y','width','height')},'content':content,'client':target_client}))
+        mode=content_mode(content,topology,allow_client)
+        if mode=='owned-client-composited' and not ancestors_contain:
+            phase='GEOMETRY';fail()
+        print(json.dumps({**{k:client[k] for k in ('x','y','width','height')},'content':content,'client':target_client,**({'mode':mode} if allow_client else {})}))
     finally:
         x.XCloseDisplay(display)
 
 if __name__=='__main__':
     try: main()
     except (ValueError,OSError,UnicodeError,subprocess.SubprocessError):
-        if len(sys.argv)==4 and sys.argv[3]=='--diagnostic':
+        if len(sys.argv)>=4 and sys.argv[3]=='--diagnostic':
             print('X11_DIAGNOSTIC='+phase,file=sys.stderr)
-        elif len(sys.argv)==4 and sys.argv[3]=='--topology-diagnostic':
+        elif len(sys.argv)>=4 and sys.argv[3]=='--topology-diagnostic':
             print(json.dumps({'phase':phase,'topology':topology},separators=(',',':')),file=sys.stderr)
         sys.exit(1)

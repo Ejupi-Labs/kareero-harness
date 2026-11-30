@@ -12,7 +12,7 @@ export function createDriver({openOwner}) {
     const owner = await openOwner({scenario,startupMotion});
     const startSessionMs=performance.now()-startSessionAt;
     if (!owner || typeof owner.bind !== 'function' || typeof owner.close !== 'function') fail('OWNER_INVALID');
-    let closed = false;
+    let closed = false,timedPending=false,timedInvalid=false,anchor=null;
     const timing={bindCount:0,bindTotalMs:0,bindMaxMs:0,captureMs:0,inputMs:0};let timingValid=true;
     for(const [key,value] of Object.entries({startSessionMs,...owner.startupTiming})){
       if(['startSessionMs','sessionRequestMs','initialAuditMs'].includes(key)&&Number.isFinite(value)&&value>=0&&value<=120000)timing[key]=value;
@@ -45,28 +45,36 @@ export function createDriver({openOwner}) {
         if(payload)req.write(payload);req.end();
       });
     }
-    async function bind() {
+    async function bind(fast=false) {
       if(closed)fail('SESSION_CLOSED');
       const start=performance.now();
       try{
-        const b=validateBinding(await owner.bind(),owner.appSha256);
-        if(b.sessionId!==owner.sessionId)fail('SESSION_CHANGED');
+        const b=validateBinding(await (fast?owner.bindTimed():owner.bind()),owner.appSha256);
+        if(b.sessionId!==owner.sessionId||b.profileId!==scenario)fail('SESSION_CHANGED');
+        if(anchor&&!sameBinding(anchor,b))fail('BINDING_CHANGED');
+        if(!anchor){if(fast)fail('TIMED_BINDING_UNAVAILABLE');anchor=b}
+        if(!fast){if(timedInvalid)fail('TIMED_EVIDENCE_INVALID');timedPending=false}
         return b;
+      }catch(error){if(fast||timedPending)timedInvalid=true;throw error;
       }finally{
         const elapsed=performance.now()-start;
         if(!Number.isFinite(elapsed)||elapsed<0||elapsed>120000||++timing.bindCount>1000)timingValid=false;
         else{timing.bindTotalMs+=elapsed;timing.bindMaxMs=Math.max(timing.bindMaxMs,elapsed)}
       }
     }
-    async function guarded(fn) {
-      const before=await bind();let value,error;
+    async function guarded(fn,options) {
+      const fast=options!==undefined;
+      if(fast&&(!options||Object.keys(options).join()!=='guard'||options.guard!=='timed'||!['a6-early','a6-inflight'].includes(scenario)||typeof owner.bindTimed!=='function'||timedInvalid))fail('TIMED_BINDING_UNAVAILABLE');
+      if(fast)timedPending=true;
+      const before=await bind(fast);let value,error;
       try{value=await fn();}catch(e){error=e;}
-      const after=await bind();if(!sameBinding(before,after))fail('BINDING_CHANGED');
+      const after=await bind(fast);
+      if(!sameBinding(before,after)){if(fast)timedInvalid=true;fail('BINDING_CHANGED')}
       if(error)throw error;return {value,before,after};
     }
     return Object.freeze({
       startupMotionEvidence:owner.startupMotionEvidence,
-      bind,
+      bind:()=>bind(false),
       timing(){
         if(!timingValid||Object.values(timing).some(n=>!Number.isFinite(n)||n<0||n>120000))fail('TIMING_UNAVAILABLE');
         return {...timing};
@@ -76,12 +84,12 @@ export function createDriver({openOwner}) {
         if(typeof script!=='string'||script.length>32768||!Array.isArray(args))fail('OBSERVATION_INVALID');
         return (await guarded(()=>call('POST','/execute/sync',{script,args}))).value;
       },
-      async observeRendererBound(script,args=[]) {
+      async observeRendererBound(script,args=[],options) {
         if(typeof script!=='string'||script.length>32768||!Array.isArray(args))fail('OBSERVATION_INVALID');
-        const result=await guarded(()=>call('POST','/execute/sync',{script,args}));
+        const result=await guarded(()=>call('POST','/execute/sync',{script,args}),options);
         return {value:result.value,bindingBefore:result.before,bindingAfter:result.after};
       },
-      async capture() {
+      async capture(options) {
         const start=performance.now();
         try{
         const metricScript='return {width:window.innerWidth,height:window.innerHeight,dpr:window.devicePixelRatio};';
@@ -91,7 +99,7 @@ export function createDriver({openOwner}) {
           const physical=await owner.capturePhysical();
           const after=await call('POST','/execute/sync',{script:metricScript,args:[]});
           return {metrics,physical,after};
-        });
+        },options);
         const {metrics,physical,after}=r.value;
         const png=physical?.png;
         if(!Buffer.isBuffer(png))fail('CAPTURE_INVALID');
@@ -101,19 +109,26 @@ export function createDriver({openOwner}) {
            metrics.width<=0||metrics.height<=0||metrics.width!==after?.width||metrics.height!==after?.height||metrics.dpr!==after?.dpr||
            pixelWidth!==physical?.geometry?.width||pixelHeight!==physical?.geometry?.height||
            Math.abs(pixelWidth-metrics.width*metrics.dpr)>1||Math.abs(pixelHeight-metrics.height*metrics.dpr)>1)fail('CAPTURE_GEOMETRY_UNAVAILABLE');
-        return {png,bindingBefore:r.before,bindingAfter:r.after,geometry:{cssWidth:metrics.width,cssHeight:metrics.height,pixelWidth,pixelHeight}};
+        if(!['owned-client-composited','owned-content-child'].includes(physical?.compositor))fail('CAPTURE_SURFACE_UNAVAILABLE');
+        return {png,bindingBefore:r.before,bindingAfter:r.after,geometry:{cssWidth:metrics.width,cssHeight:metrics.height,pixelWidth,pixelHeight,surfaceKind:physical.compositor}};
         }finally{timing.captureMs+=performance.now()-start}
       },
-      async input(actions) {
+      async input(actions,options) {
         const start=performance.now();
         try{
         if(!Array.isArray(actions)||!actions.length||actions.length>4||actions.some(s=>!s||!['pointer','key'].includes(s.type)||!Array.isArray(s.actions)||s.actions.length>64))fail('INPUT_INVALID');
-        const r=await guarded(()=>call('POST','/actions',{actions}));return {bindingBefore:r.before,bindingAfter:r.after};
+        const r=await guarded(()=>call('POST','/actions',{actions}),options);return {bindingBefore:r.before,bindingAfter:r.after};
         }finally{timing.inputMs+=performance.now()-start}
       },
       async setMedia(feature,value) {
         if(typeof owner.setMedia!=='function')fail('MEDIA_UNAVAILABLE');
         return (await guarded(()=>owner.setMedia(feature,value))).value;
+      },
+      async setMediaBound(feature,value,options) {
+        if(typeof owner.setMedia!=='function')fail('MEDIA_UNAVAILABLE');
+        if(options!==undefined&&scenario!=='a6-inflight')fail('TIMED_BINDING_UNAVAILABLE');
+        const r=await guarded(()=>owner.setMedia(feature,value),options);
+        return {value:r.value,bindingBefore:r.before,bindingAfter:r.after};
       },
       async registerLockHelper(child) {
         if(closed||typeof owner.registerLockHelper!=='function')fail('LOCK_HELPER_IDENTITY_UNKNOWN');
@@ -133,8 +148,10 @@ export function createDriver({openOwner}) {
       },
       async close() {
         if(closed)fail('SESSION_CLOSED');
+        if(timedPending&&!timedInvalid){try{await bind(false)}catch{timedInvalid=true}}
         // The owner closes the actual app normally before ending driver/session.
-        const receipt=await owner.close();closed=true;agent.destroy();return requireClose(receipt);
+        const receipt=await owner.close();closed=true;agent.destroy();requireClose(receipt);
+        return {...receipt,timedEvidence:timedInvalid?'INVALID':'VALID'};
       }
     });
   };

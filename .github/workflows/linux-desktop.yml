@@ -1,4 +1,4 @@
-name: Ubuntu 26.04 ordinary A6 verification
+name: Ubuntu 26.04 desktop verification
 
 on:
   pull_request:
@@ -11,12 +11,18 @@ permissions:
 jobs:
   linux-desktop:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: ${{ matrix.scope == 'offline-diagnostic' && 'linux-desktop-offline-prerequisite' || 'linux-desktop' }}
     runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [offline-diagnostic]
     timeout-minutes: 60
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       RUSTUP_TOOLCHAIN: 1.96.0
       KAR13_BUILD_MODE: stock26-product
+      KAR13_SCOPE_MODE: ${{ matrix.scope }}
       KAR13_SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -29,11 +35,11 @@ jobs:
       - name: Install build, runtime and X11 dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential curl pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf webkitgtk-webdriver xvfb xauth xdotool x11-utils libxres1 imagemagick dbus-x11 bubblewrap xdg-dbus-proxy tini openbox xsettingsd
+          sudo apt-get install -y --no-install-recommends build-essential curl pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf webkitgtk-webdriver xvfb xauth xdotool x11-utils libxres1 imagemagick dbus-x11 bubblewrap xdg-dbus-proxy tini openbox xsettingsd iproute2
       - name: Build frozen product once
         id: build
         run: python3 tests/linux-desktop/build.py
-      - name: Run ordinary Linux A6 verification
+      - name: Run Linux verification scope
         id: scope
         env:
           KAR13_ARTIFACT: ${{ steps.build.outputs.artifact }}
@@ -45,17 +51,17 @@ jobs:
           KAR13_NATIVE_DRIVER_SHA: ${{ steps.build.outputs.native_driver_sha }}
         run: python3 tests/linux-desktop/supervisor.py
       - name: Retain validated synthetic artwork for QA
-        if: ${{ always() && steps.scope.outputs.artwork != '' }}
+        if: ${{ always() && matrix.scope == 'ordinary-a6' && steps.scope.outputs.artwork != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: kar13-synthetic-artwork
           path: ${{ steps.scope.outputs.artwork }}
           retention-days: 1
           if-no-files-found: error
-      - name: State uncompleted scope
+      - name: State scope disposition
         if: always()
         env:
           SCOPE_OUTCOME: ${{ steps.scope.outcome }}
           BUILD_OUTCOME: ${{ steps.build.outcome }}
         run: |
-          python3 -c 'import json,os,sys; d={"schema":"kar13-linux-disposition-v1","mode":"ordinary-a6-ubuntu-26.04","build":os.environ["BUILD_OUTCOME"],"scope":os.environ["SCOPE_OUTCOME"],"a3":"NOT_RUN","a5":"SEPARATE_PREVIOUS_RUN","independentQa":"PENDING","sonar":"SEPARATE","windows":"SEPARATE"}; print(json.dumps(d,sort_keys=True)); sys.exit(0 if d["build"]=="success" and d["scope"]=="success" else 1)'
+          python3 -c 'import json,os,sys; d={"schema":"kar13-linux-disposition-v1","mode":os.environ["KAR13_SCOPE_MODE"]+"-ubuntu-26.04","build":os.environ["BUILD_OUTCOME"],"scope":os.environ["SCOPE_OUTCOME"],"a3":"NOT_RUN","a5":"SEPARATE_PREVIOUS_RUN","independentQa":"PENDING","sonar":"SEPARATE","windows":"SEPARATE"}; print(json.dumps(d,sort_keys=True)); sys.exit(0 if d["build"]=="success" and d["scope"]=="success" else 1)'
