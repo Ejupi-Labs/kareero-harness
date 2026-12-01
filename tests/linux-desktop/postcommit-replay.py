@@ -1,4 +1,4 @@
-"""A5 is source-level seam evidence, independent from normal-app A4."""
+"""Run source-level replay evidence using REPLAY_SOURCE and REPLAY_ARTIFACT."""
 import json
 import os
 from pathlib import Path
@@ -9,12 +9,12 @@ import tempfile
 import baseline
 
 def main():
-    facts={'schema':'kar13-linux-a5-v1','scope':'native-postcommit-seam-and-ts-replay','result':'INCOMPLETE','rustExit':None,'tsExit':None,'tsReplayExit':None,'rustOneCase':False,'tsCases':False,'tsStickyReplay':False,'baselineRechecked':False}
+    facts={'schema':'linux-postcommit-replay-v1','scope':'native-postcommit-seam-and-ts-replay','result':'INCOMPLETE','rustExit':None,'tsExit':None,'tsReplayExit':None,'rustOneCase':False,'tsCases':False,'tsStickyReplay':False,'baselineRechecked':False}
     try:
-        repo=Path.cwd();source=Path(os.environ['KAR13_SOURCE']);artifact=Path(os.environ['KAR13_ARTIFACT'])
+        repo=Path.cwd();source=Path(os.environ['REPLAY_SOURCE']);artifact=Path(os.environ['REPLAY_ARTIFACT'])
         expected=baseline.entries(repo);baseline.verify(source,expected,False);baseline.guard_checkout(repo);baseline.guard_verification(repo)
         env=dict(os.environ,RUSTUP_TOOLCHAIN='1.96.0',CARGO_TARGET_DIR=str(artifact.parents[2]),PYTHONDONTWRITEBYTECODE='1')
-        logs=Path(tempfile.mkdtemp(prefix='kar13-a5-',dir=os.environ['RUNNER_TEMP']))
+        logs=Path(tempfile.mkdtemp(prefix='postcommit-replay-',dir=os.environ['RUNNER_TEMP']))
         def run(name,args):
             with (logs/f'{name}.log').open('xb') as out:
                 p=subprocess.run(args,cwd=source,env=env,stdout=out,stderr=subprocess.STDOUT,check=False)
@@ -58,7 +58,7 @@ def main():
         if facts['rustExit']==0 and facts['tsExit']==0 and facts['tsReplayExit']==0 and facts['rustOneCase'] and facts['tsCases'] and facts['tsStickyReplay']:
             facts['result']='PASS'
     except (OSError,KeyError,ValueError,TypeError,AttributeError,baseline.GuardError,subprocess.SubprocessError):
-        facts['reason']='A5_SOURCE_OR_TOOL_UNAVAILABLE'
+        facts['reason']='POSTCOMMIT_REPLAY_SOURCE_OR_TOOL_UNAVAILABLE'
     print(json.dumps(facts,sort_keys=True))
     return 0 if facts['result']=='PASS' else 1
 

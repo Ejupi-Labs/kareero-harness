@@ -18,8 +18,12 @@ State target operating systems separately from measured builds and normal runtim
 
 Both implementation leads review the combined change. Independent QA verifies the acceptance criteria against an identifiable candidate and retains necessary evidence. Resolve material findings and rerun affected gates. Product release and its Plane record belong to the project owner and PM.
 
+### V. Name Executable Work by Purpose
+
+Name executable source, workflows, tests, and verification outputs for their behavior or responsibility. Keep issue, specification, and task IDs in planning and traceability prose. When changing a name, update its callers and receipt readers together. Preserve historical evidence and retain an old spelling only where an existing external interface requires compatibility.
+
 ## Governance
 
 Record approved changes to these principles in this document and describe material impact on active specifications. Treat an explicit owner decision as authoritative for scope. Review safe migration and rollback as part of any future data-boundary change.
 
-**Version** 1.0.0 | **Ratified by delivery lead** 2026-11-29 | **Last amended** 2026-11-29
+**Version** 1.1.0 | **Ratified by delivery lead** 2026-11-29 | **Last amended** 2026-12-01

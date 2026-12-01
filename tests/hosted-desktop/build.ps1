@@ -5,10 +5,11 @@ $entry = 'src-tauri/src/main.rs'
 $entryOld = '5346e161ed66808a8c2daf8ea56fc291c477ed04'
 $entryNew = '36199d80aeeae70c39d156197eedb21edac10ce1'
 $entrySha = '3e012dda5cd6d15c475ae0bda8e9f9a4569a527cc1718bec57e724c364f8e227'
+$governance = '.specify/memory/constitution.md'
 $checkout = (Get-Location).Path
-$exclude = @(':(exclude)specs/001-local-career-goal/quickstart.md',':(exclude)specs/001-local-career-goal/hosted-desktop-verification.md',':(exclude).github/workflows/hosted-desktop.yml',':(exclude)tests/hosted-desktop/build.ps1',':(exclude)tests/hosted-desktop/runner-preflight.ps1',
+$exclude = @(':(exclude).specify/memory/constitution.md',':(exclude)specs/001-local-career-goal/quickstart.md',':(exclude)specs/001-local-career-goal/hosted-desktop-verification.md',':(exclude).github/workflows/hosted-desktop.yml',':(exclude)tests/hosted-desktop/build.ps1',':(exclude)tests/hosted-desktop/runner-preflight.ps1',
   ':(exclude).github/workflows/linux-desktop.yml',':(exclude)specs/001-local-career-goal/linux-webkit-verification.md',
-  ':(exclude)tests/linux-desktop/a5.py',':(exclude)tests/linux-desktop/a6/README.md',':(exclude)tests/linux-desktop/a6/alignment.mjs',':(exclude)tests/linux-desktop/a6/create-review.mjs',':(exclude)tests/linux-desktop/a6/diagnostic.mjs',':(exclude)tests/linux-desktop/a6/index.mjs',':(exclude)tests/linux-desktop/a6/index.seam.mjs',':(exclude)tests/linux-desktop/a6/logo-review.mjs',':(exclude)tests/linux-desktop/a6/pixels.mjs',':(exclude)tests/linux-desktop/a6/reference.mjs',
+  ':(exclude)tests/linux-desktop/postcommit-replay.py',':(exclude)tests/linux-desktop/a6/README.md',':(exclude)tests/linux-desktop/a6/alignment.mjs',':(exclude)tests/linux-desktop/a6/create-review.mjs',':(exclude)tests/linux-desktop/a6/diagnostic.mjs',':(exclude)tests/linux-desktop/a6/index.mjs',':(exclude)tests/linux-desktop/a6/index.seam.mjs',':(exclude)tests/linux-desktop/a6/logo-review.mjs',':(exclude)tests/linux-desktop/a6/pixels.mjs',':(exclude)tests/linux-desktop/a6/reference.mjs',
   ':(exclude)tests/linux-desktop/baseline.py',':(exclude)tests/linux-desktop/binding.mjs',':(exclude)tests/linux-desktop/build.py',':(exclude)tests/linux-desktop/capability-close.seam.mjs',':(exclude)tests/linux-desktop/cases.mjs',':(exclude)tests/linux-desktop/db.py',':(exclude)tests/linux-desktop/driver.mjs',':(exclude)tests/linux-desktop/driver-settle.py',':(exclude)tests/linux-desktop/isolated.mjs',':(exclude)tests/linux-desktop/media.mjs',':(exclude)tests/linux-desktop/offline-observer.py',':(exclude)tests/linux-desktop/ordinary-receipt.seam.py',':(exclude)tests/linux-desktop/owner.mjs',':(exclude)tests/linux-desktop/progress.mjs',':(exclude)tests/linux-desktop/progress.py',':(exclude)tests/linux-desktop/recorder.mjs',':(exclude)tests/linux-desktop/scope.sh',':(exclude)tests/linux-desktop/supervisor.py',':(exclude)tests/linux-desktop/x11-proof.py',':(exclude)tests/linux-desktop/stock-control.c',':(exclude)tests/linux-desktop/stock-supervisor.py',':(exclude)src-tauri/src/main.rs')
 $codes = [ordered]@{ gitBaseline=$null; gitTreeBefore=$null; gitWorktreeBefore=$null; gitIndexBefore=$null; gitUntrackedBefore=$null; gitManifest=$null; gitArchive=$null; rustupInstall=$null; rustupTarget=$null; nodeVersion=$null; npmVersion=$null; nodeArch=$null; rustVersion=$null; rustHost=$null; cargoVersion=$null; npmCi=$null; tauriBuild=$null; gitTreeAfter=$null; gitWorktreeAfter=$null; gitIndexAfter=$null; gitUntrackedAfter=$null }
 $facts = [ordered]@{ schema='kar13-build-v3'; baseline=$baseline; stage='initial'; outcome='INCOMPLETE'; reason=$null; commandExits=$codes; productInputsMatched=$false; archiveBlobsMatched=$false; archiveMismatch=$null; failurePostAudit='NOT_NEEDED'; cargoLockedForwarding=$false; artifactSha256=$null; artifactBytes=$null; node=$null; npm=$null; nodeArch=$null; rust=$null; rustHost=$null; cargo=$null }
@@ -23,6 +24,18 @@ function Invoke-Tracked([string]$Name,[scriptblock]$Command) {
   return $log
 }
 function Assert-Checkout([string]$When) {
+  $governanceTree=Get-Content -Raw -LiteralPath (Invoke-Tracked "governanceTree$When" { & git -C $checkout ls-tree HEAD -- $governance })
+  $governanceIndex=Get-Content -Raw -LiteralPath (Invoke-Tracked "governanceEntry$When" { & git -C $checkout ls-files --stage -- $governance })
+  $governanceFlags=Get-Content -Raw -LiteralPath (Invoke-Tracked "governanceFlags$When" { & git -C $checkout ls-files -v -- $governance })
+  if($governanceFlags.Trim() -cne "H $governance"){throw 'GOVERNANCE_INDEX_FLAGS_UNSAFE'}
+  $escaped=[regex]::Escape($governance)
+  if($governanceTree.Trim() -cnotmatch "^100644 blob [0-9a-f]{40}`t$escaped$"){throw 'GOVERNANCE_HEAD_UNSAFE'}
+  if($governanceIndex.Trim() -cnotmatch "^100644 [0-9a-f]{40} 0`t$escaped$"){throw 'GOVERNANCE_INDEX_UNSAFE'}
+  $governancePath=Join-Path $checkout $governance
+  $governanceItem=Get-Item -LiteralPath $governancePath -Force
+  if($governanceItem.PSIsContainer -or ($governanceItem.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'GOVERNANCE_UNSAFE'}
+  [void](Invoke-Tracked "governanceWorktree$When" { & git -C $checkout diff --quiet HEAD -- $governance })
+  [void](Invoke-Tracked "governanceIndex$When" { & git -C $checkout diff --cached --quiet -- $governance })
   $entryPath=Join-Path $checkout $entry
   $item=Get-Item -LiteralPath $entryPath -Force
   if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'ENTRY_UNSAFE'}
