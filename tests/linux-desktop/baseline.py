@@ -13,13 +13,15 @@ import tarfile
 
 BASELINE = '4a8b6e2eed1e9a575887f2d0ea774b2a64f31bc0'
 TREE = '6a1eba19477bb5419d5a0c7a732108aff0f8de34'
+GOVERNANCE = '.specify/memory/constitution.md'
 ENTRY = 'src-tauri/src/main.rs'
 ENTRY_OLD = '5346e161ed66808a8c2daf8ea56fc291c477ed04'
 ENTRY_NEW = '36199d80aeeae70c39d156197eedb21edac10ce1'
 ENTRY_SHA256 = '3e012dda5cd6d15c475ae0bda8e9f9a4569a527cc1718bec57e724c364f8e227'
 LOCKS = {'package-lock.json':'db902ffc8e9954720e0c4af181e53c90ef2e62a2532fd38135585e454159554b',
          'src-tauri/Cargo.lock':'1c691b421728dbeccd01de01a286da581eb9b0612139fc4a1890dd6ef3d0bbde'}
-EXCLUDE = [':(exclude).github/workflows/hosted-desktop.yml',
+EXCLUDE = [':(exclude)'+GOVERNANCE,
+           ':(exclude).github/workflows/hosted-desktop.yml',
            ':(exclude)specs/001-local-career-goal/hosted-desktop-verification.md',
            ':(exclude)specs/001-local-career-goal/linux-webkit-verification.md',
            ':(exclude)specs/001-local-career-goal/quickstart.md',
@@ -43,6 +45,16 @@ def git(repo, *args):
 
 def guard_checkout(repo):
     require(git(repo, 'rev-parse', f'{BASELINE}^{{tree}}').strip().decode('ascii') == TREE, 'BASELINE_TREE_MISMATCH')
+    governance=repo/GOVERNANCE
+    head_entry=git(repo,'ls-tree','HEAD','--',GOVERNANCE).strip()
+    index_entry=git(repo,'ls-files','--stage','--',GOVERNANCE).strip()
+    require(git(repo,'ls-files','-v','--',GOVERNANCE).strip()==('H '+GOVERNANCE).encode('ascii'),'GOVERNANCE_INDEX_FLAGS_UNSAFE')
+    escaped=re.escape(GOVERNANCE.encode('ascii'))
+    require(re.fullmatch(rb'100644 blob [0-9a-f]{40}\t'+escaped,head_entry) is not None,'GOVERNANCE_HEAD_UNSAFE')
+    require(re.fullmatch(rb'100644 [0-9a-f]{40} 0\t'+escaped,index_entry) is not None,'GOVERNANCE_INDEX_UNSAFE')
+    require(governance.is_file() and not governance.is_symlink(),'GOVERNANCE_UNSAFE')
+    git(repo,'diff','--quiet','HEAD','--',GOVERNANCE)
+    git(repo,'diff','--cached','--quiet',GOVERNANCE)
     entry=git(repo,'ls-tree','HEAD','--',ENTRY).strip()
     require(entry==f'100644 blob {ENTRY_NEW}\t{ENTRY}'.encode('ascii'),'ENTRY_COMMIT_MISMATCH')
     raw=git(repo,'cat-file','blob',f'HEAD:{ENTRY}')
