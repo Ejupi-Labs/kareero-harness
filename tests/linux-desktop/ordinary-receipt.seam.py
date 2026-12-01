@@ -83,6 +83,118 @@ class OrdinaryProjection(unittest.TestCase):
             self.assertFalse(subject.artwork_publication_eligible(1,'CLOSED',isolated,replay,rows,'motion-review'))
         with self.assertRaises(subject.ScopeError):subject.validate_a6(rows+[{'scenario':'a6-narrow'}],cases,SHA,{},'motion-review')
 
+    def test_nonimage_create_projection_preserves_only_bound_geometry(self):
+        import textwrap
+        cases={'capability':'PASS','a6-early':'NOT_RUN','a6-inflight':'NOT_RUN','a6-reduced-startup':'NOT_RUN','a6-600x480':'NOT_RUN','a6-narrow':'PASS'}
+        trace=close_trace();trace['settingsRestore']='RESTORED'
+        evidence={'capabilityStartup':'VERIFIED','capability':{'liveBinding':True,'loopbackListenersOwned':True,'rendererSandboxObserved':True,'normalCloseAndFamilyZero':True},'ordinaryCloseTraces':{'a6-narrow':trace}}
+        before={'width':600,'height':480,'dpr':1,'rootFontPx':16,'controlFontPx':16,'glyphWidthPx':200,'glyphHeightPx':12}
+        after={**before,'width':300,'height':240,'dpr':2}
+        scale={'source':'gtk-xsettings','setting':'Xft/DPI','requested':196608,'observed':196608,'units':'dpi-times-1024','nativeClient':{'width':600,'height':480},'before':before,'after':after,'qualification':'NARROWER_CSS'}
+        checks={'textScale':scale,'effectiveViewport':{'width':300,'height':240},'createKeyboardFocus':True,'focusObservations':{'create':{'asTabbed':{'geometry':'CLIPPED','registration':'UNAVAILABLE','paint':'UNAVAILABLE'}}}}
+        row={'scenario':'a6-narrow','status':'pass','cleanup':'closed','nativeBindingVerified':True,'artifactSha256':SHA,'evidence':{'checkpoints':checks}}
+        rows=[row]
+        subject.validate_ordinary_evidence(cases,evidence,'a6-narrow')
+        subject.validate_a6(rows,cases,SHA,{'a6-narrow':trace},'create-observe');subject.validate_nonimage_create(rows,cases,evidence)
+        for geometry in ('FULLY_VISIBLE','OUTSIDE'):
+            changed=copy.deepcopy(rows);changed[0]['evidence']['checkpoints']['focusObservations']['create']['asTabbed']['geometry']=geometry
+            subject.validate_a6(changed,cases,SHA,{'a6-narrow':trace},'create-observe');subject.validate_nonimage_create(changed,cases,evidence)
+        partial=copy.deepcopy(rows);partial[0]['status']='blocked';del partial[0]['evidence']['checkpoints']['focusObservations']
+        partial_cases=dict(cases,**{'a6-narrow':'BLOCKED'})
+        subject.validate_a6(partial,partial_cases,SHA,{'a6-narrow':trace},'create-observe');subject.validate_nonimage_create(partial,partial_cases,evidence)
+        for edit in (lambda x:x[0].update(createReviewRetained=True),lambda x:x[0].update(diagnosticFramesRetained=True),lambda x:x[0]['evidence']['checkpoints']['focusObservations']['create']['asTabbed'].update(paint='VISIBLE'),lambda x:x[0]['evidence']['checkpoints']['focusObservations']['create']['asTabbed'].update(geometry='UNKNOWN'),lambda x:x[0]['evidence']['checkpoints'].pop('effectiveViewport'),lambda x:x[0]['evidence']['checkpoints'].update(effectiveViewport={'width':960,'height':700}),lambda x:x[0]['evidence']['checkpoints'].pop('textScale'),lambda x:x[0]['evidence']['checkpoints'].update(rootCaptureBound=True),lambda x:x[0]['evidence'].update(preCloseObservation={'qualification':'LIVE_BOUND_CLOSE_UNCONFIRMED','checkpoints':{},'focusPixels':123})):
+            changed=copy.deepcopy(rows);edit(changed)
+            with self.assertRaises(subject.ScopeError):subject.validate_nonimage_create(changed,cases,evidence)
+        for edit in (lambda x:x[0]['evidence']['checkpoints'].pop('textScale'),
+                     lambda x:x[0]['evidence']['checkpoints']['textScale']['after'].update(dpr=1),
+                     lambda x:x[0]['evidence']['checkpoints'].update(rootCaptureBound=True),
+                     lambda x:x[0]['evidence'].update(preCloseObservation={'qualification':'LIVE_BOUND_CLOSE_UNCONFIRMED','checkpoints':{},'focusPixels':123}),
+                     lambda x:x[0]['evidence'].update(focusPixels=123),
+                     lambda x:x[0]['evidence'].update(x11Diagnostic={'stage':'capture','phase':'OWNERSHIP','topology':None}),
+                     lambda x:x[0]['evidence'].update(visualFailures=['OWNER_WINDOW'])):
+            changed=copy.deepcopy(rows);edit(changed)
+            with self.assertRaises(subject.ScopeError):subject.validate_nonimage_create(changed,cases,evidence)
+        bad=copy.deepcopy(evidence);bad['ordinaryCloseTraces']['a6-narrow']['normalClose']='UNKNOWN'
+        with self.assertRaises(subject.ScopeError):subject.validate_nonimage_create(rows,cases,bad)
+        with self.assertRaises(subject.ScopeError):subject.validate_nonimage_create(rows,dict(cases,capability='BLOCKED'),{})
+        bad=copy.deepcopy(evidence);bad['ordinaryCloseTraces']['a6-narrow']['settingsRestore']='NOT_REQUIRED'
+        with self.assertRaises(subject.ScopeError):subject.validate_nonimage_create(rows,cases,bad)
+        bad=copy.deepcopy(rows);bad[0]['cleanup']='unconfirmed'
+        with self.assertRaises(subject.ScopeError):subject.validate_nonimage_create(bad,cases,evidence)
+        # Execute the actual supervisor receive, source postflight and final publication statements together.
+        import math,re,textwrap
+        source=Path(subject.__file__).read_text(encoding='utf8')
+        start=source.index("        allowed={'capability','A1'")
+        end=source.index('    except (ScopeError,baseline.GuardError',start)
+        block=textwrap.dedent(source[start:end])
+        full_cases=dict(cases,A1='NOT_RUN',A2='NOT_RUN',A3='NOT_RUN',A4='NOT_RUN')
+        inner={'schema':'kar13-linux-isolated-v1','mode':'ordinary-create-observe','outcome':'PASS','reason':'NONE',
+               'loopbackOnly':False,'restrictedControl':'NOT_RUN','caseStatus':full_cases,'caseEvidence':evidence,'xsettings':'CLOSED','a6Rows':rows}
+        def forbidden(*args,**kwargs):raise AssertionError('image export must never be reached')
+        class Baseline:
+            def __init__(self,fail):self.fail=fail
+            def verify(self,*args):
+                if self.fail:raise subject.ScopeError('SOURCE_BLOB_MISMATCH')
+            def candidate_entries(self,*args):return []
+            def guard_checkout(self,*args):pass
+            def guard_verification(self,*args):pass
+        class Artifact:
+            def stat(self):return type('Stat',(),{'st_size':13756224})()
+        def run(value,scope_exit=0,display='CLOSED',timeout=False,postflight_fail=False):
+            facts={'scopeExit':scope_exit,'displayHandback':display,'cases':'NOT_RUN'}
+            env={'isolated':value,'facts':facts,'scope_mode':'ordinary-create-observe','remainder':False,'narrow_focus':False,
+                 'motion':False,'create_review':True,'create_observe':True,'timed_out':timeout,'timeout_reason':'TIMEOUT',
+                 're':re,'math':math,'Path':Path,'ScopeError':subject.ScopeError,
+                 'validate_ordinary_evidence':subject.validate_ordinary_evidence,'validate_nonimage_terminal':subject.validate_nonimage_terminal,
+                 'validate_nonimage_create':subject.validate_nonimage_create,'sanitize_diagnostic_rows':subject.sanitize_diagnostic_rows,
+                 'validate_a6':subject.validate_a6,'baseline':Baseline(postflight_fail),'candidate_source':None,'repo':None,
+                 'sha':lambda _:SHA,'artifact':Artifact(),'driver':object(),'expected_artifact':SHA,'expected_driver':SHA,'native_driver_sha':SHA,
+                 'artwork_publication_eligible':forbidden,'export_artwork':forbidden,'optional_diagnostic_export':forbidden,
+                 'export_logo_review':forbidden,'export_create_review':forbidden}
+            try:exec(block,env)
+            except subject.ScopeError as error:return facts,str(error)
+            return facts,None
+        facts,error=run(copy.deepcopy(inner))
+        self.assertIsNone(error);self.assertEqual(facts['outcome'],'PASS')
+        self.assertEqual(facts['isolated']['a6Rows'][0]['evidence']['checkpoints']['focusObservations']['create']['asTabbed']['geometry'],'CLIPPED')
+        self.assertEqual(facts['imageTransfer'],'DISABLED')
+        for edit in (lambda x:x['a6Rows'][0]['evidence']['checkpoints'].pop('effectiveViewport'),
+                     lambda x:x['a6Rows'][0]['evidence']['checkpoints'].update(effectiveViewport={'width':960,'height':700}),
+                     lambda x:x['a6Rows'][0]['evidence']['checkpoints'].pop('textScale'),
+                     lambda x:x['a6Rows'][0]['evidence']['checkpoints'].update(rootCaptureBound=True),
+                     lambda x:x['a6Rows'][0]['evidence'].update(x11Diagnostic={'stage':'capture','phase':'OWNERSHIP','topology':None}),
+                     lambda x:x['a6Rows'][0].update(diagnosticUnavailable=True),
+                     lambda x:x['a6Rows'][0].update(logoReviewUnavailable=True),
+                     lambda x:x['a6Rows'][0].update(createReviewUnavailable=True),
+                     lambda x:x['a6Rows'][0].update(diagnosticUnavailable=False),
+                     lambda x:x['caseEvidence']['ordinaryCloseTraces']['a6-narrow'].update(settingsRestore='NOT_REQUIRED'),
+                     lambda x:x.update(caseLimit='SYNTHETIC_LIMIT'),
+                     lambda x:x['caseEvidence'].update(A3={'sameStore':True,'stableIdsAndFields':True,'coldExits':2}),
+                     lambda x:x['caseEvidence'].update(A4={'holdMs':500,'lockLiveThroughReadback':True,'unchangedWhileLocked':True,'oneRetryRow':True}),
+                     lambda x:x.update(reason='SCENARIOS_INCOMPLETE'),
+                     lambda x:x.update(xsettings='UNAVAILABLE'),lambda x:x.pop('xsettings')):
+            bad=copy.deepcopy(inner);edit(bad);facts,error=run(bad)
+            self.assertIsNotNone(error);self.assertNotIn('isolated',facts)
+        for scope,display,timeout,postflight in ((1,'CLOSED',False,False),(0,'UNKNOWN',False,False),(None,'UNKNOWN',True,False),(0,'CLOSED',False,True)):
+            facts,error=run(copy.deepcopy(inner),scope,display,timeout,postflight)
+            self.assertIsNotNone(error);self.assertNotIn('isolated',facts)
+        for reason in ({'sha256':'SYNTHETIC'},'synthetic free text'):
+            changed=copy.deepcopy(inner);changed['a6Rows'][0]['reason']=reason
+            facts,error=run(changed);self.assertIsNone(error);self.assertNotIn('reason',facts['isolated']['a6Rows'][0])
+        partial_inner=copy.deepcopy(inner);partial_inner.update(outcome='INCOMPLETE',reason='SCENARIOS_INCOMPLETE')
+        partial_inner['caseStatus']['a6-narrow']='BLOCKED';partial_inner['a6Rows']=partial
+        contradictory=copy.deepcopy(partial_inner);contradictory['a6Rows'][0]['nativeBindingVerified']={'note':'SYNTHETIC ONLY'}
+        facts,error=run(contradictory,scope_exit=1);self.assertIsNotNone(error);self.assertNotIn('isolated',facts)
+        contradictory=copy.deepcopy(partial_inner);contradictory['reason']='NONE'
+        facts,error=run(contradictory,scope_exit=1);self.assertIsNotNone(error);self.assertNotIn('isolated',facts)
+        unknown=copy.deepcopy(partial_inner);unknown['a6Rows'][0].pop('nativeBindingVerified');unknown['a6Rows'][0].pop('evidence')
+        facts,error=run(unknown,scope_exit=1);self.assertEqual(error,'SCOPE_OR_CONTROL_INCOMPLETE');self.assertNotIn('nativeBindingVerified',facts['isolated']['a6Rows'][0])
+        partial_inner['a6Rows'][0]['reason']={'sha256':'SYNTHETIC'}
+        facts,error=run(partial_inner,scope_exit=1)
+        self.assertEqual(error,'SCOPE_OR_CONTROL_INCOMPLETE');self.assertNotIn('reason',facts['isolated']['a6Rows'][0])
+        self.assertNotEqual(facts['isolated']['a6Rows'][0]['status'],'pass')
+        self.assertFalse(subject.artwork_publication_eligible(0,'CLOSED',inner,full_cases,rows,'create-observe'))
+
     def test_create_review_only_allows_narrow_blocked_row(self):
         cases={'capability':'PASS','a6-early':'NOT_RUN','a6-inflight':'NOT_RUN','a6-reduced-startup':'NOT_RUN','a6-600x480':'NOT_RUN','a6-narrow':'BLOCKED'}
         rows=[{'scenario':'a6-narrow','status':'blocked','cleanup':'closed','nativeBindingVerified':True,'artifactSha256':SHA}]

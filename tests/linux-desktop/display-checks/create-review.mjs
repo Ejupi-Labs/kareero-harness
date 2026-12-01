@@ -17,6 +17,7 @@ export const EDGE_STATE = String.raw`/* A6_EDGE_STATE */
 const box=window.__kareeroA6ControlIds??=( {next:1,items:new WeakMap()} );
 const id=e=>{if(!e)return null;if(!box.items.has(e))box.items.set(e,box.next++);return box.items.get(e)};
 const target=document.querySelector('[data-action="create"]'),r=target?.getBoundingClientRect(),s=target&&getComputedStyle(target);
+const uniqueTarget=!!target&&target.isConnected===true&&target.tagName==='BUTTON'&&target.type==='button'&&target.dataset.focus==='create'&&!target.disabled&&target.getAttribute('aria-disabled')!=='true'&&document.querySelectorAll('[data-action="create"]').length===1&&target.childNodes.length===1&&target.firstChild?.nodeType===3&&target.textContent==='Create a goal';
 const watch=window.__kareeroA6EdgeWatch??=(()=>{const w={epoch:0};w.observer=new MutationObserver(records=>{w.epoch+=records.length});w.observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});return w})();watch.epoch+=watch.observer.takeRecords().length;
 const color=v=>{const m=/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/.exec(v);return m&&(!m[4]||Number(m[4])===1)?m.slice(1,4).map(Number):null};
 const width=parseFloat(s?.outlineWidth),offset=parseFloat(s?.outlineOffset),extent=s?.outlineStyle==='none'&&width===0?0:width+offset,fill=color(s?.backgroundColor),outline=color(s?.outlineColor);
@@ -56,7 +57,7 @@ try {
  safe=true;
 }catch{/* Unknown scope or paint remains unavailable. */}
 watch.epoch+=watch.observer.takeRecords().length;
-return {origin:location.origin,documentUrl:location.href,timeOrigin:performance.timeOrigin,now:performance.now(),width:innerWidth,height:innerHeight,dpr:devicePixelRatio,scrollY,route:document.querySelector('.app-shell')?.dataset.route,targetId:id(target),activeId:id(document.activeElement),focusVisible:!!target&&document.activeElement===target&&target.matches(':focus-visible'),rect:r?{x:r.x,y:r.y,width:r.width,height:r.height}:null,outlineStyle:s?.outlineStyle??null,outlineWidth:width,outlineOffset:offset,outlineColor:outline,fill,canvas,safe,mutationEpoch:watch.epoch,event:window.__kareeroA6EdgeEvent??null};`;
+return {origin:location.origin,documentUrl:location.href,timeOrigin:performance.timeOrigin,now:performance.now(),width:innerWidth,height:innerHeight,dpr:devicePixelRatio,scrollY,route:document.querySelector('.app-shell')?.dataset.route,uniqueTarget,targetId:id(target),activeId:id(document.activeElement),focusVisible:!!target&&document.activeElement===target&&target.matches(':focus-visible'),rect:r?{x:r.x,y:r.y,width:r.width,height:r.height}:null,outlineStyle:s?.outlineStyle??null,outlineWidth:width,outlineOffset:offset,outlineColor:outline,fill,canvas,safe,mutationEpoch:watch.epoch,event:window.__kareeroA6EdgeEvent??null};`;
 
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const chunk=(type,data)=>{const b=Buffer.alloc(data.length+12);b.writeUInt32BE(data.length);b.write(type,4,4,'ascii');data.copy(b,8);b.writeUInt32BE(crc32(b.subarray(4,8+data.length)),8+data.length);return b;};

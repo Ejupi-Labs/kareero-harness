@@ -5,10 +5,10 @@ import { CapabilityUnavailable, fail, validateBinding, sameBinding, requireClose
 // artifact and profile identity, and tracked normal shutdown. It is not a mock.
 export function createDriver({openOwner,inputPolicy='normal'}) {
   if (typeof openOwner !== 'function') fail('OWNER_UNAVAILABLE','not-launched');
-  if(!['normal','create-review'].includes(inputPolicy))fail('INPUT_POLICY_INVALID','not-launched');
+  if(!['normal','create-review','create-observe'].includes(inputPolicy))fail('INPUT_POLICY_INVALID','not-launched');
   return async function startSession({scenario,startupMotion='system'} = {}) {
     if (typeof scenario !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(scenario)) fail('SCENARIO_INVALID','not-launched');
-    if(inputPolicy==='create-review'&&scenario!=='a6-narrow')fail('SCENARIO_INVALID','not-launched');
+    if(['create-review','create-observe'].includes(inputPolicy)&&scenario!=='a6-narrow')fail('SCENARIO_INVALID','not-launched');
     if (!['system','reduce'].includes(startupMotion)) fail('STARTUP_MOTION_UNSUPPORTED','not-launched');
     const startSessionAt=performance.now();
     const owner = await openOwner({scenario,startupMotion});
@@ -102,6 +102,7 @@ export function createDriver({openOwner,inputPolicy='normal'}) {
         return {value:result.value,bindingBefore:result.before,bindingAfter:result.after};
       },
       async capture(options) {
+        if(inputPolicy==='create-observe')fail('INPUT_POLICY_INVALID');
         if(inputPolicy==='create-review'){
           if(options!==undefined||!createTabReturned||createCaptureAttempted)fail('INPUT_POLICY_INVALID');
           createCaptureAttempted=true;
@@ -167,7 +168,7 @@ export function createDriver({openOwner,inputPolicy='normal'}) {
         const start=performance.now();
         try{
         if(!Array.isArray(actions)||!actions.length||actions.length>4)fail('INPUT_INVALID');
-        if(inputPolicy==='create-review'){
+        if(['create-review','create-observe'].includes(inputPolicy)){
           const source=actions[0],items=source?.actions;
           if(options!==undefined||createCaptureAttempted||createTabs>=6||actions.length!==1||!source||Object.keys(source).sort().join()!=='actions,id,type'||source.type!=='key'||source.id!=='a6-keyboard'||!Array.isArray(items)||items.length!==2||items[0]?.type!=='keyDown'||items[1]?.type!=='keyUp'||items.some(a=>Object.keys(a).sort().join()!=='type,value'||a.value!=='\uE004'))fail('INPUT_POLICY_INVALID');
           createTabReturned=false;createTabs++;
