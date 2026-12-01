@@ -55,6 +55,35 @@ describe('typed native adapter', () => {
     expect(call).toHaveBeenLastCalledWith('create_goal', { input: request });
   });
 
+  it('reads an exact saved-goal page and continues at the last returned ID', async () => {
+    const first = { id, title: saved.title, createdAt: saved.createdAt };
+    const second = { ...first, id: otherId };
+    const call = vi.fn().mockResolvedValueOnce({ goals: [first], nextGoalId: id })
+      .mockResolvedValueOnce({ goals: [second], nextGoalId: null });
+    const adapter = createGoalAdapter(call);
+    expect(await adapter.listSavedGoals()).toEqual({ ok: true, value: { goals: [first], nextGoalId: id } });
+    expect(await adapter.listSavedGoals(id)).toEqual({ ok: true, value: { goals: [second], nextGoalId: null } });
+    expect(call.mock.calls).toEqual([
+      ['list_saved_goals', { input: {} }],
+      ['list_saved_goals', { input: { afterGoalId: id } }],
+    ]);
+  });
+
+  it('withholds duplicate, stale and unbound saved-goal pages', async () => {
+    const goal = { id, title: saved.title, createdAt: saved.createdAt };
+    const call = vi.fn().mockResolvedValueOnce({ goals: [goal, goal], nextGoalId: null })
+      .mockResolvedValueOnce({ goals: [goal], nextGoalId: otherId })
+      .mockResolvedValueOnce({ goals: [goal], nextGoalId: id })
+      .mockRejectedValueOnce({ code: 'goal_not_found' });
+    const adapter = createGoalAdapter(call);
+    expect(await adapter.listSavedGoals()).toEqual({ ok: false, code: 'store_unavailable' });
+    expect(await adapter.listSavedGoals()).toEqual({ ok: false, code: 'store_unavailable' });
+    expect(await adapter.listSavedGoals(id)).toEqual({ ok: false, code: 'store_unavailable' });
+    expect(await adapter.listSavedGoals(id)).toEqual({ ok: false, code: 'goal_not_found' });
+    expect(await adapter.listSavedGoals('invalid')).toEqual({ ok: false, code: 'goal_not_found' });
+    expect(call).toHaveBeenCalledTimes(4);
+  });
+
   it('accepts title-only confirmation, and treats transport or unrecognized errors as unknown', async () => {
     const plain = { ...saved, aim: null };
     const call = vi.fn().mockResolvedValueOnce(plain).mockRejectedValueOnce(new Error('transport')).mockRejectedValueOnce({ code: 'other' }).mockRejectedValueOnce({ code: 'save_not_written' }).mockRejectedValueOnce({ code: 'request_conflict' });

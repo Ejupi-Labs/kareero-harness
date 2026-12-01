@@ -10,6 +10,11 @@ export interface Goal extends GoalSummary {
   aim: string | null;
 }
 
+export interface SavedGoalPage {
+  goals: GoalSummary[];
+  nextGoalId: string | null;
+}
+
 export interface GoalInput {
   id: string;
   title: string;
@@ -139,6 +144,26 @@ export function createGoalAdapter(call: Invoke = invoke, timeoutMs = 10_000) {
         return goal(response) && response.id === id
           ? { ok: true, value: response }
           : { ok: false, code: 'store_unavailable' };
+      } catch (error) {
+        return { ok: false, code: readFailure(error) };
+      }
+    },
+    async listSavedGoals(afterGoalId?: string): Promise<ReadResult<SavedGoalPage>> {
+      if (afterGoalId !== undefined && !isGoalId(afterGoalId)) return { ok: false, code: 'goal_not_found' };
+      try {
+        const input = afterGoalId === undefined ? {} : { afterGoalId };
+        const response = await bounded(call('list_saved_goals', { input }), timeoutMs);
+        if (!object(response) || !Array.isArray(response.goals) || response.goals.length > 20 || !response.goals.every(summary)) {
+          return { ok: false, code: 'store_unavailable' };
+        }
+        const goals = response.goals.map(({ id, title, createdAt }) => ({ id, title, createdAt }));
+        const ids = new Set(goals.map(({ id }) => id));
+        const nextGoalId = response.nextGoalId;
+        if (Object.keys(response).length !== 2 || ids.size !== goals.length || (afterGoalId && ids.has(afterGoalId))
+            || (nextGoalId !== null && (!isGoalId(nextGoalId) || nextGoalId !== goals.at(-1)?.id))) {
+          return { ok: false, code: 'store_unavailable' };
+        }
+        return { ok: true, value: { goals, nextGoalId } };
       } catch (error) {
         return { ok: false, code: readFailure(error) };
       }

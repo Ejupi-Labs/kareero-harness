@@ -138,3 +138,22 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 
 .profile-fact .button[aria-disabled="true"] { background: var(--soft); color: var(--muted); border-color: var(--border); cursor: wait; }
 @media (forced-colors: active) { .profile-fact .button[aria-disabled="true"] { color: GrayText; border-color: GrayText; } }
+
+.earlier-goals { margin-top: 1.25rem; }
+.earlier-goals ul { padding: 0; margin: .75rem 0 0; list-style: none; }
+.earlier-goals li { padding: .8rem 0; border-top: 1px solid var(--border); }
+.earlier-goals li > .button { text-align: start; }
+.earlier-goals li > .hint { margin-bottom: 0; }
+.earlier-goals [data-action="load-earlier-goals"] { margin-top: .75rem; }
+
+.goal-search-host:not(:empty) { margin: 2rem 0 1rem; }
+.goal-search .detail-body h3 { margin-bottom: .65rem; }
+.goal-search .detail-body h4 { margin: 1.15rem 0 .45rem; }
+.goal-search .detail-body p { white-space: pre-wrap; }
+.goal-search .detail-body p + p { margin-top: .35rem; }
+.goal-search .detail-body ol { margin: 0; padding-inline-start: 1.35rem; }
+.goal-search .detail-body li + li { margin-top: .35rem; }
+.goal-search a { color: var(--focus); text-underline-offset: .15em; }
+.goal-search a:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.goal-search .button:disabled { background: var(--soft); color: var(--muted); border-color: var(--border); cursor: not-allowed; }
+@media (forced-colors: active) { .goal-search .button:disabled { color: GrayText; border-color: GrayText; } }
