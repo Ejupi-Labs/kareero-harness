@@ -1072,12 +1072,12 @@ mod tests {
     fn hot_journal_fixture() {
         use sha2::{Digest, Sha256};
         let directory = PathBuf::from(
-            std::env::var_os("KAR22_TEST_HOT_JOURNAL_DIRECTORY").expect("owned directory"),
+            std::env::var_os("PROFILE_TEST_HOT_JOURNAL_DIRECTORY").expect("owned directory"),
         );
         let marker = PathBuf::from(
-            std::env::var_os("KAR22_TEST_HOT_JOURNAL_MARKER").expect("parent challenge"),
+            std::env::var_os("PROFILE_TEST_HOT_JOURNAL_MARKER").expect("parent challenge"),
         );
-        let expected = std::env::var("KAR22_TEST_HOT_JOURNAL_DIGEST").expect("parent digest");
+        let expected = std::env::var("PROFILE_TEST_HOT_JOURNAL_DIGEST").expect("parent digest");
         assert!(
             expected.len() == 64
                 && expected
@@ -1100,7 +1100,7 @@ mod tests {
                 .file_name()
                 .unwrap()
                 .to_string_lossy()
-                .starts_with("kar22-hot-")
+                .starts_with("profile-hot-")
         );
         assert!(fs::symlink_metadata(&marker).unwrap().file_type().is_file());
         assert_eq!(
@@ -1108,10 +1108,10 @@ mod tests {
             Some(canonical_dir.as_path())
         );
         let name = marker.file_name().unwrap().to_string_lossy();
-        assert!(name.starts_with("kar22-hot-token-"));
+        assert!(name.starts_with("profile-hot-token-"));
         assert_eq!(
             fs::read(&marker).unwrap(),
-            format!("KAR22-HOT-CHALLENGE-v1\n{name}\n{expected}\n").as_bytes()
+            format!("PROFILE-HOT-CHALLENGE-v1\n{name}\n{expected}\n").as_bytes()
         );
         let path = directory.join("career-profile.sqlite3");
         assert!(fs::symlink_metadata(&path).unwrap().file_type().is_file());
@@ -1166,7 +1166,7 @@ mod tests {
         use sha2::{Digest, Sha256};
         use std::io::Write;
         let dir = tempfile::Builder::new()
-            .prefix("kar22-hot-")
+            .prefix("profile-hot-")
             .tempdir()
             .unwrap();
         let store = ProfileFactStore::new(dir.path());
@@ -1178,7 +1178,7 @@ mod tests {
         let initial_hash = format!("{:x}", Sha256::digest(&initial));
         assert!(!journal.exists());
         let mut token = tempfile::Builder::new()
-            .prefix("kar22-hot-token-")
+            .prefix("profile-hot-token-")
             .tempfile_in(dir.path())
             .unwrap();
         let token_name = token
@@ -1189,7 +1189,7 @@ mod tests {
             .into_owned();
         write!(
             token,
-            "KAR22-HOT-CHALLENGE-v1\n{token_name}\n{initial_hash}\n"
+            "PROFILE-HOT-CHALLENGE-v1\n{token_name}\n{initial_hash}\n"
         )
         .unwrap();
         token.flush().unwrap();
@@ -1200,9 +1200,9 @@ mod tests {
             .arg("profile_fact_store::tests::hot_journal_fixture")
             .arg("--ignored")
             .arg("--nocapture")
-            .env("KAR22_TEST_HOT_JOURNAL_DIRECTORY", dir.path())
-            .env("KAR22_TEST_HOT_JOURNAL_MARKER", &token_path)
-            .env("KAR22_TEST_HOT_JOURNAL_DIGEST", &initial_hash)
+            .env("PROFILE_TEST_HOT_JOURNAL_DIRECTORY", dir.path())
+            .env("PROFILE_TEST_HOT_JOURNAL_MARKER", &token_path)
+            .env("PROFILE_TEST_HOT_JOURNAL_DIGEST", &initial_hash)
             .output()
             .unwrap();
         assert!(output.status.success());
@@ -1260,9 +1260,9 @@ mod tests {
                 command.arg("--ignored");
             }
             command
-                .env("KAR22_TEST_HOT_JOURNAL_DIRECTORY", dir.path())
-                .env_remove("KAR22_TEST_HOT_JOURNAL_MARKER")
-                .env_remove("KAR22_TEST_HOT_JOURNAL_DIGEST")
+                .env("PROFILE_TEST_HOT_JOURNAL_DIRECTORY", dir.path())
+                .env_remove("PROFILE_TEST_HOT_JOURNAL_MARKER")
+                .env_remove("PROFILE_TEST_HOT_JOURNAL_DIGEST")
                 .output()
                 .unwrap()
         };
