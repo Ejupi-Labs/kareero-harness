@@ -8,7 +8,7 @@ import http from 'node:http';
 import {validatePairedFocusBindings,validateNarrowFocusFrame,validateLogoReview,validateCreatePng,validateCreateReview,createRecorder} from './recorder.mjs';
 import {deflateSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
-import {createEdgeCrop} from './a6/create-review.mjs';
+import {createEdgeCrop} from './display-checks/create-review.mjs';
 
 const sha='a'.repeat(64);
 test('scope ownership remains primary over a separately failed settings close',()=>{assert.equal(ordinaryLifecycleReason(true,false),'OWNED_LIFECYCLE_UNKNOWN');assert.equal(ordinaryLifecycleReason(true,true),'OWNED_LIFECYCLE_UNKNOWN');assert.equal(ordinaryLifecycleReason(false,true),'XSETTINGS_LIFECYCLE_UNKNOWN');assert.equal(ordinaryLifecycleReason(false,false),null)});

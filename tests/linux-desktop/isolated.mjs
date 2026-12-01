@@ -5,7 +5,7 @@ import {createOwnerFactory} from './owner.mjs';
 import {createDriver} from './driver.mjs';
 import {runCases,createOrdinaryCapability,ordinaryLifecycleReason} from './cases.mjs';
 import {createRecorder} from './recorder.mjs';
-import {runA6} from './a6/index.mjs';
+import {runA6} from './display-checks/index.mjs';
 import {createMediaController} from './media.mjs';
 import {progress} from './progress.mjs';
 import {execFile} from 'node:child_process';
