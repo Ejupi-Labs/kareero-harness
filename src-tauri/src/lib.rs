@@ -1,17 +1,28 @@
+pub mod goal_search;
+pub mod goal_search_store;
+pub mod goal_search_types;
 pub mod goal_store;
 pub mod goals;
+pub mod listing_fixture;
 pub mod profile_fact_store;
 pub mod profile_facts;
 
+use goal_search::SearchService;
+use goal_search_types::{
+    GetSearchInput, PrepareInput, SearchError, SearchErrorCode, SearchResult, StartInput,
+    WithdrawInput, Withdrawal,
+};
 use goal_store::GoalStore;
 use goals::{
-    CreateGoalInput, ErrorCode, GetGoalInput, Goal, GoalError, Today, normalize_input, validate_id,
+    CreateGoalInput, ErrorCode, GetGoalInput, Goal, GoalError, ListSavedGoalsInput, SavedGoalPage,
+    Today, normalize_input, validate_id,
 };
 use profile_fact_store::ProfileFactStore;
 use profile_facts::{
     ConfirmationInput, ConfirmationResult, GetProfileFactInput, ProfileError, ProfileErrorCode,
     ProfileField, ProfileGet, ProfileList, normalize, validate_uuid,
 };
+use std::sync::Arc;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 #[tauri::command]
@@ -122,9 +133,68 @@ async fn create_goal(app: tauri::AppHandle, input: CreateGoalInput) -> Result<Go
         .map_err(|_| GoalError::code(ErrorCode::SaveOutcomeUnknown))?
 }
 
+#[tauri::command]
+async fn list_saved_goals(
+    app: tauri::AppHandle,
+    input: ListSavedGoalsInput,
+) -> Result<SavedGoalPage, GoalError> {
+    let path = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| GoalError::code(ErrorCode::StoreUnavailable))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        GoalStore::new(path).list_saved_goals(input.after_goal_id.as_deref())
+    })
+    .await
+    .map_err(|_| GoalError::code(ErrorCode::StoreUnavailable))?
+}
+#[tauri::command]
+async fn prepare_goal_search(
+    state: tauri::State<'_, Arc<SearchService>>,
+    input: PrepareInput,
+) -> Result<goal_search::Preparation, SearchError> {
+    let service = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || service.prepare(input))
+        .await
+        .map_err(|_| SearchError::new(SearchErrorCode::StoreUnavailable))?
+}
+#[tauri::command]
+async fn withdraw_goal_search_review(
+    state: tauri::State<'_, Arc<SearchService>>,
+    input: WithdrawInput,
+) -> Result<Withdrawal, SearchError> {
+    let service = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || service.withdraw(input))
+        .await
+        .map_err(|_| SearchError::new(SearchErrorCode::StoreUnavailable))?
+}
+#[tauri::command]
+async fn start_goal_search(
+    state: tauri::State<'_, Arc<SearchService>>,
+    input: StartInput,
+) -> Result<SearchResult, SearchError> {
+    let service = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || service.start(input))
+        .await
+        .map_err(|_| SearchError::new(SearchErrorCode::StoreUnavailable))?
+}
+#[tauri::command]
+async fn get_goal_search(
+    state: tauri::State<'_, Arc<SearchService>>,
+    input: GetSearchInput,
+) -> Result<SearchResult, SearchError> {
+    let service = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || service.get(input))
+        .await
+        .map_err(|_| SearchError::new(SearchErrorCode::StoreUnavailable))?
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
+            app.manage(Arc::new(SearchService::new(
+                app.path().app_local_data_dir()?,
+            )));
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Kareero")
                 .inner_size(960.0, 700.0)
@@ -148,6 +218,11 @@ pub fn run() {
             get_today,
             get_goal,
             create_goal,
+            list_saved_goals,
+            prepare_goal_search,
+            withdraw_goal_search_review,
+            start_goal_search,
+            get_goal_search,
             list_profile_facts,
             get_profile_fact,
             confirm_profile_fact,

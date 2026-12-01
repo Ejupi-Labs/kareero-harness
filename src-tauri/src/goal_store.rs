@@ -9,7 +9,8 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use time::{OffsetDateTime, format_description::BorrowedFormatItem, macros::format_description};
 
 use crate::goals::{
-    CreateGoalInput, ErrorCode, Goal, GoalError, GoalSummary, Today, normalize_input, validate_id,
+    CreateGoalInput, ErrorCode, Goal, GoalError, GoalSummary, SavedGoalPage, Today,
+    normalize_input, validate_id,
 };
 
 const SCHEMA: &str = "CREATE TABLE goals (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, aim TEXT, created_at TEXT NOT NULL)";
@@ -119,6 +120,95 @@ impl GoalStore {
             .optional().map_err(|_| GoalError::code(ErrorCode::StoreUnavailable))?;
         Ok(Today {
             recent_goal: goal.map(GoalSummary::from),
+        })
+    }
+
+    /// Page existing rows without creating or changing the goal store.
+    pub fn list_saved_goals(
+        &self,
+        after_goal_id: Option<&str>,
+    ) -> Result<SavedGoalPage, GoalError> {
+        if let Some(id) = after_goal_id {
+            validate_id(id)?;
+        }
+        let unavailable = || GoalError::code(ErrorCode::StoreUnavailable);
+        let path = self.directory.join("goals.sqlite3");
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                for suffix in ["-journal", "-wal", "-shm"] {
+                    let mut name = path.as_os_str().to_os_string();
+                    name.push(suffix);
+                    match fs::symlink_metadata(PathBuf::from(name)) {
+                        Err(error) if error.kind() == ErrorKind::NotFound => (),
+                        _ => return Err(unavailable()),
+                    }
+                }
+                match fs::symlink_metadata(&path) {
+                    Err(error) if error.kind() == ErrorKind::NotFound => (),
+                    _ => return Err(unavailable()),
+                }
+                return if after_goal_id.is_none() {
+                    Ok(SavedGoalPage {
+                        goals: Vec::new(),
+                        next_goal_id: None,
+                    })
+                } else {
+                    Err(GoalError::code(ErrorCode::GoalNotFound))
+                };
+            }
+            Ok(m) if m.file_type().is_file() && !m.file_type().is_symlink() => (),
+            _ => return Err(unavailable()),
+        }
+        let db = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|_| unavailable())?;
+        db.busy_timeout(BUSY_TIMEOUT).map_err(|_| unavailable())?;
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|_| unavailable())?;
+        let check: String = db
+            .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
+            .map_err(|_| unavailable())?;
+        let journal: String = db
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .map_err(|_| unavailable())?;
+        if version != 1 || check != "ok" || !journal.eq_ignore_ascii_case("delete") {
+            return Err(unavailable());
+        }
+        validate_schema(&db)?;
+        let anchor: Option<(String, String)> = if let Some(id) = after_goal_id {
+            Some(
+                db.query_row("SELECT created_at,id FROM goals WHERE id=?1", [id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()
+                .map_err(|_| unavailable())?
+                .ok_or_else(|| GoalError::code(ErrorCode::GoalNotFound))?,
+            )
+        } else {
+            None
+        };
+        let mut stmt = db.prepare("SELECT id,title,aim,created_at FROM goals WHERE (?1 IS NULL OR created_at < ?1 OR (created_at = ?1 AND id < ?2)) ORDER BY created_at DESC,id DESC LIMIT 21").map_err(|_| unavailable())?;
+        let mut goals: Vec<GoalSummary> = stmt
+            .query_map(
+                params![anchor.as_ref().map(|a| &a.0), anchor.as_ref().map(|a| &a.1)],
+                read_goal,
+            )
+            .map_err(|_| unavailable())?
+            .map(|row| row.map(GoalSummary::from))
+            .collect::<Result<_, _>>()
+            .map_err(|_| unavailable())?;
+        let next_goal_id = if goals.len() > 20 {
+            goals.truncate(20);
+            goals.last().map(|g| g.id.clone())
+        } else {
+            None
+        };
+        Ok(SavedGoalPage {
+            goals,
+            next_goal_id,
         })
     }
 

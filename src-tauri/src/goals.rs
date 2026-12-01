@@ -40,6 +40,19 @@ pub struct GetGoalInput {
     pub id: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListSavedGoalsInput {
+    pub after_goal_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedGoalPage {
+    pub goals: Vec<GoalSummary>,
+    pub next_goal_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateGoalInput {

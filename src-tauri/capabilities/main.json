@@ -3,5 +3,5 @@
   "identifier": "main-window",
   "description": "The local bundled main window may use the local goal commands.",
   "windows": ["main"],
-  "permissions": ["allow-local-goals", "allow-local-profile-facts"]
+  "permissions": ["allow-local-goals", "allow-local-profile-facts", "allow-goal-search"]
 }

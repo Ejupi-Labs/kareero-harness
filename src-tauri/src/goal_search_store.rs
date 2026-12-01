@@ -1,0 +1,514 @@
+use crate::{
+    goal_search_types::{SearchOutcome, SearchRun, StartInput, TOOL},
+    goals::validate_id,
+};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use std::{
+    fs::{self, OpenOptions},
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreError;
+type StoredRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
+const SCHEMA: &str = "CREATE TABLE search_runs (run_id TEXT PRIMARY KEY NOT NULL, goal_id TEXT NOT NULL, review_id TEXT NOT NULL UNIQUE, request TEXT NOT NULL, authorized_at TEXT NOT NULL, phase TEXT NOT NULL, entered_at TEXT, outcome TEXT)";
+const TIMEOUT: Duration = Duration::from_millis(500);
+#[derive(Clone)]
+pub struct SearchStore {
+    directory: PathBuf,
+}
+
+pub fn now() -> Result<String, StoreError> {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .map_err(|_| StoreError)
+}
+
+// A missing main file with residual SQLite sidecars is not an authoritative empty ledger.
+fn verified_absent(path: &Path) -> Result<bool, StoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(_) => return Err(StoreError),
+    }
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        match fs::symlink_metadata(PathBuf::from(name)) {
+            Ok(_) => {
+                return match fs::symlink_metadata(path) {
+                    Ok(_) => Ok(false),
+                    _ => Err(StoreError),
+                };
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(_) => return Err(StoreError),
+        }
+    }
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
+        Err(_) => Err(StoreError),
+    }
+}
+
+impl SearchStore {
+    pub fn new(path: impl AsRef<Path>) -> Self {
+        Self {
+            directory: path.as_ref().to_owned(),
+        }
+    }
+    fn open(&self, write: bool) -> Result<Option<Connection>, StoreError> {
+        let path = self.directory.join("goal-search.sqlite3");
+        if write {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut b = fs::DirBuilder::new();
+                b.recursive(true).mode(0o700);
+                b.create(&self.directory).map_err(|_| StoreError)?;
+            }
+            #[cfg(not(unix))]
+            fs::create_dir_all(&self.directory).map_err(|_| StoreError)?;
+            verified_absent(&path)?;
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            match opts.open(&path) {
+                Ok(f) => drop(f),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
+                Err(_) => return Err(StoreError),
+            }
+        }
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound && !write => {
+                return if verified_absent(&path)? {
+                    Ok(None)
+                } else {
+                    Err(StoreError)
+                };
+            }
+            Ok(m) if m.file_type().is_file() && !m.file_type().is_symlink() => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    // The file contains private goals and must remain owner-only.
+                    if m.mode() & 0o077 != 0 || m.uid() != unsafe { libc::geteuid() } {
+                        return Err(StoreError);
+                    }
+                }
+            }
+            _ => return Err(StoreError),
+        }
+        let flags = if write {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        };
+        let mut db = Connection::open_with_flags(&path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+            .map_err(|_| StoreError)?;
+        db.busy_timeout(TIMEOUT).map_err(|_| StoreError)?;
+        let check: String = db
+            .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
+            .map_err(|_| StoreError)?;
+        if check != "ok" {
+            return Err(StoreError);
+        }
+        let journal: String = db
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .map_err(|_| StoreError)?;
+        if !journal.eq_ignore_ascii_case("delete") {
+            return Err(StoreError);
+        }
+        if write {
+            db.pragma_update(None, "synchronous", "EXTRA")
+                .map_err(|_| StoreError)?;
+            let sync: i64 = db
+                .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .map_err(|_| StoreError)?;
+            if sync != 3 {
+                return Err(StoreError);
+            }
+        }
+        let app_id: i64 = db
+            .query_row("PRAGMA application_id", [], |r| r.get(0))
+            .map_err(|_| StoreError)?;
+        if app_id != 0 {
+            return Err(StoreError);
+        }
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|_| StoreError)?;
+        if version == 0 && write {
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| StoreError)?;
+            let current: i64 = tx
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .map_err(|_| StoreError)?;
+            if current == 0 {
+                let objects: i64 = tx
+                    .query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))
+                    .map_err(|_| StoreError)?;
+                let schema: i64 = tx
+                    .query_row("PRAGMA schema_version", [], |r| r.get(0))
+                    .map_err(|_| StoreError)?;
+                let app: i64 = tx
+                    .query_row("PRAGMA application_id", [], |r| r.get(0))
+                    .map_err(|_| StoreError)?;
+                let pages: i64 = tx
+                    .query_row("PRAGMA page_count", [], |r| r.get(0))
+                    .map_err(|_| StoreError)?;
+                if objects != 0 || schema != 0 || app != 0 || pages > 1 {
+                    return Err(StoreError);
+                }
+                tx.execute(SCHEMA, []).map_err(|_| StoreError)?;
+                tx.pragma_update(None, "user_version", 1)
+                    .map_err(|_| StoreError)?;
+            } else if current != 1 {
+                return Err(StoreError);
+            }
+            tx.commit().map_err(|_| StoreError)?;
+        } else if version != 1 {
+            return Err(StoreError);
+        }
+        let schema: Option<String> = db
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE type='table' AND name='search_runs'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| StoreError)?;
+        let count:i64=db.query_row("SELECT count(*) FROM sqlite_schema WHERE type IN ('table','view','trigger','index') AND name NOT LIKE 'sqlite_%'",[],|r|r.get(0)).map_err(|_| StoreError)?;
+        if schema.as_deref() != Some(SCHEMA) || count != 1 {
+            return Err(StoreError);
+        }
+        Ok(Some(db))
+    }
+    pub fn authorize(&self, input: &StartInput) -> Result<(), StoreError> {
+        let mut db = self.open(true)?.ok_or(StoreError)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| StoreError)?;
+        let request = serde_json::to_string(input).map_err(|_| StoreError)?;
+        tx.execute("INSERT INTO search_runs(run_id,goal_id,review_id,request,authorized_at,phase) VALUES (?1,?2,?3,?4,?5,'authorized')",params![input.run_id,input.goal_id,input.review_id,request,now()?]).map_err(|_| StoreError)?;
+        tx.commit().map_err(|_| StoreError)
+    }
+    pub fn claim(&self, input: &StartInput) -> Result<bool, StoreError> {
+        let mut db = self.open(true)?.ok_or(StoreError)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| StoreError)?;
+        let request = serde_json::to_string(input).map_err(|_| StoreError)?;
+        let changed=tx.execute("UPDATE search_runs SET phase='dispatch_claimed' WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='authorized'",params![input.run_id,input.goal_id,input.review_id,request]).map_err(|_|StoreError)?;
+        tx.commit().map_err(|_| StoreError)?;
+        Ok(changed == 1)
+    }
+    pub fn enter(&self, input: &StartInput) -> Result<bool, StoreError> {
+        let mut db = self.open(true)?.ok_or(StoreError)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| StoreError)?;
+        let request = serde_json::to_string(input).map_err(|_| StoreError)?;
+        let changed=tx.execute("UPDATE search_runs SET entered_at=?5 WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NULL",params![input.run_id,input.goal_id,input.review_id,request,now()?]).map_err(|_|StoreError)?;
+        tx.commit().map_err(|_| StoreError)?;
+        Ok(changed == 1)
+    }
+    pub fn save(&self, input: &StartInput, outcome: &SearchOutcome) -> Result<(), StoreError> {
+        if !valid_outcome(outcome, &input.fixture_input) {
+            return Err(StoreError);
+        }
+        let mut db = self.open(true)?.ok_or(StoreError)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| StoreError)?;
+        let request = serde_json::to_string(input).map_err(|_| StoreError)?;
+        let json = serde_json::to_string(outcome).map_err(|_| StoreError)?;
+        let changed=tx.execute("UPDATE search_runs SET phase='outcome_saved',outcome=?5 WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NOT NULL AND outcome IS NULL",params![input.run_id,input.goal_id,input.review_id,request,json]).map_err(|_|StoreError)?;
+        if changed != 1 {
+            return Err(StoreError);
+        }
+        tx.commit().map_err(|_| StoreError)
+    }
+    pub fn find(&self, goal: &str, run: Option<&str>) -> Result<Option<SearchRun>, StoreError> {
+        let Some(db) = self.open(false)? else {
+            return Ok(None);
+        };
+        let raw: Option<StoredRow> = if let Some(run) = run {
+            db.query_row("SELECT run_id,goal_id,review_id,request,authorized_at,phase,entered_at,outcome FROM search_runs WHERE goal_id=?1 AND run_id=?2",params![goal,run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(|_| StoreError)?
+        } else {
+            db.query_row("SELECT run_id,goal_id,review_id,request,authorized_at,phase,entered_at,outcome FROM search_runs WHERE goal_id=?1 ORDER BY rowid DESC LIMIT 1",[goal],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(|_| StoreError)?
+        };
+        raw.map(
+            |(
+                stored_run,
+                stored_goal,
+                stored_review,
+                request,
+                authorized_at,
+                phase,
+                connector_entered_at,
+                outcome,
+            )| {
+                let request: StartInput = serde_json::from_str(&request).map_err(|_| StoreError)?;
+                if stored_run != request.run_id
+                    || stored_goal != request.goal_id
+                    || stored_review != request.review_id
+                    || validate_id(&request.run_id).is_err()
+                    || validate_id(&request.review_id).is_err()
+                    || validate_id(&request.goal_id).is_err()
+                    || request.goal_id != goal
+                    || run.is_some_and(|id| id != request.run_id)
+                    || request.tool != TOOL
+                    || !authorized_at.ends_with('Z')
+                    || OffsetDateTime::parse(&authorized_at, &Rfc3339).is_err()
+                    || connector_entered_at.as_ref().is_some_and(|s| {
+                        !s.ends_with('Z') || OffsetDateTime::parse(s, &Rfc3339).is_err()
+                    })
+                {
+                    return Err(StoreError);
+                }
+                let normalized = crate::goals::normalize_input(crate::goals::CreateGoalInput {
+                    id: request.goal_id.clone(),
+                    title: request.fixture_input.title.clone(),
+                    aim: request.fixture_input.aim.clone(),
+                })
+                .map_err(|_| StoreError)?;
+                if normalized.title != request.fixture_input.title
+                    || normalized.aim != request.fixture_input.aim
+                    || request
+                        .fixture_input
+                        .location
+                        .as_ref()
+                        .is_some_and(|location| {
+                            location.trim() != location
+                                || location.is_empty()
+                                || location.chars().count() > 120
+                                || location
+                                    .chars()
+                                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                        })
+                {
+                    return Err(StoreError);
+                }
+                let outcome: Option<SearchOutcome> = outcome
+                    .map(|s| serde_json::from_str(&s).map_err(|_| StoreError))
+                    .transpose()?;
+                let coherent = match phase.as_str() {
+                    "authorized" => connector_entered_at.is_none() && outcome.is_none(),
+                    "dispatch_claimed" => outcome.is_none(),
+                    "outcome_saved" => connector_entered_at.is_some() && outcome.is_some(),
+                    _ => false,
+                };
+                let authorization_time =
+                    OffsetDateTime::parse(&authorized_at, &Rfc3339).map_err(|_| StoreError)?;
+                let entry_time = connector_entered_at
+                    .as_ref()
+                    .map(|s| OffsetDateTime::parse(s, &Rfc3339).map_err(|_| StoreError))
+                    .transpose()?;
+                let ordered = entry_time.is_none_or(|entry| {
+                    entry >= authorization_time
+                        && outcome.as_ref().is_none_or(|o| {
+                            OffsetDateTime::parse(&o.completed_at, &Rfc3339)
+                                .is_ok_and(|completed| completed >= entry)
+                        })
+                });
+                if !coherent
+                    || !ordered
+                    || outcome
+                        .as_ref()
+                        .is_some_and(|o| !valid_outcome(o, &request.fixture_input))
+                {
+                    return Err(StoreError);
+                }
+                Ok(SearchRun {
+                    run_id: request.run_id,
+                    goal_id: request.goal_id,
+                    review_id: request.review_id,
+                    tool: request.tool,
+                    fixture_input: request.fixture_input,
+                    authorized_at,
+                    phase,
+                    connector_entered_at,
+                    outcome,
+                })
+            },
+        )
+        .transpose()
+    }
+    pub fn find_run(&self, id: &str) -> Result<Option<SearchRun>, StoreError> {
+        let Some(db) = self.open(false)? else {
+            return Ok(None);
+        };
+        let goal: Option<String> = db
+            .query_row(
+                "SELECT goal_id FROM search_runs WHERE run_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| StoreError)?;
+        drop(db);
+        match goal {
+            Some(goal) => self.find(&goal, Some(id)),
+            None => Ok(None),
+        }
+    }
+    pub fn by_review(&self, id: &str) -> Result<Option<String>, StoreError> {
+        let Some(db) = self.open(false)? else {
+            return Ok(None);
+        };
+        let run: Option<String> = db
+            .query_row(
+                "SELECT run_id FROM search_runs WHERE review_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| StoreError)?;
+        drop(db);
+        if let Some(run_id) = run {
+            let found = self.find_run(&run_id)?.ok_or(StoreError)?;
+            if found.review_id != id {
+                return Err(StoreError);
+            }
+            Ok(Some(run_id))
+        } else {
+            Ok(None)
+        }
+    }
+}
+fn valid_outcome(o: &SearchOutcome, input: &crate::goal_search_types::FixtureInput) -> bool {
+    if !o.completed_at.ends_with('Z') || OffsetDateTime::parse(&o.completed_at, &Rfc3339).is_err() {
+        return false;
+    }
+    match o.kind.as_str() {
+        "match" => {
+            o.result_count == Some(1)
+                && o.observation.as_ref()
+                    == crate::listing_fixture::expected_observation(input).as_ref()
+                && o.observation.is_some()
+        }
+        "empty" => o.result_count == Some(0) && o.observation.is_none(),
+        "failed" | "interrupted" => o.result_count.is_none() && o.observation.is_none(),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::goal_search_types::FixtureInput;
+    fn request() -> StartInput {
+        StartInput {
+            goal_id: "11111111-1111-4111-8111-111111111111".into(),
+            review_id: "22222222-2222-4222-8222-222222222222".into(),
+            run_id: "33333333-3333-4333-8333-333333333333".into(),
+            tool: TOOL.into(),
+            fixture_input: FixtureInput {
+                title: "Environmental data internship".into(),
+                aim: Some("Use Python to analyze water-quality data".into()),
+                location: None,
+            },
+        }
+    }
+    #[test]
+    fn orphan_sidecars_and_unknown_store_are_unavailable_without_repair() {
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let temp = tempfile::tempdir().unwrap();
+            let side = temp.path().join(format!("goal-search.sqlite3{suffix}"));
+            fs::write(&side, b"owned evidence").unwrap();
+            let store = SearchStore::new(temp.path());
+            assert!(store.find(&request().goal_id, None).is_err());
+            assert!(store.authorize(&request()).is_err());
+            assert_eq!(fs::read(&side).unwrap(), b"owned evidence");
+            assert!(!temp.path().join("goal-search.sqlite3").exists());
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("goal-search.sqlite3");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute("CREATE TABLE foreign_table (secret TEXT)", [])
+                .unwrap();
+        }
+        let before = fs::read(&path).unwrap();
+        let store = SearchStore::new(temp.path());
+        assert!(store.find(&request().goal_id, None).is_err());
+        assert!(store.authorize(&request()).is_err());
+        assert_eq!(before, fs::read(path).unwrap());
+    }
+    #[test]
+    fn claim_entry_and_outcome_require_the_exact_committed_request() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SearchStore::new(temp.path());
+        let request = request();
+        store.authorize(&request).unwrap();
+        let mut wrong = request.clone();
+        wrong.fixture_input.title.push('!');
+        assert!(!store.claim(&wrong).unwrap());
+        assert!(store.claim(&request).unwrap());
+        assert!(!store.enter(&wrong).unwrap());
+        assert!(store.enter(&request).unwrap());
+        let saved = SearchOutcome {
+            kind: "empty".into(),
+            completed_at: now().unwrap(),
+            result_count: Some(0),
+            observation: None,
+        };
+        assert!(store.save(&wrong, &saved).is_err());
+        store.save(&request, &saved).unwrap();
+        assert_eq!(
+            store
+                .find(&request.goal_id, Some(&request.run_id))
+                .unwrap()
+                .unwrap()
+                .outcome,
+            Some(saved)
+        );
+    }
+    #[test]
+    fn mismatched_index_and_forged_evidence_are_never_reported_as_saved() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SearchStore::new(temp.path());
+        let request = request();
+        store.authorize(&request).unwrap();
+        assert!(store.claim(&request).unwrap());
+        assert!(store.enter(&request).unwrap());
+        let mut observation =
+            crate::listing_fixture::expected_observation(&request.fixture_input).unwrap();
+        observation.reasons[0].source = "invented".into();
+        let forged = SearchOutcome {
+            kind: "match".into(),
+            completed_at: now().unwrap(),
+            result_count: Some(1),
+            observation: Some(observation),
+        };
+        assert!(store.save(&request, &forged).is_err());
+        let db = Connection::open(temp.path().join("goal-search.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE search_runs SET phase='outcome_saved',outcome=?1",
+            [serde_json::to_string(&forged).unwrap()],
+        )
+        .unwrap();
+        drop(db);
+        assert!(store.find(&request.goal_id, Some(&request.run_id)).is_err());
+    }
+}
