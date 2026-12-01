@@ -306,12 +306,12 @@ jobs:
           elif a3 not in ("PASS", "INCOMPLETE", "NOT_RUN"):
               a3 = "UNMEASURED"
           result = {
-              "schema": "kar13-linux-disposition-v1",
+              "schema": "linux-desktop-disposition-v2",
               "mode": mode + "-ubuntu-26.04",
               "build": os.environ["BUILD_OUTCOME"],
               "scope": os.environ["SCOPE_OUTCOME"],
               "a3": a3,
-              "a5": "SEPARATE_PREVIOUS_RUN",
+              "postcommitReplay": "SEPARATE_PREVIOUS_RUN",
               "independentQa": "PENDING",
               "sonar": "SEPARATE",
               "windows": "SEPARATE",
