@@ -1,0 +1,176 @@
+import { createProfileAdapter, validateFact, type ConfirmationIntent, type ConfirmationResult, type Fact, type FactKind, type ProfileAdapter } from './local-profile-facts';
+import { newGoalId } from './local-goals';
+
+type Draft = { kind: FactKind; contribution: string; source: string; origin: 'manual' | 'suggestion'; factId: string | null; expectedRevision: string | null };
+type Attempt = { input: ConfirmationIntent; inflight: number; allSettled: boolean; retryAllowed: boolean; retriesUsed: number; eligible: boolean; checking: boolean; waiting: boolean; discardPrompt: boolean; repairField: string | null; message: string; timer?: ReturnType<typeof setTimeout> };
+type View = 'list' | 'editor' | 'review';
+type Options = { adapter?: ProfileAdapter; makeId?: () => string; deadlineMs?: number; onBack: () => void; announce?: (message: string) => void };
+const escape = (s: string) => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
+const button = (text: string, action: string, secondary = false, focus = action) => `<button type="button" class="button ${secondary ? 'button-secondary' : 'button-primary'}" data-profile-action="${action}" data-focus="${focus}">${text}</button>`;
+const label = (kind: FactKind) => kind === 'project' ? 'Project' : 'Employment';
+
+export function createCareerProfile(options: Options) {
+  const adapter = options.adapter ?? createProfileAdapter();
+  const makeId = options.makeId ?? newGoalId;
+  const deadlineMs = options.deadlineMs ?? 10_000;
+  let container: HTMLElement | null = null;
+  let view: View = 'list';
+  let draft: Draft | null = null;
+  let attempt: Attempt | null = null;
+  let facts: Fact[] = [];
+  let verified: Fact | null = null;
+  let loading = false, unavailable = false, editLoading = false, disposed = false;
+  let epoch = 0, listSeq = 0, checkSeq = 0, focusVersion = 0, restoring = false;
+  let message = '', error: { field: string; message: string } | null = null;
+  const announce = (text: string) => { if (!disposed) options.announce?.(text); };
+
+  function render(focus?: string) {
+    if (!container || disposed) return;
+    const el = container;
+    const active = el.ownerDocument.activeElement as HTMLElement | null;
+    const oldFocus = active && el.contains(active) ? active.dataset.focus : undefined;
+    const selection = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] as const : null;
+    let body = '';
+    if (view === 'list') {
+      const factMarkup = (f: Fact) => `<article class="profile-fact"><h2>${label(f.kind)}</h2><p class="profile-text">${escape(f.contribution)}</p><p class="profile-source"><strong>Source:</strong> ${escape(f.source)}</p><p class="supporting">Confirmed by you · Saved on this device</p>${draft ? `<button type="button" class="button button-secondary" data-profile-action="edit:${f.id}" aria-describedby="profile-draft-hint" disabled>Edit</button>` : editLoading ? `<button type="button" class="button button-secondary" data-profile-action="edit:${f.id}" data-focus="edit:${f.id}" aria-describedby="profile-edit-busy" aria-disabled="true">Edit</button>` : button('Edit','edit:'+f.id,true,'edit:'+f.id)}</article>`;
+      const verifiedRow = verified ? `<div class="profile-list"><p class="supporting">This fact was confirmed in this session. Other facts have not been refreshed.</p>${factMarkup(verified)}</div>` : '';
+      const state = loading ? `<p class="supporting">Refreshing confirmed facts…</p>${verifiedRow}` : unavailable ? `<div class="feedback"><p>Career profile could not be refreshed. Your saved work has not been changed.</p>${button('Try again','retry-list',true)}</div>${verifiedRow}` : facts.length ? `<div class="profile-list">${facts.map(factMarkup).join('')}</div>` : '<p class="supporting">No confirmed facts yet. Add something you have done and where it came from.</p>';
+      const pending = draft ? `<div class="feedback"><p id="profile-draft-hint">Your unconfirmed draft is kept while this app is open.${attempt ? ' Its save needs attention.' : ''} Resume it to finish or discard it before editing a saved fact.</p>${button(attempt ? 'Resume and check draft' : 'Resume draft','resume',true)}</div>` : '';
+      body = `<section class="profile" aria-labelledby="profile-heading"><h1 id="profile-heading" tabindex="-1" data-focus="profile-heading">Career profile</h1><p class="intro">Keep what you have done alongside its source. You can start before choosing a goal.</p>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<div class="actions profile-actions">${!draft ? button('Add a fact','add') : ''}${button('Back to Today','back',true)}</div>${pending}${editLoading ? '<p id="profile-edit-busy" class="supporting">Opening the confirmed fact. Other edits will be available when it opens.</p>' : ''}${state}</section>`;
+    } else if (view === 'editor' && draft) {
+      const fieldError = (key: string) => error?.field === key ? `<p class="field-error" id="profile-${key}-error">${escape(error.message)}</p>` : '';
+      body = `<section class="editor profile"><h1 tabindex="-1" data-focus="editor-heading">${draft.factId ? 'Edit fact' : 'Add a fact'}</h1><p class="intro">Describe your contribution and where it came from. Nothing is saved until you confirm.</p><form id="profile-form" novalidate><div class="field"><label for="profile-kind">Type</label><select id="profile-kind" name="kind" data-focus="kind"><option value="project" ${draft.kind === 'project' ? 'selected' : ''}>Project</option><option value="employment" ${draft.kind === 'employment' ? 'selected' : ''}>Employment</option></select></div><div class="field"><label for="profile-contribution">What did you do?</label><p class="hint" id="profile-contribution-hint">Required. Up to 2,000 characters. You can use multiple lines.</p><textarea id="profile-contribution" name="contribution" data-focus="contribution" rows="4" aria-describedby="profile-contribution-hint${error?.field === 'contribution' ? ' profile-contribution-error' : ''}" ${error?.field === 'contribution' ? 'aria-invalid="true"' : ''}></textarea>${fieldError('contribution')}</div><div class="field"><label for="profile-source">Source reference</label><p class="hint" id="profile-source-hint">Required. A name or reference, on one line, up to 200 characters.</p><input id="profile-source" name="source" data-focus="source" aria-describedby="profile-source-hint${error?.field === 'source' ? ' profile-source-error' : ''}" ${error?.field === 'source' ? 'aria-invalid="true"' : ''}>${fieldError('source')}</div>${message ? `<div class="feedback">${escape(message)}</div>` : ''}<p class="supporting">This draft is kept only while the app is open.</p><div class="actions form-actions"><button class="button button-primary" type="submit" data-focus="review">Review fact</button>${button('Back to Career profile','back-list',true)}${button(draft.factId ? 'Discard changes' : 'Discard draft','discard-edit',true)}</div></form></section>`;
+    } else if (view === 'review' && draft) {
+      const checked = validateFact(draft.kind, draft.contribution, draft.source);
+      if (!checked.ok) return;
+      const primary = !attempt ? button('Confirm and save','confirm',false,'confirmation-action') : attempt.waiting ? '<button type="button" class="button button-primary" data-profile-action="wait" data-focus="confirmation-action" aria-disabled="true">Saving…</button>' : attempt.eligible ? button('Try saving again','retry-save',false,'confirmation-action') : button(attempt.checking ? 'Checking…' : 'Check save','check',false,'confirmation-action');
+      const controls = !attempt ? `${button('Edit','edit-draft',true)}${button(draft.factId ? 'Decline changes' : 'Decline to save','decline',true)}` : '';
+      body = `<section class="profile editor"><h1 tabindex="-1" data-focus="review-heading">Review fact</h1><p class="intro">Review your contribution and source before confirming.</p><div class="detail-body"><h2>${label(checked.kind)}</h2><p class="profile-text">${escape(checked.contribution)}</p><p class="profile-source"><strong>Source reference:</strong> ${escape(checked.source)}</p><p class="supporting">${draft.origin === 'suggestion' ? 'Proposed by a test fixture' : 'Entered by you'} · Not yet confirmed</p></div>${attempt?.message || message ? `<div class="feedback">${escape(attempt?.message || message)}</div>` : ''}<p class="supporting">Confirmation records your choice. It does not verify the source. Drafts remain only while this app is open.</p><div class="actions form-actions">${primary}${controls}${attempt?.repairField ? button('Edit draft','repair',true) : ''}${attempt ? button('Back to Career profile','back-list',true) : ''}</div>${attempt && !attempt.waiting ? `<div class="profile-discard">${attempt.discardPrompt ? `<div class="feedback"><p>The save may already have completed. Discarding removes this in-session draft and does not undo a saved fact.</p><div class="actions">${button('Keep draft','keep-draft',true)}${button('Discard draft','confirm-discard',true)}</div></div>` : button('Discard this draft','discard',true)}</div>` : ''}</section>`;
+    }
+    el.innerHTML = body;
+    if (view === 'editor' && draft) {
+      const contribution = el.querySelector<HTMLTextAreaElement>('#profile-contribution'); const source = el.querySelector<HTMLInputElement>('#profile-source');
+      if (contribution) contribution.value = draft.contribution; if (source) source.value = draft.source;
+    }
+    const key = focus ?? oldFocus;
+    if (key) {
+      const target = Array.from(el.querySelectorAll<HTMLElement>('[data-focus]')).find(n => n.dataset.focus === key) ?? (focus ? el.querySelector<HTMLElement>('[data-focus="profile-heading"]') : null);
+      restoring = true; try { target?.focus(); } finally { restoring = false; }
+      if (!focus && selection && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && selection[0] !== null && selection[1] !== null) target.setSelectionRange(selection[0], selection[1]);
+    }
+  }
+  function focusOwned(key: string | undefined, version: number) { return !!container && focusVersion === version && (container.ownerDocument.activeElement as HTMLElement | null)?.dataset.focus === key; }
+  async function loadList() {
+    const seq = ++listSeq; loading = true; unavailable = false; render();
+    let result: Awaited<ReturnType<ProfileAdapter['list']>>; try { result = await adapter.list(); } catch { result = { ok:false }; }
+    if (disposed || seq !== listSeq) return;
+    loading = false; unavailable = !result.ok; if (result.ok) facts = result.value; render();
+    if (!result.ok && container && view === 'list') announce((message ? message + ' ' : '') + 'Career profile could not be refreshed. Your saved work has not been changed.');
+  }
+  async function edit(id: string) {
+    if (draft || editLoading) return;
+    const active=(container?.ownerDocument.activeElement as HTMLElement | null)?.dataset.focus; const version=focusVersion;
+    const seq = ++epoch; editLoading = true; message = ''; render();
+    let result: Awaited<ReturnType<ProfileAdapter['get']>>; try { result = await adapter.get(id); } catch { result = { ok:false }; }
+    if (disposed || seq !== epoch || view !== 'list' || draft) return;
+    editLoading = false;
+    const owns = focusOwned(active,version);
+    if (!result.ok || !result.value || result.value.id !== id) { message = 'Could not open this fact. Try again. Saved work is unchanged.'; render(owns ? 'edit:'+id : undefined); announce(message); return; }
+    const f = result.value; draft = { kind:f.kind, contribution:f.contribution, source:f.source, origin:'manual', factId:f.id, expectedRevision:f.revision };
+    error = null; view = 'editor'; render(owns ? 'contribution' : undefined);
+  }
+  function settle(done: Extract<ConfirmationResult,{outcome:'committed'}>) {
+    if (!attempt) return;
+    if (attempt.timer) clearTimeout(attempt.timer);
+    const later = done.currentFact.revision !== attempt.input.requestId;
+    const ownsFocus = !!container && container.contains(container.ownerDocument.activeElement);
+    verified = done.currentFact;
+    facts = [done.currentFact, ...facts.filter(f => f.id !== done.currentFact.id)];
+    draft = null; attempt = null; view = 'list'; message = later ? 'Your confirmation was saved. A newer confirmed revision is shown as current.' : 'Confirmed by you and saved on this device.';
+    render(ownsFocus ? 'profile-heading' : undefined); announce(message); void loadList();
+  }
+  async function dispatch(retry = false) {
+    const a=attempt; if (!a || a.inflight || (!a.eligible && a.message) || (retry && (!a.eligible || a.retriesUsed>=1))) return;
+    if (retry) a.retriesUsed++;
+    a.eligible=false; a.inflight++; a.waiting=true; a.checking=false; a.message='';
+    const active=(container?.ownerDocument.activeElement as HTMLElement | null)?.dataset.focus; const version=focusVersion;
+    render(); announce('Saving on this device.');
+    a.timer=setTimeout(() => { if (disposed || attempt!==a || !a.waiting) return; a.waiting=false; a.message='We can’t yet confirm whether this save finished. Check the same request before trying again.'; render(focusOwned(active,version) ? 'confirmation-action' : undefined); announce(a.message); },deadlineMs);
+    let result: ConfirmationResult; try { result=await adapter.confirm(a.input); } catch { result={outcome:'failure',code:'save_outcome_unknown',settled:false}; }
+    if (disposed || attempt!==a) return;
+    if (a.timer) clearTimeout(a.timer); a.inflight--; a.waiting=false;
+    if (result.outcome==='committed') { settle(result); return; }
+    a.allSettled = a.allSettled && result.settled;
+    a.retryAllowed = a.retryAllowed && result.code !== 'request_conflict' && result.code !== 'validation';
+    a.repairField = result.code==='validation' && result.settled && a.allSettled ? result.field ?? 'request' : null;
+    a.eligible=false;
+    a.message = a.repairField ? 'The save was rejected without writing. Edit your draft and review it again.' : result.code==='request_conflict' ? 'This request conflicts with saved work. Check the current fact before starting another edit.' : result.code==='save_not_written' && result.settled ? 'The save did not write. Check the same request before retrying.' : 'We can’t confirm the save yet. Your request and draft are retained. Check before retrying.';
+    render(focusOwned(active,version) ? (a.repairField ? 'repair' : 'confirmation-action') : undefined); announce(a.message);
+  }
+  async function check() {
+    const a=attempt; if (!a || a.checking) return;
+    const eligibleBefore = a.inflight===0 && a.allSettled && a.retryAllowed && a.retriesUsed===0;
+    const active=(container?.ownerDocument.activeElement as HTMLElement | null)?.dataset.focus; const version=focusVersion;
+    const seq=++checkSeq; a.checking=true; a.message='Checking the save…'; render();
+    let result: Awaited<ReturnType<ProfileAdapter['check']>>; try { result=await adapter.check(a.input); } catch { result={outcome:'unavailable'}; }
+    if (disposed || attempt!==a || seq!==checkSeq) return;
+    a.checking=false;
+    if (result.outcome==='committed') { settle(result); return; }
+    if (result.outcome==='no_receipt' && result.baseMatches && eligibleBefore && a.inflight===0 && a.allSettled && a.retryAllowed && a.retriesUsed===0) { a.eligible=true; a.message='No save was recorded and the original base is still available. You can retry this same request.'; }
+    else if (result.outcome==='no_receipt' && !result.baseMatches) { a.eligible=false; a.message='The saved fact changed or the new identity is already in use. Your draft is retained. Reopen the current fact before another edit.'; }
+    else if (result.outcome==='conflict') { a.eligible=false; a.message='This request conflicts with saved work. Your draft is retained.'; }
+    else if (result.outcome==='no_receipt' && result.baseMatches && a.retriesUsed>0 && a.inflight===0 && a.allSettled) { a.eligible=false; a.message='This request has already been retried. Your draft is retained for review.'; }
+    else { a.eligible=false; a.message='The save is still unresolved or the check is unavailable. Your draft and original request are retained.'; }
+    render(focusOwned(active,version) ? 'confirmation-action' : undefined); announce(a.message);
+  }
+  function onInput(event: Event) {
+    if (!draft || view!=='editor' || attempt) return;
+    const target=event.target;
+    if (target instanceof HTMLTextAreaElement && target.id==='profile-contribution') draft.contribution=target.value;
+    if (target instanceof HTMLInputElement && target.id==='profile-source') draft.source=target.value;
+    if (target instanceof HTMLSelectElement && target.id==='profile-kind' && (target.value==='project' || target.value==='employment')) draft.kind=target.value;
+  }
+  function onSubmit(event: Event) {
+    if (!(event.target instanceof HTMLFormElement) || event.target.id!=='profile-form' || !draft) return;
+    event.preventDefault(); const checked=validateFact(draft.kind,draft.contribution,draft.source);
+    if (!checked.ok) { error={field:checked.field,message:checked.message}; render(checked.field); announce(checked.message); return; }
+    error=null; message=''; view='review'; render('review-heading');
+  }
+  function onClick(event: Event) {
+    const target=event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-profile-action]') : null;
+    if (!target || !container?.contains(target)) return;
+    const action=target.dataset.profileAction!;
+    if (action==='back') { options.onBack(); return; }
+    if (action==='retry-list') { void loadList(); return; }
+    if (action==='add' && !draft) { ++epoch; editLoading=false; draft={kind:'project',contribution:'',source:'',origin:'manual',factId:null,expectedRevision:null}; message=''; view='editor'; render('contribution'); return; }
+    if (action.startsWith('edit:')) { void edit(action.slice(5)); return; }
+    if (action==='resume' && draft) { view=attempt ? 'review' : 'editor'; render(attempt ? 'review-heading' : 'contribution'); return; }
+    if (action==='back-list') { view='list'; ++epoch; editLoading=false; render('resume'); void loadList(); return; }
+    if (action==='edit-draft' && draft && !attempt) { view='editor'; render('contribution'); return; }
+    if (action==='discard-edit' && draft && !attempt) { const previous=draft.factId; draft=null; view='list'; message='Draft discarded. No changes were saved.'; render(previous ? 'edit:'+previous : 'add'); announce(message); return; }
+    if (action==='decline' && draft && !attempt) { const previous=draft.factId; draft=null; view='list'; message='No changes were saved.'; render(previous ? 'edit:'+previous : 'add'); announce(message); return; }
+    if (action==='repair' && attempt?.repairField && attempt.inflight===0 && attempt.allSettled) {
+      const field=attempt.repairField; attempt=null; view='editor'; message='Review and correct the draft before confirming again.';
+      error=field==='contribution' || field==='source' ? {field,message:'Check this field and try again.'} : null;
+      render(field==='kind' || field==='contribution' || field==='source' ? field : 'contribution'); return;
+    }
+    if (action==='discard' && attempt && !attempt.waiting) { attempt.discardPrompt=true; render('keep-draft'); return; }
+    if (action==='keep-draft' && attempt) { attempt.discardPrompt=false; render('discard'); return; }
+    if (action==='confirm-discard' && attempt && !attempt.waiting) { if (attempt.timer) clearTimeout(attempt.timer); draft=null; attempt=null; view='list'; message='Draft discarded. A prior save may still appear in confirmed facts.'; render('add'); void loadList(); return; }
+    if (action==='confirm' && draft && !attempt) {
+      const checked=validateFact(draft.kind,draft.contribution,draft.source); if (!checked.ok) { view='editor'; error={field:checked.field,message:checked.message}; render(checked.field); announce(checked.message); return; }
+      let requestId: string; try { requestId=makeId(); } catch { message='Could not prepare a secure request. Your draft is still here.'; render(); announce(message); return; }
+      attempt={input:{requestId,factId:draft.factId,expectedRevision:draft.expectedRevision,kind:checked.kind,contribution:checked.contribution,source:checked.source},inflight:0,allSettled:true,retryAllowed:true,retriesUsed:0,eligible:false,checking:false,waiting:false,discardPrompt:false,repairField:null,message:''}; void dispatch(); return;
+    }
+    if (action==='check') { void check(); return; }
+    if (action==='retry-save' && attempt?.eligible) { void dispatch(true); }
+  }
+  function focusIn() { if (!restoring) focusVersion++; }
+  return {
+    mount(el: HTMLElement) { container=el; el.addEventListener('input',onInput); el.addEventListener('change',onInput); el.addEventListener('submit',onSubmit); el.addEventListener('click',onClick); el.ownerDocument.addEventListener('focusin',focusIn,true); render('profile-heading'); void loadList(); },
+    unmount() { if (!container) return; const el=container; el.removeEventListener('input',onInput); el.removeEventListener('change',onInput); el.removeEventListener('submit',onSubmit); el.removeEventListener('click',onClick); el.ownerDocument.removeEventListener('focusin',focusIn,true); container=null; editLoading=false; ++epoch; },
+    dispose() { this.unmount(); disposed=true; ++listSeq; ++checkSeq; if (attempt?.timer) clearTimeout(attempt.timer); },
+    // Synthetic proposal injection is available to tests only; no production control invokes it.
+    injectSuggestion(value: { kind: FactKind; contribution: string; source: string }, selected?: Fact) { if (draft || attempt || !validateFact(value.kind,value.contribution,value.source).ok) return false; draft={...value,origin:'suggestion',factId:selected?.id ?? null,expectedRevision:selected?.revision ?? null}; view='review'; render('review-heading'); return true; },
+  };
+}

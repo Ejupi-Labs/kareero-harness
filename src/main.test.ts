@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
 import { createGoalAdapter } from './local-goals';
 import type { Goal, GoalAdapter, ReadResult, SaveResult } from './local-goals';
+import type { ConfirmationResult, Fact, ReadResult as ProfileReadResult } from './local-profile-facts';
 
 const id = '123e4567-e89b-42d3-a456-426614174000';
 const goal: Goal = { id, title: 'Research work', aim: 'First\nSecond', createdAt: '2026-11-29T13:40:00.123456Z' };
@@ -337,5 +338,62 @@ describe('Today and goal editor', () => {
     expect(root.textContent).not.toContain('Goal saved on this device');
     expect((root.querySelector('#goal-title') as HTMLInputElement).readOnly).toBe(true);
     expect(saveButton().textContent).toBe('Check and try again');
+  });
+});
+
+
+describe('Career profile entry', () => {
+  it('restarts an interrupted edit lookup after returning to Career profile and ignores the obsolete result', async () => {
+    const m=mocks(); const id2='123e4567-e89b-42d3-a456-426614174001';
+    const first:Fact={id,revision:id,kind:'project',contribution:'First fact',source:'First source',confirmedAt:'2026-11-29T13:40:00.123Z'};
+    const second:Fact={id:id2,revision:id2,kind:'employment',contribution:'Second fact',source:'Second source',confirmedAt:'2026-11-29T13:40:00.123Z'};
+    const old=deferred<ProfileReadResult<Fact | null>>();const current=deferred<ProfileReadResult<Fact | null>>();
+    const get=vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+    const profile={list:vi.fn().mockResolvedValue({ok:true,value:[first,second]}),get,confirm:vi.fn(),check:vi.fn()};
+    const app=mountApp(root,{adapter:m.adapter,profileAdapter:profile,entrance:false});dispose=app.dispose;await flush();
+    byAction('open-profile').click();await flush();
+    const edit=(key:string)=>root.querySelector<HTMLButtonElement>(`[data-profile-action="edit:${key}"]`)!;
+    edit(id).focus();edit(id).click();expect(edit(id).getAttribute('aria-disabled')).toBe('true');expect(document.activeElement).toBe(edit(id));
+    expect(edit(id2).getAttribute('aria-disabled')).toBe('true');edit(id2).click();expect(get).toHaveBeenCalledTimes(1);
+    expect(root.querySelector('#profile-edit-busy')?.textContent).toContain('Other edits');
+    root.querySelector<HTMLButtonElement>('[data-profile-action="back"]')!.click();await flush();byAction('open-profile').click();await flush();
+    expect(root.querySelector('#profile-edit-busy')).toBeNull();expect(edit(id2).getAttribute('aria-disabled')).toBeNull();
+    edit(id2).focus();edit(id2).click();expect(get).toHaveBeenCalledTimes(2);
+    old.resolve({ok:true,value:first});await flush();expect(root.querySelector('#profile-form')).toBeNull();expect(edit(id2).getAttribute('aria-disabled')).toBe('true');
+    current.resolve({ok:true,value:second});await flush();
+    expect(root.querySelector<HTMLTextAreaElement>('#profile-contribution')?.value).toBe('Second fact');expect(document.activeElement?.id).toBe('profile-contribution');
+  });
+  it('keeps a pinned confirmation alive when navigating through Today', async () => {
+    const m=mocks();const pending=deferred<ConfirmationResult>();let saved:Fact[]=[];
+    const profile={list:vi.fn(async()=>({ok:true as const,value:saved})),get:vi.fn(),confirm:vi.fn().mockReturnValue(pending.promise),check:vi.fn()};
+    const app=mountApp(root,{adapter:m.adapter,profileAdapter:profile,makeId:()=>id,entrance:false});dispose=app.dispose;await flush();
+    byAction('open-profile').click();await flush();
+    const act=(name:string)=>root.querySelector<HTMLButtonElement>(`[data-profile-action="${name}"]`)!;
+    act('add').click();setField('profile-contribution','Pending fact');setField('profile-source','Evidence');
+    root.querySelector<HTMLFormElement>('#profile-form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));act('confirm').click();
+    const pinned=profile.confirm.mock.calls[0][0];act('back-list').click();await flush();act('back').click();await flush();byAction('open-profile').click();await flush();
+    expect(root.textContent).toContain('Resume and check draft');act('resume').click();expect(root.textContent).toContain('Saving');expect(profile.confirm).toHaveBeenCalledTimes(1);
+    const fact:Fact={id,revision:id,kind:'project',contribution:'Pending fact',source:'Evidence',confirmedAt:'2026-11-29T13:40:00.123Z'};saved=[fact];
+    pending.resolve({outcome:'committed',receipt:{requestId:id,factId:id,baseRevision:null,resultRevision:id,confirmedAt:fact.confirmedAt},currentFact:fact});await flush();
+    expect(profile.confirm).toHaveBeenCalledTimes(1);expect(profile.confirm.mock.calls[0][0]).toEqual(pinned);expect(root.textContent).toContain('Pending fact');
+  });
+  it('announces a profile save result through the same mounted shell live region', async () => {
+    const m=mocks(); const profile={list:vi.fn().mockResolvedValue({ok:true,value:[]}),get:vi.fn(),confirm:vi.fn().mockResolvedValue({outcome:'failure',code:'save_outcome_unknown',settled:false}),check:vi.fn()};
+    const app=mountApp(root,{adapter:m.adapter,profileAdapter:profile,entrance:false});dispose=app.dispose;await flush();
+    const live=root.querySelector<HTMLElement>('[aria-live="polite"]')!;byAction('open-profile').click();await flush();
+    root.querySelector<HTMLButtonElement>('[data-profile-action="add"]')!.click();setField('profile-contribution','Project work');setField('profile-source','Course notes');
+    root.querySelector<HTMLFormElement>('#profile-form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+    root.querySelector<HTMLButtonElement>('[data-profile-action="confirm"]')!.click();await flush();
+    expect(root.querySelector('[aria-live="polite"]')).toBe(live);expect(live.textContent).toContain('can’t confirm');expect(root.querySelectorAll('[role="status"]').length).toBe(1);
+  });
+  it('is available while goals load and returns focus to Today even when profile storage is unavailable', async () => {
+    const m=mocks(); const pending=deferred<ReadResult<null>>();m.today.mockReturnValue(pending.promise);
+    const profile={list:vi.fn().mockResolvedValue({ok:false}),get:vi.fn(),confirm:vi.fn(),check:vi.fn()};
+    const app=mountApp(root,{adapter:m.adapter,profileAdapter:profile,entrance:false});dispose=app.dispose;
+    byAction('open-profile').click();await flush();
+    expect(root.textContent).toContain('Career profile could not be refreshed');expect(root.textContent).not.toContain('No confirmed facts yet');
+    root.querySelector<HTMLButtonElement>('[data-profile-action="back"]')!.click();await flush();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('open-profile');expect(root.textContent).toContain('Checking saved goals');
+    pending.resolve({ok:true,value:null});await flush();expect(byAction('create')).toBeTruthy();
   });
 });

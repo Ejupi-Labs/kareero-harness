@@ -2,12 +2,14 @@ import './styles.css';
 import markUrl from './assets/kareero-mark.png';
 import artworkNotice from './assets/NOTICE.md?raw';
 import { mountEntrance } from './entrance';
+import { createCareerProfile } from './career-profile';
+import type { ProfileAdapter } from './local-profile-facts';
 import { createGoalAdapter, newGoalId, validateDraft, type Field, type Goal, type GoalAdapter, type GoalInput, type GoalSummary } from './local-goals';
 
 type TodayRead = 'loading' | 'ready' | 'unavailable';
 type DetailOrigin = 'recent' | 'confirmed' | 'saved';
 type Detail = { kind: 'detail'; id: string; origin: DetailOrigin; state: 'loading' | 'ready' | 'unavailable' | 'missing'; goal?: Goal };
-type Route = { kind: 'today' } | { kind: 'editor' } | Detail;
+type Route = { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | Detail;
 type Draft = {
   title: string;
   aim: string;
@@ -22,7 +24,7 @@ type Draft = {
   discardPrompt: boolean;
 };
 
-type Options = { adapter?: GoalAdapter; makeId?: () => string; entrance?: boolean };
+type Options = { adapter?: GoalAdapter; profileAdapter?: ProfileAdapter; makeId?: () => string; entrance?: boolean };
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!);
@@ -61,6 +63,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   live.setAttribute('aria-atomic', 'true');
   root.append(live);
   const stopEntrance = options.entrance === false ? () => {} : mountEntrance(root.querySelector<HTMLElement>('.entrance')!, doc.defaultView ?? window);
+  const profile = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: () => goToday('profile'), announce });
+  let profileMounted = false;
 
   function announce(message: string) {
     live.textContent = message;
@@ -94,7 +98,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         : recent ? '' : confirmed ? '<p class="supporting">No recent goal was returned by the latest check.</p>' : '<p class="supporting">No saved goals yet.</p>';
     const known = recent ? `<article class="saved-goal"><div><p class="eyebrow">${todayRead === 'ready' ? 'Most recent goal' : 'Last confirmed in this session'}</p><h3>${escapeHtml(recent.title)}</h3></div>${button('Open goal', 'open-recent', { secondary: true, focus: 'open-recent' })}</article>` : '';
     const confirmedCard = confirmed && recent?.id !== confirmed.id ? `<article class="saved-goal"><div><p class="eyebrow">Confirmed goal</p><h3>${escapeHtml(confirmed.title)}</h3></div>${button('Open goal', 'open-confirmed', { secondary: true, focus: 'open-confirmed' })}</article>` : '';
-    return `<section class="today-intro"><h1>Today</h1><p>Start with a direction. You can add detail when you are ready.</p><div class="actions">${primary}</div>${draftNote}</section><section class="saved-section" aria-labelledby="saved-heading"><h2 id="saved-heading">Saved work</h2>${notice ? `<p class="success">${escapeHtml(notice)}</p>` : ''}${readState}${known}${confirmedCard}</section>`;
+    return `<section class="today-intro"><h1>Today</h1><p>Start with a direction. You can add detail when you are ready.</p><div class="actions">${primary}${button('Career profile', 'open-profile', { secondary: true })}</div>${draftNote}</section><section class="saved-section" aria-labelledby="saved-heading"><h2 id="saved-heading">Saved work</h2>${notice ? `<p class="success">${escapeHtml(notice)}</p>` : ''}${readState}${known}${confirmedCard}</section>`;
   }
 
   function editorMarkup(): string {
@@ -122,6 +126,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     let oldKey = active instanceof HTMLElement && content.contains(active) ? active.dataset.focus ?? null : null;
     const selection: [number | null, number | null] | undefined = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : undefined;
     shell.dataset.route = route.kind;
+    if (route.kind === 'profile') {
+      if (!profileMounted) { content.replaceChildren(); profileMounted = true; profile.mount(content); }
+      return;
+    }
+    if (profileMounted) { profile.unmount(); profileMounted = false; }
     content.innerHTML = route.kind === 'today' ? todayMarkup() : route.kind === 'editor' ? editorMarkup() : detailMarkup(route);
     if (route.kind === 'editor' && draft) {
       const title = content.querySelector<HTMLInputElement>('#goal-title');
@@ -155,14 +164,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (refreshAfterToday) { refreshAfterToday = false; void loadToday(); }
   }
 
-  function goToday(origin: 'editor' | 'detail' | 'nav') {
+  function goToday(origin: 'editor' | 'detail' | 'profile' | 'nav') {
     const previous = route;
     epoch++;
     refreshAfterToday = false;
     if (draft?.saved) draft = null;
     route = { kind: 'today' };
     const detailFocus = previous.kind === 'detail' && previous.origin !== 'recent' && confirmed && recent?.id !== confirmed.id ? 'open-confirmed' : 'open-recent';
-    const focus = origin === 'detail' ? detailFocus : draft ? 'resume' : origin === 'editor' ? 'create' : null;
+    const focus = origin === 'detail' ? detailFocus : origin === 'profile' ? 'open-profile' : draft ? 'resume' : origin === 'editor' ? 'create' : null;
     render(focus);
     void loadToday();
   }
@@ -285,6 +294,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (!target || !root.contains(target)) return;
     switch (target.dataset.action) {
       case 'today': if (route.kind !== 'today') goToday('nav'); break;
+      case 'open-profile': epoch++; refreshAfterToday = false; route = { kind: 'profile' }; render(); break;
       case 'create': enterEditor(false); break;
       case 'resume': enterEditor(true); break;
       case 'back-editor': goToday('editor'); break;
@@ -306,7 +316,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   doc.addEventListener('focusin', onFocusIn, true);
   render();
   void loadToday();
-  return { dispose() { disposed = true; epoch++; todaySequence++; stopEntrance(); doc.removeEventListener('focusin', onFocusIn, true); root.removeEventListener('input', onInput); root.removeEventListener('submit', onSubmit); root.removeEventListener('click', onClick); root.replaceChildren(); } };
+  return { dispose() { disposed = true; epoch++; todaySequence++; profile.dispose(); stopEntrance(); doc.removeEventListener('focusin', onFocusIn, true); root.removeEventListener('input', onInput); root.removeEventListener('submit', onSubmit); root.removeEventListener('click', onClick); root.replaceChildren(); } };
 }
 
 const root = document.querySelector<HTMLElement>('#app');
