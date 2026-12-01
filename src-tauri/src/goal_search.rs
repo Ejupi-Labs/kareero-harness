@@ -7,7 +7,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -24,7 +24,7 @@ struct Review {
 enum PreparationRecord {
     Ready(PrepareInput, Review),
     Withdrawn(String),
-    AdmissionUnknown(String),
+    AdmissionUnknown(StartInput),
     Admitted(String),
 }
 const MAX_PREPARATIONS: usize = 4096;
@@ -32,7 +32,7 @@ const MAX_PREPARATIONS: usize = 4096;
 struct Gate {
     review: Option<Review>,
     preparations: HashMap<String, PreparationRecord>,
-    active: HashSet<String>,
+    active: HashMap<String, SearchRun>,
     observed: HashMap<String, SearchRun>,
 }
 pub struct SearchService {
@@ -68,6 +68,14 @@ fn same(run: &SearchRun, input: &StartInput) -> bool {
         && run.review_id == input.review_id
         && run.tool == input.tool
         && run.fixture_input == input.fixture_input
+}
+fn retire_current(gate: &mut Gate) {
+    if let Some(previous) = gate.review.take() {
+        gate.preparations.insert(
+            previous.preparation_id,
+            PreparationRecord::Withdrawn(previous.goal_id),
+        );
+    }
 }
 fn validate_uuid(id: &str) -> Result<(), SearchError> {
     validate_id(id).map_err(|_| error(SearchErrorCode::Validation))
@@ -112,14 +120,8 @@ impl SearchService {
             input.preparation_id.clone(),
             PreparationRecord::Withdrawn(input.goal_id.clone()),
         );
-        if let Some(previous) = gate.review.take() {
-            gate.preparations.insert(
-                previous.preparation_id,
-                PreparationRecord::Withdrawn(previous.goal_id),
-            );
-        }
         let goal = GoalStore::new(&self.directory)
-            .get_goal(&input.goal_id)
+            .get_existing_goal(&input.goal_id)
             .map_err(|e| {
                 error(if e.code == ErrorCode::GoalNotFound {
                     SearchErrorCode::GoalNotFound
@@ -136,11 +138,26 @@ impl SearchService {
         if normalized.title != goal.title || normalized.aim != goal.aim {
             return Err(error(SearchErrorCode::StoreUnavailable));
         }
-        let location=match input.location_decision.clone() {
-            LocationDecision::Choice(LocationChoice::NeedsLocation)=>return Ok(Preparation::Clarification{question:"Which city or region should I use for “near campus”, or should I leave location open?".into()}),
-            LocationDecision::Choice(LocationChoice::Open)=>None,
-            LocationDecision::Required(v)=>{let text=v.required.trim();if text.is_empty() || text.chars().count()>120 || text.chars().any(|c|c.is_control()||matches!(c,'\u{2028}'|'\u{2029}')) {return Err(error(SearchErrorCode::Validation));} Some(text.to_owned())},
+        let location = match input.location_decision.clone() {
+            LocationDecision::Choice(LocationChoice::NeedsLocation) => {
+                retire_current(&mut gate);
+                return Ok(Preparation::Clarification{question:"Which city or region should I use for “near campus”, or should I leave location open?".into()});
+            }
+            LocationDecision::Choice(LocationChoice::Open) => None,
+            LocationDecision::Required(v) => {
+                let text = v.required.trim();
+                if text.is_empty()
+                    || text.chars().count() > 120
+                    || text
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                {
+                    return Err(error(SearchErrorCode::Validation));
+                }
+                Some(text.to_owned())
+            }
         };
+        retire_current(&mut gate);
         let review = Review {
             preparation_id: input.preparation_id.clone(),
             review_id: Uuid::new_v4().to_string(),
@@ -181,19 +198,44 @@ impl SearchService {
                             status: "already_admitted",
                         });
                     }
-                    Some(PreparationRecord::AdmissionUnknown(goal)) if goal == &goal_id => {
-                        return Ok(Withdrawal {
-                            status: "unavailable",
-                        });
+                    Some(PreparationRecord::AdmissionUnknown(attempt))
+                        if attempt.goal_id == goal_id =>
+                    {
+                        let attempt = attempt.clone();
+                        let store = SearchStore::new(&self.directory);
+                        match store.find_run(&attempt.run_id) {
+                            Ok(Some(run)) if same(&run, &attempt) => {
+                                gate.preparations
+                                    .insert(id, PreparationRecord::Admitted(goal_id));
+                                return Ok(Withdrawal {
+                                    status: "already_admitted",
+                                });
+                            }
+                            Ok(None) if matches!(store.by_review(&attempt.review_id), Ok(None)) => {
+                                gate.preparations
+                                    .insert(id, PreparationRecord::Withdrawn(goal_id));
+                                return Ok(Withdrawal {
+                                    status: "withdrawn",
+                                });
+                            }
+                            _ => {
+                                return Ok(Withdrawal {
+                                    status: "unavailable",
+                                });
+                            }
+                        }
                     }
                     Some(PreparationRecord::Ready(previous, _)) if previous.goal_id != goal_id => {
                         return Err(error(SearchErrorCode::Validation));
                     }
                     Some(
-                        PreparationRecord::Withdrawn(goal)
-                        | PreparationRecord::AdmissionUnknown(goal)
-                        | PreparationRecord::Admitted(goal),
+                        PreparationRecord::Withdrawn(goal) | PreparationRecord::Admitted(goal),
                     ) if goal != &goal_id => return Err(error(SearchErrorCode::Validation)),
+                    Some(PreparationRecord::AdmissionUnknown(attempt))
+                        if attempt.goal_id != goal_id =>
+                    {
+                        return Err(error(SearchErrorCode::Validation));
+                    }
                     Some(_) => (),
                     None if gate.preparations.len() >= MAX_PREPARATIONS => {
                         // This non-evicting gate is permanently full: no unseen token can ever be admitted.
@@ -277,7 +319,7 @@ impl SearchService {
             return Ok(result("conflict", None));
         }
         let goal = GoalStore::new(&self.directory)
-            .get_goal(&input.goal_id)
+            .get_existing_goal(&input.goal_id)
             .map_err(|_| error(SearchErrorCode::StoreUnavailable))?;
         if goal.title != review.input.title || goal.aim != review.input.aim {
             gate.review = None;
@@ -288,7 +330,7 @@ impl SearchService {
         gate.review = None;
         gate.preparations.insert(
             preparation_id.clone(),
-            PreparationRecord::AdmissionUnknown(input.goal_id.clone()),
+            PreparationRecord::AdmissionUnknown(input.clone()),
         );
         if store.authorize(&input).is_err() {
             return Ok(result("unresolved", None));
@@ -319,7 +361,7 @@ impl SearchService {
             Ok(Some(current)) if same(&current, &input) => current,
             _ => return Ok(result("unresolved", Some(run))),
         };
-        gate.active.insert(input.run_id.clone());
+        gate.active.insert(input.run_id.clone(), run.clone());
         let service = Arc::clone(self);
         let worker_run = run.clone();
         let worker_input = input.clone();
@@ -327,7 +369,9 @@ impl SearchService {
         let spawned = std::thread::Builder::new()
             .name("goal-search-fixture".into())
             .spawn(move || {
-                if let Ok(outcome) = job.run() {
+                if let Ok(Ok(outcome)) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()))
+                {
                     let mut observed = worker_run;
                     observed.outcome = Some(outcome.clone());
                     if let Ok(mut gate) = service.gate.lock() {
@@ -353,33 +397,40 @@ impl SearchService {
         Ok(result("pending", Some(run)))
     }
     fn view(gate: &Gate, run: SearchRun) -> SearchResult {
+        let same_bound = |cached: &SearchRun| {
+            run.run_id == cached.run_id
+                && run.goal_id == cached.goal_id
+                && run.review_id == cached.review_id
+                && run.tool == cached.tool
+                && run.fixture_input == cached.fixture_input
+                && run.authorized_at == cached.authorized_at
+                && run.connector_entered_at.is_some()
+                && run.connector_entered_at == cached.connector_entered_at
+                && cached.phase == "dispatch_claimed"
+        };
         if run.outcome.is_some() {
-            if gate.observed.get(&run.run_id).is_some_and(|observed| {
-                observed.outcome != run.outcome
-                    || !same(
-                        &run,
-                        &StartInput {
-                            run_id: observed.run_id.clone(),
-                            goal_id: observed.goal_id.clone(),
-                            review_id: observed.review_id.clone(),
-                            tool: observed.tool.clone(),
-                            fixture_input: observed.fixture_input.clone(),
-                        },
-                    )
-            }) {
+            if gate
+                .observed
+                .get(&run.run_id)
+                .is_some_and(|observed| !same_bound(observed) || observed.outcome != run.outcome)
+            {
                 return result("conflict", None);
             }
             return result("saved", Some(run));
         }
         if let Some(observed) = gate.observed.get(&run.run_id) {
+            if run.phase != "dispatch_claimed" || !same_bound(observed) {
+                return result("conflict", None);
+            }
             return result("observed_save_unconfirmed", Some(observed.clone()));
         }
-        let status = if gate.active.contains(&run.run_id) {
-            "pending"
-        } else {
-            "unresolved"
-        };
-        result(status, Some(run))
+        if let Some(active) = gate.active.get(&run.run_id) {
+            if run.phase != "dispatch_claimed" || !same_bound(active) {
+                return result("conflict", None);
+            }
+            return result("pending", Some(run));
+        }
+        result("unresolved", Some(run))
     }
     pub fn get(&self, input: GetSearchInput) -> Result<SearchResult, SearchError> {
         validate_uuid(&input.goal_id)?;
@@ -765,7 +816,7 @@ mod tests {
         lock.execute_batch("BEGIN IMMEDIATE").unwrap();
         let deadline = Instant::now() + Duration::from_secs(14);
         loop {
-            if !service.gate.lock().unwrap().active.contains(&run_id) {
+            if !service.gate.lock().unwrap().active.contains_key(&run_id) {
                 break;
             }
             assert!(Instant::now() < deadline);
@@ -968,5 +1019,206 @@ mod tests {
         assert_eq!(service.start(input).unwrap().status, "not_started");
         assert_eq!(listing_fixture::test_entry_count(&run_id), 0);
         assert!(!temp.path().join("goal-search.sqlite3").exists());
+    }
+    #[test]
+    fn missing_goal_and_invalid_replacement_leave_accepted_review_usable_without_goal_writes() {
+        let (temp, service) = setup();
+        let mut original = review(&service);
+        original.run_id = "99999999-9999-4999-8999-999999999998".into();
+        let run_id = original.run_id.clone();
+        let missing = PrepareInput {
+            preparation_id: Uuid::new_v4().to_string(),
+            goal_id: "99999999-9999-4999-8999-999999999997".into(),
+            location_decision: LocationDecision::Choice(LocationChoice::Open),
+        };
+        assert!(service.prepare(missing).is_err());
+        let invalid = PrepareInput {
+            preparation_id: Uuid::new_v4().to_string(),
+            goal_id: GOAL.into(),
+            location_decision: LocationDecision::Required(
+                crate::goal_search_types::RequiredLocation {
+                    required: "bad\nlocation".into(),
+                },
+            ),
+        };
+        assert!(service.prepare(invalid).is_err());
+        assert!(!temp.path().join("goal-search.sqlite3").exists());
+        assert_eq!(service.start(original).unwrap().status, "pending");
+        wait_saved(&service, &run_id);
+        let fresh = tempfile::tempdir().unwrap();
+        let empty = SearchService::new(fresh.path());
+        assert!(
+            empty
+                .prepare(PrepareInput {
+                    preparation_id: Uuid::new_v4().to_string(),
+                    goal_id: GOAL.into(),
+                    location_decision: LocationDecision::Choice(LocationChoice::Open)
+                })
+                .is_err()
+        );
+        assert!(!fresh.path().join("goals.sqlite3").exists());
+    }
+    #[test]
+    fn blocked_authorization_can_be_settled_by_exact_preparation_without_replay() {
+        use crate::goal_search_types::WithdrawPreparation;
+        let (temp, service) = setup();
+        let seed = review(&service);
+        SearchStore::new(temp.path()).authorize(&seed).unwrap();
+        let prep = Uuid::new_v4().to_string();
+        let Preparation::Review {
+            review_id,
+            goal_id,
+            tool,
+            fixture_input,
+        } = service
+            .prepare(PrepareInput {
+                preparation_id: prep.clone(),
+                goal_id: GOAL.into(),
+                location_decision: LocationDecision::Choice(LocationChoice::Open),
+            })
+            .unwrap()
+        else {
+            panic!("review")
+        };
+        let input = StartInput {
+            review_id,
+            goal_id,
+            tool,
+            fixture_input,
+            run_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaba".into(),
+        };
+        let lock = rusqlite::Connection::open(temp.path().join("goal-search.sqlite3")).unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(service.start(input.clone()).unwrap().status, "unresolved");
+        lock.execute_batch("ROLLBACK").unwrap();
+        drop(lock);
+        let retire = || {
+            WithdrawInput::Preparation(WithdrawPreparation {
+                goal_id: GOAL.into(),
+                preparation_id: prep.clone(),
+            })
+        };
+        assert_eq!(service.withdraw(retire()).unwrap().status, "withdrawn");
+        assert_eq!(service.withdraw(retire()).unwrap().status, "withdrawn");
+        assert_eq!(service.start(input.clone()).unwrap().status, "not_started");
+        assert_eq!(listing_fixture::test_entry_count(&input.run_id), 0);
+    }
+    #[test]
+    fn cache_does_not_override_a_different_authoritative_request() {
+        let (temp, service) = setup();
+        let input = review(&service);
+        let store = SearchStore::new(temp.path());
+        store.authorize(&input).unwrap();
+        assert!(store.claim(&input).unwrap());
+        assert!(store.enter(&input).unwrap());
+        let original = store.find_run(&input.run_id).unwrap().unwrap();
+        let mut observed = original.clone();
+        observed.outcome = Some(crate::goal_search_types::SearchOutcome {
+            kind: "empty".into(),
+            completed_at: crate::goal_search_store::now().unwrap(),
+            result_count: Some(0),
+            observation: None,
+        });
+        service
+            .gate
+            .lock()
+            .unwrap()
+            .observed
+            .insert(input.run_id.clone(), observed);
+        let mut changed = input.clone();
+        changed.fixture_input.title = "Different internship".into();
+        let db = rusqlite::Connection::open(temp.path().join("goal-search.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE search_runs SET request=?1",
+            [serde_json::to_string(&changed).unwrap()],
+        )
+        .unwrap();
+        drop(db);
+        assert_eq!(
+            service
+                .get(GetSearchInput {
+                    goal_id: GOAL.into(),
+                    run_id: Some(input.run_id.clone())
+                })
+                .unwrap()
+                .status,
+            "conflict"
+        );
+        service.gate.lock().unwrap().observed.clear();
+        service
+            .gate
+            .lock()
+            .unwrap()
+            .active
+            .insert(input.run_id.clone(), original);
+        assert_eq!(
+            service
+                .get(GetSearchInput {
+                    goal_id: GOAL.into(),
+                    run_id: Some(input.run_id)
+                })
+                .unwrap()
+                .status,
+            "conflict"
+        );
+    }
+    #[test]
+    fn wire_requires_nullable_aim_and_omitted_location() {
+        use crate::goal_search_types::FixtureInput;
+        assert!(serde_json::from_str::<FixtureInput>(r#"{"title":"A"}"#).is_err());
+        assert!(
+            serde_json::from_str::<FixtureInput>(r#"{"title":"A","aim":null,"location":null}"#)
+                .is_err()
+        );
+        assert!(serde_json::from_str::<FixtureInput>(r#"{"title":"A","aim":null}"#).is_ok());
+    }
+    #[test]
+    fn lost_authorization_ack_is_settled_as_admitted_only_for_exact_record() {
+        use crate::goal_search_types::WithdrawPreparation;
+        let (temp, service) = setup();
+        let preparation = Uuid::new_v4().to_string();
+        let Preparation::Review {
+            review_id,
+            goal_id,
+            tool,
+            fixture_input,
+        } = service
+            .prepare(PrepareInput {
+                preparation_id: preparation.clone(),
+                goal_id: GOAL.into(),
+                location_decision: LocationDecision::Choice(LocationChoice::Open),
+            })
+            .unwrap()
+        else {
+            panic!("review")
+        };
+        let input = StartInput {
+            review_id,
+            goal_id,
+            tool,
+            fixture_input,
+            run_id: "12121212-1212-4212-8212-121212121212".into(),
+        };
+        SearchStore::new(temp.path()).authorize(&input).unwrap();
+        {
+            let mut gate = service.gate.lock().unwrap();
+            gate.review = None;
+            gate.preparations.insert(
+                preparation.clone(),
+                PreparationRecord::AdmissionUnknown(input.clone()),
+            );
+        }
+        let retire = || {
+            WithdrawInput::Preparation(WithdrawPreparation {
+                goal_id: GOAL.into(),
+                preparation_id: preparation.clone(),
+            })
+        };
+        assert_eq!(
+            service.withdraw(retire()).unwrap().status,
+            "already_admitted"
+        );
+        assert_eq!(service.start(input.clone()).unwrap().status, "unresolved");
+        assert_eq!(listing_fixture::test_entry_count(&input.run_id), 0);
     }
 }

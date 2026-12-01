@@ -123,14 +123,7 @@ impl GoalStore {
         })
     }
 
-    /// Page existing rows without creating or changing the goal store.
-    pub fn list_saved_goals(
-        &self,
-        after_goal_id: Option<&str>,
-    ) -> Result<SavedGoalPage, GoalError> {
-        if let Some(id) = after_goal_id {
-            validate_id(id)?;
-        }
+    fn existing_connection(&self) -> Result<Option<Connection>, GoalError> {
         let unavailable = || GoalError::code(ErrorCode::StoreUnavailable);
         let path = self.directory.join("goals.sqlite3");
         match fs::symlink_metadata(&path) {
@@ -147,21 +140,16 @@ impl GoalStore {
                     Err(error) if error.kind() == ErrorKind::NotFound => (),
                     _ => return Err(unavailable()),
                 }
-                return if after_goal_id.is_none() {
-                    Ok(SavedGoalPage {
-                        goals: Vec::new(),
-                        next_goal_id: None,
-                    })
-                } else {
-                    Err(GoalError::code(ErrorCode::GoalNotFound))
-                };
+                return Ok(None);
             }
             Ok(m) if m.file_type().is_file() && !m.file_type().is_symlink() => (),
             _ => return Err(unavailable()),
         }
         let db = Connection::open_with_flags(
             &path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(|_| unavailable())?;
         db.busy_timeout(BUSY_TIMEOUT).map_err(|_| unavailable())?;
@@ -178,6 +166,68 @@ impl GoalStore {
             return Err(unavailable());
         }
         validate_schema(&db)?;
+        let mut stmt = db
+            .prepare("SELECT type,name,sql FROM sqlite_schema ORDER BY name")
+            .map_err(|_| unavailable())?;
+        let objects: Vec<(String, String, Option<String>)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(|_| unavailable())?
+            .collect::<Result<_, _>>()
+            .map_err(|_| unavailable())?;
+        if objects
+            != vec![
+                (
+                    "table".to_owned(),
+                    "goals".to_owned(),
+                    Some(SCHEMA.to_owned()),
+                ),
+                (
+                    "index".to_owned(),
+                    "sqlite_autoindex_goals_1".to_owned(),
+                    None,
+                ),
+            ]
+        {
+            return Err(unavailable());
+        }
+        drop(stmt);
+        Ok(Some(db))
+    }
+
+    pub fn get_existing_goal(&self, id: &str) -> Result<Goal, GoalError> {
+        validate_id(id)?;
+        let db = self
+            .existing_connection()?
+            .ok_or_else(|| GoalError::code(ErrorCode::GoalNotFound))?;
+        db.query_row(
+            "SELECT id,title,aim,created_at FROM goals WHERE id=?1",
+            [id],
+            read_goal,
+        )
+        .optional()
+        .map_err(|_| GoalError::code(ErrorCode::StoreUnavailable))?
+        .ok_or_else(|| GoalError::code(ErrorCode::GoalNotFound))
+    }
+
+    /// Page existing rows without creating or changing the goal store.
+    pub fn list_saved_goals(
+        &self,
+        after_goal_id: Option<&str>,
+    ) -> Result<SavedGoalPage, GoalError> {
+        if let Some(id) = after_goal_id {
+            validate_id(id)?;
+        }
+        let unavailable = || GoalError::code(ErrorCode::StoreUnavailable);
+        let Some(db) = self.existing_connection()? else {
+            return if after_goal_id.is_none() {
+                Ok(SavedGoalPage {
+                    goals: Vec::new(),
+                    next_goal_id: None,
+                })
+            } else {
+                Err(GoalError::code(ErrorCode::GoalNotFound))
+            };
+        };
         let anchor: Option<(String, String)> = if let Some(id) = after_goal_id {
             Some(
                 db.query_row("SELECT created_at,id FROM goals WHERE id=?1", [id], |r| {

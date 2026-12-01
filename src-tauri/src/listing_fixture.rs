@@ -29,34 +29,84 @@ pub fn enter(
         input: input.fixture_input.clone(),
     })
 }
-fn manifest(directory: &Path) -> Result<Option<Vec<u8>>, StoreError> {
-    let path = directory.join("goal-search-fixture.txt");
-    let before = match fs::symlink_metadata(&path) {
-        Ok(m) if m.file_type().is_file() && !m.file_type().is_symlink() && m.len() <= 128 => m,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        _ => return Err(StoreError),
-    };
-    let file = File::open(&path).map_err(|_| StoreError)?;
-    let after = file.metadata().map_err(|_| StoreError)?;
-    if !after.is_file() || after.len() != before.len() {
-        return Err(StoreError);
-    }
+fn open_manifest(path: &Path) -> Result<File, StoreError> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        if before.dev() != after.dev() || before.ino() != after.ino() {
-            return Err(StoreError);
-        }
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path).map_err(|_| StoreError)
+}
+#[cfg(unix)]
+fn file_identity(file: &File) -> Result<(u64, u64), StoreError> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata().map_err(|_| StoreError)?;
+    if !metadata.file_type().is_file() || metadata.nlink() != 1 || metadata.len() > 128 {
+        return Err(StoreError);
+    }
+    Ok((metadata.dev(), metadata.ino()))
+}
+#[cfg(windows)]
+fn file_identity(file: &File) -> Result<(u64, u64), StoreError> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_TYPE_DISK,
+        GetFileInformationByHandle, GetFileType,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    let handle = file.as_raw_handle();
+    // The open handle pins the checked file; only a single-link disk file is eligible.
+    let ok = unsafe {
+        GetFileType(handle) == FILE_TYPE_DISK && GetFileInformationByHandle(handle, &mut info) != 0
+    };
+    if !ok
+        || info.nNumberOfLinks != 1
+        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || !file.metadata().map_err(|_| StoreError)?.is_file()
+    {
+        return Err(StoreError);
+    }
+    Ok((
+        u64::from(info.dwVolumeSerialNumber),
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    ))
+}
+fn manifest(directory: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+    let path = directory.join("goal-search-fixture.txt");
+    match fs::symlink_metadata(&path) {
+        Ok(m) if m.file_type().is_file() && !m.file_type().is_symlink() && m.len() <= 128 => (),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        _ => return Err(StoreError),
+    }
+    let file = open_manifest(&path)?;
+    let id = file_identity(&file)?;
+    let before = file.metadata().map_err(|_| StoreError)?;
     let mut bytes = Vec::new();
-    file.take(129)
+    (&file)
+        .take(129)
         .read_to_end(&mut bytes)
         .map_err(|_| StoreError)?;
-    if bytes.len() != after.len() as usize || bytes.len() > 128 {
+    let after = file.metadata().map_err(|_| StoreError)?;
+    let rebound = open_manifest(&path)?;
+    if file_identity(&rebound)? != id
+        || file_identity(&file)? != id
+        || bytes.len() != after.len() as usize
+        || bytes.len() > 128
+        || before.len() != after.len()
+        || before.modified().ok() != after.modified().ok()
+    {
         return Err(StoreError);
     }
     Ok(Some(bytes))
 }
+
 impl FixtureJob {
     pub fn run(self) -> Result<SearchOutcome, StoreError> {
         let kind = match manifest(&self.directory) {
@@ -199,5 +249,26 @@ mod tests {
         assert_eq!(failed.kind, "failed");
         assert_eq!(failed.result_count, None);
         assert!(failed.observation.is_none());
+    }
+    #[test]
+    fn linked_and_nonregular_fixture_leaves_are_failed_not_empty() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("source");
+        let leaf = temp.path().join("goal-search-fixture.txt");
+        fs::write(&target, b"KAREERO_FIXTURE_V1 EMPTY\n").unwrap();
+        fs::hard_link(&target, &leaf).unwrap();
+        let outcome = job(temp.path(), input()).run().unwrap();
+        assert_eq!(outcome.kind, "failed");
+        assert_eq!(outcome.result_count, None);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn fifo_fixture_leaf_is_rejected_without_blocking() {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let temp = tempfile::tempdir().unwrap();
+        let leaf = temp.path().join("goal-search-fixture.txt");
+        let name = CString::new(leaf.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert_eq!(job(temp.path(), input()).run().unwrap().kind, "failed");
     }
 }

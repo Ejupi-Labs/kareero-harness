@@ -381,3 +381,41 @@ fn saved_goal_picker_does_not_infer_empty_from_orphan_sidecars() {
         assert!(!temp.path().join("goals.sqlite3").exists());
     }
 }
+
+#[test]
+fn existing_goal_authority_never_initializes_or_accepts_extra_schema() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = GoalStore::new(temp.path());
+    assert_eq!(
+        store.get_existing_goal(ID_A).unwrap_err().code,
+        ErrorCode::GoalNotFound
+    );
+    assert!(!temp.path().join("goals.sqlite3").exists());
+    store.create_goal(input(ID_A, "Goal", None)).unwrap();
+    let db = Connection::open(temp.path().join("goals.sqlite3")).unwrap();
+    db.execute("CREATE TABLE sqliteXhidden(v TEXT)", [])
+        .unwrap();
+    drop(db);
+    assert_eq!(
+        store.get_existing_goal(ID_A).unwrap_err().code,
+        ErrorCode::StoreUnavailable
+    );
+}
+#[cfg(unix)]
+#[test]
+fn existing_goal_authority_rejects_a_linked_leaf_without_creating_data() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let target = other.path().join("goals.sqlite3");
+    fs::write(&target, b"owned evidence").unwrap();
+    symlink(&target, temp.path().join("goals.sqlite3")).unwrap();
+    assert_eq!(
+        GoalStore::new(temp.path())
+            .get_existing_goal(ID_A)
+            .unwrap_err()
+            .code,
+        ErrorCode::StoreUnavailable
+    );
+    assert_eq!(fs::read(target).unwrap(), b"owned evidence");
+}
