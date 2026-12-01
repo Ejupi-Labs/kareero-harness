@@ -70,7 +70,8 @@ export function createGoalSearch(options: Options) {
     if (!host || !goal || disposed) return;
     const active = host.ownerDocument.activeElement as HTMLElement | null;
     const previous = active && host.contains(active) ? active.dataset.focus : undefined;
-    const busy = invalidating || !!retirement || unknownReview;
+    const clearing = invalidating || retirement !== null;
+    const busy = clearing || unknownReview;
     const current = runs.get(goal.id);
     let body = '';
     if (view === 'summary') {
@@ -83,8 +84,11 @@ export function createGoalSearch(options: Options) {
       const input = review.fixtureInput;
       body = `<h2 tabindex="-1" data-focus="search-review-heading">Review search</h2><p class="supporting">Nothing is searched until you choose Run search.</p><div class="detail-body"><h3>${escape(goal.title)}</h3><p>Tool: Local listing fixture</p><p>Title: ${escape(input.title)}</p><p>Aim: ${input.aim === null ? 'No aim added' : escape(input.aim)}</p><p>Location: ${input.location === undefined ? 'Open · no location filter' : escape(input.location)}</p>${brief.trim() ? `<p>Context only: ${escape(brief)}</p>` : ''}</div><div class="actions form-actions">${button('Run search','run',false,busy || !!current && current.intent.reviewId === review.reviewId)}${button('Edit search','edit',true,busy)}${button('Back','back',true,busy)}</div>`;
     }
-    const pending = unknownReview ? 'The previous review could not be cleared. Try clearing it before changing this search.' : invalidating ? 'Clearing the previous review…' : message;
-    host.innerHTML = `<section class="goal-search" aria-label="Goal search">${body}${pending ? `<div class="feedback"><p>${escape(pending)}</p>${unknownReview && (review || preparation || fenceTarget) ? button('Try clearing review','retry-retirement',true,!!retirement) : ''}</div>` : ''}</section>`;
+    const pending = clearing ? 'Clearing the previous review…'
+      : unknownReview ? 'The previous review could not be cleared. Try clearing it before changing this search.' : message;
+    const retry = unknownReview && (review || preparation || fenceTarget)
+      ? button('Try clearing review','retry-retirement',true,clearing) : '';
+    host.innerHTML = `<section class="goal-search" aria-label="Goal search">${body}${pending ? `<div class="feedback"><p>${escape(pending)}</p>${retry}</div>` : ''}</section>`;
     const text = host.querySelector<HTMLTextAreaElement>('#search-brief'); if (text) text.value = brief;
     const loc = host.querySelector<HTMLInputElement>('#search-location'); if (loc) loc.value = location;
     const key = focus ?? previous;

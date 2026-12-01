@@ -78,6 +78,22 @@ describe('goal search lifecycle',()=>{
     action('open').click();action('prepare').click();await flush();expect(root.textContent).toContain('could not be cleared');
     expect(await instance.beforeLeave()).toBe(true);expect(m.adapter.withdraw).toHaveBeenCalledWith({goalId:goal.id,preparationId:ids[3]});expect(m.adapter.start).not.toHaveBeenCalled();
   });
+  it('disables the focused clearing retry and shows progress until the withdrawal settles',async()=>{
+    const m=setup();await flush();vi.mocked(m.adapter.prepare).mockResolvedValueOnce({status:'unavailable'});
+    action('open').click();action('prepare').click();await flush();
+    const waiting=deferred<WithdrawResult>();vi.mocked(m.adapter.withdraw).mockReturnValueOnce(waiting.promise);
+    const retry=action('retry-retirement');retry.focus();retry.click();
+    const clearing=action('retry-retirement');
+    expect(clearing.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(clearing);
+    expect(root.textContent).toContain('Clearing the previous review…');
+    expect(root.textContent).not.toContain('could not be cleared');
+    clearing.click();expect(m.adapter.withdraw).toHaveBeenCalledTimes(1);
+    waiting.resolve({status:'unavailable'});await flush();
+    expect(action('retry-retirement').getAttribute('aria-disabled')).toBeNull();
+    expect(document.activeElement).toBe(action('retry-retirement'));
+    expect(root.textContent).toContain('could not be cleared');
+  });
   it('does not steal focus when a preparation completes after focus left the component',async()=>{
     const m=setup();await flush();const waiting=deferred<PrepareResult>();vi.mocked(m.adapter.prepare).mockReturnValueOnce(waiting.promise);
     action('open').click();action('prepare').focus();action('prepare').click();const outside=document.createElement('button');document.body.append(outside);outside.focus();

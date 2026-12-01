@@ -155,5 +155,6 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .goal-search .detail-body li + li { margin-top: .35rem; }
 .goal-search a { color: var(--focus); text-underline-offset: .15em; }
 .goal-search a:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
-.goal-search .button:disabled { background: var(--soft); color: var(--muted); border-color: var(--border); cursor: not-allowed; }
-@media (forced-colors: active) { .goal-search .button:disabled { color: GrayText; border-color: GrayText; } }
+.goal-search .button:is(:disabled, [aria-disabled="true"]) { background: var(--soft); color: var(--muted); border-color: var(--border); }
+.goal-search .button:disabled { cursor: not-allowed; }
+@media (forced-colors: active) { .goal-search .button:is(:disabled, [aria-disabled="true"]) { color: GrayText; border-color: GrayText; } }
