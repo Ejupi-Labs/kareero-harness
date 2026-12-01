@@ -692,7 +692,7 @@ async function openNarrow(session,base,first,checkpoints,focusOnly=false) {
   return {opened,visualError};
 }
 
-async function createEdge(session,base,first,checkpoints) {
+async function createEdge(session,base,first,checkpoints,observeOnly=false) {
   if(first.width!==300||first.height!==240||first.dpr!==2)blocked('Create review viewport unavailable');
   let prior=first;
   for(let i=0;i<6;i++) {
@@ -704,12 +704,18 @@ async function createEdge(session,base,first,checkpoints) {
     const e=current.event;
     if(current.activeId===armed.targetId) {
       if(!(current.targetId===armed.targetId&&current.focusVisible===true&&current.route==='today'&&current.width===300&&current.height===240&&current.dpr===2&&finite(current.scrollY)&&e?.key==='Tab'&&e.trusted===true&&e.shift===false&&e.ctrl===false&&e.alt===false&&e.meta===false&&e.from===armed.from&&e.active===armed.from&&e.targetId===armed.targetId&&e.timeOrigin===armed.timeOrigin&&finite(e.eventTime,e.listenerTime)&&e.eventTime>=armed.now&&e.listenerTime>=e.eventTime&&current.now>=e.listenerTime))blocked('trusted Tab to Create unavailable');
+      if(observeOnly&&current.uniqueTarget!==true)blocked('Create target unavailable after Tab');
       checkpoints.createKeyboardFocus=true;const naturalScroll=current.scrollY!==armed.scrollY;if(naturalScroll)checkpoints.createKeyboardScroll=true;
       const r=current.rect,w=current.outlineWidth,o=current.outlineOffset;
       if(r&&['x','y','width','height'].every(k=>finite(r[k]))&&r.width>0&&r.height>0&&finite(w,o)&&o>=0&&(current.outlineStyle==='none'&&w===0||current.outlineStyle==='solid'&&w>0)) {
         const extent=current.outlineStyle==='none'?0:w+o,left=r.x-extent,top=r.y-extent,right=r.x+r.width+extent,bottom=r.y+r.height+extent;
+        if(observeOnly&&!finite(left,top,right,bottom))blocked('Create focus geometry unavailable');
         const geometry=right<=0||bottom<=0||left>=300||top>=240?'OUTSIDE':left<0||top<0||right>300||bottom>240?'CLIPPED':'FULLY_VISIBLE';
         checkpoints.focusObservations={create:{asTabbed:{geometry,registration:'UNAVAILABLE',paint:'UNAVAILABLE'}}};
+      }
+      if(observeOnly) {
+        if(!checkpoints.focusObservations)blocked('Create focus geometry unavailable');
+        return {}; // Geometry was observed; physical paint remains unmeasured.
       }
       if(current.safe===true) {
         const shot=await capture(session,base,current);
@@ -758,7 +764,8 @@ async function reflow(session,base,mode,checkpoints,targeted=false,focusOnly=fal
   else if(first.width!==checkpoints.textScale.after.width || first.height!==checkpoints.textScale.after.height || first.dpr!==checkpoints.textScale.after.dpr)blocked('scaled viewport changed');
   else if((targeted||edgeReview) && (first.width!==300 || first.height!==240))blocked('300x240 CSS-equivalent viewport unavailable');
   if(Number.isInteger(first.width)&&Number.isInteger(first.height)&&first.width>0&&first.height>0&&first.width<=4096&&first.height<=4096) checkpoints.effectiveViewport={width:first.width,height:first.height};
-  if(edgeReview)return createEdge(session,base,first,checkpoints);
+  if(edgeReview==='observe'&&!['TEXT_200','NARROWER_CSS'].includes(checkpoints.textScale?.qualification))blocked('Create scale qualification unavailable');
+  if(edgeReview)return createEdge(session,base,first,checkpoints,edgeReview==='observe');
   let opened,createVisualError;
   if(mode==='narrow' && targeted) ({opened,visualError:createVisualError}=await openNarrow(session,base,first,checkpoints,focusOnly));
   else {
@@ -836,7 +843,7 @@ async function reflow(session,base,mode,checkpoints,targeted=false,focusOnly=fal
 
 export async function runA6({startSession,record,selection}) {
   if(typeof startSession!=='function' || typeof record!=='function') throw new TypeError('A6 requires startSession and record');
-  if(selection!==undefined && !['remainder','narrow-focus','motion-review','create-review'].includes(selection)) throw new TypeError('unknown A6 selection');
+  if(selection!==undefined && !['remainder','narrow-focus','motion-review','create-review','create-observe'].includes(selection)) throw new TypeError('unknown A6 selection');
   let reference=null;
   const animatedPath=process.env.KAR13_A6_ANIMATED_ART, staticPath=process.env.KAR13_A6_STATIC_ART;
   if(animatedPath!==undefined && isAbsolute(animatedPath) && (staticPath===undefined || isAbsolute(staticPath))) {
@@ -846,7 +853,7 @@ export async function runA6({startSession,record,selection}) {
   const all=[
     ['a6-early','system',early], ['a6-reduced-startup','reduce',startup], ['a6-inflight','system',dynamic], ['a6-600x480','system',(s,b,_r,_t,c)=>reflow(s,b,'600x480',c,selection==='remainder')], ['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,selection==='remainder')]
   ];
-  const selected=selection==='motion-review'?[['a6-inflight','system',(s,b,r,t,c)=>dynamic(s,b,r,t,c,true)],['a6-reduced-startup','reduce',(s,b,r,t,c)=>startup(s,b,r,t,c,true)]]:selection==='create-review'?[['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,false,false,true)]]:selection==='narrow-focus'?[['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,true,true)]]:selection==='remainder'?[all[2],all[1],all[3],all[4]]:all;
+  const selected=selection==='motion-review'?[['a6-inflight','system',(s,b,r,t,c)=>dynamic(s,b,r,t,c,true)],['a6-reduced-startup','reduce',(s,b,r,t,c)=>startup(s,b,r,t,c,true)]]:selection==='create-observe'?[['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,false,false,'observe')]]:selection==='create-review'?[['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,false,false,true)]]:selection==='narrow-focus'?[['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,true,true)]]:selection==='remainder'?[all[2],all[1],all[3],all[4]]:all;
   for(const [scenario,startupMotion,run] of selected) {
     if(ownershipUnconfirmed) {
       await record({scenario,status:'blocked',reason:'withheld: previous session ownership unconfirmed',cleanup:'withheld'});
@@ -968,7 +975,7 @@ export async function runA6({startSession,record,selection}) {
         diagnosticFrames.push({kind:'FOCUS_BANDS',stage:'NARROW_FOCUS',role:role.toUpperCase(),phase,png,sha256:createHash('sha256').update(png).digest('hex'),parentSha256:createHash('sha256').update(shot.png).digest('hex'),frameIndex:diagnosticFrames.length,bindingBefore:shot.bindingBefore,bindingAfter:shot.bindingAfter,geometry:{viewportWidth:before.width,viewportHeight:before.height,maskWidth:128,maskHeight:128},bracket:{before:before.now,after:after.now,timeOrigin:before.timeOrigin}});
       } catch {/* Optional diagnostics cannot change acceptance or expose raw pixels. */}
     }
-    if(selection!=='narrow-focus' && session && result.cleanup==='closed' && result.nativeBindingVerified===true && base?.timedCloseValid && !base.scopeInvalid && !base.timedInvalid && result.evidence?.checkpoints?.saveFocusPair===true && base.focusPair) {
+    if(!['narrow-focus','create-observe'].includes(selection) && session && result.cleanup==='closed' && result.nativeBindingVerified===true && base?.timedCloseValid && !base.scopeInvalid && !base.timedInvalid && result.evidence?.checkpoints?.saveFocusPair===true && base.focusPair) {
       try {
         const {unfocused,focused}=base.focusPair;
         const make=(candidate,frameIndex,reference)=>{
@@ -980,7 +987,7 @@ export async function runA6({startSession,record,selection}) {
         diagnosticFrames.push(first,second);
       } catch {/* Optional review custody is withheld if either safe schematic cannot be formed. */}
     }
-    if(selection!=='narrow-focus' && !diagnosticFrames.length && result.status!=='pass' && session && result.cleanup==='closed' && result.nativeBindingVerified===true && base?.timedCloseValid && !base.scopeInvalid && !base.timedInvalid && !base.visualFailures?.has('OWNER_WINDOW') && !base.visualFailures?.has('NATIVE_VISIBILITY') && base.diagnosticCandidates?.length) {
+    if(!['narrow-focus','create-observe'].includes(selection) && !diagnosticFrames.length && result.status!=='pass' && session && result.cleanup==='closed' && result.nativeBindingVerified===true && base?.timedCloseValid && !base.scopeInvalid && !base.timedInvalid && !base.visualFailures?.has('OWNER_WINDOW') && !base.visualFailures?.has('NATIVE_VISIBILITY') && base.diagnosticCandidates?.length) {
       for(const candidate of base.diagnosticCandidates)try {
         const {kind,stage,shot,before,after}=candidate;
         if(kind!=='FOCUS_BANDS')continue;const png=diagnosticFocus(shot,before,after);

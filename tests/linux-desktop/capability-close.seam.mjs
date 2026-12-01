@@ -8,7 +8,7 @@ import http from 'node:http';
 import {validatePairedFocusBindings,validateNarrowFocusFrame,validateLogoReview,validateCreatePng,validateCreateReview,createRecorder} from './recorder.mjs';
 import {deflateSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
-import {createEdgeCrop} from './a6/create-review.mjs';
+import {createEdgeCrop} from './display-checks/create-review.mjs';
 
 const sha='a'.repeat(64);
 test('scope ownership remains primary over a separately failed settings close',()=>{assert.equal(ordinaryLifecycleReason(true,false),'OWNED_LIFECYCLE_UNKNOWN');assert.equal(ordinaryLifecycleReason(true,true),'OWNED_LIFECYCLE_UNKNOWN');assert.equal(ordinaryLifecycleReason(false,true),'XSETTINGS_LIFECYCLE_UNKNOWN');assert.equal(ordinaryLifecycleReason(false,false),null)});
@@ -293,4 +293,27 @@ test('actual Create crop producer satisfies the common private frame contract',(
   const frame=createEdgeCrop({shot:{png,surfaceKind:'owned-client-composited',bindingBefore:b(10),bindingAfter:b(20)},before,after:{...before,now:210},tabAt:190,naturalScroll:true});
   const result={scenario:'a6-narrow',status:'blocked',cleanup:'closed',nativeBindingVerified:true,evidence:{checkpoints:{createKeyboardFocus:true,createKeyboardScroll:true,effectiveViewport:{width:300,height:240},textScale:{nativeClient:{width:600,height:480},after:{width:300,height:240,dpr:2},qualification:'NARROWER_CSS'}}}};
   assert.equal(validateCreateReview(result,frame,sha).role,'CREATE_AS_TABBED');assert.deepEqual(frame.geometry.clippedEdges,['BOTTOM']);
+});
+
+test('create-observe accepts only bounded Tab and forbids physical capture',async()=>{
+  let actions=0,captures=0,t=0;const server=http.createServer((request,response)=>{request.resume();request.on('end',()=>{if(request.url.endsWith('/actions'))actions++;response.writeHead(200,{'content-type':'application/json'});response.end(JSON.stringify({value:null}))})});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try{
+    const binding=()=>({sessionId:'s',appSha256:sha,appPid:12,windowId:'123',displayId:':1',targetId:'t',profileId:'a6-narrow',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++t});
+    const owner={sessionId:'s',appSha256:sha,port:server.address().port,bind:async()=>binding(),capturePhysical:async()=>{captures++;throw Error('capture forbidden')},close:async()=>({rootExited:true,ownedProcessesZero:true})};
+    const factory=createDriver({inputPolicy:'create-observe',openOwner:async()=>owner});await assert.rejects(()=>factory({scenario:'a6-early'}),e=>e.code==='SCENARIO_INVALID');
+    const session=await factory({scenario:'a6-narrow'});await session.bind();await assert.rejects(()=>session.capture(),e=>e.code==='INPUT_POLICY_INVALID');
+    const tab=[{type:'key',id:'a6-keyboard',actions:[{type:'keyDown',value:'\uE004'},{type:'keyUp',value:'\uE004'}]}];
+    await session.input(tab);await assert.rejects(()=>session.capture(),e=>e.code==='INPUT_POLICY_INVALID');
+    await assert.rejects(()=>session.input([{type:'key',id:'a6-keyboard',actions:[{type:'keyDown',value:'\uE007'},{type:'keyUp',value:'\uE007'}]}]),e=>e.code==='INPUT_POLICY_INVALID');
+    assert.equal(actions,1);assert.equal(captures,0);await session.close();
+  }finally{await new Promise(resolve=>server.close(resolve))}
+});
+
+test('isolated routine observation publishes its selected scope mode',async()=>{
+  const {readFile}=await import('node:fs/promises'),{runInNewContext}=await import('node:vm');
+  const source=await readFile(new URL('./isolated.mjs',import.meta.url),'utf8');
+  const declaration=source.match(/^const result=\{schema:.*$/m)?.[0];assert.ok(declaration);
+  const sandbox={offline:false,remainder:false,narrowFocus:false,motion:false,createReview:false,createObserve:true,process:{env:{KAR13_MODE:'ordinary-create-observe'}}};
+  const value=runInNewContext(`${declaration}\nresult`,sandbox);assert.equal(value.mode,'ordinary-create-observe');assert.equal(value.outcome,'INCOMPLETE');
 });

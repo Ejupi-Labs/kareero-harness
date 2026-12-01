@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [ordinary-a6-create-review]
+        scope: [ordinary-create-observe]
     timeout-minutes: 60
     env:
       PYTHONDONTWRITEBYTECODE: '1'
@@ -37,7 +37,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential curl pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf webkitgtk-webdriver xvfb xauth xdotool x11-utils libxres1 imagemagick dbus-x11 bubblewrap xdg-dbus-proxy tini openbox iproute2 libglib2.0-bin gsettings-desktop-schemas
       - name: Install scoped XSettings controller dependency
-        if: ${{ matrix.scope == 'ordinary-a6-create-review' }}
+        if: ${{ matrix.scope == 'ordinary-create-observe' }}
         continue-on-error: true
         timeout-minutes: 3
         run: sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends xsettingsd
@@ -55,238 +55,6 @@ jobs:
           KAR13_DRIVER_SHA: ${{ steps.build.outputs.driver_sha }}
           KAR13_NATIVE_DRIVER_SHA: ${{ steps.build.outputs.native_driver_sha }}
         run: python3 tests/linux-desktop/supervisor.py
-      - name: Retain validated synthetic artwork for QA
-        if: ${{ always() && matrix.scope == 'ordinary-a6-remainder' && steps.scope.outputs.artwork != '' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: kar13-a6-remainder-artwork
-          path: ${{ steps.scope.outputs.artwork }}
-          retention-days: 1
-          if-no-files-found: error
-      - name: Seal verified private Create focus evidence
-        id: encrypt_create
-        if: ${{ always() && matrix.scope == 'ordinary-a6-create-review' && steps.scope.outputs.create_review == 'ready' }}
-        env:
-          KAR13_BUILD_SHA: ${{ steps.build.outputs.artifact_sha }}
-        run: |
-          python3 - <<'PY'
-          import hashlib
-          import io
-          import json
-          import os
-          from pathlib import Path
-          import re
-          import stat
-          import struct
-          import subprocess
-          import tempfile
-          import zipfile
-          import zlib
-
-          CERT = b"""-----BEGIN CERTIFICATE-----
-          MIIELTCCApWgAwIBAgIUV7ix1RnNPd9NE25luknpP+LrdNUwDQYJKoZIhvcNAQEL
-          BQAwJjEkMCIGA1UEAwwbS0FSMTMgb25lLXVzZSBDcmVhdGUgcmV2aWV3MB4XDTI2
-          MTEzMDIwMDE1M1oXDTI2MTIwMzIwMDE1M1owJjEkMCIGA1UEAwwbS0FSMTMgb25l
-          LXVzZSBDcmVhdGUgcmV2aWV3MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKC
-          AYEAzKe9CX3WgorGW/sHbrpLp0IHRSUZQAEpGLGdjVcBp/xGuRGVd8fmxE+j0QC8
-          XCet1H/NZsfLK5yZVAfMRe9nJTOG47SSnvriG9+2D50fNVfAjt3EnIfzmAuq5n+G
-          sgNlaqxeOMkJGmqJpIw894aJWIZeWV75B/AlaF8j4ZyORWXPDiPKKfU+XJihLz9Y
-          2AclEidAGjCiu9atwETv9JJSwlVE/eWoASBENkazjLpL1M52Am9YA2+SsLTrgPnT
-          dJAWbXoOnEEDQclMchQHCLQI6144dEyWKnw5hWyaaNOFXAnFubtJGUASxn6qSG37
-          aimoht9B2VdVDlCA8l5CeoGRby8R9FhWUDstZnWT80gOY1ixjZNVq4EcGHFyER4Q
-          OjLRP25SXBeENekuDjiK4PJDBa21TruLSItxOnln1mDqxjt7OFkHYPfoWjifXuev
-          CtzJc4RfzJe0kCK8oH6eNHwroraTaFeiuARl7Q5b514TGWhhfg/ZgcmGkkbrWkQ6
-          8+BxAgMBAAGjUzBRMB0GA1UdDgQWBBRNkS/Ev1tB6ToKiJHb/uZs37kfRzAfBgNV
-          HSMEGDAWgBRNkS/Ev1tB6ToKiJHb/uZs37kfRzAPBgNVHRMBAf8EBTADAQH/MA0G
-          CSqGSIb3DQEBCwUAA4IBgQB5MAaeEN7hEedF5+gF0NAvqSuu8wqvYI65YYOzB4Lw
-          88ZcFF9WBuN4FTeAyoB4dYJk31+haFez1QVCjq1FKZEhU2PoUqkzSc7r/WO4l+PT
-          q48NyyZB2Pa58sQ47WyTkvEdSZDWlAWIQsaMfGbCL+JmeFzLmTmajFFhkQYkT08F
-          tfn+wMitFHRfcWuTLaufoJhdo4a2kSYvFqAVhY4cEFY5cSbhZhq57Lna0lgNVnSC
-          U+qtmbV9BSnuVaQciWKLGJB5QcGyU8pHw15uKJxdpJ4rfGwJ+NDMLkpYyEXVJSYb
-          YivLQhTMuyVmi5rNN9K8EV46VwEO1MdRC9scSwoN4wwZzuEONFDOlJeONSKJZWwT
-          LwXfugCyuuWaViYnUWGrAmDvYHbC+IcCuGAh1EsbX8OOOTL6GbUHQoZQbvXbX/RG
-          TC1lWrA15uThqNZqx8JgnBUxI4ss8g3fk5XpQu6fNcBgE9by8bFgKIURgiNHMCsb
-          tTmAQhF8mCtpvzzimGwCvYc=
-          -----END CERTIFICATE-----
-          """
-          CERT_SHA256 = "d82f5da2940c024d4ffc430df79529f11f30da111a991404ea9a455417933862"
-          ROLES = {"CREATE_AS_TABBED": "create-as-tabbed.png"}
-          CLIP_EDGES = ("TOP", "RIGHT", "BOTTOM", "LEFT")
-          HEX = re.compile(r"[0-9a-f]{64}\Z")
-
-          def require(condition):
-              if not condition:
-                  raise ValueError("invalid review packet")
-
-          def digest(data):
-              return hashlib.sha256(data).hexdigest()
-
-          def exact_regular(fd):
-              entry = os.fstat(fd)
-              require(stat.S_ISREG(entry.st_mode) and entry.st_uid == os.geteuid()
-                      and entry.st_nlink == 1 and not entry.st_mode & 0o077)
-              return entry
-
-          def read_leaf(directory, name, maximum):
-              with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory), "rb") as leaf:
-                  first = exact_regular(leaf.fileno())
-                  require(0 < first.st_size <= maximum)
-                  value = leaf.read(maximum + 1)
-                  last = exact_regular(leaf.fileno())
-                  require((last.st_dev, last.st_ino, last.st_size, last.st_mtime_ns)
-                          == (first.st_dev, first.st_ino, first.st_size, first.st_mtime_ns)
-                          and len(value) == first.st_size)
-                  return value, (last.st_dev, last.st_ino, last.st_size, last.st_mtime_ns)
-
-          def opaque_crop(data):
-              require(data[:8] == b"\x89PNG\r\n\x1a\n")
-              position = 8
-              width = None
-              pieces = []
-              ended = False
-              while position + 12 <= len(data):
-                  length, kind = struct.unpack_from(">I4s", data, position)
-                  end = position + 12 + length
-                  require(end <= len(data))
-                  part = data[position + 8:end - 4]
-                  require(zlib.crc32(kind + part) == struct.unpack_from(">I", data, end - 4)[0])
-                  if kind == b"IHDR" and position == 8 and length == 13:
-                      width, height, depth, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", part)
-                      require(0 < width <= 512 and 0 < height <= 256
-                              and (depth, color, compression, filtering, interlace) == (8, 2, 0, 0, 0))
-                  elif kind == b"IDAT" and width is not None and not ended:
-                      require(len(pieces) < 64 and length > 0)
-                      pieces.append(part)
-                  elif kind == b"IEND" and pieces and length == 0 and end == len(data):
-                      ended = True
-                  else:
-                      raise ValueError("unexpected PNG chunk")
-                  position = end
-              require(ended and position == len(data))
-              row = 1 + width * 3
-              decoder = zlib.decompressobj()
-              raw = decoder.decompress(b"".join(pieces), row * height + 1)
-              require(decoder.eof and not decoder.unused_data and not decoder.unconsumed_tail
-                      and len(raw) == row * height and all(raw[i] <= 4 for i in range(0, len(raw), row)))
-              return width, height
-
-          def verify_create_frame(frame, dimensions):
-              require(set(frame) == {'role', 'sha256', 'parentSha256', 'geometry', 'timing', 'naturalScroll'}
-                      and type(frame['naturalScroll']) is bool)
-              g = frame['geometry']
-              require(set(g) == {'viewportWidth', 'viewportHeight', 'dpr', 'cropWidth', 'cropHeight', 'clippedEdges'}
-                      and (g['viewportWidth'], g['viewportHeight'], g['dpr']) == (300, 240, 2)
-                      and (g['cropWidth'], g['cropHeight']) == dimensions)
-              edges = g['clippedEdges']
-              require(type(edges) is list and edges == [edge for edge in CLIP_EDGES if edge in edges])
-              timing = frame['timing']
-              require(set(timing) == {'tabAtMs', 'beforeMs', 'afterMs'}
-                      and all(type(value) in (int, float) for value in timing.values())
-                      and 0 <= timing['tabAtMs'] <= timing['beforeMs'] <= timing['afterMs'] <= 120000)
-
-          def openssl(*arguments, data):
-              result = subprocess.run(["/usr/bin/openssl", *arguments], input=data, capture_output=True,
-                                      timeout=20, check=False)
-              require(result.returncode == 0 and bool(result.stdout))
-              return result.stdout
-
-          def main():
-              runner = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-              source = runner / "kar13-create-review-source"
-              require(source.resolve(strict=True) == source)
-              source_head = os.environ["KAR13_SOURCE_HEAD"]
-              artifact = os.environ["KAR13_BUILD_SHA"]
-              run_id = os.environ["GITHUB_RUN_ID"]
-              attempt = os.environ["GITHUB_RUN_ATTEMPT"]
-              job = os.environ["GITHUB_JOB"]
-              require(re.fullmatch(r"[0-9a-f]{40}", source_head) and HEX.fullmatch(artifact)
-                      and re.fullmatch(r"[1-9][0-9]{0,20}", run_id)
-                      and re.fullmatch(r"[1-9][0-9]{0,4}", attempt) and job == "linux-desktop")
-              directory = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
-              try:
-                  private = os.fstat(directory)
-                  require(private.st_uid == os.geteuid() and stat.S_IMODE(private.st_mode) == 0o700)
-                  manifest, identity = read_leaf(directory, "manifest.json", 16384)
-                  entries = {"manifest.json": (manifest, identity)}
-                  declaration = json.loads(manifest)
-                  require(set(declaration) == {'schema', 'frames'} and declaration['schema'] == 'kar13-create-review-v1')
-                  frames = declaration['frames']
-                  require(type(frames) is list and len(frames) == 1)
-                  roles = []
-                  for frame in frames:
-                      role = frame["role"]
-                      require(role in ROLES and role not in roles and HEX.fullmatch(frame["sha256"])
-                              and HEX.fullmatch(frame["parentSha256"]))
-                      roles.append(role)
-                      image, identity = read_leaf(directory, ROLES[role], 410000)
-                      require(digest(image) == frame["sha256"])
-                      verify_create_frame(frame, opaque_crop(image))
-                      entries[ROLES[role]] = (image, identity)
-                  require(roles == [role for role in ROLES if role in roles] and set(os.listdir(directory)) == set(entries))
-                  package = io.BytesIO()
-                  with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_STORED) as archive:
-                      for name, (payload, _) in entries.items():
-                          archive.writestr(name, payload)
-                  certificate = openssl("x509", "-outform", "DER", data=CERT)
-                  require(digest(certificate) == CERT_SHA256)
-                  with tempfile.TemporaryDirectory(prefix="kar13-public-recipient-", dir=runner) as cert_dir:
-                      recipient = Path(cert_dir) / "recipient.pem"
-                      recipient.write_bytes(CERT)
-                      encrypted = openssl("cms", "-encrypt", "-binary", "-outform", "DER", "-aes-256-gcm",
-                                          "-recip", str(recipient), "-keyopt", "rsa_padding_mode:oaep",
-                                          "-keyopt", "rsa_oaep_md:sha256", "-keyopt", "rsa_mgf1_md:sha256",
-                                          data=package.getvalue())
-                  require(0 < len(encrypted) <= 450000)
-                  structure = openssl("cms", "-cmsout", "-print", "-inform", "DER", data=encrypted)
-                  require(b"authEnvelopedData" in structure and b"algorithm: aes-256-gcm" in structure
-                          and b"algorithm: rsaesOaep" in structure and structure.count(b":sha256") >= 2
-                          and b":mgf1" in structure)
-                  for name, (_, expected) in entries.items():
-                      current = os.stat(name, dir_fd=directory, follow_symlinks=False)
-                      require((current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) == expected
-                              and stat.S_ISREG(current.st_mode))
-                  require(set(os.listdir(directory)) == set(entries))
-                  for name in entries:
-                      os.unlink(name, dir_fd=directory)
-                  require(not os.listdir(directory))
-                  root_entry = source.lstat()
-                  require((private.st_dev, private.st_ino) == (root_entry.st_dev, root_entry.st_ino))
-                  source.rmdir()
-              finally:
-                  os.close(directory)
-              dst = Path(tempfile.mkdtemp(prefix="kar13-create-envelope-", dir=runner)) / "create-review.cms"
-              with dst.open("xb") as envelope:
-                  envelope.write(encrypted)
-              with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
-                  output.write(f"envelope={dst}\n")
-              print(json.dumps({
-                  "schema": "kar13-create-review-envelope-v1",
-                  "sourceHead": source_head,
-                  "runId": run_id,
-                  "attempt": attempt,
-                  "job": job,
-                  "artifactSha256": artifact,
-                  "certificateSha256": CERT_SHA256,
-                  "ciphertextSha256": digest(encrypted),
-                  "ciphertextBytes": len(encrypted),
-                  "manifestSha256": digest(manifest),
-                  "roles": roles,
-                  "plaintextUnlinked": True,
-              }, sort_keys=True))
-
-          try:
-              main()
-          except (OSError, ValueError, TypeError, KeyError, struct.error, subprocess.SubprocessError, zlib.error):
-              raise SystemExit("CREATE_REVIEW_ENCRYPTION_OR_CUSTODY_UNAVAILABLE")
-          PY
-      - name: Retain encrypted Create focus evidence
-        if: ${{ always() && steps.encrypt_create.outcome == 'success' && steps.encrypt_create.outputs.envelope != '' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: kar13-a6-create-encrypted-focus-review
-          path: ${{ steps.encrypt_create.outputs.envelope }}
-          retention-days: 1
-          if-no-files-found: error
       - name: State scope disposition
         if: always()
         env:
@@ -306,21 +74,22 @@ jobs:
           elif a3 not in ("PASS", "INCOMPLETE", "NOT_RUN"):
               a3 = "UNMEASURED"
           result = {
-              "schema": "kar13-linux-disposition-v1",
+              "schema": "linux-desktop-disposition-v3",
+              "imageTransfer": "DISABLED",
               "mode": mode + "-ubuntu-26.04",
               "build": os.environ["BUILD_OUTCOME"],
               "scope": os.environ["SCOPE_OUTCOME"],
               "a3": a3,
-              "a5": "SEPARATE_PREVIOUS_RUN",
+              "postcommitReplay": "SEPARATE_PREVIOUS_RUN",
               "independentQa": "PENDING",
               "sonar": "SEPARATE",
               "windows": "SEPARATE",
           }
-          if mode in ("ordinary-a6-remainder", "ordinary-a6-narrow-focus", "ordinary-a6-motion", "ordinary-a6-create-review"):
+          if mode in ("ordinary-a6-remainder", "ordinary-a6-narrow-focus", "ordinary-a6-motion", "ordinary-create-observe"):
               result["a6Early"] = "SEPARATE_PREVIOUS_RUN"
-          if mode in ("ordinary-a6-narrow-focus", "ordinary-a6-motion", "ordinary-a6-create-review"):
+          if mode in ("ordinary-a6-narrow-focus", "ordinary-a6-motion", "ordinary-create-observe"):
               result["a6Compact600"] = "SEPARATE_PREVIOUS_RUN"
-          if mode == "ordinary-a6-create-review":
+          if mode == "ordinary-create-observe":
               result["a6WideMotion"] = "SEPARATE_PREVIOUS_RUN"
           print(json.dumps(result, sort_keys=True))
           passes = result["build"] == result["scope"] == "success"

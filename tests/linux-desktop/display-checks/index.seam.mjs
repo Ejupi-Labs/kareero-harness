@@ -110,7 +110,7 @@ test('Create review renderer exclusion rejects overlapping paint, text and gener
     const style=(background='rgba(0, 0, 0, 0)')=>({display:'block',visibility:'visible',opacity:'1',boxShadow:'none',filter:'none',transform:'none',perspective:'none',clipPath:'none',mixBlendMode:'normal',textShadow:'none',backgroundImage:'none',backgroundColor:background,outlineStyle:'none',outlineWidth:'0px',outlineOffset:'0px',outlineColor:'rgb(21, 78, 117)',contain:'none',overflowX:'visible',overflowY:'visible',fontSize:'16px',animationName:'none',transitionDuration:'0s',getPropertyValue:k=>k.startsWith('border-')&&k.endsWith('-width')||k==='-webkit-text-stroke-width'?'0px':'none'});
     const element=(parent,geometry,ownStyle)=>({parentElement:parent,ownStyle,getBoundingClientRect:()=>geometry,getClientRects:()=>[geometry],contains(other){for(let n=other;n;n=n.parentElement)if(n===this)return true;return false;},matches:q=>q===':focus-visible'});
     const html=element(null,r(0,0,300,240),style('rgb(246, 240, 234)')),body=element(html,r(0,0,300,240),style()),target=element(body,r(30,220,130,40),{...style('rgb(150, 61, 34)'),outlineStyle:'solid',outlineWidth:'3px',outlineOffset:'3px',filter:hover?'brightness(.92)':'none'});
-    const label={nodeType:3,nodeValue:'Create a goal',parentElement:target};Object.assign(target,{tagName:'BUTTON',type:'button',dataset:{focus:'create'},childNodes:[label],firstChild:label,textContent:'Create a goal'});
+    const label={nodeType:3,nodeValue:'Create a goal',parentElement:target};Object.assign(target,{isConnected:true,disabled:false,getAttribute:()=>null,tagName:'BUTTON',type:'button',dataset:{focus:'create'},childNodes:[label],firstChild:label,textContent:'Create a goal'});
     const nodes=[html,body,target];if(overlay){const n=element(body,r(60,225,12,10),style());n.ownStyle.pointerEvents='none';nodes.push(n);}
     const foreign={nodeValue:'private',parentElement:body};let visited=false;const doc={documentElement:html,activeElement:target,elementFromPoint:()=>target,querySelector:q=>q==='[data-action="create"]'?target:q==='.app-shell'?{dataset:{route:'today'}}:q==='.saved-section'?{textContent:'No saved goals yet.'}:null,querySelectorAll:q=>q==='[data-action="create"]'?[target]:nodes,createTreeWalker:()=>({nextNode:()=>text&&!visited?(visited=true,foreign):null}),createRange:()=>({selectNodeContents(){},getClientRects:()=>[r(65,226,8,8)],detach(){}})};
     const context={window:{getSelection:()=>({isCollapsed:!selection})},document:doc,MutationObserver:class{observe(){}takeRecords(){return []}},NodeFilter:{SHOW_TEXT:4},performance:{timeOrigin:5000,now:()=>100},location:{origin:'null',href:'tauri://localhost/index.html'},innerWidth:300,innerHeight:240,devicePixelRatio:2,scrollY:0,getComputedStyle:(e,p)=>p?{...style(),textShadow:letterEffect&&e===target&&p==='::first-letter'?'1px 1px red':'none',content:pseudo&&e===body?'"X"':'none'}:e.ownStyle};
@@ -1227,5 +1227,57 @@ test('measured scale qualifications pass the actual common checkpoint schema',as
     await runA6({startSession:async({scenario})=>{if(scenario==='a6-narrow')return session;throw unsupported();},record:sink});
     assert.equal(rows[4].evidence.checkpoints.textScale.qualification,scaleEffect==='narrow'?'NARROWER_CSS':scaleEffect==='text200'?'TEXT_200':'NOT_EFFECTIVE');
     assert.equal(rows[4].status,scaleEffect==='none'?'blocked':'pass');
+  }
+});
+
+test('non-image Create observation preserves trusted geometry and never captures',async()=>{
+  for(const mode of ['clipped','visible','outside','invalid','missing','overflow','duplicate','stale','unclosed']) {
+    let tick=0,renderer=100,overridden=false,scaled=false,active=2,scroll=0,event=null,captures=0;const rows=[],emitted=[];
+    const sink=createRecorder({artifactSha256:'d'.repeat(64),emit:line=>emitted.push(JSON.parse(line))});
+    const bind=()=>({sessionId:'observe',appSha256:'d'.repeat(64),appPid:103,displayId:':99',windowId:'126',targetId:'t',profileId:'a6-narrow',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:mode!=='stale'||tick<7,monotonicMs:++tick});
+    const metric=()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:renderer+=10,width:scaled?300:overridden?600:960,height:scaled?240:overridden?480:700,dpr:scaled?2:1,visualWidth:scaled?300:overridden?600:960,visualHeight:scaled?240:overridden?480:700});
+    const session={bind:async()=>bind(),setViewport:async()=>{overridden=true;return {source:'x11',method:'xdotool-windowsize',clientWidth:600,clientHeight:480};},setTextScale:async()=>{scaled=true;return {source:'gtk-xsettings',setting:'Xft/DPI',requested:196608,observed:196608,units:'dpi-times-1024',clientWidth:600,clientHeight:480,devicePixelRatio:2};},observeRenderer:async script=>{
+      const m=metric();if(script.includes('A6_SCALE'))return {...m,rootFontPx:16,controlFontPx:16,glyphWidthPx:200,glyphHeightPx:12};
+      if(script.includes('A6_EDGE_ARM'))return {...m,route:'today',scrollY:scroll,from:active,targetId:1,emptyReady:true};
+      if(script.includes('A6_EDGE_STATE')){const rect=mode==='missing'?null:{x:mode==='outside'?400:30,y:mode==='visible'?50:220,width:mode==='invalid'?0:mode==='overflow'?Number.MAX_VALUE:130,height:40};return {...m,route:'today',scrollY:scroll,targetId:1,activeId:active,focusVisible:active===1,uniqueTarget:mode!=='duplicate',rect,outlineStyle:'solid',outlineWidth:mode==='overflow'?Number.MAX_VALUE:3,outlineOffset:3,safe:true,event};}
+      return {...m,route:'today',actionHit:false};
+    },input:async()=>{const before=bind(),from=active;event={key:'Tab',trusted:true,shift:false,ctrl:false,alt:false,meta:false,from,active:from,targetId:1,timeOrigin:5000,eventTime:renderer+1,listenerTime:renderer+2};active=1;scroll=12;return {bindingBefore:before,bindingAfter:bind()};},capture:async()=>{captures++;throw Error('capture forbidden')},close:async()=>{if(mode==='unclosed')throw Error('close unknown');return closed();}};
+    await runA6({selection:'create-observe',startSession:async()=>session,record:async(result,extra)=>{rows.push({result,extra});await sink(result,extra)}});
+    assert.equal(captures,0,mode);assert.equal(rows.length,1);assert.equal(emitted.length,1);const {result,extra}=rows[0];assert.equal(result.status,['clipped','visible','outside'].includes(mode)?'pass':'blocked');assert.equal(extra,undefined);
+    if(['clipped','visible','outside'].includes(mode)){
+      assert.equal(result.cleanup,'closed');assert.equal(result.reason,undefined);
+      assert.equal(result.evidence.checkpoints.createKeyboardFocus,true);
+      assert.deepEqual(result.evidence.checkpoints.focusObservations.create.asTabbed,{geometry:{clipped:'CLIPPED',visible:'FULLY_VISIBLE',outside:'OUTSIDE'}[mode],registration:'UNAVAILABLE',paint:'UNAVAILABLE'});
+    }
+    if(['invalid','missing','overflow'].includes(mode)){assert.equal(result.reason,'Create focus geometry unavailable');assert.equal(result.evidence.checkpoints.focusObservations,undefined)}
+    if(['clipped','visible','outside','invalid','missing','overflow'].includes(mode)){
+      const {spawnSync}=await import('node:child_process');
+      const code="import json,sys,importlib.util; sys.path.insert(0,'tests/linux-desktop'); import supervisor as s; q=importlib.util.spec_from_file_location('seam','tests/linux-desktop/ordinary-receipt.seam.py'); m=importlib.util.module_from_spec(q); q.loader.exec_module(m); row=json.load(sys.stdin); cases={'capability':'PASS','a6-narrow':row['status'].upper(),'a6-early':'NOT_RUN','a6-inflight':'NOT_RUN','a6-reduced-startup':'NOT_RUN','a6-600x480':'NOT_RUN'}; trace=m.close_trace(); trace['settingsRestore']='RESTORED'; ev={'capabilityStartup':'VERIFIED','capability':{'liveBinding':True,'loopbackListenersOwned':True,'rendererSandboxObserved':True,'normalCloseAndFamilyZero':True},'ordinaryCloseTraces':{'a6-narrow':trace}}; rows=s.validate_a6([row],cases,'d'*64,{'a6-narrow':trace},'create-observe'); s.validate_nonimage_create(rows,cases,ev)";
+      const child=spawnSync(process.platform==='win32'?'python':'python3',['-B','-c',code],{input:JSON.stringify(emitted[0]),encoding:'utf8'});
+      assert.equal(child.status,0,child.stderr);assert.ok(!JSON.stringify(emitted[0]).includes('createReviewRetained'));
+    }
+    if(mode==='duplicate'){assert.equal(result.reason,'Create target unavailable after Tab');assert.equal(result.evidence?.checkpoints?.createKeyboardFocus,undefined)}
+    if(['stale','unclosed'].includes(mode))assert.equal(result.evidence?.checkpoints?.focusObservations,undefined);
+  }
+});
+
+test('actual post-Tab Create witness rejects a newly duplicated control without capture',async()=>{
+  for(const duplicate of [false,true]){
+    let tick=0,now=100,overridden=false,scaled=false,captures=0,listener=null;const emitted=[];
+    const original={tagName:'BUTTON',type:'button',dataset:{focus:'create'},isConnected:true,disabled:false,getAttribute:()=>null,childNodes:[{nodeType:3}],firstChild:{nodeType:3},textContent:'Create a goal',matches:()=>true,getBoundingClientRect:()=>({x:30,y:220,width:130,height:40,left:30,top:220,right:160,bottom:260})};
+    const initial={};const document={activeElement:initial,documentElement:{},querySelector:q=>q==='[data-action="create"]'?original:q==='.app-shell'?{dataset:{route:'today'}}:q==='.saved-section'?{textContent:'No saved goals yet.'}:null,querySelectorAll:q=>q==='[data-action="create"]'?(duplicate&&document.activeElement===original?[original,{}]:[original]):[]};
+    const window={addEventListener:(_type,fn)=>{listener=fn},getSelection:()=>({isCollapsed:true})};
+    const context={window,document,AbortController,MutationObserver:class{observe(){}takeRecords(){return []}},performance:{timeOrigin:5000,now:()=>now+=10},location:{origin:'null',href:'tauri://localhost/index.html'},innerWidth:300,innerHeight:240,devicePixelRatio:2,scrollY:0,getComputedStyle:()=>({outlineStyle:'solid',outlineWidth:'3px',outlineOffset:'3px',outlineColor:'rgb(21, 78, 117)',backgroundColor:'rgb(150, 61, 34)'})};
+    const bind=()=>({sessionId:'actual-edge',appSha256:'d'.repeat(64),appPid:103,displayId:':99',windowId:'126',targetId:'t',profileId:'a6-narrow',origin:'null',documentUrl:'tauri://localhost/index.html',foreground:true,monotonicMs:++tick});
+    const metric=()=>({origin:'null',documentUrl:'tauri://localhost/index.html',timeOrigin:5000,now:now+=10,width:scaled?300:overridden?600:960,height:scaled?240:overridden?480:700,dpr:scaled?2:1,visualWidth:scaled?300:overridden?600:960,visualHeight:scaled?240:overridden?480:700});
+    const session={bind:async()=>bind(),setViewport:async()=>{overridden=true;return {source:'x11',method:'xdotool-windowsize',clientWidth:600,clientHeight:480}},setTextScale:async()=>{scaled=true;return {source:'gtk-xsettings',setting:'Xft/DPI',requested:196608,observed:196608,units:'dpi-times-1024',clientWidth:600,clientHeight:480,devicePixelRatio:2}},observeRenderer:async script=>{
+      if(script.includes('A6_EDGE_ARM')||script.includes('A6_EDGE_STATE'))return runInNewContext(`(function(){${script}})`,context)();
+      const m=metric();if(script.includes('A6_SCALE'))return {...m,rootFontPx:16,controlFontPx:16,glyphWidthPx:200,glyphHeightPx:12};return {...m,route:'today',actionHit:false};
+    },input:async()=>{const before=bind();listener({key:'Tab',isTrusted:true,shiftKey:false,ctrlKey:false,altKey:false,metaKey:false,target:document.activeElement,timeStamp:now+1});document.activeElement=original;context.scrollY=12;return {bindingBefore:before,bindingAfter:bind()}},capture:async()=>{captures++;throw Error('capture forbidden')},close:async()=>closed()};
+    const sink=createRecorder({artifactSha256:'d'.repeat(64),emit:line=>emitted.push(JSON.parse(line))});
+    await runA6({selection:'create-observe',startSession:async()=>session,record:sink});
+    assert.equal(captures,0);assert.equal(emitted.length,1);
+    if(duplicate){assert.equal(emitted[0].status,'blocked');assert.equal(emitted[0].evidence?.checkpoints?.createKeyboardFocus,undefined)}
+    else{assert.equal(emitted[0].status,'pass');assert.equal(emitted[0].evidence.checkpoints.focusObservations.create.asTabbed.geometry,'CLIPPED')}
   }
 });
