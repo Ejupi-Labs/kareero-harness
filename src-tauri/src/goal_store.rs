@@ -17,6 +17,9 @@ const SCHEMA: &str = "CREATE TABLE goals (id TEXT PRIMARY KEY NOT NULL, title TE
 const TIMESTAMP: &[BorrowedFormatItem<'_>] =
     format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z");
 const BUSY_TIMEOUT: Duration = Duration::from_millis(500);
+// Cover first creation and all local opens so a create_new descriptor cannot
+// close after a different thread has opened the same goal database in SQLite.
+static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Clone)]
 pub struct GoalStore {
@@ -32,6 +35,7 @@ impl GoalStore {
 
     fn connection(&self) -> Result<Connection, GoalError> {
         let unavailable = || GoalError::code(ErrorCode::StoreUnavailable);
+        let opening = OPENING.lock().map_err(|_| unavailable())?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
@@ -57,6 +61,7 @@ impl GoalStore {
         }
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let mut db = Connection::open_with_flags(&path, flags).map_err(|_| unavailable())?;
+        drop(opening);
         db.busy_timeout(BUSY_TIMEOUT).map_err(|_| unavailable())?;
         let check: String = db
             .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
@@ -127,6 +132,7 @@ impl GoalStore {
         &self,
     ) -> Result<Option<(Connection, crate::store_file::StoreFile)>, GoalError> {
         let unavailable = || GoalError::code(ErrorCode::StoreUnavailable);
+        let opening = OPENING.lock().map_err(|_| unavailable())?;
         if !crate::store_file::directory_exists(&self.directory).map_err(|_| unavailable())? {
             return Ok(None);
         }
@@ -152,6 +158,7 @@ impl GoalStore {
         }
         let binding = crate::store_file::StoreFile::bind(&self.directory, "goals.sqlite3", false)
             .map_err(|_| unavailable())?;
+        #[cfg(windows)]
         binding.rollback_header(false).map_err(|_| unavailable())?;
         let db = Connection::open_with_flags(
             &path,
@@ -160,6 +167,11 @@ impl GoalStore {
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(|_| unavailable())?;
+        drop(opening);
+        #[cfg(unix)]
+        binding
+            .rollback_header(&db, false)
+            .map_err(|_| unavailable())?;
         db.busy_timeout(BUSY_TIMEOUT).map_err(|_| unavailable())?;
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -422,6 +434,48 @@ fn is_pristine_empty(db: &Connection) -> Result<bool, GoalError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "child-only independent goal writer"]
+    fn independent_goal_writer_probe() {
+        let path = std::env::var_os("KAREERO_GOAL_LOCK_PROBE").expect("owned child path");
+        let db = Connection::open(path).unwrap();
+        db.busy_timeout(Duration::from_millis(100)).unwrap();
+        let error = db.execute_batch("BEGIN IMMEDIATE").unwrap_err();
+        assert!(
+            matches!(error, rusqlite::Error::SqliteFailure(code, _) if code.code == rusqlite::ErrorCode::DatabaseBusy || code.code == rusqlite::ErrorCode::DatabaseLocked)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_goal_read_does_not_release_local_goal_writer_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = GoalStore::new(temp.path());
+        let input = CreateGoalInput {
+            id: "9a468e69-4375-44e4-95e8-e0dfe2a8225c".into(),
+            title: "Goal".into(),
+            aim: None,
+        };
+        store.create_goal(input.clone()).unwrap();
+        let path = temp.path().join("goals.sqlite3");
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(store.get_existing_goal(&input.id).unwrap().id, input.id);
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "goal_store::tests::independent_goal_writer_probe",
+                "--ignored",
+            ])
+            .env("KAREERO_GOAL_LOCK_PROBE", &path)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed; 0 failed"));
+        writer.execute_batch("ROLLBACK").unwrap();
+    }
 
     #[test]
     fn existing_goal_authority_refuses_hardlinks_and_wal_without_sidecars() {

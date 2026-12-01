@@ -6,6 +6,9 @@ pub mod goals;
 pub mod listing_fixture;
 pub mod profile_fact_store;
 pub mod profile_facts;
+#[cfg(unix)]
+mod sqlite_header;
+#[cfg_attr(unix, path = "store_file_unix.rs")]
 mod store_file;
 
 use goal_search::SearchService;

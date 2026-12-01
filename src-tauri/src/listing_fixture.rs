@@ -24,7 +24,7 @@ pub fn enter(
     #[cfg(test)]
     record_test_entry(&input.run_id);
     if !store.enter(input)? {
-        return Err(StoreError);
+        return Err(StoreError::Unavailable);
     }
     Ok(FixtureJob {
         directory: directory.to_owned(),
@@ -46,14 +46,14 @@ fn open_manifest(path: &Path) -> Result<File, StoreError> {
         use std::os::windows::fs::OpenOptionsExt;
         options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    options.open(path).map_err(|_| StoreError)
+    options.open(path).map_err(|_| StoreError::Unavailable)
 }
 #[cfg(unix)]
 fn file_identity(file: &File) -> Result<(u64, u64), StoreError> {
     use std::os::unix::fs::MetadataExt;
-    let metadata = file.metadata().map_err(|_| StoreError)?;
+    let metadata = file.metadata().map_err(|_| StoreError::Unavailable)?;
     if !metadata.file_type().is_file() || metadata.nlink() != 1 || metadata.len() > 128 {
-        return Err(StoreError);
+        return Err(StoreError::Unavailable);
     }
     Ok((metadata.dev(), metadata.ino()))
 }
@@ -73,9 +73,12 @@ fn file_identity(file: &File) -> Result<(u64, u64), StoreError> {
     if !ok
         || info.nNumberOfLinks != 1
         || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || !file.metadata().map_err(|_| StoreError)?.is_file()
+        || !file
+            .metadata()
+            .map_err(|_| StoreError::Unavailable)?
+            .is_file()
     {
-        return Err(StoreError);
+        return Err(StoreError::Unavailable);
     }
     Ok((
         u64::from(info.dwVolumeSerialNumber),
@@ -87,17 +90,17 @@ fn manifest(directory: &Path) -> Result<Option<Vec<u8>>, StoreError> {
     match fs::symlink_metadata(&path) {
         Ok(m) if m.file_type().is_file() && !m.file_type().is_symlink() && m.len() <= 128 => (),
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        _ => return Err(StoreError),
+        _ => return Err(StoreError::Unavailable),
     }
     let file = open_manifest(&path)?;
     let id = file_identity(&file)?;
-    let before = file.metadata().map_err(|_| StoreError)?;
+    let before = file.metadata().map_err(|_| StoreError::Unavailable)?;
     let mut bytes = Vec::new();
     (&file)
         .take(129)
         .read_to_end(&mut bytes)
-        .map_err(|_| StoreError)?;
-    let after = file.metadata().map_err(|_| StoreError)?;
+        .map_err(|_| StoreError::Unavailable)?;
+    let after = file.metadata().map_err(|_| StoreError::Unavailable)?;
     let rebound = open_manifest(&path)?;
     if file_identity(&rebound)? != id
         || file_identity(&file)? != id
@@ -106,7 +109,7 @@ fn manifest(directory: &Path) -> Result<Option<Vec<u8>>, StoreError> {
         || before.len() != after.len()
         || before.modified().ok() != after.modified().ok()
     {
-        return Err(StoreError);
+        return Err(StoreError::Unavailable);
     }
     Ok(Some(bytes))
 }

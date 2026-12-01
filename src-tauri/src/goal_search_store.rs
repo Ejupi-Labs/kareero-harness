@@ -9,6 +9,10 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+
+// Every local search-store opening takes this lock until SQLite owns its file.
+// The sole create_new descriptor is closed before another local SQLite open.
+static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 use time::{
     OffsetDateTime,
     format_description::{BorrowedFormatItem, well_known::Rfc3339},
@@ -16,7 +20,23 @@ use time::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StoreError;
+pub enum StoreError {
+    Unavailable,
+    Busy,
+}
+impl StoreError {
+    fn from_sqlite(error: rusqlite::Error) -> Self {
+        match error {
+            rusqlite::Error::SqliteFailure(code, _)
+                if code.code == rusqlite::ErrorCode::DatabaseBusy
+                    || code.code == rusqlite::ErrorCode::DatabaseLocked =>
+            {
+                Self::Busy
+            }
+            _ => Self::Unavailable,
+        }
+    }
+}
 type StoredRow = (
     String,
     String,
@@ -42,7 +62,7 @@ pub struct SearchStore {
 pub fn now() -> Result<String, StoreError> {
     OffsetDateTime::now_utc()
         .format(TIMESTAMP)
-        .map_err(|_| StoreError)
+        .map_err(|_| StoreError::Unavailable)
 }
 
 // A missing main file with residual SQLite sidecars is not an authoritative empty ledger.
@@ -50,7 +70,7 @@ fn verified_absent(path: &Path) -> Result<bool, StoreError> {
     match fs::symlink_metadata(path) {
         Ok(_) => return Ok(false),
         Err(e) if e.kind() == ErrorKind::NotFound => (),
-        Err(_) => return Err(StoreError),
+        Err(_) => return Err(StoreError::Unavailable),
     }
     for suffix in ["-journal", "-wal", "-shm"] {
         let mut name = path.as_os_str().to_os_string();
@@ -59,17 +79,17 @@ fn verified_absent(path: &Path) -> Result<bool, StoreError> {
             Ok(_) => {
                 return match fs::symlink_metadata(path) {
                     Ok(_) => Ok(false),
-                    _ => Err(StoreError),
+                    _ => Err(StoreError::Unavailable),
                 };
             }
             Err(e) if e.kind() == ErrorKind::NotFound => (),
-            Err(_) => return Err(StoreError),
+            Err(_) => return Err(StoreError::Unavailable),
         }
     }
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(false),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
-        Err(_) => Err(StoreError),
+        Err(_) => Err(StoreError::Unavailable),
     }
 }
 
@@ -90,7 +110,7 @@ impl std::ops::DerefMut for BoundDb {
 }
 impl BoundDb {
     fn recheck(&self) -> Result<(), StoreError> {
-        self.binding.recheck().map_err(|_| StoreError)
+        self.binding.recheck().map_err(|_| StoreError::Unavailable)
     }
 }
 
@@ -101,6 +121,7 @@ impl SearchStore {
         }
     }
     fn open(&self, write: bool) -> Result<Option<BoundDb>, StoreError> {
+        let opening = OPENING.lock().map_err(|_| StoreError::Unavailable)?;
         let path = self.directory.join("goal-search.sqlite3");
         if write {
             #[cfg(unix)]
@@ -108,12 +129,15 @@ impl SearchStore {
                 use std::os::unix::fs::DirBuilderExt;
                 let mut b = fs::DirBuilder::new();
                 b.recursive(true).mode(0o700);
-                b.create(&self.directory).map_err(|_| StoreError)?;
+                b.create(&self.directory)
+                    .map_err(|_| StoreError::Unavailable)?;
             }
             #[cfg(not(unix))]
-            fs::create_dir_all(&self.directory).map_err(|_| StoreError)?;
-            if !crate::store_file::directory_exists(&self.directory).map_err(|_| StoreError)? {
-                return Err(StoreError);
+            fs::create_dir_all(&self.directory).map_err(|_| StoreError::Unavailable)?;
+            if !crate::store_file::directory_exists(&self.directory)
+                .map_err(|_| StoreError::Unavailable)?
+            {
+                return Err(StoreError::Unavailable);
             }
             verified_absent(&path)?;
             let mut opts = OpenOptions::new();
@@ -126,18 +150,24 @@ impl SearchStore {
             match opts.open(&path) {
                 Ok(f) => drop(f),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
-                Err(_) => return Err(StoreError),
+                Err(_) => return Err(StoreError::Unavailable),
             }
         }
-        if !crate::store_file::directory_exists(&self.directory).map_err(|_| StoreError)? {
-            return if write { Err(StoreError) } else { Ok(None) };
+        if !crate::store_file::directory_exists(&self.directory)
+            .map_err(|_| StoreError::Unavailable)?
+        {
+            return if write {
+                Err(StoreError::Unavailable)
+            } else {
+                Ok(None)
+            };
         }
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound && !write => {
                 return if verified_absent(&path)? {
                     Ok(None)
                 } else {
-                    Err(StoreError)
+                    Err(StoreError::Unavailable)
                 };
             }
             Ok(m) if m.file_type().is_file() && !m.file_type().is_symlink() => {
@@ -146,16 +176,19 @@ impl SearchStore {
                     use std::os::unix::fs::MetadataExt;
                     // The file contains private goals and must remain owner-only.
                     if m.mode() & 0o077 != 0 || m.uid() != unsafe { libc::geteuid() } {
-                        return Err(StoreError);
+                        return Err(StoreError::Unavailable);
                     }
                 }
             }
-            _ => return Err(StoreError),
+            _ => return Err(StoreError::Unavailable),
         }
         let binding =
             crate::store_file::StoreFile::bind(&self.directory, "goal-search.sqlite3", true)
-                .map_err(|_| StoreError)?;
-        binding.rollback_header(write).map_err(|_| StoreError)?;
+                .map_err(|_| StoreError::Unavailable)?;
+        #[cfg(windows)]
+        binding
+            .rollback_header(write)
+            .map_err(|_| StoreError::Unavailable)?;
         let flags = if write {
             OpenFlags::SQLITE_OPEN_READ_WRITE
         } else {
@@ -165,81 +198,89 @@ impl SearchStore {
             &path,
             flags | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
-        .map_err(|_| StoreError)?;
-        db.busy_timeout(TIMEOUT).map_err(|_| StoreError)?;
+        .map_err(|_| StoreError::Unavailable)?;
+        drop(opening);
+        #[cfg(unix)]
+        binding
+            .rollback_header(&db, write)
+            .map_err(|_| StoreError::Unavailable)?;
+        db.busy_timeout(TIMEOUT)
+            .map_err(|_| StoreError::Unavailable)?;
         let check: String = db
             .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
-            .map_err(|_| StoreError)?;
+            .map_err(StoreError::from_sqlite)?;
         if check != "ok" {
-            return Err(StoreError);
+            return Err(StoreError::Unavailable);
         }
         let journal: String = db
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
-            .map_err(|_| StoreError)?;
+            .map_err(|_| StoreError::Unavailable)?;
         if !journal.eq_ignore_ascii_case("delete") {
-            return Err(StoreError);
+            return Err(StoreError::Unavailable);
         }
         if write {
             db.pragma_update(None, "synchronous", "EXTRA")
-                .map_err(|_| StoreError)?;
+                .map_err(|_| StoreError::Unavailable)?;
             let sync: i64 = db
                 .query_row("PRAGMA synchronous", [], |r| r.get(0))
-                .map_err(|_| StoreError)?;
+                .map_err(|_| StoreError::Unavailable)?;
             if sync != 3 {
-                return Err(StoreError);
+                return Err(StoreError::Unavailable);
             }
         }
         let app_id: i64 = db
             .query_row("PRAGMA application_id", [], |r| r.get(0))
-            .map_err(|_| StoreError)?;
+            .map_err(|_| StoreError::Unavailable)?;
         if app_id != 0 {
-            return Err(StoreError);
+            return Err(StoreError::Unavailable);
         }
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .map_err(|_| StoreError)?;
+            .map_err(|_| StoreError::Unavailable)?;
         if version == 0 && write {
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|_| StoreError)?;
+                .map_err(|_| StoreError::Unavailable)?;
             let current: i64 = tx
                 .query_row("PRAGMA user_version", [], |r| r.get(0))
-                .map_err(|_| StoreError)?;
+                .map_err(|_| StoreError::Unavailable)?;
             if current == 0 {
                 let objects: i64 = tx
                     .query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))
-                    .map_err(|_| StoreError)?;
+                    .map_err(|_| StoreError::Unavailable)?;
                 let schema: i64 = tx
                     .query_row("PRAGMA schema_version", [], |r| r.get(0))
-                    .map_err(|_| StoreError)?;
+                    .map_err(|_| StoreError::Unavailable)?;
                 let app: i64 = tx
                     .query_row("PRAGMA application_id", [], |r| r.get(0))
-                    .map_err(|_| StoreError)?;
+                    .map_err(|_| StoreError::Unavailable)?;
                 let pages: i64 = tx
                     .query_row("PRAGMA page_count", [], |r| r.get(0))
-                    .map_err(|_| StoreError)?;
+                    .map_err(|_| StoreError::Unavailable)?;
                 if objects != 0 || schema != 0 || app != 0 || pages > 1 {
-                    return Err(StoreError);
+                    return Err(StoreError::Unavailable);
                 }
-                tx.execute(SCHEMA, []).map_err(|_| StoreError)?;
-                tx.execute(LATEST_INDEX, []).map_err(|_| StoreError)?;
+                tx.execute(SCHEMA, [])
+                    .map_err(|_| StoreError::Unavailable)?;
+                tx.execute(LATEST_INDEX, [])
+                    .map_err(|_| StoreError::Unavailable)?;
                 tx.pragma_update(None, "user_version", 1)
-                    .map_err(|_| StoreError)?;
+                    .map_err(|_| StoreError::Unavailable)?;
             } else if current != 1 {
-                return Err(StoreError);
+                return Err(StoreError::Unavailable);
             }
-            tx.commit().map_err(|_| StoreError)?;
+            tx.commit().map_err(|_| StoreError::Unavailable)?;
         } else if version != 1 {
-            return Err(StoreError);
+            return Err(StoreError::Unavailable);
         }
         let mut statement = db
             .prepare("SELECT type,name,sql FROM sqlite_schema ORDER BY name")
-            .map_err(|_| StoreError)?;
+            .map_err(|_| StoreError::Unavailable)?;
         let objects: Vec<(String, String, Option<String>)> = statement
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .map_err(|_| StoreError)?
+            .map_err(|_| StoreError::Unavailable)?
             .collect::<Result<_, _>>()
-            .map_err(|_| StoreError)?;
+            .map_err(|_| StoreError::Unavailable)?;
         let expected = vec![
             (
                 "table".to_owned(),
@@ -268,53 +309,53 @@ impl SearchStore {
             ),
         ];
         if objects != expected {
-            return Err(StoreError);
+            return Err(StoreError::Unavailable);
         }
         drop(statement);
-        binding.recheck().map_err(|_| StoreError)?;
+        binding.recheck().map_err(|_| StoreError::Unavailable)?;
         Ok(Some(BoundDb { db, binding }))
     }
     pub fn authorize(&self, input: &StartInput) -> Result<(), StoreError> {
-        let mut db = self.open(true)?.ok_or(StoreError)?;
+        let mut db = self.open(true)?.ok_or(StoreError::Unavailable)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| StoreError)?;
-        let request = serde_json::to_string(input).map_err(|_| StoreError)?;
-        tx.execute("INSERT INTO search_runs(run_id,goal_id,review_id,request,authorized_at,phase) VALUES (?1,?2,?3,?4,?5,'authorized')",params![input.run_id,input.goal_id,input.review_id,request,now()?]).map_err(|_| StoreError)?;
-        tx.commit().map_err(|_| StoreError)?;
+            .map_err(|_| StoreError::Unavailable)?;
+        let request = serde_json::to_string(input).map_err(|_| StoreError::Unavailable)?;
+        tx.execute("INSERT INTO search_runs(run_id,goal_id,review_id,request,authorized_at,phase) VALUES (?1,?2,?3,?4,?5,'authorized')",params![input.run_id,input.goal_id,input.review_id,request,now()?]).map_err(|_| StoreError::Unavailable)?;
+        tx.commit().map_err(|_| StoreError::Unavailable)?;
         db.recheck()
     }
     pub fn claim(&self, input: &StartInput) -> Result<bool, StoreError> {
-        let mut db = self.open(true)?.ok_or(StoreError)?;
+        let mut db = self.open(true)?.ok_or(StoreError::Unavailable)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| StoreError)?;
-        let request = serde_json::to_string(input).map_err(|_| StoreError)?;
-        let changed=tx.execute("UPDATE search_runs SET phase='dispatch_claimed' WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='authorized'",params![input.run_id,input.goal_id,input.review_id,request]).map_err(|_|StoreError)?;
-        tx.commit().map_err(|_| StoreError)?;
+            .map_err(|_| StoreError::Unavailable)?;
+        let request = serde_json::to_string(input).map_err(|_| StoreError::Unavailable)?;
+        let changed=tx.execute("UPDATE search_runs SET phase='dispatch_claimed' WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='authorized'",params![input.run_id,input.goal_id,input.review_id,request]).map_err(|_|StoreError::Unavailable)?;
+        tx.commit().map_err(|_| StoreError::Unavailable)?;
         db.recheck()?;
         Ok(changed == 1)
     }
     pub fn enter(&self, input: &StartInput) -> Result<bool, StoreError> {
-        let mut db = self.open(true)?.ok_or(StoreError)?;
+        let mut db = self.open(true)?.ok_or(StoreError::Unavailable)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| StoreError)?;
-        let request = serde_json::to_string(input).map_err(|_| StoreError)?;
-        let authorized:Option<String>=tx.query_row("SELECT authorized_at FROM search_runs WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NULL",params![input.run_id,input.goal_id,input.review_id,request],|r|r.get(0)).optional().map_err(|_|StoreError)?;
+            .map_err(|_| StoreError::Unavailable)?;
+        let request = serde_json::to_string(input).map_err(|_| StoreError::Unavailable)?;
+        let authorized:Option<String>=tx.query_row("SELECT authorized_at FROM search_runs WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NULL",params![input.run_id,input.goal_id,input.review_id,request],|r|r.get(0)).optional().map_err(|_|StoreError::Unavailable)?;
         let Some(authorized) = authorized else {
-            tx.rollback().map_err(|_| StoreError)?;
+            tx.rollback().map_err(|_| StoreError::Unavailable)?;
             return Ok(false);
         };
         let entered = now()?;
         if !authorized.ends_with('Z')
-            || OffsetDateTime::parse(&authorized, &Rfc3339).map_err(|_| StoreError)?
-                > OffsetDateTime::parse(&entered, &Rfc3339).map_err(|_| StoreError)?
+            || OffsetDateTime::parse(&authorized, &Rfc3339).map_err(|_| StoreError::Unavailable)?
+                > OffsetDateTime::parse(&entered, &Rfc3339).map_err(|_| StoreError::Unavailable)?
         {
-            return Err(StoreError);
+            return Err(StoreError::Unavailable);
         }
-        let changed=tx.execute("UPDATE search_runs SET entered_at=?5 WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NULL",params![input.run_id,input.goal_id,input.review_id,request,entered]).map_err(|_|StoreError)?;
-        tx.commit().map_err(|_| StoreError)?;
+        let changed=tx.execute("UPDATE search_runs SET entered_at=?5 WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NULL",params![input.run_id,input.goal_id,input.review_id,request,entered]).map_err(|_|StoreError::Unavailable)?;
+        tx.commit().map_err(|_| StoreError::Unavailable)?;
         db.recheck()?;
         Ok(changed == 1)
     }
@@ -325,16 +366,16 @@ impl SearchStore {
         outcome: &SearchOutcome,
     ) -> Result<(), StoreError> {
         if !valid_outcome(outcome, &input.fixture_input) {
-            return Err(StoreError);
+            return Err(StoreError::Unavailable);
         }
-        let mut db = self.open(true)?.ok_or(StoreError)?;
+        let mut db = self.open(true)?.ok_or(StoreError::Unavailable)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| StoreError)?;
-        let request = serde_json::to_string(input).map_err(|_| StoreError)?;
-        let json = serde_json::to_string(outcome).map_err(|_| StoreError)?;
-        let bound:Option<(String,String)>=tx.query_row("SELECT authorized_at,entered_at FROM search_runs WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NOT NULL AND outcome IS NULL",params![input.run_id,input.goal_id,input.review_id,request],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|StoreError)?;
-        let (authorized, entered) = bound.ok_or(StoreError)?;
+            .map_err(|_| StoreError::Unavailable)?;
+        let request = serde_json::to_string(input).map_err(|_| StoreError::Unavailable)?;
+        let json = serde_json::to_string(outcome).map_err(|_| StoreError::Unavailable)?;
+        let bound:Option<(String,String)>=tx.query_row("SELECT authorized_at,entered_at FROM search_runs WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NOT NULL AND outcome IS NULL",params![input.run_id,input.goal_id,input.review_id,request],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|StoreError::Unavailable)?;
+        let (authorized, entered) = bound.ok_or(StoreError::Unavailable)?;
         if expected.run_id != input.run_id
             || expected.goal_id != input.goal_id
             || expected.review_id != input.review_id
@@ -345,13 +386,13 @@ impl SearchStore {
             || expected.connector_entered_at.as_deref() != Some(&entered)
             || !valid_observation(expected, outcome)
         {
-            return Err(StoreError);
+            return Err(StoreError::Unavailable);
         }
-        let changed=tx.execute("UPDATE search_runs SET phase='outcome_saved',outcome=?5 WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NOT NULL AND outcome IS NULL",params![input.run_id,input.goal_id,input.review_id,request,json]).map_err(|_|StoreError)?;
+        let changed=tx.execute("UPDATE search_runs SET phase='outcome_saved',outcome=?5 WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NOT NULL AND outcome IS NULL",params![input.run_id,input.goal_id,input.review_id,request,json]).map_err(|_|StoreError::Unavailable)?;
         if changed != 1 {
-            return Err(StoreError);
+            return Err(StoreError::Unavailable);
         }
-        tx.commit().map_err(|_| StoreError)?;
+        tx.commit().map_err(|_| StoreError::Unavailable)?;
         db.recheck()
     }
     pub fn find(&self, goal: &str, run: Option<&str>) -> Result<Option<SearchRun>, StoreError> {
@@ -359,9 +400,9 @@ impl SearchStore {
             return Ok(None);
         };
         let raw: Option<StoredRow> = if let Some(run) = run {
-            db.query_row("SELECT run_id,goal_id,review_id,request,authorized_at,phase,entered_at,outcome FROM search_runs WHERE goal_id=?1 AND run_id=?2",params![goal,run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(|_| StoreError)?
+            db.query_row("SELECT run_id,goal_id,review_id,request,authorized_at,phase,entered_at,outcome FROM search_runs WHERE goal_id=?1 AND run_id=?2",params![goal,run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(StoreError::from_sqlite)?
         } else {
-            db.query_row("SELECT run_id,goal_id,review_id,request,authorized_at,phase,entered_at,outcome FROM search_runs WHERE goal_id=?1 ORDER BY sequence DESC LIMIT 1",[goal],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(|_| StoreError)?
+            db.query_row("SELECT run_id,goal_id,review_id,request,authorized_at,phase,entered_at,outcome FROM search_runs WHERE goal_id=?1 ORDER BY sequence DESC LIMIT 1",[goal],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(|_| StoreError::Unavailable)?
         };
         db.recheck()?;
         raw.map(
@@ -375,7 +416,8 @@ impl SearchStore {
                 connector_entered_at,
                 outcome,
             )| {
-                let request: StartInput = serde_json::from_str(&request).map_err(|_| StoreError)?;
+                let request: StartInput =
+                    serde_json::from_str(&request).map_err(|_| StoreError::Unavailable)?;
                 if stored_run != request.run_id
                     || stored_goal != request.goal_id
                     || stored_review != request.review_id
@@ -391,14 +433,14 @@ impl SearchStore {
                         !s.ends_with('Z') || OffsetDateTime::parse(s, &Rfc3339).is_err()
                     })
                 {
-                    return Err(StoreError);
+                    return Err(StoreError::Unavailable);
                 }
                 let normalized = crate::goals::normalize_input(crate::goals::CreateGoalInput {
                     id: request.goal_id.clone(),
                     title: request.fixture_input.title.clone(),
                     aim: request.fixture_input.aim.clone(),
                 })
-                .map_err(|_| StoreError)?;
+                .map_err(|_| StoreError::Unavailable)?;
                 if normalized.title != request.fixture_input.title
                     || normalized.aim != request.fixture_input.aim
                     || request
@@ -414,10 +456,10 @@ impl SearchStore {
                                     .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
                         })
                 {
-                    return Err(StoreError);
+                    return Err(StoreError::Unavailable);
                 }
                 let outcome: Option<SearchOutcome> = outcome
-                    .map(|s| serde_json::from_str(&s).map_err(|_| StoreError))
+                    .map(|s| serde_json::from_str(&s).map_err(|_| StoreError::Unavailable))
                     .transpose()?;
                 let coherent = match phase.as_str() {
                     "authorized" => connector_entered_at.is_none() && outcome.is_none(),
@@ -425,11 +467,13 @@ impl SearchStore {
                     "outcome_saved" => connector_entered_at.is_some() && outcome.is_some(),
                     _ => false,
                 };
-                let authorization_time =
-                    OffsetDateTime::parse(&authorized_at, &Rfc3339).map_err(|_| StoreError)?;
+                let authorization_time = OffsetDateTime::parse(&authorized_at, &Rfc3339)
+                    .map_err(|_| StoreError::Unavailable)?;
                 let entry_time = connector_entered_at
                     .as_ref()
-                    .map(|s| OffsetDateTime::parse(s, &Rfc3339).map_err(|_| StoreError))
+                    .map(|s| {
+                        OffsetDateTime::parse(s, &Rfc3339).map_err(|_| StoreError::Unavailable)
+                    })
                     .transpose()?;
                 let ordered = entry_time.is_none_or(|entry| {
                     entry >= authorization_time
@@ -444,7 +488,7 @@ impl SearchStore {
                         .as_ref()
                         .is_some_and(|o| !valid_outcome(o, &request.fixture_input))
                 {
-                    return Err(StoreError);
+                    return Err(StoreError::Unavailable);
                 }
                 Ok(SearchRun {
                     run_id: request.run_id,
@@ -472,7 +516,7 @@ impl SearchStore {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|_| StoreError)?;
+            .map_err(|_| StoreError::Unavailable)?;
         db.recheck()?;
         drop(db);
         match goal {
@@ -491,13 +535,13 @@ impl SearchStore {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|_| StoreError)?;
+            .map_err(|_| StoreError::Unavailable)?;
         db.recheck()?;
         drop(db);
         if let Some(run_id) = run {
-            let found = self.find_run(&run_id)?.ok_or(StoreError)?;
+            let found = self.find_run(&run_id)?.ok_or(StoreError::Unavailable)?;
             if found.review_id != id {
-                return Err(StoreError);
+                return Err(StoreError::Unavailable);
             }
             Ok(Some(run_id))
         } else {
@@ -815,6 +859,32 @@ mod tests {
         assert!(!origin.join("goal-search.sqlite3-shm").exists());
     }
     #[test]
+    fn interrupted_empty_initialization_can_be_completed_without_extra_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("goal-search.sqlite3");
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        drop(options.open(&path).unwrap());
+        let store = SearchStore::new(temp.path());
+        let input = request();
+        assert!(store.find(&input.goal_id, None).is_err());
+        store.authorize(&input).unwrap();
+        assert_eq!(
+            store.find(&input.goal_id, None).unwrap().unwrap().run_id,
+            input.run_id
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(fs::metadata(path).unwrap().nlink(), 1);
+        }
+    }
+    #[test]
     fn linked_profile_directory_cannot_create_or_read_a_ledger() {
         let temp = tempfile::tempdir().unwrap();
         let foreign = temp.path().join("foreign");
@@ -844,6 +914,58 @@ mod tests {
         assert!(!foreign.join("goal-search.sqlite3").exists());
         #[cfg(windows)]
         fs::remove_dir(&linked).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "child-only independent SQLite writer"]
+    fn independent_writer_probe() {
+        let path = std::env::var_os("KAREERO_SEARCH_LOCK_PROBE").expect("owned child path");
+        let db = Connection::open(path).unwrap();
+        db.busy_timeout(Duration::from_millis(100)).unwrap();
+        let error = db.execute_batch("BEGIN IMMEDIATE").unwrap_err();
+        assert!(
+            matches!(error, rusqlite::Error::SqliteFailure(code, _) if code.code == rusqlite::ErrorCode::DatabaseBusy || code.code == rusqlite::ErrorCode::DatabaseLocked)
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn checked_read_does_not_release_another_local_sqlite_writer_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SearchStore::new(temp.path());
+        let input = request();
+        store.authorize(&input).unwrap();
+        let path = temp.path().join("goal-search.sqlite3");
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let probe = || {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "goal_search_store::tests::independent_writer_probe",
+                    "--ignored",
+                ])
+                .env("KAREERO_SEARCH_LOCK_PROBE", &path)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "independent writer was not excluded"
+            );
+            let report = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                report.contains("1 passed; 0 failed"),
+                "independent writer probe did not run"
+            );
+        };
+        probe();
+        assert!(
+            store
+                .find(&input.goal_id, Some(&input.run_id))
+                .unwrap()
+                .is_some()
+        );
+        probe();
+        writer.execute_batch("ROLLBACK").unwrap();
     }
     #[cfg(unix)]
     #[test]

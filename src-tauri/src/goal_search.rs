@@ -1,5 +1,5 @@
 use crate::{
-    goal_search_store::SearchStore,
+    goal_search_store::{SearchStore, StoreError},
     goal_search_types::*,
     goal_store::GoalStore,
     goals::{ErrorCode, validate_id},
@@ -455,7 +455,22 @@ impl SearchService {
                 }
                 Ok(result("absent", None))
             }
-            Err(_) => {
+            Err(StoreError::Busy) => {
+                // A locked authoritative read cannot validate latest; only the
+                // exact previously bound observation may be shown provisionally.
+                if let Some(id) = &input.run_id
+                    && let Some(observed) = gate.observed.get(id)
+                    && observed.goal_id == input.goal_id
+                    && observed.run_id == *id
+                    && observed.outcome.as_ref().is_some_and(|outcome| {
+                        crate::goal_search_store::valid_observation(observed, outcome)
+                    })
+                {
+                    return Ok(result("observed_save_unconfirmed", Some(observed.clone())));
+                }
+                Ok(result("unavailable", None))
+            }
+            Err(StoreError::Unavailable) => {
                 // The exact observation remains private until an authoritative matching read succeeds.
                 Ok(result("unavailable", None))
             }
@@ -960,6 +975,87 @@ mod tests {
             .insert(input.run_id.clone(), pending);
         assert_eq!(service.get(query()).unwrap().status, "conflict");
         assert_eq!(listing_fixture::test_entry_count(&input.run_id), 0);
+    }
+    #[test]
+    #[ignore = "child-only exclusive SQLite writer"]
+    fn exclusive_writer_probe() {
+        use std::io::{BufRead, Write};
+        let path = std::env::var_os("KAREERO_SEARCH_EXCLUSIVE_PROBE").expect("owned child path");
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        println!("READY");
+        std::io::stdout().flush().unwrap();
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line).unwrap();
+        db.execute_batch("ROLLBACK").unwrap();
+    }
+    #[test]
+    fn exclusive_lock_preserves_only_exact_previously_observed_evidence() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::Stdio;
+        let (temp, service) = setup();
+        let input = review(&service);
+        let store = SearchStore::new(temp.path());
+        store.authorize(&input).unwrap();
+        assert!(store.claim(&input).unwrap());
+        assert!(store.enter(&input).unwrap());
+        let mut observed = store.find_run(&input.run_id).unwrap().unwrap();
+        observed.outcome = Some(crate::goal_search_types::SearchOutcome {
+            kind: "empty".into(),
+            completed_at: crate::goal_search_store::now().unwrap(),
+            result_count: Some(0),
+            observation: None,
+        });
+        service
+            .gate
+            .lock()
+            .unwrap()
+            .observed
+            .insert(input.run_id.clone(), observed);
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "goal_search::tests::exclusive_writer_probe",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(
+                "KAREERO_SEARCH_EXCLUSIVE_PROBE",
+                temp.path().join("goal-search.sqlite3"),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("READY") {
+            line.clear();
+            assert_ne!(
+                output.read_line(&mut line).unwrap(),
+                0,
+                "lock holder exited"
+            );
+        }
+        let exact = service
+            .get(GetSearchInput {
+                goal_id: input.goal_id.clone(),
+                run_id: Some(input.run_id.clone()),
+            })
+            .unwrap();
+        assert_eq!(exact.status, "observed_save_unconfirmed");
+        assert_eq!(
+            service
+                .get(GetSearchInput {
+                    goal_id: input.goal_id.clone(),
+                    run_id: None
+                })
+                .unwrap()
+                .status,
+            "unavailable"
+        );
+        child.stdin.take().unwrap().write_all(b"release\n").unwrap();
+        assert!(child.wait().unwrap().success());
     }
     #[test]
     fn same_title_goals_and_exact_run_reads_never_exchange_results() {
