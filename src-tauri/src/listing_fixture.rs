@@ -168,7 +168,11 @@ pub fn expected_observation(input: &FixtureInput) -> Option<ListingObservation> 
             .collect();
         words.contains(&"python") && words.windows(2).any(|pair| pair == ["water", "quality"])
     };
-    if input.location.is_some() || !input.title.to_lowercase().contains("internship") {
+    let title = input.title.to_lowercase();
+    let has_internship = title
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word == "internship" || word == "internships");
+    if input.location.is_some() || !has_internship {
         return None;
     }
     let goal = if relevant(&input.title) {
@@ -268,6 +272,12 @@ mod tests {
         let mut false_pair = input();
         false_pair.aim = Some("Use Python to model water flow and software quality".into());
         assert_eq!(job(temp.path(), false_pair).run().unwrap().kind, "empty");
+        let mut false_title = input();
+        false_title.title = "Noninternship role".into();
+        assert_eq!(job(temp.path(), false_title).run().unwrap().kind, "empty");
+        let mut plural = input();
+        plural.title = "Environmental internships".into();
+        assert_eq!(job(temp.path(), plural).run().unwrap().kind, "match");
         let mut spaced = input();
         spaced.aim = Some("Use Python for water   quality".into());
         assert_eq!(job(temp.path(), spaced).run().unwrap().kind, "match");

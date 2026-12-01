@@ -11,6 +11,7 @@ use std::{
 #[derive(Debug, Clone, Copy)]
 pub struct FileError;
 type Identity = (u64, u64);
+pub type Witness = (Identity, Identity);
 
 fn identity(path: &Path, directory: bool, private: bool) -> Result<Identity, FileError> {
     let m = fs::symlink_metadata(path).map_err(|_| FileError)?;
@@ -45,6 +46,10 @@ pub struct StoreFile {
     private: bool,
 }
 impl StoreFile {
+    pub fn witness(&self) -> Result<Witness, FileError> {
+        self.recheck()?;
+        Ok((self.root_id, self.file_id))
+    }
     pub fn bind(root: &Path, leaf: &str, private: bool) -> Result<Self, FileError> {
         let path = root.join(leaf);
         let result = Self {
@@ -79,7 +84,19 @@ impl StoreFile {
         }
         let mut header = [0u8; 20];
         match crate::sqlite_header::read_header(db, c"main", &mut header).map_err(|_| FileError)? {
-            crate::sqlite_header::HeaderRead::Empty if allow_empty => (),
+            crate::sqlite_header::HeaderRead::Empty if allow_empty => {
+                // SQLite's Unix VFS reports a one-byte physical file as empty.
+                // Accept initialization only when a bound lstat is actually zero.
+                self.recheck()?;
+                if fs::symlink_metadata(&self.path)
+                    .map_err(|_| FileError)?
+                    .len()
+                    != 0
+                {
+                    return Err(FileError);
+                }
+                self.recheck()?;
+            }
             crate::sqlite_header::HeaderRead::Present
                 if &header[..16] == b"SQLite format 3\0" && header[18] == 1 && header[19] == 1 =>
             {

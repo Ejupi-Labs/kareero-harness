@@ -1,5 +1,5 @@
 use crate::{
-    goal_search_store::{SearchStore, StoreError},
+    goal_search_store::{SearchStore, StoreError, StoreIdentity},
     goal_search_types::*,
     goal_store::GoalStore,
     goals::{ErrorCode, validate_id},
@@ -34,6 +34,7 @@ struct Gate {
     preparations: HashMap<String, PreparationRecord>,
     active: HashMap<String, SearchRun>,
     observed: HashMap<String, SearchRun>,
+    observed_store: HashMap<String, StoreIdentity>,
 }
 pub struct SearchService {
     directory: PathBuf,
@@ -290,7 +291,7 @@ impl SearchService {
             .gate
             .lock()
             .map_err(|_| error(SearchErrorCode::StoreUnavailable))?;
-        match store.find_run(&input.run_id) {
+        let pristine = match store.find_run(&input.run_id) {
             Ok(Some(run)) => {
                 return Ok(if same(&run, &input) {
                     Self::view(&gate, run)
@@ -298,13 +299,17 @@ impl SearchService {
                     result("conflict", None)
                 });
             }
-            Err(_) => return Ok(result("unavailable", None)),
-            _ => (),
-        }
-        if store
-            .by_review(&input.review_id)
-            .map_err(|_| error(SearchErrorCode::StoreUnavailable))?
-            .is_some()
+            Err(_) => match store.confirmed_pristine_empty() {
+                Ok(true) => true,
+                _ => return Ok(result("unavailable", None)),
+            },
+            _ => false,
+        };
+        if !pristine
+            && store
+                .by_review(&input.review_id)
+                .map_err(|_| error(SearchErrorCode::StoreUnavailable))?
+                .is_some()
         {
             return Ok(result("conflict", None));
         }
@@ -357,8 +362,11 @@ impl SearchService {
             preparation_id,
             PreparationRecord::Admitted(input.goal_id.clone()),
         );
-        run = match store.find_run(&input.run_id) {
-            Ok(Some(current)) if same(&current, &input) => current,
+        let witness = match store.find_bound(&input.goal_id, Some(&input.run_id)) {
+            Ok(Some((current, identity))) if same(&current, &input) => {
+                run = current;
+                identity
+            }
             _ => return Ok(result("unresolved", Some(run))),
         };
         gate.active.insert(input.run_id.clone(), run.clone());
@@ -377,14 +385,16 @@ impl SearchService {
                     observed.outcome = Some(outcome.clone());
                     if let Ok(mut gate) = service.gate.lock() {
                         gate.observed.insert(id.clone(), observed);
+                        gate.observed_store.insert(id.clone(), witness);
                     }
                     let saved = SearchStore::new(&service.directory)
-                        .save(&worker_input, &worker_run, &outcome)
+                        .save(&worker_input, &worker_run, &outcome, witness)
                         .is_ok();
                     if let Ok(mut gate) = service.gate.lock() {
                         gate.active.remove(&id);
                         if saved {
                             gate.observed.remove(&id);
+                            gate.observed_store.remove(&id);
                         }
                     }
                 } else if let Ok(mut gate) = service.gate.lock() {
@@ -462,6 +472,10 @@ impl SearchService {
                     && let Some(observed) = gate.observed.get(id)
                     && observed.goal_id == input.goal_id
                     && observed.run_id == *id
+                    && gate
+                        .observed_store
+                        .get(id)
+                        .is_some_and(|identity| store.matches_identity(*identity))
                     && observed.outcome.as_ref().is_some_and(|outcome| {
                         crate::goal_search_store::valid_observation(observed, outcome)
                     })
@@ -559,6 +573,70 @@ mod tests {
                 .after_goal_id
                 .is_none()
         );
+    }
+    #[test]
+    fn actual_review_start_recovers_a_pristine_empty_first_ledger() {
+        let (temp, service) = setup();
+        let mut input = review(&service);
+        input.run_id = uuid::Uuid::new_v4().to_string();
+        let path = temp.path().join("goal-search.sqlite3");
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        drop(options.open(&path).unwrap());
+        assert!(
+            SearchStore::new(temp.path())
+                .confirmed_pristine_empty()
+                .unwrap()
+        );
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        assert!(!temp.path().join("goal-search.sqlite3-journal").exists());
+        assert!(!temp.path().join("goal-search.sqlite3-wal").exists());
+        assert!(!temp.path().join("goal-search.sqlite3-shm").exists());
+        assert_eq!(service.start(input.clone()).unwrap().status, "pending");
+        wait_saved(&service, &input.run_id);
+        assert_eq!(listing_fixture::test_entry_count(&input.run_id), 1);
+    }
+    #[test]
+    fn uncertain_admission_is_not_retired_by_an_unbound_empty_ledger() {
+        use crate::goal_search_types::WithdrawPreparation;
+        let (temp, service) = setup();
+        let mut input = review(&service);
+        input.run_id = uuid::Uuid::new_v4().to_string();
+        let preparation = {
+            let mut gate = service.gate.lock().unwrap();
+            let preparation = gate.review.take().unwrap().preparation_id;
+            gate.preparations.insert(
+                preparation.clone(),
+                PreparationRecord::AdmissionUnknown(input.clone()),
+            );
+            preparation
+        };
+        let path = temp.path().join("goal-search.sqlite3");
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        drop(options.open(&path).unwrap());
+        assert_eq!(
+            service
+                .withdraw(WithdrawInput::Preparation(WithdrawPreparation {
+                    goal_id: input.goal_id.clone(),
+                    preparation_id: preparation
+                }))
+                .unwrap()
+                .status,
+            "unavailable"
+        );
+        assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
+        assert_eq!(listing_fixture::test_entry_count(&input.run_id), 0);
     }
     #[test]
     fn worker_clock_reversal_never_publishes_a_provisional_completion() {
@@ -959,6 +1037,11 @@ mod tests {
                 &input,
                 &store.find_run(&input.run_id).unwrap().unwrap(),
                 &outcome,
+                store
+                    .find_bound(&input.goal_id, Some(&input.run_id))
+                    .unwrap()
+                    .unwrap()
+                    .1,
             )
             .unwrap();
         let query = || GetSearchInput {
@@ -999,7 +1082,10 @@ mod tests {
         store.authorize(&input).unwrap();
         assert!(store.claim(&input).unwrap());
         assert!(store.enter(&input).unwrap());
-        let mut observed = store.find_run(&input.run_id).unwrap().unwrap();
+        let (mut observed, witness) = store
+            .find_bound(&input.goal_id, Some(&input.run_id))
+            .unwrap()
+            .unwrap();
         observed.outcome = Some(crate::goal_search_types::SearchOutcome {
             kind: "empty".into(),
             completed_at: crate::goal_search_store::now().unwrap(),
@@ -1012,6 +1098,12 @@ mod tests {
             .unwrap()
             .observed
             .insert(input.run_id.clone(), observed);
+        service
+            .gate
+            .lock()
+            .unwrap()
+            .observed_store
+            .insert(input.run_id.clone(), witness);
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -1049,6 +1141,49 @@ mod tests {
                 .get(GetSearchInput {
                     goal_id: input.goal_id.clone(),
                     run_id: None
+                })
+                .unwrap()
+                .status,
+            "unavailable"
+        );
+        child.stdin.take().unwrap().write_all(b"release\n").unwrap();
+        assert!(child.wait().unwrap().success());
+
+        // A persistent replacement locked by a different writer cannot inherit
+        // the cached observation from the original physical ledger.
+        let path = temp.path().join("goal-search.sqlite3");
+        std::fs::rename(&path, temp.path().join("original.sqlite3")).unwrap();
+        let replacement = temp.path().join("replacement");
+        let other_store = SearchStore::new(&replacement);
+        other_store.authorize(&input).unwrap();
+        std::fs::copy(replacement.join("goal-search.sqlite3"), &path).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "goal_search::tests::exclusive_writer_probe",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("KAREERO_SEARCH_EXCLUSIVE_PROBE", &path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("READY") {
+            line.clear();
+            assert_ne!(
+                output.read_line(&mut line).unwrap(),
+                0,
+                "replacement lock holder exited"
+            );
+        }
+        assert_eq!(
+            service
+                .get(GetSearchInput {
+                    goal_id: input.goal_id.clone(),
+                    run_id: Some(input.run_id.clone())
                 })
                 .unwrap()
                 .status,

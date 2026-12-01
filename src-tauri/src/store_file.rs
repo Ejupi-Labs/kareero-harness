@@ -9,6 +9,7 @@ use std::{
 pub struct FileError;
 
 type Identity = (u64, u64);
+pub type Witness = (Identity, Identity);
 fn open_bound(path: &Path, directory: bool) -> Result<File, FileError> {
     let mut options = OpenOptions::new();
     options.read(true);
@@ -102,6 +103,10 @@ pub struct StoreFile {
     private: bool,
 }
 impl StoreFile {
+    pub fn witness(&self) -> Result<Witness, FileError> {
+        self.recheck()?;
+        Ok((self.root_id, self.file_id))
+    }
     pub fn bind(root: &Path, leaf: &str, private: bool) -> Result<Self, FileError> {
         if !directory_exists(root)? {
             return Err(FileError);
