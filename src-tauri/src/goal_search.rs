@@ -371,14 +371,15 @@ impl SearchService {
             .spawn(move || {
                 if let Ok(Ok(outcome)) =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()))
+                    && crate::goal_search_store::valid_observation(&worker_run, &outcome)
                 {
-                    let mut observed = worker_run;
+                    let mut observed = worker_run.clone();
                     observed.outcome = Some(outcome.clone());
                     if let Ok(mut gate) = service.gate.lock() {
                         gate.observed.insert(id.clone(), observed);
                     }
                     let saved = SearchStore::new(&service.directory)
-                        .save(&worker_input, &outcome)
+                        .save(&worker_input, &worker_run, &outcome)
                         .is_ok();
                     if let Ok(mut gate) = service.gate.lock() {
                         gate.active.remove(&id);
@@ -455,11 +456,7 @@ impl SearchService {
                 Ok(result("absent", None))
             }
             Err(_) => {
-                if let Some(id) = &input.run_id
-                    && let Some(run) = gate.observed.get(id).filter(|r| r.goal_id == input.goal_id)
-                {
-                    return Ok(result("observed_save_unconfirmed", Some(run.clone())));
-                }
+                // The exact observation remains private until an authoritative matching read succeeds.
                 Ok(result("unavailable", None))
             }
         }
@@ -527,6 +524,50 @@ mod tests {
                 run_id: Some(RUN.into()),
             })
             .unwrap()
+    }
+    #[test]
+    fn optional_read_ids_reject_null_but_allow_omission() {
+        assert!(serde_json::from_str::<GetSearchInput>(r#"{"goalId":"x","runId":null}"#).is_err());
+        assert!(
+            serde_json::from_str::<GetSearchInput>(r#"{"goalId":"x"}"#)
+                .unwrap()
+                .run_id
+                .is_none()
+        );
+        assert!(
+            serde_json::from_str::<crate::goals::ListSavedGoalsInput>(r#"{"afterGoalId":null}"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<crate::goals::ListSavedGoalsInput>(r#"{}"#)
+                .unwrap()
+                .after_goal_id
+                .is_none()
+        );
+    }
+    #[test]
+    fn worker_clock_reversal_never_publishes_a_provisional_completion() {
+        let (_temp, service) = setup();
+        let mut input = review(&service);
+        input.run_id = uuid::Uuid::new_v4().to_string();
+        let id = input.run_id.clone();
+        listing_fixture::set_test_clock(&id, "2000-01-01T00:00:00Z");
+        assert_eq!(service.start(input).unwrap().status, "pending");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while service.gate.lock().unwrap().active.contains_key(&id) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        let value = service
+            .get(GetSearchInput {
+                goal_id: GOAL.into(),
+                run_id: Some(id.clone()),
+            })
+            .unwrap();
+        assert_eq!(value.status, "unresolved");
+        assert!(value.run.unwrap().outcome.is_none());
+        assert_eq!(listing_fixture::test_entry_count(&id), 1);
+        assert!(!service.gate.lock().unwrap().observed.contains_key(&id));
     }
     #[test]
     fn review_and_clarification_do_not_create_a_ledger_and_withdrawal_prevents_entry() {
@@ -898,7 +939,13 @@ mod tests {
             .unwrap()
             .observed
             .insert(input.run_id.clone(), pending.clone());
-        store.save(&input, &outcome).unwrap();
+        store
+            .save(
+                &input,
+                &store.find_run(&input.run_id).unwrap().unwrap(),
+                &outcome,
+            )
+            .unwrap();
         let query = || GetSearchInput {
             goal_id: GOAL.into(),
             run_id: Some(input.run_id.clone()),
@@ -1144,6 +1191,32 @@ mod tests {
                 .status,
             "conflict"
         );
+        let mut malformed = changed.clone();
+        malformed.tool = "unsupported".into();
+        let db = rusqlite::Connection::open(temp.path().join("goal-search.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE search_runs SET request=?1",
+            [serde_json::to_string(&malformed).unwrap()],
+        )
+        .unwrap();
+        drop(db);
+        assert_eq!(
+            service
+                .get(GetSearchInput {
+                    goal_id: GOAL.into(),
+                    run_id: Some(input.run_id.clone())
+                })
+                .unwrap()
+                .status,
+            "unavailable"
+        );
+        let db = rusqlite::Connection::open(temp.path().join("goal-search.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE search_runs SET request=?1",
+            [serde_json::to_string(&changed).unwrap()],
+        )
+        .unwrap();
+        drop(db);
         service.gate.lock().unwrap().observed.clear();
         service
             .gate

@@ -6,6 +6,7 @@ pub mod goals;
 pub mod listing_fixture;
 pub mod profile_fact_store;
 pub mod profile_facts;
+mod store_file;
 
 use goal_search::SearchService;
 use goal_search_types::{

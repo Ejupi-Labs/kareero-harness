@@ -12,6 +12,8 @@ use std::{
 pub struct FixtureJob {
     directory: PathBuf,
     input: FixtureInput,
+    #[cfg(test)]
+    run_id: String,
 }
 /// This is the connector entry boundary: the witness is committed before the fixture is inspected.
 pub fn enter(
@@ -27,6 +29,8 @@ pub fn enter(
     Ok(FixtureJob {
         directory: directory.to_owned(),
         input: input.fixture_input.clone(),
+        #[cfg(test)]
+        run_id: input.run_id.clone(),
     })
 }
 fn open_manifest(path: &Path) -> Result<File, StoreError> {
@@ -119,6 +123,8 @@ impl FixtureJob {
             _ => None,
         };
         let completed_at = now()?;
+        #[cfg(test)]
+        let completed_at = test_clock(&self.run_id).unwrap_or(completed_at);
         let Some(positive) = kind else {
             return Ok(SearchOutcome {
                 kind: "failed".into(),
@@ -152,8 +158,12 @@ impl FixtureJob {
 /// Reconstruct only evidence that this fixed fixture can actually return for this request.
 pub fn expected_observation(input: &FixtureInput) -> Option<ListingObservation> {
     let relevant = |text: &str| {
-        let n = text.to_lowercase().replace('-', " ");
-        n.contains("python") && n.contains("water") && n.contains("quality")
+        let normalized = text.to_lowercase().replace('-', " ");
+        let words: Vec<&str> = normalized
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .collect();
+        words.contains(&"python") && words.windows(2).any(|pair| pair == ["water", "quality"])
     };
     if input.location.is_some() || !input.title.to_lowercase().contains("internship") {
         return None;
@@ -182,6 +192,24 @@ pub fn expected_observation(input: &FixtureInput) -> Option<ListingObservation> 
     })
 }
 
+#[cfg(test)]
+fn clock_values() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static VALUES: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, String>>,
+    > = std::sync::OnceLock::new();
+    VALUES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+#[cfg(test)]
+pub fn set_test_clock(id: &str, value: &str) {
+    clock_values()
+        .lock()
+        .unwrap()
+        .insert(id.to_owned(), value.to_owned());
+}
+#[cfg(test)]
+fn test_clock(id: &str) -> Option<String> {
+    clock_values().lock().unwrap().remove(id)
+}
 #[cfg(test)]
 fn entry_counts() -> &'static std::sync::Mutex<std::collections::HashMap<String, usize>> {
     static COUNTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> =
@@ -215,6 +243,7 @@ mod tests {
         FixtureJob {
             directory: path.to_owned(),
             input,
+            run_id: String::new(),
         }
     }
     #[test]
@@ -233,6 +262,12 @@ mod tests {
         let mut required = input();
         required.location = Some("Zurich".into());
         assert_eq!(job(temp.path(), required).run().unwrap().kind, "empty");
+        let mut false_pair = input();
+        false_pair.aim = Some("Use Python to model water flow and software quality".into());
+        assert_eq!(job(temp.path(), false_pair).run().unwrap().kind, "empty");
+        let mut spaced = input();
+        spaced.aim = Some("Use Python for water   quality".into());
+        assert_eq!(job(temp.path(), spaced).run().unwrap().kind, "match");
         let mut no_match = input();
         no_match.aim = Some("Other unrelated work".into());
         assert_eq!(job(temp.path(), no_match).run().unwrap().kind, "empty");

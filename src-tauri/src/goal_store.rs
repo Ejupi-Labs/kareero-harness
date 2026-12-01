@@ -123,8 +123,13 @@ impl GoalStore {
         })
     }
 
-    fn existing_connection(&self) -> Result<Option<Connection>, GoalError> {
+    fn existing_connection(
+        &self,
+    ) -> Result<Option<(Connection, crate::store_file::StoreFile)>, GoalError> {
         let unavailable = || GoalError::code(ErrorCode::StoreUnavailable);
+        if !crate::store_file::directory_exists(&self.directory).map_err(|_| unavailable())? {
+            return Ok(None);
+        }
         let path = self.directory.join("goals.sqlite3");
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -145,6 +150,9 @@ impl GoalStore {
             Ok(m) if m.file_type().is_file() && !m.file_type().is_symlink() => (),
             _ => return Err(unavailable()),
         }
+        let binding = crate::store_file::StoreFile::bind(&self.directory, "goals.sqlite3", false)
+            .map_err(|_| unavailable())?;
+        binding.rollback_header(false).map_err(|_| unavailable())?;
         let db = Connection::open_with_flags(
             &path,
             OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -191,22 +199,27 @@ impl GoalStore {
             return Err(unavailable());
         }
         drop(stmt);
-        Ok(Some(db))
+        binding.recheck().map_err(|_| unavailable())?;
+        Ok(Some((db, binding)))
     }
 
     pub fn get_existing_goal(&self, id: &str) -> Result<Goal, GoalError> {
         validate_id(id)?;
-        let db = self
+        let (db, binding) = self
             .existing_connection()?
             .ok_or_else(|| GoalError::code(ErrorCode::GoalNotFound))?;
-        db.query_row(
-            "SELECT id,title,aim,created_at FROM goals WHERE id=?1",
-            [id],
-            read_goal,
-        )
-        .optional()
-        .map_err(|_| GoalError::code(ErrorCode::StoreUnavailable))?
-        .ok_or_else(|| GoalError::code(ErrorCode::GoalNotFound))
+        let result = db
+            .query_row(
+                "SELECT id,title,aim,created_at FROM goals WHERE id=?1",
+                [id],
+                read_goal,
+            )
+            .optional()
+            .map_err(|_| GoalError::code(ErrorCode::StoreUnavailable))?;
+        binding
+            .recheck()
+            .map_err(|_| GoalError::code(ErrorCode::StoreUnavailable))?;
+        result.ok_or_else(|| GoalError::code(ErrorCode::GoalNotFound))
     }
 
     /// Page existing rows without creating or changing the goal store.
@@ -218,7 +231,7 @@ impl GoalStore {
             validate_id(id)?;
         }
         let unavailable = || GoalError::code(ErrorCode::StoreUnavailable);
-        let Some(db) = self.existing_connection()? else {
+        let Some((db, binding)) = self.existing_connection()? else {
             return if after_goal_id.is_none() {
                 Ok(SavedGoalPage {
                     goals: Vec::new(),
@@ -229,14 +242,14 @@ impl GoalStore {
             };
         };
         let anchor: Option<(String, String)> = if let Some(id) = after_goal_id {
-            Some(
-                db.query_row("SELECT created_at,id FROM goals WHERE id=?1", [id], |r| {
+            let anchor = db
+                .query_row("SELECT created_at,id FROM goals WHERE id=?1", [id], |r| {
                     Ok((r.get(0)?, r.get(1)?))
                 })
                 .optional()
-                .map_err(|_| unavailable())?
-                .ok_or_else(|| GoalError::code(ErrorCode::GoalNotFound))?,
-            )
+                .map_err(|_| unavailable())?;
+            binding.recheck().map_err(|_| unavailable())?;
+            Some(anchor.ok_or_else(|| GoalError::code(ErrorCode::GoalNotFound))?)
         } else {
             None
         };
@@ -256,6 +269,7 @@ impl GoalStore {
         } else {
             None
         };
+        binding.recheck().map_err(|_| unavailable())?;
         Ok(SavedGoalPage {
             goals,
             next_goal_id,
@@ -408,6 +422,49 @@ fn is_pristine_empty(db: &Connection) -> Result<bool, GoalError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_goal_authority_refuses_hardlinks_and_wal_without_sidecars() {
+        let temp = tempfile::tempdir().unwrap();
+        let origin = temp.path().join("origin");
+        let profile = temp.path().join("profile");
+        std::fs::create_dir(&origin).unwrap();
+        std::fs::create_dir(&profile).unwrap();
+        let store = GoalStore::new(&origin);
+        let input = CreateGoalInput {
+            id: "9a468e69-4375-44e4-95e8-e0dfe2a8225c".into(),
+            title: "Goal".into(),
+            aim: None,
+        };
+        store.create_goal(input.clone()).unwrap();
+        let path = origin.join("goals.sqlite3");
+        let link = profile.join("goals.sqlite3");
+        std::fs::hard_link(&path, &link).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(
+            GoalStore::new(&profile)
+                .get_existing_goal(&input.id)
+                .is_err()
+        );
+        assert_eq!(before, std::fs::read(&path).unwrap());
+        std::fs::remove_file(link).unwrap();
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0))
+                .unwrap()
+                .to_lowercase(),
+            "wal"
+        );
+        drop(db);
+        let before = std::fs::read(&path).unwrap();
+        assert!(!origin.join("goals.sqlite3-wal").exists());
+        assert!(!origin.join("goals.sqlite3-shm").exists());
+        assert!(store.get_existing_goal(&input.id).is_err());
+        assert!(store.list_saved_goals(None).is_err());
+        assert_eq!(before, std::fs::read(path).unwrap());
+        assert!(!origin.join("goals.sqlite3-wal").exists());
+        assert!(!origin.join("goals.sqlite3-shm").exists());
+    }
 
     #[test]
     fn every_open_uses_required_durable_settings() {

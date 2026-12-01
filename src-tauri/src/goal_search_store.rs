@@ -28,9 +28,9 @@ type StoredRow = (
     Option<String>,
 );
 
-const SCHEMA: &str = "CREATE TABLE search_runs (run_id TEXT PRIMARY KEY NOT NULL, goal_id TEXT NOT NULL, review_id TEXT NOT NULL UNIQUE, request TEXT NOT NULL, authorized_at TEXT NOT NULL, phase TEXT NOT NULL, entered_at TEXT, outcome TEXT)";
+const SCHEMA: &str = "CREATE TABLE search_runs (sequence INTEGER PRIMARY KEY AUTOINCREMENT CHECK(sequence > 0), run_id TEXT NOT NULL UNIQUE, goal_id TEXT NOT NULL, review_id TEXT NOT NULL UNIQUE, request TEXT NOT NULL, authorized_at TEXT NOT NULL, phase TEXT NOT NULL, entered_at TEXT, outcome TEXT)";
 const LATEST_INDEX: &str =
-    "CREATE INDEX search_runs_goal_latest ON search_runs(goal_id, authorized_at DESC, run_id DESC)";
+    "CREATE INDEX search_runs_goal_latest ON search_runs(goal_id, sequence DESC)";
 const TIMESTAMP: &[BorrowedFormatItem<'_>] =
     format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:9]Z");
 const TIMEOUT: Duration = Duration::from_millis(500);
@@ -73,13 +73,34 @@ fn verified_absent(path: &Path) -> Result<bool, StoreError> {
     }
 }
 
+struct BoundDb {
+    db: Connection,
+    binding: crate::store_file::StoreFile,
+}
+impl std::ops::Deref for BoundDb {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.db
+    }
+}
+impl std::ops::DerefMut for BoundDb {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.db
+    }
+}
+impl BoundDb {
+    fn recheck(&self) -> Result<(), StoreError> {
+        self.binding.recheck().map_err(|_| StoreError)
+    }
+}
+
 impl SearchStore {
     pub fn new(path: impl AsRef<Path>) -> Self {
         Self {
             directory: path.as_ref().to_owned(),
         }
     }
-    fn open(&self, write: bool) -> Result<Option<Connection>, StoreError> {
+    fn open(&self, write: bool) -> Result<Option<BoundDb>, StoreError> {
         let path = self.directory.join("goal-search.sqlite3");
         if write {
             #[cfg(unix)]
@@ -91,6 +112,9 @@ impl SearchStore {
             }
             #[cfg(not(unix))]
             fs::create_dir_all(&self.directory).map_err(|_| StoreError)?;
+            if !crate::store_file::directory_exists(&self.directory).map_err(|_| StoreError)? {
+                return Err(StoreError);
+            }
             verified_absent(&path)?;
             let mut opts = OpenOptions::new();
             opts.write(true).create_new(true);
@@ -104,6 +128,9 @@ impl SearchStore {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
                 Err(_) => return Err(StoreError),
             }
+        }
+        if !crate::store_file::directory_exists(&self.directory).map_err(|_| StoreError)? {
+            return if write { Err(StoreError) } else { Ok(None) };
         }
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound && !write => {
@@ -125,6 +152,10 @@ impl SearchStore {
             }
             _ => return Err(StoreError),
         }
+        let binding =
+            crate::store_file::StoreFile::bind(&self.directory, "goal-search.sqlite3", true)
+                .map_err(|_| StoreError)?;
+        binding.rollback_header(write).map_err(|_| StoreError)?;
         let flags = if write {
             OpenFlags::SQLITE_OPEN_READ_WRITE
         } else {
@@ -230,12 +261,18 @@ impl SearchStore {
                 "sqlite_autoindex_search_runs_2".to_owned(),
                 None,
             ),
+            (
+                "table".to_owned(),
+                "sqlite_sequence".to_owned(),
+                Some("CREATE TABLE sqlite_sequence(name,seq)".to_owned()),
+            ),
         ];
         if objects != expected {
             return Err(StoreError);
         }
         drop(statement);
-        Ok(Some(db))
+        binding.recheck().map_err(|_| StoreError)?;
+        Ok(Some(BoundDb { db, binding }))
     }
     pub fn authorize(&self, input: &StartInput) -> Result<(), StoreError> {
         let mut db = self.open(true)?.ok_or(StoreError)?;
@@ -244,7 +281,8 @@ impl SearchStore {
             .map_err(|_| StoreError)?;
         let request = serde_json::to_string(input).map_err(|_| StoreError)?;
         tx.execute("INSERT INTO search_runs(run_id,goal_id,review_id,request,authorized_at,phase) VALUES (?1,?2,?3,?4,?5,'authorized')",params![input.run_id,input.goal_id,input.review_id,request,now()?]).map_err(|_| StoreError)?;
-        tx.commit().map_err(|_| StoreError)
+        tx.commit().map_err(|_| StoreError)?;
+        db.recheck()
     }
     pub fn claim(&self, input: &StartInput) -> Result<bool, StoreError> {
         let mut db = self.open(true)?.ok_or(StoreError)?;
@@ -254,6 +292,7 @@ impl SearchStore {
         let request = serde_json::to_string(input).map_err(|_| StoreError)?;
         let changed=tx.execute("UPDATE search_runs SET phase='dispatch_claimed' WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='authorized'",params![input.run_id,input.goal_id,input.review_id,request]).map_err(|_|StoreError)?;
         tx.commit().map_err(|_| StoreError)?;
+        db.recheck()?;
         Ok(changed == 1)
     }
     pub fn enter(&self, input: &StartInput) -> Result<bool, StoreError> {
@@ -276,9 +315,15 @@ impl SearchStore {
         }
         let changed=tx.execute("UPDATE search_runs SET entered_at=?5 WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NULL",params![input.run_id,input.goal_id,input.review_id,request,entered]).map_err(|_|StoreError)?;
         tx.commit().map_err(|_| StoreError)?;
+        db.recheck()?;
         Ok(changed == 1)
     }
-    pub fn save(&self, input: &StartInput, outcome: &SearchOutcome) -> Result<(), StoreError> {
+    pub fn save(
+        &self,
+        input: &StartInput,
+        expected: &SearchRun,
+        outcome: &SearchOutcome,
+    ) -> Result<(), StoreError> {
         if !valid_outcome(outcome, &input.fixture_input) {
             return Err(StoreError);
         }
@@ -288,11 +333,17 @@ impl SearchStore {
             .map_err(|_| StoreError)?;
         let request = serde_json::to_string(input).map_err(|_| StoreError)?;
         let json = serde_json::to_string(outcome).map_err(|_| StoreError)?;
-        let entered:Option<String>=tx.query_row("SELECT entered_at FROM search_runs WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NOT NULL AND outcome IS NULL",params![input.run_id,input.goal_id,input.review_id,request],|r|r.get(0)).optional().map_err(|_|StoreError)?;
-        let entered = entered.ok_or(StoreError)?;
-        if !entered.ends_with('Z')
-            || OffsetDateTime::parse(&entered, &Rfc3339).map_err(|_| StoreError)?
-                > OffsetDateTime::parse(&outcome.completed_at, &Rfc3339).map_err(|_| StoreError)?
+        let bound:Option<(String,String)>=tx.query_row("SELECT authorized_at,entered_at FROM search_runs WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NOT NULL AND outcome IS NULL",params![input.run_id,input.goal_id,input.review_id,request],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|StoreError)?;
+        let (authorized, entered) = bound.ok_or(StoreError)?;
+        if expected.run_id != input.run_id
+            || expected.goal_id != input.goal_id
+            || expected.review_id != input.review_id
+            || expected.tool != input.tool
+            || expected.fixture_input != input.fixture_input
+            || expected.phase != "dispatch_claimed"
+            || expected.authorized_at != authorized
+            || expected.connector_entered_at.as_deref() != Some(&entered)
+            || !valid_observation(expected, outcome)
         {
             return Err(StoreError);
         }
@@ -300,7 +351,8 @@ impl SearchStore {
         if changed != 1 {
             return Err(StoreError);
         }
-        tx.commit().map_err(|_| StoreError)
+        tx.commit().map_err(|_| StoreError)?;
+        db.recheck()
     }
     pub fn find(&self, goal: &str, run: Option<&str>) -> Result<Option<SearchRun>, StoreError> {
         let Some(db) = self.open(false)? else {
@@ -309,8 +361,9 @@ impl SearchStore {
         let raw: Option<StoredRow> = if let Some(run) = run {
             db.query_row("SELECT run_id,goal_id,review_id,request,authorized_at,phase,entered_at,outcome FROM search_runs WHERE goal_id=?1 AND run_id=?2",params![goal,run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(|_| StoreError)?
         } else {
-            db.query_row("SELECT run_id,goal_id,review_id,request,authorized_at,phase,entered_at,outcome FROM search_runs WHERE goal_id=?1 ORDER BY authorized_at DESC, run_id DESC LIMIT 1",[goal],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(|_| StoreError)?
+            db.query_row("SELECT run_id,goal_id,review_id,request,authorized_at,phase,entered_at,outcome FROM search_runs WHERE goal_id=?1 ORDER BY sequence DESC LIMIT 1",[goal],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(|_| StoreError)?
         };
+        db.recheck()?;
         raw.map(
             |(
                 stored_run,
@@ -420,6 +473,7 @@ impl SearchStore {
             )
             .optional()
             .map_err(|_| StoreError)?;
+        db.recheck()?;
         drop(db);
         match goal {
             Some(goal) => self.find(&goal, Some(id)),
@@ -438,6 +492,7 @@ impl SearchStore {
             )
             .optional()
             .map_err(|_| StoreError)?;
+        db.recheck()?;
         drop(db);
         if let Some(run_id) = run {
             let found = self.find_run(&run_id)?.ok_or(StoreError)?;
@@ -448,6 +503,28 @@ impl SearchStore {
         } else {
             Ok(None)
         }
+    }
+}
+pub(crate) fn valid_observation(run: &SearchRun, outcome: &SearchOutcome) -> bool {
+    let Some(entered) = run.connector_entered_at.as_ref() else {
+        return false;
+    };
+    if run.phase != "dispatch_claimed"
+        || !run.authorized_at.ends_with('Z')
+        || !entered.ends_with('Z')
+        || !valid_outcome(outcome, &run.fixture_input)
+    {
+        return false;
+    }
+    match (
+        OffsetDateTime::parse(&run.authorized_at, &Rfc3339),
+        OffsetDateTime::parse(entered, &Rfc3339),
+        OffsetDateTime::parse(&outcome.completed_at, &Rfc3339),
+    ) {
+        (Ok(authorization), Ok(entry), Ok(completed)) => {
+            authorization <= entry && entry <= completed
+        }
+        _ => false,
     }
 }
 fn valid_outcome(o: &SearchOutcome, input: &crate::goal_search_types::FixtureInput) -> bool {
@@ -527,8 +604,22 @@ mod tests {
             result_count: Some(0),
             observation: None,
         };
-        assert!(store.save(&wrong, &saved).is_err());
-        store.save(&request, &saved).unwrap();
+        assert!(
+            store
+                .save(
+                    &wrong,
+                    &store.find_run(&request.run_id).unwrap().unwrap(),
+                    &saved
+                )
+                .is_err()
+        );
+        store
+            .save(
+                &request,
+                &store.find_run(&request.run_id).unwrap().unwrap(),
+                &saved,
+            )
+            .unwrap();
         assert_eq!(
             store
                 .find(&request.goal_id, Some(&request.run_id))
@@ -555,7 +646,15 @@ mod tests {
             result_count: Some(1),
             observation: Some(observation),
         };
-        assert!(store.save(&request, &forged).is_err());
+        assert!(
+            store
+                .save(
+                    &request,
+                    &store.find_run(&request.run_id).unwrap().unwrap(),
+                    &forged
+                )
+                .is_err()
+        );
         let db = Connection::open(temp.path().join("goal-search.sqlite3")).unwrap();
         db.execute(
             "UPDATE search_runs SET phase='outcome_saved',outcome=?1",
@@ -572,7 +671,7 @@ mod tests {
         let request = request();
         store.authorize(&request).unwrap();
         let db = Connection::open(temp.path().join("goal-search.sqlite3")).unwrap();
-        let plan:String=db.query_row("EXPLAIN QUERY PLAN SELECT request FROM search_runs WHERE goal_id=?1 ORDER BY authorized_at DESC, run_id DESC LIMIT 1",[&request.goal_id],|r|r.get(3)).unwrap();
+        let plan:String=db.query_row("EXPLAIN QUERY PLAN SELECT request FROM search_runs WHERE goal_id=?1 ORDER BY sequence DESC LIMIT 1",[&request.goal_id],|r|r.get(3)).unwrap();
         assert!(
             plan.contains("search_runs_goal_latest"),
             "unexpected plan: {plan}"
@@ -606,7 +705,145 @@ mod tests {
             result_count: None,
             observation: None,
         };
-        assert!(store.save(&request, &outcome).is_err());
+        assert!(
+            store
+                .save(
+                    &request,
+                    &store.find_run(&request.run_id).unwrap().unwrap(),
+                    &outcome
+                )
+                .is_err()
+        );
+    }
+    #[test]
+    fn latest_uses_admission_sequence_when_wall_clock_reverses_or_ties() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SearchStore::new(temp.path());
+        let first = request();
+        let mut second = first.clone();
+        second.run_id = "44444444-4444-4444-8444-444444444444".into();
+        second.review_id = "55555555-5555-4555-8555-555555555555".into();
+        store.authorize(&first).unwrap();
+        store.authorize(&second).unwrap();
+        let db = Connection::open(temp.path().join("goal-search.sqlite3")).unwrap();
+        for (old, new) in [
+            ("2099-01-01T00:00:00Z", "2000-01-01T00:00:00Z"),
+            ("2000-01-01T00:00:00Z", "2000-01-01T00:00:00Z"),
+        ] {
+            db.execute(
+                "UPDATE search_runs SET authorized_at=?1 WHERE run_id=?2",
+                params![old, first.run_id],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE search_runs SET authorized_at=?1 WHERE run_id=?2",
+                params![new, second.run_id],
+            )
+            .unwrap();
+            assert_eq!(
+                store.find(&first.goal_id, None).unwrap().unwrap().run_id,
+                second.run_id
+            );
+        }
+    }
+    #[test]
+    fn save_requires_the_original_entry_timestamp() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SearchStore::new(temp.path());
+        let input = request();
+        store.authorize(&input).unwrap();
+        assert!(store.claim(&input).unwrap());
+        assert!(store.enter(&input).unwrap());
+        let pinned = store.find_run(&input.run_id).unwrap().unwrap();
+        let db = Connection::open(temp.path().join("goal-search.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE search_runs SET entered_at='2099-01-01T00:00:00Z'",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        let outcome = SearchOutcome {
+            kind: "empty".into(),
+            completed_at: "2100-01-01T00:00:00Z".into(),
+            result_count: Some(0),
+            observation: None,
+        };
+        assert!(store.save(&input, &pinned, &outcome).is_err());
+        assert!(
+            store
+                .find_run(&input.run_id)
+                .unwrap()
+                .unwrap()
+                .outcome
+                .is_none()
+        );
+    }
+    #[test]
+    fn wal_and_hardlinked_ledgers_are_rejected_without_side_effects() {
+        let temp = tempfile::tempdir().unwrap();
+        let origin = temp.path().join("origin");
+        let profile = temp.path().join("profile");
+        fs::create_dir(&origin).unwrap();
+        fs::create_dir(&profile).unwrap();
+        let store = SearchStore::new(&origin);
+        let input = request();
+        store.authorize(&input).unwrap();
+        let path = origin.join("goal-search.sqlite3");
+        let linked = profile.join("goal-search.sqlite3");
+        fs::hard_link(&path, &linked).unwrap();
+        let before = fs::read(&path).unwrap();
+        let linked_store = SearchStore::new(&profile);
+        assert!(linked_store.find(&input.goal_id, None).is_err());
+        assert!(linked_store.authorize(&input).is_err());
+        assert_eq!(before, fs::read(&path).unwrap());
+        fs::remove_file(linked).unwrap();
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0))
+                .unwrap()
+                .to_lowercase(),
+            "wal"
+        );
+        drop(db);
+        let before = fs::read(&path).unwrap();
+        assert!(!origin.join("goal-search.sqlite3-wal").exists());
+        assert!(!origin.join("goal-search.sqlite3-shm").exists());
+        assert!(store.find(&input.goal_id, None).is_err());
+        assert!(store.authorize(&input).is_err());
+        assert_eq!(before, fs::read(path).unwrap());
+        assert!(!origin.join("goal-search.sqlite3-wal").exists());
+        assert!(!origin.join("goal-search.sqlite3-shm").exists());
+    }
+    #[test]
+    fn linked_profile_directory_cannot_create_or_read_a_ledger() {
+        let temp = tempfile::tempdir().unwrap();
+        let foreign = temp.path().join("foreign");
+        let linked = temp.path().join("profile");
+        fs::create_dir(&foreign).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&foreign, &linked).unwrap();
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd.exe")
+                .args(["/C", "mklink", "/J"])
+                .arg(&linked)
+                .arg(&foreign)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let store = SearchStore::new(&linked);
+        let input = request();
+        assert!(
+            crate::goal_store::GoalStore::new(&linked)
+                .get_existing_goal(&input.goal_id)
+                .is_err()
+        );
+        assert!(store.find(&input.goal_id, None).is_err());
+        assert!(store.authorize(&input).is_err());
+        assert!(!foreign.join("goal-search.sqlite3").exists());
+        #[cfg(windows)]
+        fs::remove_dir(&linked).unwrap();
     }
     #[cfg(unix)]
     #[test]

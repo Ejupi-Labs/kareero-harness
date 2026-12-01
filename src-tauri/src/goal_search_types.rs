@@ -78,6 +78,7 @@ pub struct StartInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetSearchInput {
     pub goal_id: String,
+    #[serde(default, deserialize_with = "optional_nonnull")]
     pub run_id: Option<String>,
 }
 
