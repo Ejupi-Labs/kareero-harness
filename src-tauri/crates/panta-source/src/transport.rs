@@ -71,20 +71,21 @@ fn classify_error(error: reqwest::Error) -> ReadFailure {
     ReadFailure::TransportUnavailable
 }
 
-pub(crate) async fn get(client: &Client, url: Url) -> Result<Reply, ReadFailure> {
-    // All production URLs originate in the typed provider module; this second
-    // check keeps the transport fixed even if the request builder later changes.
-    if url.scheme() != "https"
-        || url.host_str() != Some("withpanta.com")
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || !(url.path() == "/api/v1/jobs" || url.path().starts_with("/api/v1/jobs/"))
-    {
+fn provider_url(reviewed: &Url) -> Result<Url, ReadFailure> {
+    let mut outgoing = crate::request::jobs_url();
+    if reviewed.path() != outgoing.path() && !reviewed.path().starts_with("/api/v1/jobs/") {
         return Err(ReadFailure::InvalidRequest);
     }
-    get_with_deadline(client, url, DEADLINE).await
+    outgoing.set_path(reviewed.path());
+    outgoing.set_query(reviewed.query());
+    if &outgoing != reviewed {
+        return Err(ReadFailure::InvalidRequest);
+    }
+    Ok(outgoing)
+}
+
+pub(crate) async fn get(client: &Client, reviewed: Url) -> Result<Reply, ReadFailure> {
+    get_with_deadline(client, provider_url(&reviewed)?, DEADLINE).await
 }
 
 async fn get_with_deadline(
@@ -230,6 +231,18 @@ mod tests {
         writer.await.unwrap();
     }
 
+    #[test]
+    fn provider_endpoint_preserves_reviewed_path_and_query() {
+        for reviewed in [
+            "https://withpanta.com/api/v1/jobs?q=data+analysis%2B&offset=0",
+            "https://withpanta.com/api/v1/jobs/a%2Fb%20caf%C3%A9",
+            "https://withpanta.com/api/v1/jobs?",
+        ] {
+            let url = Url::parse(reviewed).unwrap();
+            assert_eq!(provider_url(&url).unwrap().as_str(), reviewed);
+        }
+    }
+
     #[tokio::test]
     async fn production_transport_rejects_nonprovider_destinations_before_io() {
         let c = client().unwrap();
@@ -237,6 +250,9 @@ mod tests {
             "http://withpanta.com/api/v1/jobs",
             "https://example.test/api/v1/jobs",
             "https://withpanta.com/api/v1/workspace",
+            "https://withpanta.com/api/v1/jobs-preview",
+            "https://withpanta.com/api/v1/jobs#details",
+            "https://withpanta.com:8443/api/v1/jobs",
             "https://user@withpanta.com/api/v1/jobs",
         ] {
             assert!(matches!(

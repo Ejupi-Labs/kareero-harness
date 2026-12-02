@@ -5,6 +5,10 @@ const JOBS_URL: &str = "https://withpanta.com/api/v1/jobs";
 pub(crate) const PAGE_SIZE: usize = 5;
 pub(crate) const MAX_OFFSET: u16 = 5000;
 
+pub(crate) fn jobs_url() -> Url {
+    Url::parse(JOBS_URL).expect("fixed Panta jobs URL")
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SwissLocation {
     Physical,
@@ -88,7 +92,7 @@ impl ReviewedBrief {
     }
 
     pub(crate) fn page_url(&self, offset: u16) -> Url {
-        let mut url = Url::parse(JOBS_URL).expect("fixed Panta jobs URL");
+        let mut url = jobs_url();
         let mut pairs = url.query_pairs_mut();
         pairs
             .append_pair("q", &self.terms)
@@ -113,7 +117,7 @@ impl ReviewedBrief {
 impl JobLead {
     /// A detail can only be prepared from an ID in a decoded result.
     pub fn detail_url(&self) -> Url {
-        let mut url = Url::parse(JOBS_URL).expect("fixed Panta jobs URL");
+        let mut url = jobs_url();
         url.path_segments_mut()
             .expect("fixed URL supports paths")
             .push(self.id());
