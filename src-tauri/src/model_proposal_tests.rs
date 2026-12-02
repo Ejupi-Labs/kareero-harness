@@ -165,10 +165,8 @@ fn installed_model_proposes_cited_terms_from_a_synthetic_saved_goal() {
         .expect("grounded model completion");
     assert_eq!(answer.goal_id, FIRST);
     assert!(answer.phrases.iter().all(|p| p.field == Field::Title));
-    println!(
-        "model={} terms={:?} citations={:?}",
-        model.name, answer.terms, answer.phrases
-    );
+    assert!(!answer.terms.is_empty());
+    assert_eq!(answer.phrases.len(), 1);
 }
 
 #[test]
@@ -215,20 +213,37 @@ fn optional_aim_can_be_unused_but_each_phrase_requires_its_own_exact_citation() 
         .prepare(dir.path(), FIRST, true)
         .unwrap();
     assert_eq!(review.fields.len(), 2);
-    let title_only = json!({"phrases":[{"field":"title","quote":"research internship"}]});
+    let title_only = Phrase {
+        field: Field::Title,
+        quote: "research internship".into(),
+    };
     assert_eq!(
-        grounded(&review, &title_only.to_string()).unwrap().terms,
+        grounded(&review, vec![title_only.clone()]).unwrap().terms,
         "research internship"
     );
+    let multiple = grounded(
+        &review,
+        vec![
+            title_only,
+            Phrase {
+                field: Field::Aim,
+                quote: "GIS".into(),
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(multiple.terms, "research internship GIS");
     for phrase in [
         json!({"quote":"research internship"}),
         json!({"field":"aim","quote":"research internship"}),
         json!({"field":"source","quote":"research"}),
     ] {
-        assert_eq!(
-            grounded(&review, &json!({"phrases":[phrase]}).to_string()).unwrap_err(),
-            "unusable_output"
-        );
+        if let Ok(phrase) = serde_json::from_value::<Phrase>(phrase) {
+            assert_eq!(
+                grounded(&review, vec![phrase]).unwrap_err(),
+                "unusable_output"
+            );
+        }
     }
 }
 
@@ -237,7 +252,7 @@ fn completion_from_a_different_model_is_unusable_even_with_a_valid_quote() {
     let dir = profile();
     let mut replies = metadata("selected");
     replies.extend(metadata("selected"));
-    replies.push(("/v1/chat/completions?autoload=false",json!({"model":"other","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":r#"{"phrases":[{"field":"title","quote":"research"}]}"#}}]})));
+    replies.push(("/v1/chat/completions?autoload=false",json!({"model":"other","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":r#"{"choice":[2,1]}"#}}]})));
     let (port, server) = serve(replies);
     store_choice(
         dir.path(),
@@ -260,7 +275,7 @@ fn explicit_goal_choice_survives_reopen_and_one_review_sends_only_its_displayed_
     assert_eq!(preference(dir.path(), FIRST).unwrap(), None);
     let mut replies = metadata("test-local");
     replies.extend(metadata("test-local"));
-    replies.push(("/v1/chat/completions?autoload=false",json!({"model":"test-local","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":r#"{"phrases":[{"field":"title","quote":"research internship"}]}"#}}]})));
+    replies.push(("/v1/chat/completions?autoload=false",json!({"model":"test-local","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":r#"{"choice":[2,2]}"#}}]})));
     let (port, server) = serve(replies);
     let model = runtime(ModelServer::new(port).unwrap().inspect()).unwrap();
     store_choice(dir.path(), FIRST, model.clone()).unwrap();
@@ -284,22 +299,23 @@ fn explicit_goal_choice_survives_reopen_and_one_review_sends_only_its_displayed_
     assert_eq!(requests.len(), 1);
     let payload = &requests[0];
     assert_eq!(payload["stream"], false);
-    let items =
-        &payload["response_format"]["json_schema"]["schema"]["properties"]["phrases"]["items"];
-    let alternatives = items["anyOf"].as_array().unwrap();
-    assert_eq!(alternatives.len(), 1);
-    let allowed = &alternatives[0]["properties"];
-    assert_eq!(allowed["field"]["const"], "title");
-    let quotes = allowed["quote"]["enum"].as_array().unwrap();
-    assert!(quotes.iter().any(|q| q == "research internship"));
-    assert!(
-        quotes
-            .iter()
-            .all(|q| review.fields[0].text.contains(q.as_str().unwrap()))
-    );
-    let fields: Vec<Evidence> =
+    let input: Value =
         serde_json::from_str(payload["messages"][1]["content"].as_str().unwrap()).unwrap();
-    assert_eq!(fields, review.fields);
+    assert_eq!(input["fields"], json!(review.fields));
+    assert_eq!(
+        input["wordIndex"],
+        json!([{"field":"title","words":"1=Environmental 2=research 3=internship"}])
+    );
+    let schema = &payload["response_format"]["json_schema"]["schema"];
+    assert_eq!(schema["required"], json!(["choice"]));
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(
+        schema["properties"]["choice"]["anyOf"][0],
+        json!({"const":[0,0]})
+    );
+    let widths = schema["properties"]["choice"]["anyOf"].as_array().unwrap();
+    assert_eq!(widths.len(), 4);
+    assert_eq!(widths[2]["prefixItems"][1], json!({"const":2}));
     for withheld in [FIRST, SECOND, "Private GIS research aim", &review.review_id] {
         assert!(!payload.to_string().contains(withheld));
     }
@@ -360,7 +376,7 @@ fn cited_phrases_must_be_contiguous_words_from_their_selected_fields() {
         json!([{"field":"title","quote":"research"},{"field":"title","quote":"research"}]),
     ] {
         assert_eq!(
-            grounded(&r, &json!({"phrases":invalid}).to_string()).unwrap_err(),
+            grounded(&r, serde_json::from_value(invalid).unwrap()).unwrap_err(),
             "unusable_output"
         );
     }
@@ -370,10 +386,10 @@ fn cited_phrases_must_be_contiguous_words_from_their_selected_fields() {
 fn offered_phrases_observe_the_same_word_boundaries_as_returned_citations() {
     let response = json!({
         "choices": [{"finish_reason": "stop", "index": 0, "message": {
-            "role": "assistant", "content": r#"{"phrases":[{"field":"title","quote":"ops internship"}]}"#
+            "role": "assistant", "content": r#"{"choice":[3,2]}"#
         }}],
         "created": 1796205801, "model": "test-local", "system_fingerprint": "b12648-44d50873b",
-        "object": "chat.completion", "id": "synthetic-serializer-example",
+        "object": "chat.completion", "id": "synthetic-selected-choice",
         "usage": {"completion_tokens": 0, "prompt_tokens": 0, "total_tokens": 0,
                   "prompt_tokens_details": {"cached_tokens": 0}}
     });
@@ -404,18 +420,10 @@ fn offered_phrases_observe_the_same_word_boundaries_as_returned_citations() {
             assert_eq!(result.unwrap_err(), "unusable_output");
         }
         let requests = server.join().unwrap();
-        let options = requests[0].pointer(
-            "/response_format/json_schema/schema/properties/phrases/items/anyOf/0/properties/quote/enum",
-        ).unwrap().as_array().unwrap();
-        assert!(options.iter().any(|q| q == "internship"));
-        assert_eq!(
-            options.iter().any(|q| q == "ops internship"),
-            has_complete_phrase
-        );
-        assert!(!options.iter().any(|q| q == "research"));
-        for option in options {
-            let answer = json!({"phrases":[{"field":"title","quote":option}]});
-            assert!(grounded(&review, &answer.to_string()).is_ok(), "{option}");
-        }
+        let input: Value =
+            serde_json::from_str(requests[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let labels = input["wordIndex"][0]["words"].as_str().unwrap();
+        assert!(labels.starts_with("1=research_ops 2=internship"));
+        assert_eq!(labels.contains("3=ops 4=internship"), has_complete_phrase);
     }
 }

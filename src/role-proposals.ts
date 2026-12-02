@@ -75,6 +75,10 @@ function failure(e: unknown): string {
       return 'This server did not report one loaded llama.cpp GGUF model.';
     case 'unusable_output':
       return 'The model returned no usable phrases grounded in the selected goal text.';
+    case 'model_abstained':
+      return 'The model did not select a role phrase. You can enter or edit your search terms.';
+    case 'no_source_phrase':
+      return 'The selected goal fields contain no eligible role phrase. You can enter your search terms.';
     case 'stale_review':
       return 'The goal, choice or review changed. Review the current input again.';
     case 'store_unavailable':
@@ -250,11 +254,11 @@ export function mountRoleProposals(
         make('h3', 'Review model input'),
         make(
           'p',
-          'Send these fields to ' +
+          'Send these fields and a numbered list of their words to ' +
             r.model.name +
             ' at http://127.0.0.1:' +
             r.model.port +
-            ' to select role phrases from the quoted goal text.',
+            ' to choose a role phrase or decline.',
         ),
         dl,
         generate,

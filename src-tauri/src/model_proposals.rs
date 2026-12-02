@@ -172,15 +172,7 @@ pub fn verify_review(dir: &Path, review: &Review) -> Result<()> {
     }
     Ok(())
 }
-pub fn grounded(review: &Review, content: &str) -> Result<Proposal> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Answer {
-        phrases: Vec<Phrase>,
-    }
-    let phrases = serde_json::from_str::<Answer>(content)
-        .map_err(|_| "unusable_output")?
-        .phrases;
+pub fn grounded(review: &Review, phrases: Vec<Phrase>) -> Result<Proposal> {
     if !(1..=4).contains(&phrases.len()) {
         return Err("unusable_output");
     }

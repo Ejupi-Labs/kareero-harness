@@ -178,4 +178,15 @@ describe('Role terms suggested from a saved goal', () => {
     expect(v.terms.value).toBe('Existing terms');
     expect(v.submitted()).toBe(0);
   });
+  it('reports an explicit model abstention and leaves manual terms in place', async () => {
+    const v = setup(choice, async () => { throw 'model_abstained'; });
+    await v.open();
+    await v.go('Review model input');
+    await v.go('Generate proposal');
+    expect(v.box.textContent).toContain('The model did not select a role phrase.');
+    expect(v.box.textContent).not.toContain('Use these terms');
+    expect(v.terms.value).toBe('Existing terms');
+    expect(v.submitted()).toBe(0);
+    expect(v.call.mock.calls.filter(([cmd]) => cmd === 'generate_goal_proposal')).toHaveLength(1);
+  });
 });
