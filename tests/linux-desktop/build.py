@@ -70,7 +70,7 @@ def prepare_ordinary_driver(work,run,versions,facts):
     return driver,driver_sha,native_sha
 
 def build_stock26():
-    facts={'schema':'kar13-stock26-build-v1','mode':'stock26-product','outcome':'INCOMPLETE','stage':'INITIAL',
+    facts={'schema':'ubuntu-desktop-build-v1','mode':'stock26-product','outcome':'INCOMPLETE','stage':'INITIAL',
            'baseline':baseline.BASELINE,'tree':baseline.TREE,'commands':{},'lockForwarding':False,'archiveRechecked':False,
            'artifactSha256':None,'artifactBytes':None,'elfMachine':None,'startupUnit':'NOT_RUN','failurePostAudit':'NOT_NEEDED'}
     repo=Path.cwd();source=None;expected=None;work=None
@@ -86,7 +86,7 @@ def build_stock26():
         os_release=Path('/etc/os-release').read_text(encoding='utf8')
         if os.uname().machine!='x86_64' or not re.search(r'^ID=ubuntu$',os_release,re.M) or not re.search(r'^VERSION_ID=(?:"26\.04"|26\.04)$',os_release,re.M):raise StageError('OS_IDENTITY_UNKNOWN')
         facts['os']='ubuntu-26.04-x86_64'
-        work=Path(tempfile.mkdtemp(prefix='kar13-stock26-build-',dir=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)));work.chmod(0o700)
+        work=Path(tempfile.mkdtemp(prefix='kareero-desktop-stock26-build-',dir=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)));work.chmod(0o700)
         source=work/'source';env['CARGO_TARGET_DIR']=str(work/'target')
         facts['stage']='BASELINE_PREPARE';baseline.guard_checkout(repo);facts['sourceHead'],facts['ciHead']=baseline.guard_verification(repo)
         expected=baseline.prepare_candidate(repo,source)
@@ -130,9 +130,9 @@ def build_stock26():
     return 0 if facts['outcome']=='PASS' else 1
 
 def main():
-    if os.environ.get('KAR13_BUILD_MODE')=='stock26-product':return build_stock26()
-    print(json.dumps({'schema':'kar13-linux-build-v1','outcome':'INCOMPLETE','reason':'LEGACY_BASELINE_INELIGIBLE'},sort_keys=True));return 1
-    facts = {'schema':'kar13-linux-build-v1','stage':'initial','outcome':'INCOMPLETE',
+    if os.environ.get('KAREERO_DESKTOP_BUILD_MODE')=='stock26-product':return build_stock26()
+    print(json.dumps({'schema':'linux-desktop-build-v1','outcome':'INCOMPLETE','reason':'LEGACY_BASELINE_INELIGIBLE'},sort_keys=True));return 1
+    facts = {'schema':'linux-desktop-build-v1','stage':'initial','outcome':'INCOMPLETE',
              'commands':{},'baseline':baseline.BASELINE,'tree':baseline.TREE,
              'artifactSha256':None,'artifactBytes':None,'elfMachine':None,'driverSha256':None,
              'lockForwarding':False,'archiveRechecked':False,'failurePostAudit':'NOT_NEEDED'}
@@ -154,7 +154,7 @@ def main():
         return work / f'{name}.log'
     try:
         temp = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
-        work = Path(tempfile.mkdtemp(prefix='kar13-linux-', dir=temp))
+        work = Path(tempfile.mkdtemp(prefix='kareero-desktop-linux-', dir=temp))
         work.chmod(0o700)
         source = work / 'source'
         env['CARGO_TARGET_DIR'] = str(work / 'target')

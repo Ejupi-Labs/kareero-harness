@@ -159,7 +159,7 @@ def observe(items,outer,acceptance=False):
     for item,_,links,ns in entries:
         if start(item['pid'])!=item['start'] or os.readlink(f"/proc/{item['pid']}/ns/net")!=ns or fd_links(item['pid'])!=links or start(item['pid'])!=item['start']:raise Unavailable()
     if start(outer)!=outer_start or os.readlink(f'/proc/{outer}/ns/net')!=net:raise Unavailable()
-    result={'schema':'kar13-offline-observer-v1','peerDiagnostic':peer_diag,'roles':counts}
+    result={'schema':'offline-route-observer-v1','peerDiagnostic':peer_diag,'roles':counts}
     if acceptance:result['inetExposure']='NONLOOPBACK_OBSERVED' if external else 'UNKNOWN' if unclassified else 'NONE_OBSERVED'
     return result
 
@@ -173,7 +173,7 @@ def control(target):
         error=s.connect_ex((str(address),443))
     finally:s.close()
     status='REACHABLE' if error==0 else 'NO_ROUTE' if error in (errno.ENETUNREACH,errno.EHOSTUNREACH) else 'UNKNOWN'
-    return {'schema':'kar13-offline-control-v1','loopbackOnly':True,'result':status}
+    return {'schema':'offline-route-control-v1','loopbackOnly':True,'result':status}
 
 if __name__=='__main__':
     try:
@@ -181,4 +181,4 @@ if __name__=='__main__':
         value=control(sys.argv[2]) if sys.argv[1]=='--control' and len(sys.argv)==3 else observe(json.loads(sys.argv[1]),int(sys.argv[2]),len(sys.argv)==4)
         print(json.dumps(value,separators=(',',':')))
     except (OSError,ValueError,IndexError,KeyError,TypeError,UnicodeError,Unavailable):
-        print(json.dumps({'schema':'kar13-offline-observer-v1','status':'UNAVAILABLE'}));sys.exit(1)
+        print(json.dumps({'schema':'offline-route-observer-v1','status':'UNAVAILABLE'}));sys.exit(1)

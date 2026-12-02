@@ -36,11 +36,11 @@ jobs:
       - name: Measure runner, token, registered WebView and artifact
         shell: pwsh
         env:
-          KAR13_ARTIFACT: ${{ steps.build.outputs.artifact }}
+          KAREERO_DESKTOP_BINARY: ${{ steps.build.outputs.artifact }}
         run: |
-          ./tests/hosted-desktop/runner-preflight.ps1 -Artifact $env:KAR13_ARTIFACT -UserNonce ([guid]::NewGuid().ToString('N'))
+          ./tests/hosted-desktop/runner-preflight.ps1 -Artifact $env:KAREERO_DESKTOP_BINARY -UserNonce ([guid]::NewGuid().ToString('N'))
       - name: State acceptance scope
         if: always()
         shell: pwsh
         run: |
-          '{"normalOwner":"NOT_LAUNCHED","driver":"NOT_ATTEMPTED","a3":"NOT_RUN","a6":"NOT_RUN"}'
+          '{"normalOwner":"NOT_LAUNCHED","driver":"NOT_ATTEMPTED","coldReopen":"NOT_RUN","displayChecks":"NOT_RUN"}'

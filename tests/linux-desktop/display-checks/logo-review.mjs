@@ -3,10 +3,10 @@ import { deflateSync } from 'node:zlib';
 import { compareStatic, crc32, decodePng } from './pixels.mjs';
 
 // Passive, private renderer observation; append to an already bound read.
-export const LOGO_OBSERVE = String.raw`/* A6_LOGO_OBSERVE */
+export const LOGO_OBSERVE = String.raw`/* DISPLAY_LOGO_OBSERVE */
 const mode=arguments[0],host=document.querySelector('.entrance'),stat=host?.querySelector('.entrance-static'),anim=host?.querySelector('.entrance-animated');
-const ids=window.__kareeroA6LogoIds??=( {next:1,items:new WeakMap()} );
-const watch=window.__kareeroA6LogoWatch??=(()=>{const w={epoch:0};w.observer=new MutationObserver(records=>{w.epoch+=records.length});w.observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});return w})();
+const ids=window.__kareeroDisplayLogoIds??=( {next:1,items:new WeakMap()} );
+const watch=window.__kareeroDisplayLogoWatch??=(()=>{const w={epoch:0};w.observer=new MutationObserver(records=>{w.epoch+=records.length});w.observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});return w})();
 watch.epoch+=watch.observer.takeRecords().length;
 const id=e=>{if(!e)return null;if(!ids.items.has(e))ids.items.set(e,ids.next++);return ids.items.get(e)};
 const rect=e=>{const r=e?.getBoundingClientRect();return r?{x:r.x,y:r.y,width:r.width,height:r.height}:null};
