@@ -1,12 +1,13 @@
 import { isGoalId, newGoalId, type Goal } from './local-goals';
-import { createSearchAdapter, type LocationDecision, type SearchAdapter, type SearchIntent, type SearchOutcome, type SearchResult, type SearchReview } from './local-search';
+import { createSearchAdapter, equalInput, type LocationDecision, type SearchAdapter, type SearchIntent, type SearchOutcome, type SearchResult, type SearchReview } from './local-search';
+import type { ReturnCommand, SearchReturn, SearchRevision } from './local-search';
 
 type Options = { adapter?: SearchAdapter; announce: (message: string) => void; makeId?: () => string; makePrepareId?: () => string; deadlineMs?: number };
 type View = 'summary' | 'brief' | 'clarification' | 'review';
-type ActiveRun = { intent: SearchIntent; result: SearchResult; timer?: ReturnType<typeof setTimeout>; pollTimer?: ReturnType<typeof setTimeout>; pollCount?: number; readSeq?: number };
+type ActiveRun = { intent: SearchIntent; result: SearchResult; checkpoint?:SearchRevision; timer?: ReturnType<typeof setTimeout>; pollTimer?: ReturnType<typeof setTimeout>; pollCount?: number; readSeq?: number };
 const escape = (value: string) => value.replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]!));
-const button = (label: string, action: string, secondary = false, disabled = false) =>
-  `<button type="button" class="button ${secondary ? 'button-secondary' : 'button-primary'}" data-search-action="${action}" data-focus="search-${action}" ${disabled ? 'aria-disabled="true"' : ''}>${label}</button>`;
+const button = (label: string, action: string, secondary = false, disabled = false, runId?: string) =>
+  `<button type="button" class="button ${secondary ? 'button-secondary' : 'button-primary'}" data-search-action="${action}" data-focus="search-${action}" ${runId ? `data-run="${escape(runId)}"` : ''} ${disabled ? 'aria-disabled="true"' : ''}>${label}</button>`;
 function sameOutcome(a: SearchOutcome | undefined, b: SearchOutcome | undefined): boolean {
   if (!a || !b || a.kind !== b.kind || a.completedAt !== b.completedAt || a.resultCount !== b.resultCount || Object.hasOwn(a,'resultCount') !== Object.hasOwn(b,'resultCount')) return false;
   if (!a.observation || !b.observation) return !a.observation && !b.observation;
@@ -25,6 +26,10 @@ export function createGoalSearch(options: Options) {
   const makePrepareId = options.makePrepareId ?? newGoalId;
   const deadlineMs = options.deadlineMs ?? 10_000;
   const runs = new Map<string, ActiveRun>();
+  const detached = new Set<string>();
+  const stopReceipts = new Map<string,{status:'checking'|'unconfirmed'|'confirmed'}>();
+  let saved:SearchReturn|null=null, loadingReturn=false, returnUnconfirmed=false, returnSerial=0;
+  let selectedHistory:string|null=null, historicalResult:SearchResult|undefined, historyRead=0;
   const issuedIds = new Set<string>();
   let host: HTMLElement | null = null, goal: Goal | null = null;
   let generation = 0, disposed = false, view: View = 'summary';
@@ -44,7 +49,44 @@ export function createGoalSearch(options: Options) {
 
   function isMounted(id: string, owner: number) { return !disposed && !!host && goal?.id === id && generation === owner; }
   function announce(text: string, id: string, owner: number) { if (isMounted(id, owner)) options.announce(text); }
-  function resultMarkup(result: SearchResult | undefined): string {
+  async function returnTo(command:ReturnCommand):Promise<SearchReturn|null>{
+    if(!goal || !adapter.returnTo) return null;
+    const target=goal.id, owner=generation, serial=++returnSerial;
+    loadingReturn=true; render();
+    try {
+      const state=await adapter.returnTo(target,command);
+      if(!isMounted(target,owner)||serial!==returnSerial||state.goalId!==target)return null;
+      saved=state; returnUnconfirmed=false;
+      for(const row of state.attempts) {
+        if(row.events.some(event=>event.kind==='stopped_waiting')){
+          stopReceipts.set(row.runId,{status:'confirmed'});
+        }
+      }
+      return state;
+    }catch{
+      if(isMounted(target,owner)&&serial===returnSerial) returnUnconfirmed=true;
+      return null;
+    }finally{
+      if(isMounted(target,owner)&&serial===returnSerial){ loadingReturn=false;render(); }
+    }
+  }
+  const labels:Record<string,string>={authorized:'Run authorized',dispatch_claimed:'Dispatch claimed',connector_entered:'Fixture entered',stopped_waiting:'Stopped waiting',interrupted:'Interrupted before a result was saved',outcome_saved:'Outcome saved',conflicting_response:'Conflicting response received'};
+  function historyMarkup(){
+    if(!saved?.attempts.length)return '';
+    const rows=saved.attempts.map((a,i)=>{
+      const first=saved!.attempts.findIndex(row=>row.runId===a.parentRun);
+      const retry=first>=0 ? ' · retry of attempt '+(first+1) : '';
+      const events=a.events.map(event=>`<li>${escape(labels[event.kind])} · <time datetime="${escape(event.recordedAt)}">${escape(readableUtc(event.recordedAt))}</time></li>`).join('');
+      const action=selectedHistory===a.runId && a.retryEligible && !saved!.checkpoint && !loadingReturn && !returnUnconfirmed
+        ? `<button type="button" class="button button-secondary" data-search-action="retry" data-run="${a.runId}" data-focus="retry-${a.runId}">Review another attempt</button>` : '';
+      const details=selectedHistory!==a.runId ? '' : historicalResult ?
+        resultMarkup(historicalResult,`search-evidence-history-${a.runId}`) : '<p>Checking this attempt…</p>';
+      const input=a.fixtureInput;
+      return `<li><button type="button" class="button button-secondary" data-search-action="history" data-run="${a.runId}" data-focus="search-history-${a.runId}">Attempt ${i+1}${retry}</button><p>Original title: ${escape(input.title)}</p><p>Original aim: ${escape(input.aim??'No aim added')}</p><p>Location: ${escape(input.location??'Open · no location filter')}. Last confirmed step: ${escape(labels[a.lastStep])}.</p><ol>${events}</ol>${details}${action}</li>`;
+    });
+    return `<details ${selectedHistory ? 'open' : ''}><summary data-focus="search-history-summary">Search history</summary><ol>${rows.join('')}</ol></details>`;
+  }
+  function resultMarkup(result: SearchResult | undefined, evidencePrefix = 'search-evidence'): string {
     if (!result || result.status === 'absent') return '';
     const outcome = result.run?.outcome;
     const provisional = result.status === 'observed_save_unconfirmed';
@@ -52,30 +94,77 @@ export function createGoalSearch(options: Options) {
       const notice = provisional ? '<p class="supporting">Observed result. Its save is unconfirmed.</p>' : '<p class="supporting">Saved on this device.</p>';
       if (outcome.kind === 'match' && outcome.observation) {
         const o = outcome.observation;
-        const reasons = o.reasons.map((reason, i) => `<li><p>${escape(reason.goal)} · <a href="#search-evidence-${i + 1}" aria-label="View source statement: ${escape(reason.source)}">View source statement</a></p><p id="search-evidence-${i + 1}">${escape(reason.source)}</p></li>`).join('');
+        const reasons = o.reasons.map((reason, i) => `<li><p>${escape(reason.goal)} · <a href="#${evidencePrefix}-${i + 1}" aria-label="View source statement: ${escape(reason.source)}">View source statement</a></p><p id="${evidencePrefix}-${i + 1}">${escape(reason.source)}</p></li>`).join('');
         return `<div class="detail-body"><h3>${escape(o.title)}</h3><p>Sample listing · Reference: ${escape(o.fixtureRef)}</p><p>Observed <time datetime="${escape(o.observedAt)}">${escape(readableUtc(o.observedAt))}</time></p><p>Location: Unknown</p><p>Pay: Unknown</p><h4>Why this matches</h4><ol>${reasons}</ol>${notice}</div>`;
       }
       if (outcome.kind === 'empty') return `<div class="feedback"><p>Search complete · No opportunities found</p><p>0 opportunities</p>${notice}</div>`;
       return `<div class="feedback"><p>Search ${outcome.kind === 'failed' ? 'failed' : 'was interrupted'}. No completed result is available.</p>${notice}</div>`;
     }
     const copy: Record<string, string> = {
-      pending: 'Search is in progress.', unresolved: 'The search outcome is not yet confirmed.',
+      pending: 'Search is in progress. The number of opportunities is still unknown.', unresolved: 'The search outcome is not yet confirmed. The number of opportunities is unknown.',
       unavailable: 'The search could not be checked. Your saved goal has not changed.',
       not_started: 'This search was not started.', conflict: 'This search conflicts with an existing request. Check the original goal.',
       observed_save_unconfirmed: 'The observed result could not be verified.', saved: 'The saved result could not be verified.',
     };
     return `<div class="feedback"><p>${escape(copy[result.status] ?? 'The search could not be checked.')}</p></div>`;
   }
+  function recordStop(goalId:string,runId:string,owner:number) {
+    if(!adapter.returnTo || stopReceipts.get(runId)?.status==='confirmed')return;
+    const request:{status:'checking'|'unconfirmed'|'confirmed'}={status:'checking'};
+    stopReceipts.set(runId,request);
+    const publish=(status:'confirmed'|'unconfirmed')=>{
+      if(disposed || stopReceipts.get(runId)!==request)return;
+      request.status=status;
+      const current = runs.get(goalId);
+      if(status==='confirmed' && review && !retirement && current?.intent.reviewId===review.reviewId && current.intent.runId===runId){
+        review=null;preparation=null;
+      }
+      if(isMounted(goalId,owner))render();
+    };
+    const timer=setTimeout(()=>publish('unconfirmed'),deadlineMs);
+    void adapter.returnTo(goalId,{kind:'stopWaiting',runId}).then(state=>{
+      clearTimeout(timer);
+      const event=state.goalId===goalId && state.attempts.find(row=>row.runId===runId)?.events.some(item=>item.kind==='stopped_waiting');
+      publish(event ? 'confirmed' : 'unconfirmed');
+    },()=>{clearTimeout(timer);publish('unconfirmed');});
+  }
   function render(focus?: string) {
     if (!host || !goal || disposed) return;
     const active = host.ownerDocument.activeElement as HTMLElement | null;
     const previous = active && host.contains(active) ? active.dataset.focus : undefined;
     const clearing = invalidating || retirement !== null;
-    const busy = clearing || unknownReview;
+    const reading = clearing || unknownReview || loadingReturn;
+    const busy = reading || returnUnconfirmed;
     const current = runs.get(goal.id);
     let body = '';
     if (view === 'summary') {
-      body = `<h2>Search this goal</h2><p class="supporting">Try this search on a fictional listing stored on this device.</p>${resultMarkup(current?.result)}<div class="actions form-actions">${button('Prepare search','open',false,busy)}${current ? button('Check search','check',true,busy) : ''}</div>`;
+      const anchor=current ? saved?.attempts.find(row=>row.runId===current.intent.runId &&
+        equalInput(row.fixtureInput,current.intent.fixtureInput)) : saved?.attempts.at(-1);
+      const recordedCheckpoint=saved?.checkpoint;
+      const pending=current?.checkpoint && recordedCheckpoint && current.result.status!=='not_started' &&
+        current.checkpoint.checkpointId===recordedCheckpoint.version.checkpointId &&
+        current.checkpoint.revision===recordedCheckpoint.version.revision ? null : recordedCheckpoint;
+      const unsettled=current && !anchor?.fenced && ['pending','unresolved','observed_save_unconfirmed','unavailable'].includes(current.result.status);
+      const wasDetached=current && detached.has(current.intent.runId);
+      const stopReceipt=current && stopReceipts.get(current.intent.runId);
+      const stopNotice=stopReceipt?.status==='confirmed' ? 'Stop waiting was saved for this attempt.'
+        : stopReceipt?.status==='checking' ? 'Checking whether Stop waiting was saved.'
+        : stopReceipt?.status==='unconfirmed' ? 'Kareero could not confirm whether Stop waiting was saved.' : '';
+      const locationText=pending?.decision==='needs_location'?'Choose a city or leave location open.':pending?.decision==='open'?'Location left open.':pending?'Location: '+pending.decision.required:'';
+      const changedGoal=pending && (pending.fixtureInput.title!==goal.title || pending.fixtureInput.aim!==goal.aim);
+      const controls=pending
+        ? button(pending.decision==='needs_location'?'Choose location':'Review saved search','resume',false,busy||!!changedGoal)+(!pending.parentRun && pending.decision!=='needs_location'?button('Edit location','location',true,busy||!!changedGoal):'')+button('Discard pending search','discard',true,busy)
+        : anchor?.retryEligible ? button('Review another attempt','retry',false,busy,anchor.runId)
+        : !adapter.returnTo || (saved && !unsettled) ? button('Prepare search','open',false,busy) : '';
+      const status=anchor?.fenced?'<p>The previous attempt ended before a result was saved. The number of opportunities is unknown.</p>':wasDetached?'<p>You left the waiting view.</p>':resultMarkup(current?.result);
+      const scope=current?.result.run;
+      const step=anchor?.lastStep ?? (scope?.outcome && scope.phase==='outcome_saved' ? 'outcome_saved' :
+        scope?.connectorEnteredAt ? 'connector_entered' : scope?.phase);
+      const progress=step ? '<p>Original location: '+escape(anchor?.fixtureInput.location??scope?.fixtureInput.location??'Open · no location filter')+
+        '. Last confirmed step: '+escape(labels[step])+'.</p>' : '';
+      body = `<h2>Search this goal</h2><p class="supporting">Try this search on a fictional listing stored on this device.</p>${status}${progress}${pending?`<p>Last confirmed decision · ${escape(locationText)}</p>`:''}${changedGoal?'<p>The saved goal has changed since this search was prepared. Discard the old search to prepare a new one.</p>':''}<div class="actions form-actions">${controls}${current || (adapter.returnTo&&!saved) || returnUnconfirmed ? button('Check search','check',true,reading):''}${unsettled&&!wasDetached&&adapter.returnTo?button('Stop waiting','stop',true,reading):''}</div>${historyMarkup()}`;
+      if(stopNotice)body+=`<p>${escape(stopNotice)}</p>`;
+      if(stopReceipt?.status==='unconfirmed')body+=button('Save Stop waiting again','save-stop',true);
     } else if (view === 'brief') {
       body = `<h2>Prepare a search</h2><p class="supporting">Your saved goal supplies the search title and aim. You can add a note about location.</p><div class="field"><label for="search-brief">Location note (optional)</label><textarea id="search-brief" data-focus="search-brief" rows="3" ${busy || preparing ? 'readonly' : ''}></textarea><p class="hint">Enter “near campus” to choose a city or leave location open. The note itself is not sent to the fixture.</p></div><div class="actions form-actions">${button(preparing ? 'Preparing…' : 'Review search','prepare',false,busy || !!preparing)}${button('Back','back',true,busy)}</div>`;
     } else if (view === 'clarification') {
@@ -85,8 +174,9 @@ export function createGoalSearch(options: Options) {
       body = `<h2 tabindex="-1" data-focus="search-review-heading">Review search</h2><p class="supporting">Nothing is searched until you choose Run search.</p><div class="detail-body"><h3>${escape(goal.title)}</h3><p>Tool: Local listing fixture</p><p>Title: ${escape(input.title)}</p><p>Aim: ${input.aim === null ? 'No aim added' : escape(input.aim)}</p><p>Location: ${input.location === undefined ? 'Open · no location filter' : escape(input.location)}</p>${brief.trim() ? `<p>Context only: ${escape(brief)}</p>` : ''}</div><div class="actions form-actions">${button('Run search','run',false,busy || !!current && current.intent.reviewId === review.reviewId)}${button('Edit search','edit',true,busy)}${button('Back','back',true,busy)}</div>`;
     }
     const pending = clearing ? 'Clearing the previous review…'
+      : returnUnconfirmed ? 'The current saved decision could not be confirmed. Check this search before making another change.'
       : unknownReview ? 'The previous review could not be cleared. Try clearing it before changing this search.' : message;
-    const retry = unknownReview && (review || preparation || fenceTarget)
+    const retry = returnUnconfirmed && view!=='summary' ? button('Check saved search','check',true,reading) : unknownReview && (review || preparation || fenceTarget)
       ? button('Try clearing review','retry-retirement',true,clearing) : '';
     host.innerHTML = `<section class="goal-search" aria-label="Goal search">${body}${pending ? `<div class="feedback"><p>${escape(pending)}</p>${retry}</div>` : ''}</section>`;
     const text = host.querySelector<HTMLTextAreaElement>('#search-brief'); if (text) text.value = brief;
@@ -142,8 +232,13 @@ export function createGoalSearch(options: Options) {
     if (!allowed || !host || disposed) return;
     view = next; message = ''; render(next === 'brief' ? 'search-brief' : 'search-open');
   }
-  async function prepare(decision: LocationDecision) {
+  async function prepare(decision: LocationDecision, restore=false) {
     if (!goal || preparing || review || preparation || invalidating || retirement || unknownReview) return;
+    if(adapter.returnTo && (restore || saved?.checkpoint || decision==='needs_location')){
+      const state=restore ? saved : await returnTo({kind:'decide',expected:saved?.checkpoint?.version??null,decision});
+      if(!state?.checkpoint || !goal || state.goalId!==goal.id) return;
+      if(decision==='needs_location'){view='clarification';location='';render('search-open-location');return;}
+    }
     let preparationId: string; try { preparationId = freshId(makePrepareId); } catch { message = 'A secure preparation could not be created.'; render(); return; }
     const target = goal, owner = generation, serial = ++requestSerial;
     preparation = {goalId:target.id,preparationId};
@@ -153,7 +248,7 @@ export function createGoalSearch(options: Options) {
     message = ''; render();
     const operation = (async () => {
       let result: Awaited<ReturnType<SearchAdapter['prepare']>>;
-      try { result = await adapter.prepare(target, decision, preparationId); } catch { result = { status:'unavailable' }; }
+      try { result = await adapter.prepare(target, decision, preparationId,saved?.checkpoint?.version); } catch { result = { status:'unavailable' }; }
       if (serial !== requestSerial) return;
       if (result.status === 'review') { review = result.review; if (!invalidating && !unknownReview && isMounted(target.id, owner)) { view = 'review'; render(ownsFocus() ? 'search-review-heading' : undefined); } }
       else if (result.status === 'clarification') { if (!fenceTarget) preparation = null; if (!invalidating && !unknownReview && isMounted(target.id, owner)) { view = 'clarification'; render(ownsFocus() ? 'search-open-location' : undefined); } }
@@ -163,24 +258,35 @@ export function createGoalSearch(options: Options) {
     await operation;
     if (preparing === operation) { preparing = null; if (!invalidating) render(); }
   }
-  function showResult(id: string, owner: number, run: ActiveRun, result: SearchResult) {
+  function showResult(id: string, owner: number, run: ActiveRun, result: SearchResult,checked=false) {
     if (runs.get(id) !== run) return;
     if (result.run) {
       const actual = result.run, expected = run.intent;
-      const a = actual.fixtureInput, b = expected.fixtureInput;
-      if (actual.goalId !== expected.goalId || actual.runId !== expected.runId || actual.reviewId !== expected.reviewId || actual.tool !== expected.tool || a.title !== b.title || a.aim !== b.aim || a.location !== b.location || Object.hasOwn(a,'location') !== Object.hasOwn(b,'location')) result = { status:'unavailable' };
+      if (actual.goalId !== expected.goalId || actual.runId !== expected.runId || actual.reviewId !== expected.reviewId || actual.tool !== expected.tool || !equalInput(actual.fixtureInput, expected.fixtureInput)) result = { status:'unavailable' };
     } else if (['pending','saved','observed_save_unconfirmed'].includes(result.status)) result = { status:'unavailable' };
     // A later poll or an older start response cannot undo a verified save.
     if (run.result.status === 'saved' && (result.status !== 'saved' || !sameOutcome(run.result.run?.outcome,result.run?.outcome))) return;
+    if (run.result.status === 'not_started' && result.status !== 'not_started') return;
     if (run.result.status === 'observed_save_unconfirmed' && (result.status !== 'saved' || !sameOutcome(run.result.run?.outcome,result.run?.outcome))) return;
     const previous = run.result;
     run.result = result.status === 'absent' ? { status:'unresolved' } : result;
+    if(adapter.returnTo && result.status==='not_started' && !retirement){
+      detached.delete(run.intent.runId);
+      stopReceipts.delete(run.intent.runId);
+      if(review?.reviewId===run.intent.reviewId){review=null;preparation=null;}
+    }
+    if(adapter.returnTo && review?.reviewId===run.intent.reviewId && !retirement && !unknownReview && ['pending','saved'].includes(result.status)){review=null;preparation=null;}
+    if(detached.has(run.intent.runId)){
+      if(!checked || result.status!=='saved')return;
+      detached.delete(run.intent.runId);
+    }
     if (!goal || goal.id !== id || !host || disposed || view !== 'summary') return;
     message = ''; render();
+    if(adapter.returnTo && previous.status!==run.result.status) void returnTo({kind:'read'});
     if (previous.status !== run.result.status || JSON.stringify(previous.run?.outcome) !== JSON.stringify(run.result.run?.outcome)) announce('Search status updated for this goal.', id, generation);
   }
   function poll(id: string, run: ActiveRun) {
-    if (disposed || runs.get(id) !== run || run.result.status !== 'pending' || run.pollTimer || (run.pollCount ?? 0) >= 40) return;
+    if (disposed || detached.has(run.intent.runId) || runs.get(id) !== run || run.result.status !== 'pending' || run.pollTimer || (run.pollCount ?? 0) >= 40) return;
     run.pollTimer = setTimeout(() => {
       run.pollTimer = undefined;
       if (disposed || runs.get(id) !== run || run.result.status !== 'pending') return;
@@ -199,7 +305,7 @@ export function createGoalSearch(options: Options) {
     if (!goal || !review || invalidating || retirement || unknownReview || preparing || runs.get(goal.id)?.intent.reviewId === review.reviewId) return;
     let runId: string; try { runId = freshId(makeId); } catch { message = 'A secure search request could not be prepared.'; render(); return; }
     const target = goal, owner = generation, intent: SearchIntent = { ...review, runId };
-    const run: ActiveRun = { intent, result:{ status:'unresolved' } }; runs.set(target.id, run);
+    const run: ActiveRun = { intent, result:{ status:'unresolved' }, checkpoint:saved?.checkpoint?.version }; runs.set(target.id, run);
     view = 'summary'; message = 'Starting the search…'; render('search-check');
     run.timer = setTimeout(() => { if (runs.get(target.id) === run && run.result.status === 'unresolved' && isMounted(target.id, owner)) { message = 'The search is still unconfirmed. Check the same request.'; render(); } }, deadlineMs);
     void adapter.start(intent).then(result => { if (run.timer) clearTimeout(run.timer); showResult(target.id, owner, run, result); poll(target.id,run); }, () => { if (run.timer) clearTimeout(run.timer); showResult(target.id, owner, run, { status:'unresolved' }); });
@@ -211,7 +317,7 @@ export function createGoalSearch(options: Options) {
     let result: SearchResult;
     try { result = await adapter.get(target.id, run?.intent.runId, run?.intent); } catch { result = { status:'unavailable' }; }
     if (serial !== readSerial || !isMounted(target.id, owner) || runs.get(target.id) !== run || (run && run.readSeq !== runSeq)) return;
-    if (run) { showResult(target.id, owner, run, result); poll(target.id,run); }
+    if (run) { showResult(target.id, owner, run, result,true); poll(target.id,run); }
     else if (result.run && result.run.goalId === target.id && result.run.fixtureInput.title === target.title && result.run.fixtureInput.aim === target.aim) { const found: ActiveRun = { intent: { reviewId:result.run.reviewId, runId:result.run.runId, goalId:result.run.goalId, tool:result.run.tool, fixtureInput:result.run.fixtureInput }, result }; runs.set(target.id, found); if (view === 'summary') render(); poll(target.id,found); }
     else if (result.status !== 'absent' && view === 'summary') { message = 'The search could not be checked.'; render(); }
   }
@@ -225,6 +331,44 @@ export function createGoalSearch(options: Options) {
     const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('[data-search-action]') : null;
     if (!target || !host?.contains(target) || target.getAttribute('aria-disabled') === 'true') return;
     switch (target.dataset.searchAction) {
+      case 'resume': if(saved?.checkpoint)void prepare(saved.checkpoint.decision,true);break;
+      case 'location': if(saved?.checkpoint){location=typeof saved.checkpoint.decision==='object'?saved.checkpoint.decision.required:'';view='clarification';render('search-location');}break;
+      case 'discard': if(saved?.checkpoint)void returnTo({kind:'discard',expected:saved.checkpoint.version}).then(state=>{if(state)render('search-open');});break;
+      case 'retry': {
+        const row=saved?.attempts.find(attempt=>attempt.runId===target.dataset.run);
+        if(row?.retryEligible)void returnTo({kind:'retry',runId:row.runId}).then(state=>{if(state?.checkpoint)void prepare(state.checkpoint.decision,true);});
+        break;
+      }
+      case 'stop': {
+        const run=goal && runs.get(goal.id);
+        if(!run)break;
+        detached.add(run.intent.runId);
+        if(run.pollTimer)clearTimeout(run.pollTimer);
+        const heading=host.closest('.detail')?.querySelector<HTMLElement>('[data-focus="detail-heading"]');
+        recordStop(run.intent.goalId,run.intent.runId,generation);
+        render();heading?.focus();break;
+      }
+      case 'save-stop': {
+        const run=goal&&runs.get(goal.id);
+        if(run){recordStop(run.intent.goalId,run.intent.runId,generation);render('search-check');}
+        break;
+      }
+      case 'history': {
+        const id=target.dataset.run;
+        const selected=saved?.attempts.find(row=>row.runId===id);
+        if(!goal||!id||!selected||!adapter.historical)break;
+        const owner=generation,goalId=goal.id,sequence=++historyRead;
+        selectedHistory=id;historicalResult=undefined;render();
+        const show=(result:SearchResult)=>{
+          if(!isMounted(goalId,owner)||selectedHistory!==id||sequence!==historyRead)return;
+          historicalResult=result.status==='absent' || (result.run && (result.run.runId!==id || result.run.goalId!==goalId ||
+            !equalInput(selected.fixtureInput,result.run.fixtureInput)))
+            ? {status:'unavailable'} : result;
+          if(view==='summary')render();
+        };
+        void adapter.historical(goalId,id).then(show,()=>show({status:'unavailable'}));
+        break;
+      }
       case 'open': if (!invalidating && !unknownReview) { if (review || preparing) void leaveView('brief'); else { view = 'brief'; message = ''; render('search-brief'); } } break;
       case 'prepare':
         if (brief.trim() && !/^(?:find\s+internships\s+)?near\s+campus[.!]?$/iu.test(brief.trim())) { message = 'This note cannot be used as a search criterion. Clear it or use the near-campus question.'; render('search-brief'); break; }
@@ -236,18 +380,29 @@ export function createGoalSearch(options: Options) {
         locationError = '';
         void prepare({ required:value }); break;
       }
-      case 'edit': void leaveView('brief'); break;
+      case 'edit': if(saved?.checkpoint){void beforeLeaveAsyncLocation();}else void leaveView('brief');break;
       case 'back': void leaveView('summary'); break;
       case 'run': runSearch(); break;
-      case 'check': void check(); break;
+      case 'check': {
+        void check();if(adapter.returnTo)void returnTo({kind:'read'});break;
+      }
       case 'retry-retirement': void beforeLeave(); break;
     }
+  }
+  async function beforeLeaveAsyncLocation(){
+    const owner=generation, id=goal?.id;
+    if(!id || !(await beforeLeave()) || !isMounted(id,owner) || !saved?.checkpoint)return;
+    if(saved.checkpoint.parentRun){view='summary';message='Review the same criteria before starting another attempt.';render('search-resume');return;}
+    view='clarification';location=typeof saved.checkpoint.decision==='object'?saved.checkpoint.decision.required:'';message='';render('search-location');
   }
   return {
     mount(element: HTMLElement, savedGoal: Goal) {
       if (disposed || host) return;
       host = element; goal = savedGoal; generation++; view = 'summary'; brief = ''; location = ''; locationError = ''; message = '';
+      const previous=runs.get(savedGoal.id);if(previous)detached.delete(previous.intent.runId);
+      saved=null;selectedHistory=null;historicalResult=undefined;loadingReturn=false;returnUnconfirmed=false;
       element.addEventListener('input', onInput); element.addEventListener('click', onClick); element.ownerDocument.addEventListener('focusin',focusChanged,true); render(); void check();
+      if(adapter.returnTo)void returnTo({kind:'read'});
     },
     unmount() {
       if (!host) return;

@@ -131,6 +131,21 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .profile-discard { margin-top: 1rem; }
 .profile select { width: 100%; max-width: 100%; border: 1px solid #85756b; border-radius: .4rem; padding: .7rem .8rem; background: var(--surface); color: var(--ink); font: inherit; }
 .profile select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.browser-inbox select, .manual-listings select { width: 100%; max-width: 100%; padding: .7rem .8rem; border: 1px solid var(--border); border-radius: .4rem; color: var(--ink); background: var(--surface); font: inherit; }
+.browser-inbox select:focus-visible, .manual-listings select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.browser-inbox .button, .browser-shelf .button, .manual-listings .button { margin: .25rem .4rem .5rem 0; }
+.manual-listing-evidence dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.browser-shelf { margin-block: 1.5rem; }
+.browser-shelf summary { cursor: pointer; color: var(--action); }
+.local-search-schedule { overflow-wrap: anywhere; }
+.local-search-schedule label { margin-block: .75rem; }
+.local-search-schedule select {
+  display: block; width: 100%; max-width: 100%; padding: .65rem .75rem;
+  color: var(--ink); background: var(--surface); border: 1px solid var(--border);
+  border-radius: .4rem; font: inherit;
+}
+.local-search-schedule select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.browser-observation p { white-space: pre-wrap; }
 @media (prefers-color-scheme: dark) { .profile select { border-color: #bba89a; } }
 
 .profile .button:disabled { background: var(--soft); color: var(--muted); border-color: var(--border); cursor: not-allowed; }

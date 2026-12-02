@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-goal-draft-review"
+description = "Review, check, confirm or decline a locally proposed goal."
+commands.allow = ["read_pending_goal_draft", "check_goal_draft", "confirm_goal_draft", "decline_goal_draft"]

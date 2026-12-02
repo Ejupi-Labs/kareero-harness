@@ -46,6 +46,10 @@ pub struct StoreFile {
     private: bool,
 }
 impl StoreFile {
+    pub fn matches_handle(&self, file: &fs::File) -> Result<bool, FileError> {
+        let m = file.metadata().map_err(|_| FileError)?;
+        Ok(self.witness()?.1 == (m.dev(), m.ino()) && m.is_file() && m.nlink() == 1)
+    }
     pub fn witness(&self) -> Result<Witness, FileError> {
         self.recheck()?;
         Ok((self.root_id, self.file_id))
@@ -98,10 +102,7 @@ impl StoreFile {
                 self.recheck()?;
             }
             crate::sqlite_header::HeaderRead::Present
-                if &header[..16] == b"SQLite format 3\0" && header[18] == 1 && header[19] == 1 =>
-            {
-                ()
-            }
+                if &header[..16] == b"SQLite format 3\0" && header[18] == 1 && header[19] == 1 => {}
             _ => return Err(FileError),
         }
         self.recheck()

@@ -1,0 +1,179 @@
+import { invoke } from '@tauri-apps/api/core';
+import { isGoalId, waitForNativeResponse } from './local-goals';
+
+export type SwissLocation = 'physical_ch' | 'remote_ch_eligible' | 'multi_country_ch';
+export interface VacancyBrief { terms: string; canton: string | null; location: SwissLocation | null; internshipOnly: boolean }
+export type ReadRequest =
+  | ({ operation: 'search'; goalId: string } & VacancyBrief)
+  | { operation: 'next_page' | 'retry'; goalId: string; fromReadId: string }
+  | { operation: 'detail'; goalId: string; fromReadId: string; listingId: string };
+
+export interface ReviewField { name: string; value: string }
+export interface VacancyReview {
+  goalId: string; reviewId: string; provider: 'Panta';
+  operation: 'search' | 'next_page' | 'detail'; retry: boolean; fields: ReviewField[];
+}
+export interface Posting {
+  postingId: string | null; sourceId: string | null;
+  openKey: string | null;
+  sourceName: string | null; sourceKind: string | null;
+  sourceUrl: string | null; linkStatus: 'https' | 'missing' | 'unusable';
+  availability: 'open' | 'uncertain' | 'closed' | 'unknown'; freshness: string | null;
+  observedOpenAt: string | null; verifiedOpenAt: string | null; lastSeenAt: string | null; publishedAt: string | null;
+}
+export interface Vacancy {
+  countries: { countryCode: string | null; eligibilityType: string | null; evidence: string | null; updatedAt: string | null }[];
+  jobUrl: string | null; jobOpenKey: string | null;
+  listingId: string; title: string; employer: string | null; locationClass: string; locationText: string | null;
+  employmentType: string | null; activeInIndex: boolean | null; sources: Posting[];
+  matchedLocation: { canton: string; basis: string; locationText: string | null; sourceId: string | null; sourceJobId: string | null; sourceUrl: string | null } | null;
+}
+export interface VacancyResult {
+  goalId: string; readId: string; status: 'matches' | 'empty' | 'filtered_out' | 'partial' | 'detail' | 'failed';
+  receivedAt: string; leads: Vacancy[]; hasMore: boolean; canReadNext: boolean; canReadDetail: boolean;
+  canRetry: boolean; errorCode: string | null; retryAfterMs: number | null;
+  loaded: number | null; excluded: number | null; unresolved: number | null; duplicates: number | null;
+  localUpdate: 'updated' | 'not_kept' | 'unconfirmed' | null;
+  snapshotAt: string | null; interpretedTerms: string[]; queryChanged: boolean;
+}
+export interface SavedVacancy {
+  goalId: string; vacancyId: string; provider: 'Panta'; lead: Vacancy;
+  observedAt: string; lastCheckedAt: string; state: 'observed' | 'changed' | 'inactive' | 'unavailable';
+  previousObservation: { lead: Vacancy; observedAt: string } | null; lastCheckErrorCode: string | null;
+}
+export type SourceObservation =
+  | { kind: 'read'; readId: string; listingId: string }
+  | { kind: 'saved'; vacancyId: string };
+
+type NativeInvoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
+type ObjectValue = Record<string, unknown>;
+const object = (v: unknown): v is ObjectValue => !!v && typeof v === 'object' && !Array.isArray(v);
+const text = (v: unknown, limit = 4096): v is string => typeof v === 'string' && v.length > 0 && v.length <= limit && !/[\u0000-\u001f\u007f]/u.test(v);
+const nullableText = (v: unknown) => v === null || text(v);
+const timestamp = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/u.test(v) && Number.isFinite(Date.parse(v));
+const maybeTime = (v: unknown) => v === null || timestamp(v);
+const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const oneOf = (v: unknown, choices: string[]) => typeof v === 'string' && choices.includes(v);
+
+function validPosting(v: unknown): v is Posting {
+  return object(v) && nullableText(v.sourceName) && nullableText(v.sourceKind) && nullableText(v.sourceUrl)
+    && nullableText(v.postingId) && nullableText(v.sourceId) && nullableText(v.openKey)
+    && oneOf(v.linkStatus, ['https', 'missing', 'unusable']) && oneOf(v.availability, ['open', 'uncertain', 'closed', 'unknown'])
+    && nullableText(v.freshness) && [v.observedOpenAt, v.verifiedOpenAt, v.lastSeenAt, v.publishedAt].every(maybeTime);
+}
+function validVacancy(v: unknown): v is Vacancy {
+  if (!object(v) || !text(v.listingId, 512) || !text(v.title) || !nullableText(v.employer)
+    || !nullableText(v.jobUrl) || !nullableText(v.jobOpenKey) || !Array.isArray(v.countries)
+    || !v.countries.every(c => object(c) && [c.countryCode,c.eligibilityType,c.evidence].every(nullableText) && maybeTime(c.updatedAt))
+    || !oneOf(v.locationClass, ['physical_ch', 'remote_ch_eligible', 'multi_country_ch', 'ambiguous', 'not_ch', 'unknown'])
+    || !nullableText(v.locationText) || !nullableText(v.employmentType) || !(v.activeInIndex === null || typeof v.activeInIndex === 'boolean')
+    || !Array.isArray(v.sources) || !v.sources.every(validPosting)) return false;
+  const m = v.matchedLocation;
+  return m === null || object(m) && text(m.canton) && text(m.basis)
+    && [m.locationText, m.sourceId, m.sourceJobId, m.sourceUrl].every(nullableText);
+}
+function validSaved(v: unknown, goalId: string): v is SavedVacancy {
+  return object(v) && v.goalId === goalId && text(v.vacancyId, 512) && v.provider === 'Panta'
+    && validVacancy(v.lead) && timestamp(v.observedAt) && timestamp(v.lastCheckedAt)
+    && oneOf(v.state, ['observed', 'changed', 'inactive', 'unavailable']) && nullableText(v.lastCheckErrorCode)
+    && (v.previousObservation === null || object(v.previousObservation) && timestamp(v.previousObservation.observedAt)
+      && validVacancy(v.previousObservation.lead) && v.previousObservation.lead.listingId === v.lead.listingId);
+}
+
+export function sameFields(left: ReviewField[], right: ReviewField[]): boolean {
+  return left.length === right.length && left.every(f => right.some(g => g.name === f.name && g.value === f.value));
+}
+export function briefFields(brief: VacancyBrief): ReviewField[] {
+  const values = [{ name: 'q', value: brief.terms }, { name: 'limit', value: '5' }];
+  if (brief.canton) values.push({ name: 'canton', value: brief.canton });
+  if (brief.location) values.push({ name: 'location_class', value: brief.location });
+  if (brief.internshipOnly) values.push({ name: 'contract_type', value: 'internship' });
+  return values;
+}
+function validReview(v: unknown, request: ReadRequest): v is VacancyReview {
+  if (!object(v) || v.goalId !== request.goalId || !text(v.reviewId, 512) || v.provider !== 'Panta'
+    || !oneOf(v.operation, ['search','next_page','detail']) || v.retry !== (request.operation === 'retry')
+    || (request.operation !== 'retry' && request.operation !== v.operation) || !Array.isArray(v.fields) || !v.fields.length || v.fields.length > 6) return false;
+  if (!v.fields.every((f: unknown) => object(f) && text(f.name, 32) && text(f.value, 1024))) return false;
+  const fields: ReviewField[] = v.fields;
+  if (new Set(fields.map(f => f.name)).size !== fields.length) return false;
+  if (request.operation === 'search') return sameFields(fields, briefFields(request));
+  if (request.operation === 'detail') return sameFields(fields, [{ name: 'id', value: request.listingId }]);
+  return fields.every(f => ['q','limit','canton','location_class','contract_type','offset','id'].includes(f.name));
+}
+function validResult(v: unknown, goalId: string): v is VacancyResult {
+  if (!object(v) || v.goalId !== goalId || !text(v.readId, 512) || !timestamp(v.receivedAt)
+    || !oneOf(v.status,['matches','empty','filtered_out','partial','detail','failed'])
+    || !Array.isArray(v.leads) || v.leads.length > 5 || !v.leads.every(validVacancy)
+    || ![v.hasMore,v.canReadNext,v.canReadDetail,v.canRetry,v.queryChanged].every(b => typeof b === 'boolean')
+    || ![v.loaded,v.excluded,v.unresolved,v.duplicates].every(n => n === null || count(n)) || !nullableText(v.errorCode)
+    || !(v.localUpdate === null || oneOf(v.localUpdate,['updated','not_kept','unconfirmed']))
+    || !(v.retryAfterMs === null || count(v.retryAfterMs) && v.retryAfterMs <= 8_640_000_000_000_000)
+    || !maybeTime(v.snapshotAt) || !Array.isArray(v.interpretedTerms) || !v.interpretedTerms.every(t => text(t,200))) return false;
+  if (v.status === 'empty') return !v.hasMore && v.leads.length === 0 && v.loaded === 0 && v.unresolved === 0 && v.excluded === 0;
+  if (v.status === 'detail') return v.leads.length === 1;
+  if (v.status === 'failed') return v.leads.length === 0 && text(v.errorCode);
+  if (![v.loaded,v.excluded,v.unresolved,v.duplicates].every(count)) return false;
+  if (v.status === 'matches') return v.leads.length > 0;
+  return true;
+}
+export class VacancyError extends Error {
+  constructor(public readonly code: string, public readonly retryAfterMs: number | null = null) { super(code); }
+}
+export function createVacancyAdapter(call: NativeInvoke = invoke) {
+  async function local<T extends { goalId: string }>(command: string, input: T, timeoutMs = 10_000) {
+    if (!isGoalId(input.goalId)) throw new VacancyError('validation');
+    try { return await waitForNativeResponse(call(command, { input }), timeoutMs); }
+    catch (e) {
+      if (object(e) && text(e.code, 64)) throw new VacancyError(e.code, count(e.retryAfterMs) && e.retryAfterMs <= 8_640_000_000_000_000 ? e.retryAfterMs : null);
+      throw new VacancyError('store_unavailable');
+    }
+  }
+  return {
+    async prepare(request: ReadRequest): Promise<VacancyReview> {
+      const v = await local('prepare_vacancy_read', request);
+      if (!validReview(v, request)) {
+        if (object(v) && v.goalId === request.goalId && text(v.reviewId, 512)) {
+          await local('dismiss_vacancy_read', { goalId: request.goalId, reviewId: v.reviewId }).catch(() => {});
+        }
+        throw new VacancyError('invalid_response');
+      }
+      return v;
+    },
+    async confirm(review: VacancyReview): Promise<VacancyResult> {
+      const input = { goalId: review.goalId, reviewId: review.reviewId };
+      const v = await local('confirm_vacancy_read', input, 20_000);
+      if (!validResult(v, input.goalId) || v.readId !== input.reviewId) throw new VacancyError('invalid_response');
+      if (v.status !== 'failed' && ((v.status === 'detail') !== (review.operation === 'detail')
+        || (v.status === 'detail' && v.leads[0].listingId !== review.fields.find(f => f.name === 'id')?.value))) {
+        throw new VacancyError('invalid_response');
+      }
+      return v;
+    },
+    async dismiss(review: VacancyReview): Promise<void> {
+      await local('dismiss_vacancy_read', { goalId: review.goalId, reviewId: review.reviewId });
+    },
+    async keep(goalId: string, readId: string, listingId: string): Promise<SavedVacancy> {
+      const v = await local('keep_goal_vacancy', { goalId, readId, listingId });
+      if (!validSaved(v, goalId) || v.lead.listingId !== listingId) throw new VacancyError('invalid_response');
+      return v;
+    },
+    async list(goalId: string): Promise<SavedVacancy[]> {
+      const v = await local('list_goal_vacancies', { goalId });
+      if (!object(v) || !Array.isArray(v.vacancies) || !v.vacancies.every(s => validSaved(s, goalId))) throw new VacancyError('invalid_response');
+      return v.vacancies;
+    },
+    async get(goalId: string, vacancyId: string): Promise<SavedVacancy | null> {
+      const v = await local('get_goal_vacancy', { goalId, vacancyId });
+      if (v === null) return null;
+      if (!validSaved(v, goalId) || v.vacancyId !== vacancyId) throw new VacancyError('invalid_response');
+      return v;
+    },
+    async openSource(goalId: string, observation: SourceObservation, sourceKey: string): Promise<void> {
+      if (!text(sourceKey, 512)) throw new VacancyError('source_unavailable');
+      const answer = await local('open_vacancy_source', { goalId, observation, sourceKey });
+      if (answer !== true) throw new VacancyError('open_unavailable');
+    },
+  };
+}
+export type VacancyAdapter = ReturnType<typeof createVacancyAdapter>;

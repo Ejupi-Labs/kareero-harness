@@ -1,4 +1,4 @@
 [[permission]]
 identifier = "allow-goal-search"
 description = "Review and run the local fixture search for a saved goal."
-commands.allow = ["list_saved_goals", "prepare_goal_search", "withdraw_goal_search_review", "start_goal_search", "get_goal_search"]
+commands.allow = ["list_saved_goals", "prepare_goal_search", "withdraw_goal_search_review", "start_goal_search", "get_goal_search", "return_to_goal_search"]

@@ -103,6 +103,9 @@ pub struct StoreFile {
     private: bool,
 }
 impl StoreFile {
+    pub fn matches_handle(&self, file: &File) -> Result<bool, FileError> {
+        Ok(self.witness()?.1 == identity(file, false, self.private)?)
+    }
     pub fn witness(&self) -> Result<Witness, FileError> {
         self.recheck()?;
         Ok((self.root_id, self.file_id))

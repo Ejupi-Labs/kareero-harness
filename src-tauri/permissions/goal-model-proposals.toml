@@ -1,0 +1,11 @@
+[[permission]]
+identifier = "allow-goal-model-proposals"
+description = "Inspect and select a local model for a saved goal and generate a reviewed role proposal."
+commands.allow = [
+  "get_goal_model",
+  "inspect_goal_model",
+  "select_goal_model",
+  "review_goal_proposal",
+  "dismiss_goal_proposal",
+  "generate_goal_proposal",
+]

@@ -2,6 +2,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { isGoalId, validateDraft, type Goal } from './local-goals';
 
 export type LocationDecision = 'needs_location' | 'open' | { required: string };
+export interface SearchRevision { checkpointId:string; revision:number }
+export interface Checkpoint { goalId:string; version:SearchRevision; decision:LocationDecision; parentRun:string|null; fixtureInput:FixtureInput }
+export interface AttemptHistory {runId:string; searchId:string; parentRun:string|null; fenced:boolean; retryEligible:boolean; legacy:boolean; fixtureInput:FixtureInput; lastStep:string; events:{kind:string;recordedAt:string}[]}
+export interface SearchReturn {goalId:string;checkpoint:Checkpoint|null; attempts:AttemptHistory[]}
+export type ReturnCommand={kind:'read'}|{kind:'decide';expected:SearchRevision|null;decision:LocationDecision}|{kind:'discard';expected:SearchRevision}|{kind:'retry'|'stopWaiting';runId:string};
+const historyKinds=['authorized','dispatch_claimed','connector_entered','stopped_waiting','interrupted','outcome_saved','conflicting_response'];
 export interface FixtureInput { title: string; aim: string | null; location?: string }
 export interface SearchReview { reviewId: string; goalId: string; tool: 'local_listing_fixture_v1'; fixtureInput: FixtureInput }
 export interface SearchIntent extends SearchReview { runId: string }
@@ -33,7 +39,7 @@ function validInput(value: unknown): value is FixtureInput {
 function validDecision(value: LocationDecision): boolean {
   return value === 'open' || value === 'needs_location' || (object(value) && exact(value, ['required']) && text(value.required, 120));
 }
-function equalInput(a: FixtureInput, b: FixtureInput): boolean {
+export function equalInput(a: FixtureInput, b: FixtureInput): boolean {
   return a.title === b.title && a.aim === b.aim && a.location === b.location && Object.hasOwn(a,'location') === Object.hasOwn(b,'location');
 }
 function review(value: unknown): SearchReview | null {
@@ -63,7 +69,8 @@ function parseResult(value: unknown, goalId: string, runId?: string, expected?: 
   if (!object(value) || !exact(value,['status'],['run']) || typeof value.status !== 'string' || !['pending','unresolved','observed_save_unconfirmed','saved','absent','unavailable','not_started','conflict'].includes(value.status)) return unavailable();
   const status=value.status as SearchStatus;
   if (!Object.hasOwn(value,'run')) {
-    if (['pending','observed_save_unconfirmed','saved'].includes(status) || (status === 'not_started' && operation !== 'start')) return unavailable();
+    if (['pending','observed_save_unconfirmed','saved'].includes(status) ||
+      (status === 'not_started' && operation !== 'start' && (!expected || expected.goalId !== goalId || expected.runId !== runId))) return unavailable();
     return {status};
   }
   const run=value.run;
@@ -87,14 +94,48 @@ function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
 export function createSearchAdapter(call: Invoke = invoke, timeoutMs = 10_000) {
   const usedPreparations = new Set<string>();
   return {
-    async prepare(goal: Goal, locationDecision: LocationDecision, preparationId: string): Promise<PrepareResult> {
+    async returnTo(goalId:string,command:ReturnCommand):Promise<SearchReturn>{
+      if (!isGoalId(goalId)) throw new Error('Invalid saved goal');
+      const state=await bounded(call('return_to_goal_search',{goalId,command}),timeoutMs);
+      if (!object(state)||!exact(state,['goalId','checkpoint','attempts'])||state.goalId!==goalId||!Array.isArray(state.attempts)) throw new Error('Search history unavailable');
+      const checkpoint=state.checkpoint;
+      if(checkpoint!==null) {
+        if(!object(checkpoint) || !exact(checkpoint,['version','decision','goalId','parentRun','fixtureInput']) ||
+           checkpoint.goalId!==goalId || !validInput(checkpoint.fixtureInput) ||
+           (checkpoint.parentRun!==null && !isGoalId(checkpoint.parentRun)) ||
+           !validDecision(checkpoint.decision as LocationDecision)) throw new Error('Saved decision unavailable');
+        const revision=checkpoint.version;
+        if(!object(revision) || !exact(revision,['checkpointId','revision']) || !isGoalId(revision.checkpointId) ||
+           !Number.isSafeInteger(revision.revision) || Number(revision.revision)<1) throw new Error('Saved revision unavailable');
+        const location=object(checkpoint.decision)?checkpoint.decision.required:undefined;
+        if(checkpoint.fixtureInput.location!==location) throw new Error('Saved location unavailable');
+      }
+      const seen=new Set<string>();
+      for(const row of state.attempts) {
+        if(!object(row)||!exact(row,['runId','searchId','parentRun','fenced','retryEligible','events','legacy','fixtureInput','lastStep']) ||
+           !isGoalId(row.runId)||seen.has(row.runId)||!isGoalId(row.searchId) ||
+           (row.parentRun!==null&&(!isGoalId(row.parentRun)||!seen.has(row.parentRun))) ||
+           !validInput(row.fixtureInput) || !['authorized','dispatch_claimed','connector_entered','outcome_saved'].includes(String(row.lastStep)) ||
+           typeof row.legacy!=='boolean' || typeof row.fenced!=='boolean'||typeof row.retryEligible!=='boolean' ||
+           (row.legacy && (row.fenced||row.retryEligible||row.parentRun!==null)) ||
+           !Array.isArray(row.events)||!row.events.every(event=>object(event)&&exact(event,['kind','recordedAt'])&&historyKinds.includes(String(event.kind))&&stamp(event.recordedAt))) throw new Error('Attempt history unavailable');
+        seen.add(row.runId);
+      }
+      return state as unknown as SearchReturn;
+    },
+    async historical(goalId:string,runId:string):Promise<SearchResult>{
+      if(!isGoalId(goalId)||!isGoalId(runId)) return unavailable();
+      try{return parseResult(await bounded(call('get_goal_search',{input:{goalId,runId}}),timeoutMs),goalId,runId);}catch{return unavailable();}
+    },
+    async prepare(goal: Goal, locationDecision: LocationDecision, preparationId: string, checkpoint?:SearchRevision): Promise<PrepareResult> {
       if (!isGoalId(goal.id) || !isGoalId(preparationId) || usedPreparations.has(preparationId) || !validInput({title:goal.title,aim:goal.aim}) || !validDecision(locationDecision)) return {status:'unavailable'};
       usedPreparations.add(preparationId);
       const pinnedGoal={id:goal.id,title:goal.title,aim:goal.aim};
       const pinnedDecision=typeof locationDecision === 'string' ? locationDecision : {required:locationDecision.required};
       const sentDecision=typeof pinnedDecision === 'string' ? pinnedDecision : {required:pinnedDecision.required};
       try {
-        const value=await call('prepare_goal_search',{input:{goalId:pinnedGoal.id,locationDecision:sentDecision,preparationId}});
+        const args={input:{goalId:pinnedGoal.id,locationDecision:sentDecision,preparationId},...(checkpoint ? {checkpoint:{...checkpoint}} : {})};
+        const value=await call('prepare_goal_search',args);
         if (!object(value)) return {status:'unavailable'};
         if (exact(value,['status','question']) && value.status === 'clarification' && pinnedDecision === 'needs_location' && value.question === 'Which city or region should I use for “near campus”, or should I leave location open?') return {status:'clarification',question:value.question};
         if (!exact(value,['status','reviewId','goalId','tool','fixtureInput']) || value.status !== 'review') return {status:'unavailable'};
@@ -125,4 +166,5 @@ export function createSearchAdapter(call: Invoke = invoke, timeoutMs = 10_000) {
     },
   };
 }
-export type SearchAdapter = ReturnType<typeof createSearchAdapter>;
+type NativeSearchAdapter=ReturnType<typeof createSearchAdapter>;
+export type SearchAdapter = Omit<NativeSearchAdapter,'returnTo'|'historical'> & Partial<Pick<NativeSearchAdapter,'returnTo'|'historical'>>;

@@ -1,5 +1,5 @@
 use crate::{
-    goal_search_store::{SearchStore, StoreError, now},
+    goal_search_store::{SearchStore, StoreError, StoreIdentity, now},
     goal_search_types::{FixtureInput, ListingObservation, Reason, SearchOutcome, StartInput},
 };
 use std::{
@@ -16,22 +16,26 @@ pub struct FixtureJob {
     run_id: String,
 }
 /// This is the connector entry boundary: the witness is committed before the fixture is inspected.
-pub fn enter(
+pub(crate) fn enter(
     store: &SearchStore,
     input: &StartInput,
     directory: &Path,
-) -> Result<FixtureJob, StoreError> {
+    expected: StoreIdentity,
+) -> Result<(FixtureJob, StoreIdentity), StoreError> {
     #[cfg(test)]
     record_test_entry(&input.run_id);
-    if !store.enter(input)? {
-        return Err(StoreError::Unavailable);
-    }
-    Ok(FixtureJob {
-        directory: directory.to_owned(),
-        input: input.fixture_input.clone(),
-        #[cfg(test)]
-        run_id: input.run_id.clone(),
-    })
+    let identity = store
+        .enter_bound(input, expected)?
+        .ok_or(StoreError::Unavailable)?;
+    Ok((
+        FixtureJob {
+            directory: directory.to_owned(),
+            input: input.fixture_input.clone(),
+            #[cfg(test)]
+            run_id: input.run_id.clone(),
+        },
+        identity,
+    ))
 }
 fn open_manifest(path: &Path) -> Result<File, StoreError> {
     let mut options = fs::OpenOptions::new();

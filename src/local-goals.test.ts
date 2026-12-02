@@ -15,6 +15,14 @@ describe('native contract validation', () => {
     expect(validateDraft('A', 'X\u0085Y')).toEqual({ ok: true, title: 'A', aim: 'X\u0085Y' });
   });
 
+  it('keeps content next to a byte order mark and trims Unicode spaces from either edge', () => {
+    const title = '\uFEFF 🧪\u2003研究 \uFEFF';
+    expect(validateDraft('\u0085' + title + '\u3000', '\r\n Cité\r\n🧪\r End \u0085')).toEqual({
+      ok: true, title, aim: 'Cité\n🧪\n End',
+    });
+    expect(validateDraft(title, '\u0085\u3000')).toEqual({ ok: true, title, aim: null });
+  });
+
   it('enforces scalar limits, forbidden characters and rejects unpaired surrogates', () => {
     expect(validateDraft('😀'.repeat(200), '')).toMatchObject({ ok: true });
     expect(validateDraft('😀'.repeat(201), '')).toMatchObject({ ok: false, field: 'title' });
