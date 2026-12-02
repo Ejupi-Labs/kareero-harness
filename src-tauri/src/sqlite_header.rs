@@ -1,6 +1,6 @@
 //! Read from SQLite's own VFS file without opening or closing another database FD.
 use rusqlite::{Connection, ffi};
-use std::ffi::CStr;
+use std::{ffi::CStr, ptr::NonNull};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderRead {
@@ -29,24 +29,25 @@ pub fn read_header(
             (&mut file as *mut *mut ffi::sqlite3_file).cast(),
         )
     };
-    if rc != ffi::SQLITE_OK || file.is_null() {
+    if rc != ffi::SQLITE_OK {
         return Err(HeaderError);
     }
-    let methods = unsafe { (*file).pMethods };
-    if methods.is_null() {
-        return Err(HeaderError);
-    }
-    let size_fn = unsafe { (*methods).xFileSize }.ok_or(HeaderError)?;
-    let read_fn = unsafe { (*methods).xRead }.ok_or(HeaderError)?;
+    let file = NonNull::new(file).ok_or(HeaderError)?;
+    // The successful file-control call returns SQLite's live main VFS handle;
+    // the connection remains borrowed for the duration of both accesses.
+    let methods = NonNull::new(unsafe { file.as_ref().pMethods }.cast_mut()).ok_or(HeaderError)?;
+    let size_fn = unsafe { methods.as_ref().xFileSize }.ok_or(HeaderError)?;
+    let read_fn = unsafe { methods.as_ref().xRead }.ok_or(HeaderError)?;
     let mut size = 0;
-    if unsafe { size_fn(file, &mut size) } != ffi::SQLITE_OK || size < 0 {
+    if unsafe { size_fn(file.as_ptr(), &mut size) } != ffi::SQLITE_OK || size < 0 {
         return Err(HeaderError);
     }
     if size == 0 {
         return Ok(HeaderRead::Empty);
     }
     if size < i64::from(length)
-        || unsafe { read_fn(file, buffer.as_mut_ptr().cast(), length, 0) } != ffi::SQLITE_OK
+        || unsafe { read_fn(file.as_ptr(), buffer.as_mut_ptr().cast(), length, 0) }
+            != ffi::SQLITE_OK
     {
         return Err(HeaderError);
     }
