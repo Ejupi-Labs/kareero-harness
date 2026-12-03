@@ -7,6 +7,8 @@
 5. Implement exact-message review and one-use approval, a durable send ledger, the Gmail submission boundary and ambiguity recovery. Exercise concurrent calls, crashes at each boundary, timeouts, duplicate approval and changed content without sending external email.
 6. Publish native API types for the settings and session owners. They integrate presentation and shared registration in their own branches. Run focused tests, format/lint and relevant repository checks, then request independent acceptance on the exact candidate before any merge or live-account claim.
 
+For Settings readback, register the catalog reader under a separate read-only permission for the main webview. Verify that generated capabilities grant only the reader through that permission. Exercise the missing and populated catalog cases before wiring the screen.
+
 ## Rollback and prerequisites
 
 Disconnection disables the relevant connection before secret deletion. A separately requested Google revocation may remove grants shared by other clients in the same project; disclose this before that action and report a failed or unknown result. Existing goals and local model settings are not migrated or rewritten. A system credential store and a user-managed official provider installation are prerequisites for their respective routes. Google OAuth requires an appropriately configured desktop client; verification requirements and real account behavior are not inferred from synthetic tests.
