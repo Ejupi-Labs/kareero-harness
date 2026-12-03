@@ -1,0 +1,22 @@
+Kareero for Linux
+
+Extract the archive in your own directory. Verify the archive's published SHA-256 against a trusted copy before running the installer. Keep an earlier archive for recovery. The desktop uses the system WebKitGTK 4.1 and GTK3 libraries.
+
+Run ./linux_install.py install as the ordinary user who will use Kareero. Choose Kareero in the desktop Applications menu. From a terminal use ~/.local/bin/kareero or ~/.local/bin/kareero-cli. Include ~/.local/bin in your PATH to use either name without the directory. Use ~/.local/bin/kareero-distribution status for the installed paths and revision.
+
+The CLI stages a goal for review in the app. It accepts a JSON request on standard input with version 1, a fresh UUID requestId, a title and an optional aim:
+  ~/.local/bin/kareero-cli setup draft-goal
+
+To pair an installed Kareero extension in Chrome, Chromium or Edge, use the exact chrome-extension:// origin of its installed ID, including the final slash:
+  ~/.local/bin/kareero-distribution pair --browser chrome --extension-origin 'chrome-extension://YOUR_INSTALLED_EXTENSION_ID/'
+Use --browser chromium for Chromium or --browser edge for Microsoft Edge Stable on Linux. Use the ID shown in the chosen browser. To disconnect, specify the same browser used when pairing. For Chrome, run:
+  ~/.local/bin/kareero-distribution unpair --browser chrome
+
+For the separately selected Kareero Listing Inbox add-on in regular desktop Firefox, the installer registers the fixed ID listing-inbox@kareero.org for this OS account. After installing that add-on, give local delivery permission in the Firefox profile where you want to send a reviewed listing. The preview-only add-on continues to work independently. The matching commands are:
+  ~/.local/bin/kareero-distribution pair --browser firefox
+  ~/.local/bin/kareero-distribution unpair --browser firefox
+One browser can own this profile's receiver at a time. Disconnect it before explicitly pairing a different browser.
+
+Close Kareero before updating. Extract the newer archive and run its ./linux_install.py install. The desktop and CLI will open the selected release and continue to use your current app data. An existing browser pairing retains its registered receiver. To switch it to the newer one, unpair the browser and explicitly pair it again.
+
+To recover the previous program after a failed update run ~/.local/bin/kareero-distribution rollback, then status. If the installed management script itself is damaged, use ./linux_install.py rollback from a fresh verified archive. Rollback switches program files and keeps the existing app profile. It does not undo a change you made to a goal.

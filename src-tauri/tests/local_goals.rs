@@ -327,3 +327,95 @@ fn concurrent_replay_returns_one_identical_row() {
         .unwrap();
     assert_eq!(count, 1);
 }
+
+#[test]
+fn saved_goal_pages_are_read_only_ordered_and_reject_stale_anchor() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = GoalStore::new(temp.path());
+    let empty = store.list_saved_goals(None).unwrap();
+    assert!(empty.goals.is_empty());
+    assert!(!temp.path().join("goals.sqlite3").exists());
+    for i in 1..=21 {
+        let id = format!("{i:08x}-1111-4111-8111-111111111111");
+        store
+            .create_goal(input(&id, &format!("Goal {i}"), Some("saved aim")))
+            .unwrap();
+    }
+    let first = store.list_saved_goals(None).unwrap();
+    assert_eq!(first.goals.len(), 20);
+    let anchor = first.next_goal_id.unwrap();
+    assert_eq!(first.goals.last().unwrap().id, anchor);
+    let second = store.list_saved_goals(Some(&anchor)).unwrap();
+    assert_eq!(second.goals.len(), 1);
+    assert!(second.next_goal_id.is_none());
+    assert!(!first.goals.iter().any(|g| g.id == second.goals[0].id));
+    assert_eq!(
+        store.get_today().unwrap().recent_goal.unwrap().id,
+        first.goals[0].id
+    );
+    assert_eq!(
+        store.get_goal(&second.goals[0].id).unwrap().aim.as_deref(),
+        Some("saved aim")
+    );
+    assert_eq!(
+        store
+            .list_saved_goals(Some("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"))
+            .unwrap_err()
+            .code,
+        ErrorCode::GoalNotFound
+    );
+}
+
+#[test]
+fn saved_goal_picker_does_not_infer_empty_from_orphan_sidecars() {
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let temp = tempfile::tempdir().unwrap();
+        let side = temp.path().join(format!("goals.sqlite3{suffix}"));
+        fs::write(&side, b"owned evidence").unwrap();
+        let store = GoalStore::new(temp.path());
+        assert_eq!(
+            store.list_saved_goals(None).unwrap_err().code,
+            ErrorCode::StoreUnavailable
+        );
+        assert_eq!(fs::read(side).unwrap(), b"owned evidence");
+        assert!(!temp.path().join("goals.sqlite3").exists());
+    }
+}
+
+#[test]
+fn existing_goal_authority_never_initializes_or_accepts_extra_schema() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = GoalStore::new(temp.path());
+    assert_eq!(
+        store.get_existing_goal(ID_A).unwrap_err().code,
+        ErrorCode::GoalNotFound
+    );
+    assert!(!temp.path().join("goals.sqlite3").exists());
+    store.create_goal(input(ID_A, "Goal", None)).unwrap();
+    let db = Connection::open(temp.path().join("goals.sqlite3")).unwrap();
+    db.execute("CREATE TABLE sqliteXhidden(v TEXT)", [])
+        .unwrap();
+    drop(db);
+    assert_eq!(
+        store.get_existing_goal(ID_A).unwrap_err().code,
+        ErrorCode::StoreUnavailable
+    );
+}
+#[cfg(unix)]
+#[test]
+fn existing_goal_authority_rejects_a_linked_leaf_without_creating_data() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let target = other.path().join("goals.sqlite3");
+    fs::write(&target, b"owned evidence").unwrap();
+    symlink(&target, temp.path().join("goals.sqlite3")).unwrap();
+    assert_eq!(
+        GoalStore::new(temp.path())
+            .get_existing_goal(ID_A)
+            .unwrap_err()
+            .code,
+        ErrorCode::StoreUnavailable
+    );
+    assert_eq!(fs::read(target).unwrap(), b"owned evidence");
+}

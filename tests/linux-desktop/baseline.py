@@ -69,7 +69,7 @@ def guard_checkout(repo):
     guard_automatic_inputs(repo)
 
 def guard_verification(repo):
-    reviewed=os.environ.get('KAR13_SOURCE_HEAD','')
+    reviewed=os.environ.get('KAREERO_DESKTOP_SOURCE_REVISION','')
     ci_head=os.environ.get('GITHUB_SHA','')
     require(re.fullmatch('[0-9a-f]{40}',reviewed) is not None and re.fullmatch('[0-9a-f]{40}',ci_head) is not None,'VERIFICATION_HEAD_UNAVAILABLE')
     require(git(repo,'rev-parse','HEAD').strip().decode('ascii')==ci_head,'CI_HEAD_MISMATCH')
@@ -195,12 +195,12 @@ def main():
             expected = candidate_entries(args.repo)
             verify(args.source,expected,False)
         guard_checkout(args.repo)
-        print(json.dumps({'schema':'kar13-linux-baseline-v2','action':args.action,'result':'PASS',
+        print(json.dumps({'schema':'linux-desktop-baseline-v2','action':args.action,'result':'PASS',
                           'sourceKind':'CURRENT_CANDIDATE','baselineTree':TREE,'entryBlob':ENTRY_NEW,
                           'entrySha256':ENTRY_SHA256,'files':len(expected),'generatedExtras':'NOT_EXCLUDED' if args.action=='verify' else 'EXCLUDED_AT_PREPARE'}))
     except (GuardError, OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
         code = str(error) if isinstance(error, GuardError) else 'BASELINE_IO_OR_PROCESS_ERROR'
-        print(json.dumps({'schema':'kar13-linux-baseline-v1','action':args.action,'result':'INCOMPLETE','code':code}))
+        print(json.dumps({'schema':'linux-desktop-baseline-v1','action':args.action,'result':'INCOMPLETE','code':code}))
         return 1
     return 0
 

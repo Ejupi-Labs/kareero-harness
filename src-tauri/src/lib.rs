@@ -1,17 +1,63 @@
+mod application_actions;
+mod application_commands;
+mod application_followup;
+mod application_followup_commands;
+mod application_packet;
+mod assessment_store;
+mod controlled_portal;
+mod direction_comparison;
+mod draft_commands;
+pub mod goal_draft_store;
+pub mod goal_drafts;
+pub mod goal_search;
+pub mod goal_search_store;
+pub mod goal_search_types;
 pub mod goal_store;
 pub mod goals;
+pub mod listing_fixture;
+mod listing_review;
+mod local_search_sources;
+mod manual_listing_commands;
+mod manual_listings;
+mod model_commands;
+#[cfg(test)]
+mod model_proposal_tests;
+mod model_proposals;
+mod model_transport;
+mod packet_commands;
+mod packet_export;
+mod packet_store;
+mod portal_checkpoint;
 pub mod profile_fact_store;
 pub mod profile_facts;
+mod schedule_commands;
+mod search_schedule;
+mod search_schedule_store;
+mod sqlite_header;
+#[cfg_attr(unix, path = "store_file_unix.rs")]
+mod store_file;
+pub mod vacancies;
+mod vacancy_assessment;
+mod vacancy_commands;
+pub mod vacancy_service;
+mod vacancy_store;
 
+use goal_search::SearchService;
+use goal_search_types::{
+    GetSearchInput, PrepareInput, SearchError, SearchErrorCode, SearchResult, StartInput,
+    WithdrawInput, Withdrawal,
+};
 use goal_store::GoalStore;
 use goals::{
-    CreateGoalInput, ErrorCode, GetGoalInput, Goal, GoalError, Today, normalize_input, validate_id,
+    CreateGoalInput, ErrorCode, GetGoalInput, Goal, GoalError, ListSavedGoalsInput, SavedGoalPage,
+    Today, normalize_input, validate_id,
 };
 use profile_fact_store::ProfileFactStore;
 use profile_facts::{
     ConfirmationInput, ConfirmationResult, GetProfileFactInput, ProfileError, ProfileErrorCode,
     ProfileField, ProfileGet, ProfileList, normalize, validate_uuid,
 };
+use std::sync::Arc;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 #[tauri::command]
@@ -122,9 +168,88 @@ async fn create_goal(app: tauri::AppHandle, input: CreateGoalInput) -> Result<Go
         .map_err(|_| GoalError::code(ErrorCode::SaveOutcomeUnknown))?
 }
 
+#[tauri::command]
+async fn list_saved_goals(
+    app: tauri::AppHandle,
+    input: ListSavedGoalsInput,
+) -> Result<SavedGoalPage, GoalError> {
+    let path = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| GoalError::code(ErrorCode::StoreUnavailable))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        GoalStore::new(path).list_saved_goals(input.after_goal_id.as_deref())
+    })
+    .await
+    .map_err(|_| GoalError::code(ErrorCode::StoreUnavailable))?
+}
+#[tauri::command]
+async fn prepare_goal_search(
+    state: tauri::State<'_, Arc<SearchService>>,
+    input: PrepareInput,
+    checkpoint: Option<goal_search_store::returning::Revision>,
+) -> Result<goal_search::Preparation, SearchError> {
+    let service = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || match checkpoint {
+        Some(version) => service.prepare_version(input, Some(version)),
+        None => service.prepare(input),
+    })
+    .await
+    .map_err(|_| SearchError::new(SearchErrorCode::StoreUnavailable))?
+}
+#[tauri::command]
+async fn return_to_goal_search(
+    state: tauri::State<'_, Arc<SearchService>>,
+    goal_id: String,
+    command: goal_search::ReturnCommand,
+) -> Result<goal_search_store::returning::ReturnState, SearchError> {
+    let service = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || service.return_to(&goal_id, command))
+        .await
+        .map_err(|_| SearchError::new(SearchErrorCode::StoreUnavailable))?
+}
+#[tauri::command]
+async fn withdraw_goal_search_review(
+    state: tauri::State<'_, Arc<SearchService>>,
+    input: WithdrawInput,
+) -> Result<Withdrawal, SearchError> {
+    let service = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || service.withdraw(input))
+        .await
+        .map_err(|_| SearchError::new(SearchErrorCode::StoreUnavailable))?
+}
+#[tauri::command]
+async fn start_goal_search(
+    state: tauri::State<'_, Arc<SearchService>>,
+    input: StartInput,
+) -> Result<SearchResult, SearchError> {
+    let service = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || service.start(input))
+        .await
+        .map_err(|_| SearchError::new(SearchErrorCode::StoreUnavailable))?
+}
+#[tauri::command]
+async fn get_goal_search(
+    state: tauri::State<'_, Arc<SearchService>>,
+    input: GetSearchInput,
+) -> Result<SearchResult, SearchError> {
+    let service = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || service.get(input))
+        .await
+        .map_err(|_| SearchError::new(SearchErrorCode::StoreUnavailable))?
+}
+
 pub fn run() {
     tauri::Builder::default()
+        .manage(model_proposals::ModelReviews::default())
+        .manage(vacancy_commands::VacancyCommands::default())
+        .manage(application_commands::Reviews::default())
+        .manage(Arc::new(application_packet::PacketReviews::default()))
         .setup(|app| {
+            schedule_commands::start(app)?;
+            app.manage(Arc::new(SearchService::new(
+                app.path().app_local_data_dir()?,
+            )));
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Kareero")
                 .inner_size(960.0, 700.0)
@@ -145,13 +270,79 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            schedule_commands::get_local_search_schedule,
+            schedule_commands::prepare_local_search_grant,
+            schedule_commands::dismiss_local_search_grant,
+            schedule_commands::grant_local_search,
+            schedule_commands::change_local_search_schedule,
+            schedule_commands::check_saved_listings,
+            direction_comparison::list_direction_comparisons,
+            direction_comparison::save_direction_choice,
+            direction_comparison::check_direction_choice,
+            model_commands::get_goal_model,
+            model_commands::inspect_goal_model,
+            model_commands::select_goal_model,
+            model_commands::review_goal_proposal,
+            model_commands::dismiss_goal_proposal,
+            model_commands::generate_goal_proposal,
             get_today,
+            draft_commands::read_pending_goal_draft,
+            draft_commands::check_goal_draft,
+            draft_commands::confirm_goal_draft,
+            draft_commands::decline_goal_draft,
             get_goal,
             create_goal,
+            list_saved_goals,
+            prepare_goal_search,
+            return_to_goal_search,
+            withdraw_goal_search_review,
+            start_goal_search,
+            get_goal_search,
             list_profile_facts,
             get_profile_fact,
             confirm_profile_fact,
-            check_profile_confirmation
+            check_profile_confirmation,
+            vacancy_commands::prepare_vacancy_read,
+            vacancy_commands::dismiss_vacancy_read,
+            vacancy_commands::confirm_vacancy_read,
+            vacancy_commands::keep_goal_vacancy,
+            vacancy_commands::list_goal_vacancies,
+            vacancy_commands::get_goal_vacancy,
+            vacancy_commands::open_vacancy_source,
+            vacancy_commands::list_assessment_postings,
+            vacancy_commands::preview_vacancy_assessment,
+            vacancy_commands::save_vacancy_assessment,
+            vacancy_commands::check_vacancy_assessment,
+            vacancy_commands::list_vacancy_assessments,
+            application_commands::prepare_application_review,
+            application_commands::dismiss_application_review,
+            application_commands::approve_application_review,
+            application_commands::resume_application_send,
+            application_commands::check_application_send,
+            application_commands::stop_application_send,
+            application_commands::fence_application_send,
+            application_commands::retry_application_send,
+            application_commands::list_application_history,
+            application_followup_commands::list_application_followup_history,
+            application_followup_commands::get_application_followup,
+            application_followup_commands::save_application_followup,
+            application_followup_commands::check_application_followup,
+            application_commands::read_approved_application,
+            application_commands::review_portal_checkpoint,
+            packet_commands::get_packet_context,
+            packet_commands::preview_application_packet,
+            packet_commands::save_application_packet,
+            packet_commands::check_application_packet_save,
+            packet_commands::get_application_packet,
+            packet_commands::export_application_packet,
+            listing_review::get_pending_browser_listing,
+            listing_review::assign_browser_listing,
+            listing_review::get_goal_browser_listings,
+            manual_listing_commands::save_manual_listing,
+            manual_listing_commands::get_manual_listing,
+            manual_listing_commands::list_unassigned_manual_listings,
+            manual_listing_commands::list_goal_manual_listings,
+            manual_listing_commands::link_manual_listing
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Kareero");

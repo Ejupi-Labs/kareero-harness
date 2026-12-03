@@ -10,9 +10,9 @@ import { ARM_TAB, EDGE_STATE, createEdgeCrop } from './create-review.mjs';
 
 const LIMIT = 4500;
 const MOTION_SOURCES=['os','gtk','gtk-setting','gtk-xsettings','webview-emulation'];
-class A6Issue extends Error { constructor(kind, message, diagnostic, recoverable=false) { super(message); this.kind=kind; this.diagnostic=diagnostic; this.recoverable=recoverable; } }
-const fail = (reason) => { throw new A6Issue('fail',reason); };
-const blocked = (reason,diagnostic) => { throw new A6Issue('blocked',reason,diagnostic); };
+class DisplayCheckError extends Error { constructor(kind, message, diagnostic, recoverable=false) { super(message); this.kind=kind; this.diagnostic=diagnostic; this.recoverable=recoverable; } }
+const fail = (reason) => { throw new DisplayCheckError('fail',reason); };
+const blocked = (reason,diagnostic) => { throw new DisplayCheckError('blocked',reason,diagnostic); };
 const check = (condition, reason) => { if (!condition) fail(reason); };
 const finite = (...values) => values.every(Number.isFinite);
 function x11Diagnostic(error) {
@@ -47,20 +47,20 @@ function withholdScene(result) {
 function preCloseObservation(scenario,base,checkpoints) {
   if(!base || base.scopeInvalid || base.timedInvalid || (base.timedAttempted ? base.auditValid!==true : base.ordinaryBound!==true))return;
   const allowed={
-    'a6-early':['trustedCreateWithinLimit','editorTitleFocus'],
-    'a6-reduced-startup':['startupMotionSetup','startupRendererReduced','staticPaint','trustedKeyboard'],
-    'a6-inflight':['effectiveReducedMotion','staticPaint','restoredNoRestart'],
-    'a6-600x480':['effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus','rootCaptureBound'],
-    'a6-narrow':['effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus','rootCaptureBound','textScale']
+    'create-during-entrance':['trustedCreateWithinLimit','editorTitleFocus'],
+    'reduced-startup':['startupMotionSetup','startupRendererReduced','staticPaint','trustedKeyboard'],
+    'reduce-during-entrance':['effectiveReducedMotion','staticPaint','restoredNoRestart'],
+    'minimum-keyboard-layout':['effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus','rootCaptureBound'],
+    'narrow-keyboard-layout':['effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus','rootCaptureBound','textScale']
   }[scenario]??[];
   const typedObjects=['startupMotionSetup','effectiveReducedMotion','effectiveViewport','textScale'];
   const selected={};
   for(const k of allowed)if(checkpoints[k]===true || typedObjects.includes(k) && checkpoints[k] && typeof checkpoints[k]==='object')selected[k]=structuredClone(checkpoints[k]);
-  const focusPixels=['a6-600x480','a6-narrow'].includes(scenario) && Number.isSafeInteger(base.partialFocus) && base.partialFocus>0 && base.partialFocus<=16777216 ? base.partialFocus : undefined;
+  const focusPixels=['minimum-keyboard-layout','narrow-keyboard-layout'].includes(scenario) && Number.isSafeInteger(base.partialFocus) && base.partialFocus>0 && base.partialFocus<=16777216 ? base.partialFocus : undefined;
   if(!Object.keys(selected).length && focusPixels===undefined)return;
   return {qualification:'LIVE_BOUND_CLOSE_UNCONFIRMED',checkpoints:selected,...(focusPixels===undefined?{}:{focusPixels})};
 }
-function visualIssue(stage,kind='blocked',message='visual check unavailable') {const e=new A6Issue(kind,message);e.visualFailure=stage;return e;}
+function visualIssue(stage,kind='blocked',message='visual check unavailable') {const e=new DisplayCheckError(kind,message);e.visualFailure=stage;return e;}
 function recordVisual(base,error) {if(error?.visualFailure){base.visualFailures.add(error.visualFailure);return true;}return error?.recoverable===true;}
 function queueFocusDiagnostic(base,stage,shot,before,after) {
   if(base.diagnosticCandidates.length<2 && shot?.png && before && after)base.diagnosticCandidates.push({kind:'FOCUS_BANDS',stage,shot,before,after});
@@ -68,7 +68,7 @@ function queueFocusDiagnostic(base,stage,shot,before,after) {
 const sameIdentity = (a,b) => a.appSha256.toLowerCase()===b.appSha256.toLowerCase() && ['sessionId','appPid','windowId','displayId','targetId','profileId','origin','documentUrl'].every(k => a[k]===b[k]);
 async function shared(stage,fn) {
   try { return await fn(); }
-  catch(e) { if(e instanceof A6Issue) throw e; let code;try {code=e?.code;}catch{} blocked(`${stage}: ${typeof code==='string' && /^[A-Z0-9_]{1,64}$/.test(code)?code:'UNAVAILABLE'}`,x11Diagnostic(e)); }
+  catch(e) { if(e instanceof DisplayCheckError) throw e; let code;try {code=e?.code;}catch{} blocked(`${stage}: ${typeof code==='string' && /^[A-Z0-9_]{1,64}$/.test(code)?code:'UNAVAILABLE'}`,x11Diagnostic(e)); }
 }
 
 function bundledDocument(value) {
@@ -98,12 +98,12 @@ async function boundCall(base,stage,fn) {
     const allowed=e?.guardStage==='REQUEST' && (stage==='composited capture' && (['CAPTURE_INVALID','CAPTURE_GEOMETRY_UNAVAILABLE','CAPTURE_SURFACE_UNAVAILABLE'].includes(e?.code)||visibility) || stage==='wheel input' && ['UNSUPPORTED_OPERATION','UNKNOWN_COMMAND'].includes(e?.code));
     if(allowed) {
       try {pair(base,e.bindingBefore,e.bindingAfter);}catch(error){base.scopeInvalid=true;if(timed)base.timedInvalid=true;throw error;}
-      const issue=new A6Issue('blocked',`${stage}: ${e.code}`,x11,true);if(visibility)issue.visualFailure='NATIVE_VISIBILITY';throw issue;
+      const issue=new DisplayCheckError('blocked',`${stage}: ${e.code}`,x11,true);if(visibility)issue.visualFailure='NATIVE_VISIBILITY';throw issue;
     }
     base.scopeInvalid=true;if(timed)base.timedInvalid=true;
-    if(e instanceof A6Issue){if(/native foreground binding|native binding changed/.test(e.message))e.visualFailure='OWNER_WINDOW';throw e;}
+    if(e instanceof DisplayCheckError){if(/native foreground binding|native binding changed/.test(e.message))e.visualFailure='OWNER_WINDOW';throw e;}
     const code=typeof e?.code==='string'&&/^[A-Z0-9_]{1,64}$/.test(e.code)?e.code:'UNAVAILABLE';
-    const diagnostic=x11Diagnostic(e),issue=new A6Issue('blocked',`${stage}: ${code}`,diagnostic);
+    const diagnostic=x11Diagnostic(e),issue=new DisplayCheckError('blocked',`${stage}: ${code}`,diagnostic);
     if(stage==='composited capture'&&diagnostic)issue.visualFailure=diagnostic.phase==='OWNERSHIP'?'OWNER_WINDOW':'NATIVE_VISIBILITY';
     throw issue;
   }
@@ -130,9 +130,9 @@ function validateCapture(result,s) {
   if(!['owned-content-child','owned-client-composited'].includes(g?.surfaceKind)) blocked('capture surface kind unavailable');
   if(!g || !finite(g.cssWidth,g.cssHeight,g.pixelWidth,g.pixelHeight) || g.cssWidth!==s.width || g.cssHeight!==s.height || (g.cssX??0)!==0 || (g.cssY??0)!==0) blocked('full viewport capture-to-CSS mapping unavailable');
   if(!finite(s.dpr) || s.dpr<=0 || Math.abs(g.pixelWidth-s.width*s.dpr)>1 || Math.abs(g.pixelHeight-s.height*s.dpr)>1) blocked('capture pixel geometry mismatch');
-  if (!Buffer.isBuffer(result.png)) throw new A6Issue('blocked','composited PNG capture unavailable',undefined,true);
+  if (!Buffer.isBuffer(result.png)) throw new DisplayCheckError('blocked','composited PNG capture unavailable',undefined,true);
   const p=result.png;
-  if(p.length<33 || p.subarray(0,8).toString('hex')!=='89504e470d0a1a0a' || p.readUInt32BE(8)!==13 || p.toString('ascii',12,16)!=='IHDR' || crc32(p.subarray(12,29))!==p.readUInt32BE(29)) throw new A6Issue('blocked','composited PNG format unavailable',undefined,true);
+  if(p.length<33 || p.subarray(0,8).toString('hex')!=='89504e470d0a1a0a' || p.readUInt32BE(8)!==13 || p.toString('ascii',12,16)!=='IHDR' || crc32(p.subarray(12,29))!==p.readUInt32BE(29)) throw new DisplayCheckError('blocked','composited PNG format unavailable',undefined,true);
   if(p.readUInt32BE(16)!==g.pixelWidth || p.readUInt32BE(20)!==g.pixelHeight) blocked('capture pixel geometry mismatch');
   return {png:result.png,surfaceKind:g.surfaceKind,bindingBefore:result.bindingBefore,bindingAfter:result.bindingAfter};
 }
@@ -166,7 +166,7 @@ const anchors=route==='today'?[landmark('create','[data-action="create"]'),landm
 `;
 
 // WebDriver function bodies: observation and passive event witnessing only.
-const STATE = `/* A6_STATE */
+const STATE = `/* DISPLAY_STATE */
 const img=document.querySelector('.entrance-animated'), stat=document.querySelector('.entrance-static');
 const rect=e=>{if(!e)return null;const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height}};
 const visible=e=>{if(!e)return false;const s=getComputedStyle(e),p=getComputedStyle(e.parentElement);return e.complete&&e.naturalWidth>0&&s.display!=='none'&&s.visibility==='visible'&&Number(s.opacity)>0&&p.display!=='none'&&p.visibility==='visible'&&Number(p.opacity)>0};
@@ -181,30 +181,30 @@ return {origin:location.origin,documentUrl:location.href,timeOrigin:performance.
  reduced:matchMedia('(prefers-reduced-motion: reduce)').matches,constrained:matchMedia('(max-width: 900px), (max-height: 600px)').matches,
  route,anchors,focus:document.activeElement?.dataset.focus??null,
  animated:!!img,animationVisible:visible(img),animationSrc:img?.currentSrc??null,animationRect:ir,staticVisible:visible(stat),staticSrc:stat?.currentSrc??null,staticRect:sr,
- point,actionHit:!!hit&&(hit===action||action.contains(hit)),editor:!!document.querySelector('#goal-form'),witness:window.__kareeroA6Witness??[],createWitness:window.__kareeroA6CreateWitness??[]};`;
+ point,actionHit:!!hit&&(hit===action||action.contains(hit)),editor:!!document.querySelector('#goal-form'),witness:window.__kareeroDisplayWitness??[],createWitness:window.__kareeroDisplayCreateWitness??[]};`;
 const LOGO_STATE = `const state=(()=>{${STATE}})(); let logo=null; try { logo=(function(){${LOGO_OBSERVE}}).call(null,arguments[0]); } catch {} return {...state,logoProof:logo};`;
 
-const WITNESS = `/* A6_WITNESS */
-window.__kareeroA6Witness=[];
-for(const type of ['pointerdown','click','keydown']) window.addEventListener(type,e=>window.__kareeroA6Witness.push({type,trusted:e.isTrusted,eventTime:e.timeStamp,listenerTime:performance.now(),timeOrigin:performance.timeOrigin,action:e.target?.closest?.('[data-action]')?.dataset.action??null}),{capture:true,once:true});
+const WITNESS = `/* DISPLAY_WITNESS */
+window.__kareeroDisplayWitness=[];
+for(const type of ['pointerdown','click','keydown']) window.addEventListener(type,e=>window.__kareeroDisplayWitness.push({type,trusted:e.isTrusted,eventTime:e.timeStamp,listenerTime:performance.now(),timeOrigin:performance.timeOrigin,action:e.target?.closest?.('[data-action]')?.dataset.action??null}),{capture:true,once:true});
 return {timeOrigin:performance.timeOrigin,now:performance.now()};`;
 
-const CREATE_WITNESS = `/* A6_CREATE_WITNESS */
-window.__kareeroA6CreateWitness=[];
-for(const type of ['keydown','click']) window.addEventListener(type,e=>{const w=window.__kareeroA6CreateWitness;if(w.length<32)w.push({type,key:type==='keydown'&&(e.key==='Tab'||e.key==='Enter')?e.key:null,trusted:e.isTrusted,timeOrigin:performance.timeOrigin,action:e.target?.closest?.('[data-action]')?.dataset.action??null})},{capture:true});
+const CREATE_WITNESS = `/* DISPLAY_CREATE_WITNESS */
+window.__kareeroDisplayCreateWitness=[];
+for(const type of ['keydown','click']) window.addEventListener(type,e=>{const w=window.__kareeroDisplayCreateWitness;if(w.length<32)w.push({type,key:type==='keydown'&&(e.key==='Tab'||e.key==='Enter')?e.key:null,trusted:e.isTrusted,timeOrigin:performance.timeOrigin,action:e.target?.closest?.('[data-action]')?.dataset.action??null})},{capture:true});
 return {timeOrigin:performance.timeOrigin,now:performance.now()};`;
 
-const SAVE_TAB_WITNESS = `/* A6_SAVE_TAB_WITNESS */
-const aim=document.querySelector('#goal-aim'),box=window.__kareeroA6ControlIds??=( {next:1,items:new WeakMap()} );
+const SAVE_TAB_WITNESS = `/* DISPLAY_SAVE_TAB_WITNESS */
+const aim=document.querySelector('#goal-aim'),box=window.__kareeroDisplayControlIds??=( {next:1,items:new WeakMap()} );
 if(aim&&!box.items.has(aim))box.items.set(aim,box.next++);
 const aimIdentity=aim?box.items.get(aim):null,aimFocused=!!aim&&document.activeElement===aim;
-window.__kareeroA6SaveTabWitness=null;
-window.addEventListener('keydown',e=>{if(e.key==='Tab')window.__kareeroA6SaveTabWitness={key:'Tab',trusted:e.isTrusted,aimTarget:e.target===aim&&document.activeElement===aim,aimIdentity,timeOrigin:performance.timeOrigin,eventTime:e.timeStamp,listenerTime:performance.now()}},{capture:true,once:true});
+window.__kareeroDisplaySaveTabWitness=null;
+window.addEventListener('keydown',e=>{if(e.key==='Tab')window.__kareeroDisplaySaveTabWitness={key:'Tab',trusted:e.isTrusted,aimTarget:e.target===aim&&document.activeElement===aim,aimIdentity,timeOrigin:performance.timeOrigin,eventTime:e.timeStamp,listenerTime:performance.now()}},{capture:true,once:true});
 return {origin:location.origin,documentUrl:location.href,timeOrigin:performance.timeOrigin,now:performance.now(),width:innerWidth,height:innerHeight,aimIdentity,aimFocused};`;
 
-const CREATE_STATE = `/* A6_CREATE_STATE */
+const CREATE_STATE = `/* DISPLAY_CREATE_STATE */
 const e=document.querySelector('[data-action="create"]'),r=e?.getBoundingClientRect(),s=e&&getComputedStyle(e),active=document.activeElement;
-const controlId=element=>{if(!element)return null;const box=window.__kareeroA6ControlIds??=( {next:1,items:new WeakMap()} );if(!box.items.has(element))box.items.set(element,box.next++);return box.items.get(element)};
+const controlId=element=>{if(!element)return null;const box=window.__kareeroDisplayControlIds??=( {next:1,items:new WeakMap()} );if(!box.items.has(element))box.items.set(element,box.next++);return box.items.get(element)};
 let geometry='UNKNOWN';
 let shown=!!e;for(let n=e;n;n=n.parentElement){const p=getComputedStyle(n);if(p.display==='none'||p.visibility!=='visible'||Number(p.opacity)<=0){shown=false;break}}
 if(r&&s&&shown&&r.width>0&&r.height>0){
@@ -216,17 +216,17 @@ const color=s?.outlineColor?.match(/^rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(
 const wheelPoint=(()=>{for(const [x,y] of [[Math.floor(innerWidth/2),4],[4,Math.floor(innerHeight/2)],[innerWidth-24,Math.floor(innerHeight/2)]]){if(x<0||y<0||x>=innerWidth||y>=innerHeight)continue;let t=document.elementFromPoint(x,y),ok=!!t;for(let n=t;n&&n!==document.body&&n!==document.documentElement;n=n.parentElement){const p=getComputedStyle(n);if(n===e||n.matches('textarea,input,[contenteditable]')||/^(auto|scroll)$/.test(p.overflowY)&&n.scrollHeight>n.clientHeight){ok=false;break}}if(ok)return {x,y}}return null})();
 return {origin:location.origin,documentUrl:location.href,timeOrigin:performance.timeOrigin,now:performance.now(),width:innerWidth,height:innerHeight,dpr:devicePixelRatio,visualWidth:visualViewport?.width??null,visualHeight:visualViewport?.height??null,
  route:document.querySelector('.app-shell')?.dataset.route,geometry,scrollY,focus:active?.dataset.focus??null,focusIdentity:controlId(e),focusVisible:!!e&&active===e&&e.matches(':focus-visible'),focusRect:r?{x:r.x,y:r.y,width:r.width,height:r.height}:null,
- outlineStyle:s?.outlineStyle??null,outlineWidth:parseFloat(s?.outlineWidth??'0'),outlineOffset:parseFloat(s?.outlineOffset??'0'),outlineColor:color&&(!color[4]||Number(color[4])===1)?color.slice(1,4).map(Number):null,wheelPoint,witness:window.__kareeroA6CreateWitness??[]};`;
+ outlineStyle:s?.outlineStyle??null,outlineWidth:parseFloat(s?.outlineWidth??'0'),outlineOffset:parseFloat(s?.outlineOffset??'0'),outlineColor:color&&(!color[4]||Number(color[4])===1)?color.slice(1,4).map(Number):null,wheelPoint,witness:window.__kareeroDisplayCreateWitness??[]};`;
 
-const SCALE = `/* A6_SCALE */
+const SCALE = `/* DISPLAY_SCALE */
 const action=document.querySelector('[data-action="create"]'),style=action&&getComputedStyle(action),ctx=document.createElement('canvas').getContext('2d');
 if(ctx&&style)ctx.font=style.font;const m=ctx?.measureText('Kareero synthetic measurement');
 return {origin:location.origin,documentUrl:location.href,timeOrigin:performance.timeOrigin,now:performance.now(),width:innerWidth,height:innerHeight,dpr:devicePixelRatio,
  rootFontPx:parseFloat(getComputedStyle(document.documentElement).fontSize),controlFontPx:style?parseFloat(style.fontSize):null,glyphWidthPx:m?.width??null,glyphHeightPx:m?m.actualBoundingBoxAscent+m.actualBoundingBoxDescent:null};`;
 
-const REFLOW = `/* A6_REFLOW */
+const REFLOW = `/* DISPLAY_REFLOW */
 const area=document.querySelector('#goal-aim'), button=document.querySelector('[data-focus="save"]'), focus=document.activeElement;
-const controlId=element=>{if(!element)return null;const box=window.__kareeroA6ControlIds??=( {next:1,items:new WeakMap()} );if(!box.items.has(element))box.items.set(element,box.next++);return box.items.get(element)};
+const controlId=element=>{if(!element)return null;const box=window.__kareeroDisplayControlIds??=( {next:1,items:new WeakMap()} );if(!box.items.has(element))box.items.set(element,box.next++);return box.items.get(element)};
 const rect=e=>{if(!e)return null;const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height}};
 const cs=area&&getComputedStyle(area), bs=button&&getComputedStyle(button),canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
 if(ctx&&cs)ctx.font=cs.font;
@@ -234,15 +234,15 @@ ${LANDMARKS}
 const rgb=rgba(bs?.outlineColor??'');
 const wheelPoint=(()=>{for(const [x,y] of [[Math.floor(innerWidth/2),4],[4,Math.floor(innerHeight/2)],[innerWidth-24,Math.floor(innerHeight/2)]]){if(x<0||y<0||x>=innerWidth||y>=innerHeight)continue;let t=document.elementFromPoint(x,y),ok=!!t;for(let n=t;n&&n!==document.body&&n!==document.documentElement;n=n.parentElement){const s=getComputedStyle(n);if(n===area||n===button||n.matches('textarea,input,[contenteditable]')||/^(auto|scroll)$/.test(s.overflowY)&&n.scrollHeight>n.clientHeight){ok=false;break}}if(ok)return {x,y}}return null})();
 return {origin:location.origin,documentUrl:location.href,timeOrigin:performance.timeOrigin,now:performance.now(),route,anchors,width:innerWidth,height:innerHeight,dpr:devicePixelRatio,visualWidth:visualViewport?.width??null,visualHeight:visualViewport?.height??null,
- clientWidth:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth,scrollY,focus:focus?.dataset.focus??null,focusIdentity:controlId(button),aimIdentity:controlId(area),aimFocused:!!area&&focus===area,saveTabWitness:window.__kareeroA6SaveTabWitness??null,
+ clientWidth:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth,scrollY,focus:focus?.dataset.focus??null,focusIdentity:controlId(button),aimIdentity:controlId(area),aimFocused:!!area&&focus===area,saveTabWitness:window.__kareeroDisplaySaveTabWitness??null,
  saveFocused:!!button&&focus===button,focusVisible:!!button&&focus===button&&button.matches(':focus-visible'),outlineStyle:bs?.outlineStyle??null,outlineWidth:parseFloat(bs?.outlineWidth??'0'),outlineOffset:parseFloat(bs?.outlineOffset??'0'),outlineColor:rgb,focusRect:rect(button),
  textareaWidth:area?.clientWidth??0,textareaScrollHeight:area?.scrollHeight??0,textareaClientHeight:area?.clientHeight??0,
  textWidth:ctx&&area?ctx.measureText(area.value).width:0,aimLength:area?.value.length??0,titleLength:document.querySelector('#goal-title')?.value.length??0,saveRect:rect(button),wheelPoint};`;
 
 // Private conservative exclusion of other DOM paint from the expected outline bands.
-const BAND_PROOF = `/* A6_BAND_PROOF */
-const role=arguments[0],expectedCanvas=arguments[1],target=document.querySelector(role==='create'?'[data-action="create"]':role==='save'?'[data-focus="save"]':'[data-a6-invalid]');
-const box=window.__kareeroA6ControlIds,focusIdentity=target&&box?.items?.get(target),r=target?.getBoundingClientRect(),s=target&&getComputedStyle(target);
+const BAND_PROOF = `/* DISPLAY_BAND_PROOF */
+const role=arguments[0],expectedCanvas=arguments[1],target=document.querySelector(role==='create'?'[data-action="create"]':role==='save'?'[data-focus="save"]':'[data-unrecognized-control]');
+const box=window.__kareeroDisplayControlIds,focusIdentity=target&&box?.items?.get(target),r=target?.getBoundingClientRect(),s=target&&getComputedStyle(target);
 const outlineMatch=s?.outlineColor?.match(/^rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)(?:\\s*,\\s*([\\d.]+))?\\s*\\)$/),outlineColor=outlineMatch&&(!outlineMatch[4]||Number(outlineMatch[4])===1)?outlineMatch.slice(1,4).map(Number):null;
 let bandSafe=false;
 try {
@@ -299,9 +299,9 @@ function artStable(a,b) {
   check(a.width===b.width && a.height===b.height && a.dpr===b.dpr && a.animationSrc===b.animationSrc && b.animated && b.animationVisible,'viewport or animation changed or became invisible');
   for(const k of ['x','y','width','height']) check(finite(a.animationRect?.[k],b.animationRect?.[k]) && Math.abs(a.animationRect[k]-b.animationRect[k])<.05,'artwork geometry changed');
 }
-function pointer(x,y) { return [{type:'pointer',id:'a6-pointer',parameters:{pointerType:'mouse'},actions:[{type:'pointerMove',duration:0,origin:'viewport',x,y},{type:'pointerDown',button:0},{type:'pointerUp',button:0}]}]; }
-function keys(text) { return [{type:'key',id:'a6-keyboard',actions:Array.from(text).flatMap(value=>[{type:'keyDown',value},{type:'keyUp',value}])}]; }
-function wheel(x,y,deltaY) { return [{type:'wheel',id:'a6-scroll',actions:[{type:'scroll',origin:'viewport',x,y,deltaX:0,deltaY,duration:0}]}]; }
+function pointer(x,y) { return [{type:'pointer',id:'desktop-pointer',parameters:{pointerType:'mouse'},actions:[{type:'pointerMove',duration:0,origin:'viewport',x,y},{type:'pointerDown',button:0},{type:'pointerUp',button:0}]}]; }
+function keys(text) { return [{type:'key',id:'desktop-keyboard',actions:Array.from(text).flatMap(value=>[{type:'keyDown',value},{type:'keyUp',value}])}]; }
+function wheel(x,y,deltaY) { return [{type:'wheel',id:'desktop-wheel',actions:[{type:'scroll',origin:'viewport',x,y,deltaX:0,deltaY,duration:0}]}]; }
 async function typeText(session,base,text) {
   const characters=Array.from(text);
   for(let i=0;i<characters.length;i+=32) await input(session,base,keys(characters.slice(i,i+32).join('')));
@@ -414,7 +414,7 @@ async function staticCapture(session,base,s) {
   return staticComparison(shot,s,after,master);
 }
 async function staticMaster() {
-  const staged=process.env.KAR13_A6_STATIC_ART;
+  const staged=process.env.KAREERO_ENTRANCE_STATIC_PATH;
   if(staged!==undefined && !isAbsolute(staged)) throw visualIssue('STATIC_MATCH','blocked','staged static master path is not absolute');
   const source=staged===undefined?new URL('../../../src/assets/vortex-static.png',import.meta.url):staged;
   let master; try { master=await readFile(source); } catch { throw visualIssue('STATIC_MATCH','blocked','approved static master unavailable'); }
@@ -631,7 +631,7 @@ async function narrowControl(session,base,role,asTabbed,onAsTabbed) {
       try {paintedFocus(shot.png,{width:initial.width,height:initial.height},initial.focusRect,{style:initial.outlineStyle,width:initial.outlineWidth,offset:initial.outlineOffset,color:initial.outlineColor});out.paint='VISIBLE';}
       catch(e){if(e?.message==='Focus color not visible in capture')out.paint='EXPECTED_OUTLINE_NOT_CONFIRMED';}
       if(out.paint!=='UNAVAILABLE')(base.narrowCandidates??=[]).push({role,phase,shot,before:initial,after:final});
-    } catch(e) {if(e instanceof A6Issue && e.message==='renderer/navigation changed or clock unordered')base.scopeInvalid=true;if(base.scopeInvalid||base.timedInvalid)throw e;}
+    } catch(e) {if(e instanceof DisplayCheckError && e.message==='renderer/navigation changed or clock unordered')base.scopeInvalid=true;if(base.scopeInvalid||base.timedInvalid)throw e;}
     return {out,initial};
   }
   const first=await sample(asTabbed,'AS_TABBED'),result={asTabbed:first.out},box=controlGeometry(asTabbed,role).box;
@@ -784,7 +784,7 @@ async function reflow(session,base,mode,checkpoints,targeted=false,focusOnly=fal
   const wrapped=prior.route==='editor' && prior.focus==='aim' && prior.titleLength==='Research operations'.length && prior.aimLength==='Synthetic project evidence '.repeat(12).length && prior.textWidth>prior.textareaWidth && prior.textareaScrollHeight>prior.textareaClientHeight;
   let layoutIssue;
   if(wrapped)checkpoints.wrapping=true;
-  else if(focusOnly)layoutIssue=new A6Issue('fail','long synthetic aim wrapping not observed');
+  else if(focusOnly)layoutIssue=new DisplayCheckError('fail','long synthetic aim wrapping not observed');
   else fail('long synthetic aim wrapping not observed');
   let unfocused;
   let baselineState=prior;
@@ -815,7 +815,7 @@ async function reflow(session,base,mode,checkpoints,targeted=false,focusOnly=fal
   if(!after || !finite(after.width,after.height,after.visualWidth,after.visualHeight,after.clientWidth,after.scrollWidth,after.scrollY,prior.scrollY)) blocked('reflow or scroll dimensions unavailable');
   const validLayout=(mode==='600x480' ? after.width===600 && after.height===480 : after.width===first.width && after.height===first.height) && after.scrollWidth<=after.clientWidth && after.focus==='save' && after.saveFocused===true && after.focusVisible && after.outlineStyle==='solid' && finite(after.outlineWidth,after.outlineOffset) && after.outlineWidth>=2 && after.outlineOffset>0 && Array.isArray(after.outlineColor) && after.outlineColor.length===3 && after.outlineColor.every(v=>Number.isInteger(v)&&v>=0&&v<=255) && (focusOnly?(checkpoints.createKeyboardScroll===true||after.scrollY>prior.scrollY):targeted?checkpoints.verticalScroll===true:after.scrollY>prior.scrollY);
   if(validLayout)Object.assign(checkpoints,{verticalScroll:true,noHorizontalScroll:true,domFocus:true});
-  else if(focusOnly)layoutIssue??=new A6Issue('fail','reflow, keyboard focus or vertical scroll not established');
+  else if(focusOnly)layoutIssue??=new DisplayCheckError('fail','reflow, keyboard focus or vertical scroll not established');
   else fail('reflow, keyboard focus or vertical scroll not established');
   if(focusOnly) {
     const save=await narrowControl(session,base,'save',after,asTabbed=>{(checkpoints.focusObservations??={}).save={asTabbed};});(checkpoints.focusObservations??={}).save=save;
@@ -841,19 +841,19 @@ async function reflow(session,base,mode,checkpoints,targeted=false,focusOnly=fal
   return {kind:mode==='600x480'?'effective-600x480':qualification==='TEXT_200'?'gtk-text-scale':'css-viewport-equivalent',source:viewport.source,method:viewport.method,nativeClient:{width:viewport.clientWidth,height:viewport.clientHeight},...(viewport.devicePixelRatio===undefined?{}:{devicePixelRatio:viewport.devicePixelRatio}),baseline:{width:baseline.width,height:baseline.height,visualWidth:baseline.visualWidth,visualHeight:baseline.visualHeight},width:after.width,height:after.height,visualWidth:after.visualWidth,visualHeight:after.visualHeight,clientWidth:after.clientWidth,scrollWidth:after.scrollWidth,scrollBefore:prior.scrollY,scrollAfter:after.scrollY,focusPixels:focusPixels.count,captureSha256:createHash('sha256').update(image).digest('hex')};
 }
 
-export async function runA6({startSession,record,selection}) {
-  if(typeof startSession!=='function' || typeof record!=='function') throw new TypeError('A6 requires startSession and record');
-  if(selection!==undefined && !['remainder','narrow-focus','motion-review','create-review','create-observe'].includes(selection)) throw new TypeError('unknown A6 selection');
+export async function runDisplayChecks({startSession,record,selection}) {
+  if(typeof startSession!=='function' || typeof record!=='function') throw new TypeError('displayChecks requires startSession and record');
+  if(selection!==undefined && !['remainder','narrow-focus','motion-review','create-review','create-observe'].includes(selection)) throw new TypeError('unknown displayChecks selection');
   let reference=null;
-  const animatedPath=process.env.KAR13_A6_ANIMATED_ART, staticPath=process.env.KAR13_A6_STATIC_ART;
+  const animatedPath=process.env.KAREERO_ENTRANCE_ANIMATION_PATH, staticPath=process.env.KAREERO_ENTRANCE_STATIC_PATH;
   if(animatedPath!==undefined && isAbsolute(animatedPath) && (staticPath===undefined || isAbsolute(staticPath))) {
     try { reference=buildReference(await readFile(animatedPath),await readFile(staticPath===undefined?new URL('../../../src/assets/vortex-static.png',import.meta.url):staticPath)); } catch { /* The independent two-frame route remains available. */ }
   }
   const seenSessions=new Set(); let expectedArtifact, ownershipUnconfirmed=false;
   const all=[
-    ['a6-early','system',early], ['a6-reduced-startup','reduce',startup], ['a6-inflight','system',dynamic], ['a6-600x480','system',(s,b,_r,_t,c)=>reflow(s,b,'600x480',c,selection==='remainder')], ['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,selection==='remainder')]
+    ['create-during-entrance','system',early], ['reduced-startup','reduce',startup], ['reduce-during-entrance','system',dynamic], ['minimum-keyboard-layout','system',(s,b,_r,_t,c)=>reflow(s,b,'600x480',c,selection==='remainder')], ['narrow-keyboard-layout','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,selection==='remainder')]
   ];
-  const selected=selection==='motion-review'?[['a6-inflight','system',(s,b,r,t,c)=>dynamic(s,b,r,t,c,true)],['a6-reduced-startup','reduce',(s,b,r,t,c)=>startup(s,b,r,t,c,true)]]:selection==='create-observe'?[['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,false,false,'observe')]]:selection==='create-review'?[['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,false,false,true)]]:selection==='narrow-focus'?[['a6-narrow','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,true,true)]]:selection==='remainder'?[all[2],all[1],all[3],all[4]]:all;
+  const selected=selection==='motion-review'?[['reduce-during-entrance','system',(s,b,r,t,c)=>dynamic(s,b,r,t,c,true)],['reduced-startup','reduce',(s,b,r,t,c)=>startup(s,b,r,t,c,true)]]:selection==='create-observe'?[['narrow-keyboard-layout','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,false,false,'observe')]]:selection==='create-review'?[['narrow-keyboard-layout','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,false,false,true)]]:selection==='narrow-focus'?[['narrow-keyboard-layout','system',(s,b,_r,_t,c)=>reflow(s,b,'narrow',c,true,true)]]:selection==='remainder'?[all[2],all[1],all[3],all[4]]:all;
   for(const [scenario,startupMotion,run] of selected) {
     if(ownershipUnconfirmed) {
       await record({scenario,status:'blocked',reason:'withheld: previous session ownership unconfirmed',cleanup:'withheld'});
@@ -871,11 +871,11 @@ export async function runA6({startSession,record,selection}) {
       }
       if(!session || typeof session.bind!=='function') blocked('shared session unavailable');
       base={...await shared('initial binding',()=>session.bind())}; if(!validBinding(base)) blocked('initial foreground/session binding unavailable');
-      base.useTimed=scenario==='a6-early'||scenario==='a6-inflight';base.visualFailures=new Set();base.diagnosticCandidates=[];
+      base.useTimed=scenario==='create-during-entrance'||scenario==='reduce-during-entrance';base.visualFailures=new Set();base.diagnosticCandidates=[];
       artifactSha256=base.appSha256.toLowerCase();
-      if(expectedArtifact && artifactSha256!==expectedArtifact) fail('artifact changed between A6 rows');
+      if(expectedArtifact && artifactSha256!==expectedArtifact) fail('artifact changed between displayChecks rows');
       expectedArtifact=artifactSha256;
-      if(seenSessions.has(base.sessionId)) fail('session reused between A6 rows');
+      if(seenSessions.has(base.sessionId)) fail('session reused between displayChecks rows');
       seenSessions.add(base.sessionId);
       const {artworkFrames,...evidence}=await run(session,base,reference,timing,checkpoints);
       if(Object.keys(timing).length) evidence.timing={...timing};
@@ -884,11 +884,11 @@ export async function runA6({startSession,record,selection}) {
       if(artworkFrames) attachments={artworkFrames};
       result={scenario,status:'pass',artifactSha256:base.appSha256.toLowerCase(),evidence};
     } catch(e) {
-      if(base && e instanceof A6Issue && ['renderer observation or bundled document unavailable','renderer/navigation changed or clock unordered','native foreground binding unavailable','native binding changed or time went backwards'].includes(e.message))base.scopeInvalid=true;
+      if(base && e instanceof DisplayCheckError && ['renderer observation or bundled document unavailable','renderer/navigation changed or clock unordered','native foreground binding unavailable','native binding changed or time went backwards'].includes(e.message))base.scopeInvalid=true;
       if(base?.visualFailures && e?.visualFailure)base.visualFailures.add(e.visualFailure);
-      const diagnostic=e instanceof A6Issue?e.diagnostic:x11Diagnostic(e);
+      const diagnostic=e instanceof DisplayCheckError?e.diagnostic:x11Diagnostic(e);
       const partial={...(Object.keys(timing).length?{timing:{...timing}}:{}),...(Object.keys(checkpoints).length?{checkpoints:{...checkpoints}}:{}),...(Number.isSafeInteger(base?.partialFocus)&&base.partialFocus>0?{focusPixels:base.partialFocus}:{}),...(base?.visualFailures?.size?{visualFailures:[...base.visualFailures]}:{}),...(diagnostic?{x11Diagnostic:diagnostic}:{})};
-      result={scenario,status:e instanceof A6Issue?e.kind:'blocked',reason:e instanceof A6Issue?e.message:'shared capability or observation unavailable',...(artifactSha256?{artifactSha256}:{}),...(Object.keys(partial).length?{evidence:partial}:{})};
+      result={scenario,status:e instanceof DisplayCheckError?e.kind:'blocked',reason:e instanceof DisplayCheckError?e.message:'shared capability or observation unavailable',...(artifactSha256?{artifactSha256}:{}),...(Object.keys(partial).length?{evidence:partial}:{})};
     } finally {
       if(session) {
         if(base?.timedAttempted&&!base.auditAttempted) {try{await auditTimed(session,base);}catch{/* Preserve the original outcome; closure still runs. */}}
@@ -915,11 +915,11 @@ export async function runA6({startSession,record,selection}) {
       withholdScene(result);
     }
     let logoReview,createReview;
-    if(selection==='create-review'&&scenario==='a6-narrow'&&result.status==='blocked'&&result.cleanup==='closed'&&result.nativeBindingVerified===true&&!base?.scopeInvalid&&!base?.timedInvalid&&base?.createCandidate) {
+    if(selection==='create-review'&&scenario==='narrow-keyboard-layout'&&result.status==='blocked'&&result.cleanup==='closed'&&result.nativeBindingVerified===true&&!base?.scopeInvalid&&!base?.timedInvalid&&base?.createCandidate) {
       try {createReview=createEdgeCrop(base.createCandidate);}catch{/* Unregistered or unsafe pixels never enter review custody. */}
     }
-    if(selection==='create-review'&&scenario==='a6-narrow'&&result.reason==='private Create edge review pending'&&!createReview)result.reason='Create crop unavailable';
-    if(selection==='motion-review' && scenario==='a6-inflight' && result.status!=='pass' && result.cleanup==='closed' && result.nativeBindingVerified===true && base?.auditValid===true && base.timedCloseValid===true && !base.scopeInvalid && !base.timedInvalid && base.logoReview && reference) {
+    if(selection==='create-review'&&scenario==='narrow-keyboard-layout'&&result.reason==='private Create edge review pending'&&!createReview)result.reason='Create crop unavailable';
+    if(selection==='motion-review' && scenario==='reduce-during-entrance' && result.status!=='pass' && result.cleanup==='closed' && result.nativeBindingVerified===true && base?.auditValid===true && base.timedCloseValid===true && !base.scopeInvalid && !base.timedInvalid && base.logoReview && reference) {
       try {
         const {motion,transition,staticFrame,start,reduced}=base.logoReview, frames=[];
         const samples=[[motion.first,'MOTION_BEFORE_1'],[motion.second,'MOTION_BEFORE_2'],[base.logoReview.staticVerified?staticFrame:null,'STATIC_AFTER_REDUCE']];
@@ -941,7 +941,7 @@ export async function runA6({startSession,record,selection}) {
         if(frames.length && transition.bindingBefore.monotonicMs<=transition.appliedMonotonicMs && transition.appliedMonotonicMs<=transition.bindingAfter.monotonicMs)logoReview={frames,transition};
       } catch {/* No private packet is emitted without positive scope and chronology. */}
     }
-    if(selection==='motion-review' && scenario==='a6-reduced-startup' && result.cleanup==='closed' && result.nativeBindingVerified===true && !base?.scopeInvalid && base?.startupReview) {
+    if(selection==='motion-review' && scenario==='reduced-startup' && result.cleanup==='closed' && result.nativeBindingVerified===true && !base?.scopeInvalid && base?.startupReview) {
       const {sample,coverage,late}=base.startupReview,earlier=[];let selected;
       if(result.status==='blocked' && late && reference && sameIdentity(sample.bindingAfter,late.shot.bindingBefore) && sample.bindingAfter.monotonicMs<=late.shot.bindingBefore.monotonicMs) {
         try {

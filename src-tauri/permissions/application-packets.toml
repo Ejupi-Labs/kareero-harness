@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-application-packets"
+description = "Prepare, review, version and explicitly export documents for a selected local vacancy."
+commands.allow = ["get_packet_context", "preview_application_packet", "save_application_packet", "check_application_packet_save", "get_application_packet", "export_application_packet"]

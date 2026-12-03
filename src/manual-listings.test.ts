@@ -1,0 +1,385 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createManualListings, reviewListing, type ManualListing, type ManualListingInput } from './local-manual-listings';
+import { mountApp } from './main';
+import { createBrowserInbox, type BrowserListing } from './browser-listings';
+import type { Goal, GoalAdapter } from './local-goals';
+
+const uuid = (suffix: number) => 'aa010000-0000-4000-8000-' + String(suffix).padStart(12, '0');
+const earlier: Goal = { id: uuid(1), title: 'Environmental research', createdAt: '2026-11-29T11:00:00Z', aim: 'Water quality' };
+const recent: Goal = { ...earlier, id: uuid(2), aim: 'Air quality' };
+const originalUrl = 'HTTPS://example.test/jobs/Water-Quality?tag=@university#description';
+const fields = { title: 'Internship <script> Zürich', url: originalUrl, employer: null, excerpt: 'First line\n<em>Coursework</em>' };
+const enteredAt = '2026-12-02T07:25:17.7374426Z';
+const browserListing: BrowserListing = {
+  operationId: uuid(101), commitReceiptId: uuid(102),
+  payloadSha256: '77c8c396f7c2bdffacaaa768f783eb828466be43522b6c434c34debd6f0be55e',
+  payload: { schemaVersion: 1, title: 'Separate synthetic browser listing', employer: null, excerpt: null,
+    observedAt: '2026-11-30T12:00:00Z',
+    source: { origin: 'http://127.0.0.1:18669', kind: 'odoo-recruitment', listingId: '1',
+      originalUrl: 'http://127.0.0.1:18669/jobs/separate-synthetic-browser-listing-1' } },
+};
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+const cleanup: (() => void)[] = [];
+afterEach(() => {
+  for (const dispose of cleanup.splice(0)) dispose();
+  document.body.replaceChildren();
+  localStorage.clear();
+  vi.restoreAllMocks();
+});
+
+function fixture() {
+  const records = new Map<string, ManualListing>();
+  const faults: {
+    saveLost: boolean; linkLost: boolean; corruptLookup: boolean;
+    holdSave?: Promise<void>; holdLookup?: Promise<void>; refuseLink?: string;
+  } =
+    { saveLost: false, linkLost: false, corruptLookup: false };
+  const browser = vi.fn(async () => browserListing);
+  const native = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    if (command === 'list_unassigned_manual_listings' || command === 'list_goal_manual_listings') {
+      expect(args?.afterListingId).toBeNull();
+      const goalId = command === 'list_goal_manual_listings' ? args?.goalId : null;
+      return { listings: [...records.values()].filter(item => item.goalId === goalId), nextAfterListingId: null };
+    }
+    if (command === 'save_manual_listing') {
+      const input = args?.input as ManualListingInput;
+      const item = { ...input, enteredAt, goalId: null };
+      records.set(input.listingId, item);
+      if (faults.holdSave) await faults.holdSave;
+      if (faults.saveLost) throw 'unavailable';
+      return item;
+    }
+    if (command === 'get_manual_listing') {
+      if (faults.holdLookup) await faults.holdLookup;
+      const item = records.get(String(args?.listingId));
+      return item && faults.corruptLookup ? { ...item, title: 'Wrong posting' } : item ?? null;
+    }
+    if (command === 'link_manual_listing') {
+      const input = args?.input as { listing: ManualListing; goalId: string };
+      expect(records.get(input.listing.listingId)).toEqual(input.listing);
+      if (faults.refuseLink) throw faults.refuseLink;
+      const linked = { ...input.listing, goalId: input.goalId };
+      records.set(linked.listingId, linked);
+      if (faults.linkLost) throw 'unavailable';
+      return linked;
+    }
+    throw new Error('Unexpected ' + command);
+  });
+  const goals: GoalAdapter = {
+    today: async () => ({ ok: true, value: recent }),
+    get: async id => ({ ok: true, value: id === earlier.id ? earlier : recent }),
+    listSavedGoals: async after => ({ ok: true, value: after
+      ? { goals: [earlier], nextGoalId: null }
+      : { goals: [recent], nextGoalId: recent.id } }),
+    create: async () => { throw new Error('Unexpected goal creation'); },
+  };
+  let next = 11;
+  const mount = () => {
+    const root = document.createElement('div');
+    document.body.append(root);
+    const app = mountApp(root, { entrance: false, adapter: goals, inboxAdapter: createBrowserInbox(browser),
+      manualListingsAdapter: createManualListings(native), makeId: () => uuid(next++) });
+    const close = () => { app.dispose(); root.remove(); };
+    cleanup.push(close);
+    const action = (label: string) => {
+      const element = [...root.querySelectorAll('button')].find(button => button.textContent === label);
+      if (!element) throw new Error('Missing button ' + label);
+      return element;
+    };
+    const click = async (label: string) => { action(label).click(); await settle(); };
+    function form(title = fields.title, url = originalUrl) {
+      for (const [name, value] of Object.entries({ title, url, employer: '', excerpt: fields.excerpt })) {
+        const element = root.querySelector<HTMLInputElement | HTMLTextAreaElement>('#manual-listing-' + name)!;
+        element.value = value;
+        element.dispatchEvent(new Event('input'));
+      }
+    }
+    async function review() { form(); await click('Review listing'); }
+    return { root, close, action, click, review, form };
+  };
+  const calls = (command: string) => native.mock.calls.filter(([name]) => name === command);
+  return { mount, calls, records, native, faults, browser };
+}
+
+describe('manual listing import in the normal desktop renderer', () => {
+  it('trims byte order marks from pasted fields and keeps interior text and URL validation intact', () => {
+    const draft = {
+      title: '\u0085\uFEFF🧪\uFEFF mix\u2003内\uFEFF\u3000',
+      url: '\uFEFF' + originalUrl + '\uFEFF',
+      employer: '\uFEFF\u0085\u3000',
+      excerpt: '\r\n\uFEFF part\tone\npart two \uFEFF\r\n',
+    };
+    expect(reviewListing(draft)).toEqual({ fields: {
+      title: '🧪\uFEFF mix\u2003内', url: originalUrl, employer: null, excerpt: 'part\tone\npart two',
+    } });
+    expect(reviewListing({ ...draft, title: '\uFEFF\u0085' })).toMatchObject({ field: 'title' });
+    expect(reviewListing({ ...draft, url: '\u0085' + originalUrl })).toMatchObject({ field: 'url' });
+    expect(reviewListing({ ...draft, excerpt: 'one\r\ntwo' })).toMatchObject({ field: 'excerpt' });
+  });
+
+  it('validates, reviews as text and cancels without a save or a browser call', async () => {
+    const f = fixture();
+    const app = f.mount();
+    await app.click('Listings');
+    await app.click('Add listing manually');
+    app.form('', 'https://name@example.test/jobs');
+    await app.click('Review listing');
+    expect(document.activeElement?.id).toBe('manual-listing-title');
+    app.form(fields.title, 'https://name@example.test/jobs');
+    await app.click('Review listing');
+    expect(document.activeElement?.id).toBe('manual-listing-url');
+    await app.review();
+    expect(app.root.querySelector('main')?.textContent).toContain(originalUrl);
+    expect(app.root.querySelector('main script, main em, main a')).toBeNull();
+    await app.click('Back to editing');
+    expect(app.root.querySelector<HTMLTextAreaElement>('#manual-listing-excerpt')?.value).toBe(fields.excerpt);
+    await app.click('Cancel import');
+    expect(f.calls('save_manual_listing')).toHaveLength(0);
+    expect(f.browser).not.toHaveBeenCalled();
+    expect(document.activeElement?.textContent).toBe('Listings');
+  });
+
+  it('recovers the second identical Save and exact lost Link on remount without another write', async () => {
+    const f = fixture();
+    let app = f.mount();
+    await app.click('Listings'); await app.click('Add listing manually'); await app.review();
+    const firstSave = app.action('Save listing');
+    firstSave.click(); firstSave.click();
+    await settle();
+    await app.click('Review later');
+    await app.click('Listings'); await app.click('Add listing manually'); await app.review();
+    f.faults.saveLost = true;
+    await app.click('Save listing');
+    expect(app.root.textContent).toContain('could not confirm this action');
+    app.close();
+    app = f.mount();
+    await app.click('Listings'); await app.click('Check this save');
+    expect(app.root.textContent).toContain('This listing is saved without a goal.');
+    expect(app.root.querySelector('time')?.dateTime).toBe(enteredAt);
+    expect(f.calls('get_manual_listing').at(-1)?.[1]).toEqual({ listingId: uuid(12) });
+    expect(f.calls('save_manual_listing')).toHaveLength(2);
+    expect(f.records.size).toBe(2);
+    await app.click('Choose a saved goal');
+    await app.click('Load more saved goals');
+    const select = app.root.querySelector<HTMLSelectElement>('#manual-listing-goal')!;
+    expect(select.options[1].text).not.toBe(select.options[2].text);
+    expect(app.action('Link to selected goal').disabled).toBe(true);
+    select.value = earlier.id;
+    select.dispatchEvent(new Event('change'));
+    f.faults.linkLost = true;
+    await app.click('Link to selected goal');
+    app.close();
+    app = f.mount();
+    await app.click('Listings'); await app.click('Check this link');
+    expect(app.root.textContent).toContain('The listing was linked to the selected goal.');
+    expect(f.records.get(uuid(11))?.goalId).toBeNull();
+    expect(f.records.get(uuid(12))?.goalId).toBe(earlier.id);
+    expect(f.calls('link_manual_listing')).toHaveLength(1);
+    expect(f.browser).not.toHaveBeenCalled();
+    await app.click('Back to Today');
+    await app.click('Browser inbox');
+    expect(app.root.textContent).toContain(browserListing.payload.title);
+    expect(f.browser.mock.calls).toHaveLength(1);
+  });
+
+  it('starts on the originating goal but keeps each Save unassigned', async () => {
+    const f = fixture();
+    const app = f.mount();
+    await settle();
+    await app.click('Open goal'); await app.click('Add listing manually'); await app.review();
+    await app.click('Save listing'); await app.click('Choose a saved goal');
+    const select = app.root.querySelector<HTMLSelectElement>('#manual-listing-goal')!;
+    expect(select.value).toBe(recent.id);
+    expect(f.records.get(uuid(11))?.goalId).toBeNull();
+    await app.click('Link to selected goal'); await app.click('Return to this goal');
+    expect(app.root.querySelector('h1')?.textContent).toBe(recent.title);
+    const shelf = [...app.root.querySelectorAll('details')].find(item => item.querySelector('summary')?.textContent === 'Manually entered listings')!;
+    shelf.open = true;
+    await vi.waitFor(() => expect(shelf.textContent).toContain(fields.title));
+    expect(shelf.textContent).toContain('Entered manually');
+    expect(f.calls('list_goal_manual_listings').at(-1)?.[1]).toEqual({ goalId: recent.id, afterListingId: null });
+  });
+
+  it('does not send before verifying recovery storage and does not confirm changed contents', async () => {
+    const f = fixture();
+    const app = f.mount();
+    await app.click('Listings'); await app.click('Add listing manually'); await app.review();
+    const refuse = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw Error('Storage unavailable'); });
+    await app.click('Save listing');
+    expect(f.calls('save_manual_listing')).toHaveLength(0);
+    refuse.mockRestore();
+    f.faults.saveLost = true;
+    await app.click('Check local recovery');
+    expect(f.calls('save_manual_listing')).toHaveLength(1);
+    f.faults.corruptLookup = true;
+    await app.click('Check this save');
+    expect(app.root.textContent).toContain('The saved record conflicts with this action.');
+    expect(app.root.textContent).not.toContain('This listing is saved without a goal.');
+    expect(f.calls('save_manual_listing')).toHaveLength(1);
+  });
+
+  it('keeps focus and the exact recovery record when a Save reply arrives after navigation', async () => {
+    const f = fixture();
+    const app = f.mount();
+    let reply!: () => void;
+    f.faults.holdSave = new Promise(resolve => { reply = resolve; });
+    await app.click('Listings'); await app.click('Add listing manually'); await app.review();
+    await app.click('Save listing');
+    await app.click('Today');
+    const focused = app.action('Create a goal');
+    focused.focus();
+    reply();
+    await settle();
+    expect(app.root.querySelector('h1')?.textContent).toBe('Today');
+    expect(document.activeElement).toBe(focused);
+    expect(app.root.textContent).not.toContain('Listing saved');
+    await app.click('Listings'); await app.click('Check this save');
+    expect(f.calls('get_manual_listing').at(-1)?.[1]).toEqual({ listingId: uuid(11) });
+    expect(f.calls('save_manual_listing')).toHaveLength(1);
+  });
+
+  it('confirms the original Save after another window linked the exact listing', async () => {
+    const f = fixture();
+    let app = f.mount();
+    f.faults.saveLost = true;
+    await app.click('Listings'); await app.click('Add listing manually'); await app.review();
+    await app.click('Save listing');
+    app.close();
+    const listing = f.records.get(uuid(11))!;
+    await f.native('link_manual_listing', { input: { listing, goalId: earlier.id } });
+    app = f.mount();
+    await app.click('Listings'); await app.click('Check this save');
+    expect(app.root.querySelector('h1')?.textContent).toBe('Listing saved');
+    expect(app.root.textContent).toContain('The original save is confirmed. This listing is already linked to a saved goal.');
+    expect(app.root.querySelector('time')?.dateTime).toBe(enteredAt);
+    expect(app.root.textContent).not.toContain('Choose a saved goal');
+    await app.click('Back to Listings');
+    expect(app.root.textContent).not.toContain('A previous listing action needs checking.');
+    expect(f.calls('save_manual_listing')).toHaveLength(1);
+    expect(f.calls('link_manual_listing')).toHaveLength(1);
+    expect(f.records.get(listing.listingId)).toEqual({ ...listing, goalId: earlier.id });
+  });
+
+  it('accepts a repeat Save receipt with the exact input and its current goal', async () => {
+    const input = { ...fields, listingId: uuid(11) };
+    const linked = { ...input, enteredAt, goalId: earlier.id };
+    const invoke = vi.fn(async () => linked);
+    const api = createManualListings(invoke);
+    await expect(api.save(input)).resolves.toEqual(linked);
+    expect(invoke).toHaveBeenCalledWith('save_manual_listing', { input });
+    await expect(api.save({ ...input, title: 'Different content' })).rejects.toThrow('Unconfirmed listing');
+  });
+
+  it('lets a definitive first Link refusal recover after remount and choose a different goal', async () => {
+    const f = fixture();
+    let app = f.mount();
+    await app.click('Listings'); await app.click('Add listing manually'); await app.review();
+    await app.click('Save listing'); await app.click('Choose a saved goal');
+    let select = app.root.querySelector<HTMLSelectElement>('#manual-listing-goal')!;
+    select.value = recent.id; select.dispatchEvent(new Event('change'));
+    f.faults.refuseLink = 'not_found';
+    await app.click('Link to selected goal');
+    expect(app.root.textContent).toContain('The link was refused.');
+    app.close();
+    app = f.mount();
+    await app.click('Listings'); await app.click('Check this link');
+    expect(app.root.textContent).toContain('The previous link was refused.');
+    expect(app.root.textContent).not.toContain('Retry the same link');
+    await app.click('Choose another goal'); await app.click('Load more saved goals');
+    select = app.root.querySelector<HTMLSelectElement>('#manual-listing-goal')!;
+    expect([...select.options].map(option => option.value)).toEqual(['', earlier.id]);
+    select.value = earlier.id; select.dispatchEvent(new Event('change'));
+    f.faults.refuseLink = undefined;
+    await app.click('Link to selected goal');
+    expect(f.records.get(uuid(11))?.goalId).toBe(earlier.id);
+    expect(f.calls('link_manual_listing').map(([, args]) => (args?.input as { goalId: string }).goalId))
+      .toEqual([recent.id, earlier.id]);
+  });
+
+  it('keeps an older uncertain Link protected after a later definitive refusal of the retry', async () => {
+    const f = fixture();
+    const app = f.mount();
+    await app.click('Listings'); await app.click('Add listing manually'); await app.review();
+    await app.click('Save listing'); await app.click('Choose a saved goal');
+    const select = app.root.querySelector<HTMLSelectElement>('#manual-listing-goal')!;
+    select.value = recent.id; select.dispatchEvent(new Event('change'));
+    f.faults.refuseLink = 'unavailable';
+    await app.click('Link to selected goal'); await app.click('Check this link');
+    f.faults.refuseLink = 'not_found';
+    await app.click('Retry the same link'); await app.click('Check this link');
+    expect(app.root.textContent).toContain('Retry the same link');
+    expect(app.root.textContent).not.toContain('Choose another goal');
+    const requests = f.calls('link_manual_listing');
+    expect(requests).toHaveLength(2);
+    expect(requests[0][1]).toEqual(requests[1][1]);
+  });
+
+  it('makes identical entries with colliding short IDs distinguishable across restart', async () => {
+    const f = fixture();
+    const a = { ...fields, enteredAt, goalId: null, listingId: uuid(11) };
+    const b = { ...a, listingId: a.listingId.replace(/^aa01/, 'ba02') };
+    f.records.set(a.listingId, a); f.records.set(b.listingId, b);
+    let app = f.mount();
+    await app.click('Listings');
+    const choices = [
+      'Choose a goal for ' + fields.title + ' · Listing ' + a.listingId,
+      'Choose a goal for ' + fields.title + ' · Listing ' + b.listingId,
+    ];
+    for (const label of choices) expect(app.action(label)).toBeDefined();
+    app.close();
+    app = f.mount();
+    await app.click('Listings');
+    for (const label of choices) expect(app.action(label)).toBeDefined();
+    await app.click(choices[1]);
+    const select = app.root.querySelector<HTMLSelectElement>('#manual-listing-goal')!;
+    select.value = recent.id; select.dispatchEvent(new Event('change'));
+    await app.click('Link to selected goal');
+    expect(f.records.get(a.listingId)?.goalId).toBeNull();
+    expect(f.records.get(b.listingId)?.goalId).toBe(recent.id);
+  });
+
+  it('replaces owned Save and Check focus and preserves focus deliberately moved while checking', async () => {
+    const f = fixture();
+    const app = f.mount();
+    await app.click('Listings'); await app.click('Add listing manually'); await app.review();
+    const save = app.action('Save listing');
+    save.focus();
+    f.faults.saveLost = true;
+    await app.click('Save listing');
+    expect(document.activeElement).toBe(app.action('Check this save'));
+    let release!: () => void;
+    f.faults.holdLookup = new Promise(resolve => { release = resolve; });
+    await app.click('Check this save');
+    expect(document.activeElement).toBe(app.root.querySelector('h1'));
+    const nav = app.action('Today');
+    nav.focus();
+    release();
+    await settle();
+    expect(app.root.querySelector('h1')?.textContent).toBe('Listing saved');
+    expect(document.activeElement).toBe(nav);
+    await app.click('Review later'); await app.click('Listings'); await app.click('Add listing manually'); await app.review();
+    app.action('Save listing').focus();
+    await app.click('Save listing');
+    await app.click('Check this save');
+    expect(document.activeElement).toBe(app.action('Choose a saved goal'));
+    await app.click('Review later'); await app.click('Listings'); await app.click('Add listing manually'); await app.review();
+    f.faults.saveLost = false;
+    app.action('Save listing').focus();
+    await app.click('Save listing');
+    expect(document.activeElement).toBe(app.action('Choose a saved goal'));
+  });
+});
+
+describe('reviewing the literal original URL', () => {
+  it('keeps safe spelling and rejects unsafe authorities, control characters and schemes', () => {
+    const draft = { title: '  Study assistant  ', employer: '  ', excerpt: '<p>literal</p>' };
+    expect(reviewListing({ ...draft, url: '  ' + originalUrl + '  ' })).toEqual({
+      fields: { title: 'Study assistant', url: originalUrl, employer: null, excerpt: '<p>literal</p>' },
+    });
+    for (const url of ['javascript:alert(1)', '//host.test/path', 'https://@host.test/', 'https://user:pass@host.test/',
+      'https:///host.test/path', 'https://host.test/one\ntwo', 'https://host.test\\@other.test/']) {
+      expect(reviewListing({ ...draft, url })).toMatchObject({ field: 'url' });
+    }
+  });
+});

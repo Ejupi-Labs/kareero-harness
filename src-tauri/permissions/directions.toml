@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-career-directions"
+description = "Compare two sourced career directions against confirmed experience and record a choice locally."
+commands.allow = ["list_direction_comparisons", "save_direction_choice", "check_direction_choice"]

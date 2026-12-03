@@ -102,7 +102,7 @@ def validate_close_traces(traces):
     if not isinstance(traces,list) or len(traces)>5:raise ScopeError('OFFLINE_RECEIPT_INVALID')
     qualified=[]
     for t in traces:
-        if not isinstance(t,dict) or set(t)!=fields or t['case'] not in ('capability','A1','A2','A3','A4') or any(type(t[k]) is not bool for k in ('appAbsent','driverExitObserved','driverClose','stdoutEof','stderrEof','familyZero')):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+        if not isinstance(t,dict) or set(t)!=fields or t['case'] not in ('capability','inputValidation','goalSaving','coldReopen','lockedSaveRetry') or any(type(t[k]) is not bool for k in ('appAbsent','driverExitObserved','driverClose','stdoutEof','stderrEof','familyZero')):raise ScopeError('OFFLINE_RECEIPT_INVALID')
         if t['sessionDelete'] not in ('NOT_ATTEMPTED','RETURNED','REJECTED','UNKNOWN') or t['deleteClass'] not in ('NOT_OBSERVED','HTTP_ERROR','MALFORMED_JSON','INVALID_ENVELOPE','INVALID_STATUS','OVERSIZE','INCOMPLETE','TIMEOUT','TRANSPORT') or (t['deleteStatus'] is not None and (type(t['deleteStatus']) is not int or not 100<=t['deleteStatus']<=599)) or t['signal'] not in ('NOT_ATTEMPTED','SENT','NOT_SENT','ALREADY_EXITED','UNKNOWN') or t['native'] not in ('UNKNOWN','PRESENT','ABSENT') or t['recovery'] not in ('NOT_NEEDED','ALREADY_ABSENT','ALREADY_EXITED','SIGNALED_EXITED','SIGNALED_PENDING','UNKNOWN') or t['postflight'] not in ('NOT_RUN','PASS') or t['settlement'] not in ('UNKNOWN','NORMAL','DRIVER_RECOVERY'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
         if (t['driverExitCode'] is not None and (type(t['driverExitCode']) is not int or not 0<=t['driverExitCode']<=255)) or t['driverExitSignal'] not in (None,'SIGTERM','SIGKILL','SIGINT','SIGQUIT','SIGABRT','SIGSEGV','SIGPIPE','SIGHUP','OTHER'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
         if not t['driverExitObserved'] and (t['driverExitCode'] is not None or t['driverExitSignal'] is not None or t['driverClose']):raise ScopeError('OFFLINE_RECEIPT_INVALID')
@@ -125,14 +125,14 @@ def validate_ordinary_close(trace):
     if trace['fixtureSettlement']=='CLOSED' and (not closed or trace['finalAppState']!='ABSENT' or trace['settingsRestore']=='UNKNOWN'):raise ScopeError('SCOPE_RECEIPT_INVALID')
     return closed
 
-def validate_ordinary_evidence(cases,evidence,first_scenario='a6-early'):
-    if first_scenario not in ('a6-early','a6-inflight','a6-narrow'):raise ScopeError('SCOPE_RECEIPT_INVALID')
-    if first_scenario in ('a6-inflight','a6-narrow') and cases.get('a6-early')!='NOT_RUN':raise ScopeError('SCOPE_RECEIPT_INVALID')
-    if not isinstance(evidence,dict) or set(evidence)-{'capability','capabilityStartup','ordinaryCloseTraces','A3','A4'}:raise ScopeError('SCOPE_RECEIPT_INVALID')
-    traces=evidence.get('ordinaryCloseTraces',{});scenarios={'a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow'}
+def validate_ordinary_evidence(cases,evidence,first_scenario='create-during-entrance'):
+    if first_scenario not in ('create-during-entrance','reduce-during-entrance','narrow-keyboard-layout'):raise ScopeError('SCOPE_RECEIPT_INVALID')
+    if first_scenario in ('reduce-during-entrance','narrow-keyboard-layout') and cases.get('create-during-entrance')!='NOT_RUN':raise ScopeError('SCOPE_RECEIPT_INVALID')
+    if not isinstance(evidence,dict) or set(evidence)-{'capability','capabilityStartup','ordinaryCloseTraces','coldReopen','lockedSaveRetry'}:raise ScopeError('SCOPE_RECEIPT_INVALID')
+    traces=evidence.get('ordinaryCloseTraces',{});scenarios={'create-during-entrance','reduced-startup','reduce-during-entrance','minimum-keyboard-layout','narrow-keyboard-layout'}
     if not isinstance(traces,dict) or set(traces)-scenarios:raise ScopeError('SCOPE_RECEIPT_INVALID')
-    if first_scenario=='a6-inflight' and 'a6-early' in traces:raise ScopeError('SCOPE_RECEIPT_INVALID')
-    if first_scenario=='a6-narrow' and set(traces)-{'a6-narrow'}:raise ScopeError('SCOPE_RECEIPT_INVALID')
+    if first_scenario=='reduce-during-entrance' and 'create-during-entrance' in traces:raise ScopeError('SCOPE_RECEIPT_INVALID')
+    if first_scenario=='narrow-keyboard-layout' and set(traces)-{'narrow-keyboard-layout'}:raise ScopeError('SCOPE_RECEIPT_INVALID')
     for trace in traces.values():validate_ordinary_close(trace)
     startup=evidence.get('capabilityStartup');cap=evidence.get('capability')
     if startup not in (None,'VERIFIED'):raise ScopeError('SCOPE_RECEIPT_INVALID')
@@ -147,47 +147,47 @@ def validate_ordinary_evidence(cases,evidence,first_scenario='a6-early'):
     return evidence
 
 def validate_acceptance_receipt(isolated):
-    names=('capability','A1','A2','A3','A4');cases=isolated.get('caseStatus');evidence=isolated.get('caseEvidence')
-    if not isinstance(cases,dict) or set(cases)!=set(names) or any(v not in ('PASS','FAIL','BLOCKED','NOT_RUN') for v in cases.values()) or not isinstance(evidence,dict) or set(evidence)-{'offlineChecks','A3','A4','validationTrace','closeTraces'}:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    names=('capability','inputValidation','goalSaving','coldReopen','lockedSaveRetry');cases=isolated.get('caseStatus');evidence=isolated.get('caseEvidence')
+    if not isinstance(cases,dict) or set(cases)!=set(names) or any(v not in ('PASS','FAIL','BLOCKED','NOT_RUN') for v in cases.values()) or not isinstance(evidence,dict) or set(evidence)-{'offlineChecks','coldReopen','lockedSaveRetry','validationTrace','closeTraces'}:raise ScopeError('OFFLINE_RECEIPT_INVALID')
     traces=evidence.get('closeTraces',[]);closed=validate_close_traces(traces)
     if 'validationTrace' in evidence:
-        if cases['A1'] in ('PASS','NOT_RUN'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+        if cases['inputValidation'] in ('PASS','NOT_RUN'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
         validate_protocol_trace(evidence['validationTrace'])
-    if ('A3' in evidence)!=(cases['A3']=='PASS') or ('A4' in evidence)!=(cases['A4']=='PASS'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    if ('coldReopen' in evidence)!=(cases['coldReopen']=='PASS') or ('lockedSaveRetry' in evidence)!=(cases['lockedSaveRetry']=='PASS'):raise ScopeError('OFFLINE_RECEIPT_INVALID')
     checks=evidence.get('offlineChecks',{})
     expected={'capabilityLaunch','initialLaunch','validationSaveBefore','validationSaveAfter','titleSaveBefore','titleSaveAfter','titleReopenLaunch','titleReopenConfirmed','multilineSaveBefore','multilineSaveAfter','multilineReopenLaunch','multilineReopenConfirmed','retryLaunch','lockedSaveBefore','lockedSaveAfter','retryBefore','retryAfter'}
     fixed={'inside':'NO_ROUTE','routes':'LOOPBACK_IPV4_IPV6','proxy':'NONE_OBSERVED','inet':'NO_NONLOOPBACK_OBSERVED','localIpc':'UNKNOWN','hostIpcRelay':'NOT_MEASURED'}
     if not isinstance(checks,dict) or set(checks)-expected or any(value!=fixed for value in checks.values()):raise ScopeError('OFFLINE_RECEIPT_INVALID')
-    a1={'capabilityLaunch','initialLaunch','validationSaveBefore','validationSaveAfter'}
-    a2=a1|{'titleSaveBefore','titleSaveAfter','multilineSaveBefore','multilineSaveAfter'}
-    a3=a2|{'titleReopenLaunch','titleReopenConfirmed','multilineReopenLaunch','multilineReopenConfirmed'}
-    if cases['A1']=='PASS' and (cases['capability']!='PASS' or not a1<=set(checks)):raise ScopeError('OFFLINE_RECEIPT_INVALID')
-    if cases['A2']=='PASS' and (cases['A1']!='PASS' or not a2<=set(checks)):raise ScopeError('OFFLINE_RECEIPT_INVALID')
-    if cases['A3']=='PASS':
-        row=evidence.get('A3');keys={'sameStore','stableIdsAndFields','coldExits','rowCounts','titleOnlyMostRecent','multilineMostRecent'}
-        if cases['A2']!='PASS' or not a3<=set(checks) or len(traces)<4 or [t['case'] for t in traces[:4]]!=['capability','A3','A3','A3'] or not all(closed[:4]) or not isinstance(row,dict) or set(row)!=keys or any(row[k] is not True for k in ('sameStore','stableIdsAndFields','titleOnlyMostRecent','multilineMostRecent')) or type(row['coldExits']) is not int or row['coldExits']!=2 or not isinstance(row['rowCounts'],list) or len(row['rowCounts'])!=3 or any(type(n) is not int for n in row['rowCounts']) or row['rowCounts']!=[0,1,2]:raise ScopeError('OFFLINE_RECEIPT_INVALID')
-    if cases['A4']=='PASS':
-        row=evidence.get('A4')
-        if cases['A3']!='PASS' or not expected<=set(checks) or len(traces)!=5 or traces[4]['case']!='A4' or not closed[4] or not isinstance(row,dict) or set(row)!={'holdMs','lockLiveThroughReadback','unchangedWhileLocked','oneRetryRow','existingRowsPreserved','unchangedFormRetry','beforeRows','afterRows'} or not finite_number(row['holdMs']) or row['holdMs']<500 or any(row[k] is not True for k in ('lockLiveThroughReadback','unchangedWhileLocked','oneRetryRow','existingRowsPreserved','unchangedFormRetry')) or type(row['beforeRows']) is not int or row['beforeRows']!=2 or type(row['afterRows']) is not int or row['afterRows']!=3:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    validation={'capabilityLaunch','initialLaunch','validationSaveBefore','validationSaveAfter'}
+    saving=validation|{'titleSaveBefore','titleSaveAfter','multilineSaveBefore','multilineSaveAfter'}
+    coldReopen=saving|{'titleReopenLaunch','titleReopenConfirmed','multilineReopenLaunch','multilineReopenConfirmed'}
+    if cases['inputValidation']=='PASS' and (cases['capability']!='PASS' or not validation<=set(checks)):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    if cases['goalSaving']=='PASS' and (cases['inputValidation']!='PASS' or not saving<=set(checks)):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    if cases['coldReopen']=='PASS':
+        row=evidence.get('coldReopen');keys={'sameStore','stableIdsAndFields','coldExits','rowCounts','titleOnlyMostRecent','multilineMostRecent'}
+        if cases['goalSaving']!='PASS' or not coldReopen<=set(checks) or len(traces)<4 or [t['case'] for t in traces[:4]]!=['capability','coldReopen','coldReopen','coldReopen'] or not all(closed[:4]) or not isinstance(row,dict) or set(row)!=keys or any(row[k] is not True for k in ('sameStore','stableIdsAndFields','titleOnlyMostRecent','multilineMostRecent')) or type(row['coldExits']) is not int or row['coldExits']!=2 or not isinstance(row['rowCounts'],list) or len(row['rowCounts'])!=3 or any(type(n) is not int for n in row['rowCounts']) or row['rowCounts']!=[0,1,2]:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+    if cases['lockedSaveRetry']=='PASS':
+        row=evidence.get('lockedSaveRetry')
+        if cases['coldReopen']!='PASS' or not expected<=set(checks) or len(traces)!=5 or traces[4]['case']!='lockedSaveRetry' or not closed[4] or not isinstance(row,dict) or set(row)!={'holdMs','lockLiveThroughReadback','unchangedWhileLocked','oneRetryRow','existingRowsPreserved','unchangedFormRetry','beforeRows','afterRows'} or not finite_number(row['holdMs']) or row['holdMs']<500 or any(row[k] is not True for k in ('lockLiveThroughReadback','unchangedWhileLocked','oneRetryRow','existingRowsPreserved','unchangedFormRetry')) or type(row['beforeRows']) is not int or row['beforeRows']!=2 or type(row['afterRows']) is not int or row['afterRows']!=3:raise ScopeError('OFFLINE_RECEIPT_INVALID')
     limit=isolated.get('caseLimit')
     if limit is not None and (not isinstance(limit,str) or not re.fullmatch('[A-Z0-9_]{1,64}',limit)):raise ScopeError('OFFLINE_RECEIPT_INVALID')
     return cases,evidence,limit
 
-def acceptance_a3(cases,limit):
-    if cases['A3']=='NOT_RUN':return 'NOT_RUN'
-    if cases['A3']!='PASS':return 'INCOMPLETE'
-    product_failures={'A4_ROWS_MISMATCH','LOCKED_SAVE_ROWS_MISMATCH','RETRY_ROWS_MISMATCH'}
-    if cases['A4']=='PASS' and limit is None:return 'PASS'
-    if cases['A4']=='FAIL' and limit in product_failures:return 'PASS'
+def cold_reopen_accepted(cases,limit):
+    if cases['coldReopen']=='NOT_RUN':return 'NOT_RUN'
+    if cases['coldReopen']!='PASS':return 'INCOMPLETE'
+    product_failures={'LOCKED_STORE_ROWS_MISMATCH','LOCKED_SAVE_ROWS_MISMATCH','RETRY_ROWS_MISMATCH'}
+    if cases['lockedSaveRetry']=='PASS' and limit is None:return 'PASS'
+    if cases['lockedSaveRetry']=='FAIL' and limit in product_failures:return 'PASS'
     return 'INCOMPLETE'
 
 def read_progress(directory):
     fixed={'shell-enter','namespaces-verified','mounts-ready','drop-attempt','drop-ready','display-ready','display-stop-attempt','display-wm-closed','display-closed',
-           'node-start','scope-verified','control-complete','cases-start','cases-complete','a6-start','a6-complete','result-ready',
-           'case-capability-pass','case-A1-start','case-A1-pass','case-A2-start','case-A2-pass','case-A3-first-close','case-A3-first-reopen',
-           'case-A3-second-close','case-A3-pass','case-A4-start','case-A4-lock-held','case-A4-save-attempt','case-A4-failure-observed',
-           'case-A4-lock-released','case-A4-retry','case-A4-pass'}
-    owner=re.compile(r'owner-(?:0[1-9]|1[0-6])-(?:capability|core|a6-early|a6-reduced-startup|a6-inflight|a6-600x480|a6-narrow)-(?:start|baseline-ready|driver-spawned|driver-ready|session-request|session-created|audit-passed|window-ready|close-start|close-done|startup-delete-attempt|startup-delete-returned|startup-driver-signaled|startup-driver-closed|startup-scope-zero)')
+           'node-start','scope-verified','control-complete','cases-start','cases-complete','display-checks-start','display-checks-complete','result-ready',
+           'case-capability-pass','case-input-validation-start','case-input-validation-pass','case-goal-saving-start','case-goal-saving-pass','case-cold-reopen-first-close','case-cold-reopen-first-reopen',
+           'case-cold-reopen-second-close','case-cold-reopen-pass','case-locked-save-retry-start','case-locked-save-retry-lock-held','case-locked-save-retry-save-attempt','case-locked-save-retry-failure-observed',
+           'case-locked-save-retry-lock-released','case-locked-save-retry-retry','case-locked-save-retry-pass'}
+    owner=re.compile(r'owner-(?:0[1-9]|1[0-6])-(?:capability|core|create-during-entrance|reduced-startup|reduce-during-entrance|minimum-keyboard-layout|narrow-keyboard-layout)-(?:start|baseline-ready|driver-spawned|driver-ready|session-request|session-created|audit-passed|window-ready|close-start|close-done|startup-delete-attempt|startup-delete-returned|startup-driver-signaled|startup-driver-closed|startup-scope-zero)')
     names=sorted(p.name for p in directory.iterdir())
     if len(names)>160 or any(n not in fixed and not owner.fullmatch(n) for n in names): raise ScopeError('PROGRESS_INVALID')
     valid=[]
@@ -239,16 +239,16 @@ def validate_nonimage_create(rows,cases,evidence):
             or observation['geometry'] not in ('FULLY_VISIBLE','CLIPPED','OUTSIDE')
             or observation['registration']!='UNAVAILABLE' or observation['paint']!='UNAVAILABLE'):
             raise ScopeError('NONIMAGE_RECEIPT_INVALID')
-        validate_ordinary_evidence(cases,evidence,'a6-narrow')
-        if evidence['ordinaryCloseTraces']['a6-narrow']['settingsRestore']!='RESTORED':raise ScopeError('NONIMAGE_RECEIPT_INVALID')
+        validate_ordinary_evidence(cases,evidence,'narrow-keyboard-layout')
+        if evidence['ordinaryCloseTraces']['narrow-keyboard-layout']['settingsRestore']!='RESTORED':raise ScopeError('NONIMAGE_RECEIPT_INVALID')
     if row.get('status')=='pass' and focus is None:
         raise ScopeError('NONIMAGE_RECEIPT_INVALID')
     return rows
 
 
 def validate_nonimage_terminal(cases,isolated,facts,timed_out):
-    outcome=isolated.get('outcome');status=cases.get('a6-narrow')
-    if 'caseLimit' in isolated or isolated.get('reason') not in ('NONE','SCENARIOS_INCOMPLETE','A6_RECEIPT_INCOMPLETE','OWNED_LIFECYCLE_UNKNOWN','XSETTINGS_LIFECYCLE_UNKNOWN','ISOLATED_CAPABILITY_UNAVAILABLE'):
+    outcome=isolated.get('outcome');status=cases.get('narrow-keyboard-layout')
+    if 'caseLimit' in isolated or isolated.get('reason') not in ('NONE','SCENARIOS_INCOMPLETE','DISPLAY_RECEIPT_INCOMPLETE','OWNED_LIFECYCLE_UNKNOWN','XSETTINGS_LIFECYCLE_UNKNOWN','ISOLATED_CAPABILITY_UNAVAILABLE'):
         raise ScopeError('NONIMAGE_TERMINAL_UNAVAILABLE')
     if outcome=='PASS':
         if (status!='PASS' or cases.get('capability')!='PASS' or isolated.get('reason')!='NONE'
@@ -259,8 +259,8 @@ def validate_nonimage_terminal(cases,isolated,facts,timed_out):
         raise ScopeError('NONIMAGE_TERMINAL_UNAVAILABLE')
 
 
-def export_artwork(source, temp, statuses, a6_rows):
-    expected={name for name in ('a6-early','a6-inflight') if statuses.get(name)=='PASS'}
+def export_artwork(source, temp, statuses, display_rows):
+    expected={name for name in ('create-during-entrance','reduce-during-entrance') if statuses.get(name)=='PASS'}
     if source.is_symlink(): raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
     if not source.is_dir():
         if expected or source.exists(): raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
@@ -268,27 +268,27 @@ def export_artwork(source, temp, statuses, a6_rows):
     leaves=sorted(p.name for p in source.iterdir())
     if set(leaves)!=expected: raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
     if not leaves: return None
-    out=Path(tempfile.mkdtemp(prefix='kar13-artwork-',dir=temp));out.chmod(0o700)
+    out=Path(tempfile.mkdtemp(prefix='kareero-desktop-artwork-',dir=temp));out.chmod(0o700)
     for name in leaves:
         src=source/name;dst=out/name
         if src.is_symlink() or not src.is_dir():raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
-        meta_path=src/'a6-artwork.json'
+        meta_path=src/'entrance-artwork.json'
         if meta_path.is_symlink() or meta_path.stat().st_size>4096: raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
         meta=json.loads(meta_path.read_text(encoding='utf8'))
         if not isinstance(meta,dict):raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
         kind=meta.get('kind');count=1 if kind=='asset-matched-intermediate' else 2 if kind=='distinct-pair' else 0
         expected_keys={'schema','scenario','kind','frames'}|({'reference'} if count==1 else set())
-        expected_names=sorted([f'a6-artwork-{i}.png' for i in range(count)]+['a6-artwork.json'])
-        if not count or sorted(x.name for x in src.iterdir())!=expected_names or set(meta)!=expected_keys or meta['schema']!='kar13-artwork-v2' or meta['scenario']!=name or not isinstance(meta['frames'],list) or len(meta['frames'])!=count:
+        expected_names=sorted([f'entrance-artwork-{i}.png' for i in range(count)]+['entrance-artwork.json'])
+        if not count or sorted(x.name for x in src.iterdir())!=expected_names or set(meta)!=expected_keys or meta['schema']!='desktop-artwork-proof-v2' or meta['scenario']!=name or not isinstance(meta['frames'],list) or len(meta['frames'])!=count:
             raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
-        row=next((x for x in a6_rows if x['scenario']==name),None)
+        row=next((x for x in display_rows if x['scenario']==name),None)
         if not row or row.get('artworkFramesRetained') is not True or row.get('artwork')!=meta['frames']:
             raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
-        composite=row.get('evidence',{}).get('composite' if name=='a6-early' else 'motionComposite',{})
+        composite=row.get('evidence',{}).get('composite' if name=='create-during-entrance' else 'motionComposite',{})
         if composite.get('kind')!=kind or (count==1 and composite.get('reference')!=meta.get('reference')):raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
         dst.mkdir(mode=0o700)
         for i in range(count):
-            f=meta['frames'][i];p=src/f'a6-artwork-{i}.png'
+            f=meta['frames'][i];p=src/f'entrance-artwork-{i}.png'
             if set(f)!= {'frameIndex','sha256','parentSha256','before','after','timeOrigin'} or f['frameIndex']!=i or not all(re.fullmatch('[0-9a-f]{64}',f[k]) for k in ('sha256','parentSha256')):
                 raise ScopeError('ARTWORK_CUSTODY_UNKNOWN')
             if any(not isinstance(f[k],(int,float)) or isinstance(f[k],bool) or not math.isfinite(f[k]) for k in ('before','after','timeOrigin')) or f['before']>f['after']:
@@ -328,112 +328,112 @@ def finite_number(value):
 
 def validate_motion(row):
     evidence=row.get('evidence');scenario=row['scenario']
-    if not isinstance(evidence,dict):raise ScopeError('A6_RECEIPT_INVALID')
-    composite=evidence.get('composite' if scenario=='a6-early' else 'motionComposite')
-    if not isinstance(composite,dict):raise ScopeError('A6_RECEIPT_INVALID')
+    if not isinstance(evidence,dict):raise ScopeError('DISPLAY_RECEIPT_INVALID')
+    composite=evidence.get('composite' if scenario=='create-during-entrance' else 'motionComposite')
+    if not isinstance(composite,dict):raise ScopeError('DISPLAY_RECEIPT_INVALID')
     kind=composite.get('kind');count=1 if kind=='asset-matched-intermediate' else 2 if kind=='distinct-pair' else 0
     frames=composite.get('frames');start=composite.get('start')
-    if not count or not isinstance(frames,list) or len(frames)!=count or not finite_number(start) or start<0:raise ScopeError('A6_RECEIPT_INVALID')
+    if not count or not isinstance(frames,list) or len(frames)!=count or not finite_number(start) or start<0:raise ScopeError('DISPLAY_RECEIPT_INVALID')
     if count==1:
         r=composite.get('reference');keys={'assetSha256','staticSha256','referenceFirst','referenceLast','matchDistance','exclusionDistance','foregroundSupport','backgroundSupport'}
-        if not isinstance(r,dict) or set(r)!=keys or r['assetSha256']!='ba8861e982324c7c5d2bde8c4a10d7dee36da909b778016f1b29cf69008ce02d' or r['staticSha256']!='ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20':raise ScopeError('A6_RECEIPT_INVALID')
-        if type(r['referenceFirst']) is not int or type(r['referenceLast']) is not int or not 1<=r['referenceFirst']<=r['referenceLast']<=169:raise ScopeError('A6_RECEIPT_INVALID')
-        if not finite_number(r['matchDistance']) or not finite_number(r['exclusionDistance']) or not 0<=r['matchDistance']<=0.10 or not 0.25<=r['exclusionDistance']<=1 or r['matchDistance']>=r['exclusionDistance']:raise ScopeError('A6_RECEIPT_INVALID')
-        if type(r['foregroundSupport']) is not int or not 32<=r['foregroundSupport']<=16384 or type(r['backgroundSupport']) is not int or not 1024<=r['backgroundSupport']<=16384:raise ScopeError('A6_RECEIPT_INVALID')
-        if not 14746<=r['foregroundSupport']+r['backgroundSupport']<=16384:raise ScopeError('A6_RECEIPT_INVALID')
-    elif 'reference' in composite:raise ScopeError('A6_RECEIPT_INVALID')
+        if not isinstance(r,dict) or set(r)!=keys or r['assetSha256']!='ba8861e982324c7c5d2bde8c4a10d7dee36da909b778016f1b29cf69008ce02d' or r['staticSha256']!='ee9d35ab4f01d9f27343c6e225657431e66125d1dd1b48540f354246dddcba20':raise ScopeError('DISPLAY_RECEIPT_INVALID')
+        if type(r['referenceFirst']) is not int or type(r['referenceLast']) is not int or not 1<=r['referenceFirst']<=r['referenceLast']<=169:raise ScopeError('DISPLAY_RECEIPT_INVALID')
+        if not finite_number(r['matchDistance']) or not finite_number(r['exclusionDistance']) or not 0<=r['matchDistance']<=0.10 or not 0.25<=r['exclusionDistance']<=1 or r['matchDistance']>=r['exclusionDistance']:raise ScopeError('DISPLAY_RECEIPT_INVALID')
+        if type(r['foregroundSupport']) is not int or not 32<=r['foregroundSupport']<=16384 or type(r['backgroundSupport']) is not int or not 1024<=r['backgroundSupport']<=16384:raise ScopeError('DISPLAY_RECEIPT_INVALID')
+        if not 14746<=r['foregroundSupport']+r['backgroundSupport']<=16384:raise ScopeError('DISPLAY_RECEIPT_INVALID')
+    elif 'reference' in composite:raise ScopeError('DISPLAY_RECEIPT_INVALID')
     for frame in frames:
-        if not isinstance(frame,dict) or any(not finite_number(frame.get(k)) for k in ('before','after','timeOrigin')) or frame['timeOrigin']<0 or not start<=frame['before']<=frame['after'] or frame['after']-start>=4500 or not isinstance(frame.get('sha256'),str) or not re.fullmatch('[0-9a-f]{64}',frame['sha256']):raise ScopeError('A6_RECEIPT_INVALID')
+        if not isinstance(frame,dict) or any(not finite_number(frame.get(k)) for k in ('before','after','timeOrigin')) or frame['timeOrigin']<0 or not start<=frame['before']<=frame['after'] or frame['after']-start>=4500 or not isinstance(frame.get('sha256'),str) or not re.fullmatch('[0-9a-f]{64}',frame['sha256']):raise ScopeError('DISPLAY_RECEIPT_INVALID')
         g=frame.get('geometry');v=frame.get('viewport')
-        if frame.get('source')!='approved-animated-artwork' or not isinstance(g,dict) or not isinstance(v,dict) or any(not finite_number(g.get(k)) for k in ('x','y','width','height')) or any(not finite_number(v.get(k)) for k in ('width','height')) or g['x']<0 or g['y']<0 or g['width']<=0 or g['height']<=0 or not 0<v['width']<=10000 or not 0<v['height']<=10000 or g['x']+g['width']>v['width'] or g['y']+g['height']>v['height']:raise ScopeError('A6_RECEIPT_INVALID')
-    if count==2 and (frames[0]['timeOrigin']!=frames[1]['timeOrigin'] or frames[0]['after']>frames[1]['before']):raise ScopeError('A6_RECEIPT_INVALID')
-    if scenario=='a6-early':
+        if frame.get('source')!='approved-animated-artwork' or not isinstance(g,dict) or not isinstance(v,dict) or any(not finite_number(g.get(k)) for k in ('x','y','width','height')) or any(not finite_number(v.get(k)) for k in ('width','height')) or g['x']<0 or g['y']<0 or g['width']<=0 or g['height']<=0 or not 0<v['width']<=10000 or not 0<v['height']<=10000 or g['x']+g['width']>v['width'] or g['y']+g['height']>v['height']:raise ScopeError('DISPLAY_RECEIPT_INVALID')
+    if count==2 and (frames[0]['timeOrigin']!=frames[1]['timeOrigin'] or frames[0]['after']>frames[1]['before']):raise ScopeError('DISPLAY_RECEIPT_INVALID')
+    if scenario=='create-during-entrance':
         c=evidence.get('clock');keys=('start','timeOrigin','beforeInput','pointerEvent','pointerListener','clickEvent','clickListener','afterInput')
-        if not isinstance(c,dict) or any(not finite_number(c.get(k)) for k in keys) or c['start']!=start or c['timeOrigin']!=frames[-1]['timeOrigin'] or frames[-1]['after']>c['beforeInput'] or not c['beforeInput']<=c['pointerEvent']<=c['clickEvent']<=c['clickListener']<=c['afterInput'] or not c['pointerEvent']<=c['pointerListener']<=c['clickListener'] or c['clickListener']-start>=4500:raise ScopeError('A6_RECEIPT_INVALID')
+        if not isinstance(c,dict) or any(not finite_number(c.get(k)) for k in keys) or c['start']!=start or c['timeOrigin']!=frames[-1]['timeOrigin'] or frames[-1]['after']>c['beforeInput'] or not c['beforeInput']<=c['pointerEvent']<=c['clickEvent']<=c['clickListener']<=c['afterInput'] or not c['pointerEvent']<=c['pointerListener']<=c['clickListener'] or c['clickListener']-start>=4500:raise ScopeError('DISPLAY_RECEIPT_INVALID')
     else:
         elapsed=evidence.get('elapsedMs')
         observed=composite.get('preferenceObservedAt');origin=composite.get('preferenceTimeOrigin')
-        if not finite_number(elapsed) or not 0<=elapsed<4500 or not finite_number(observed) or not finite_number(origin) or origin!=frames[-1]['timeOrigin'] or frames[-1]['after']>observed or abs(observed-start-elapsed)>0.000001:raise ScopeError('A6_RECEIPT_INVALID')
+        if not finite_number(elapsed) or not 0<=elapsed<4500 or not finite_number(observed) or not finite_number(origin) or origin!=frames[-1]['timeOrigin'] or frames[-1]['after']>observed or abs(observed-start-elapsed)>0.000001:raise ScopeError('DISPLAY_RECEIPT_INVALID')
     artwork=row.get('artwork')
-    if not isinstance(artwork,list) or len(artwork)!=count:raise ScopeError('A6_RECEIPT_INVALID')
+    if not isinstance(artwork,list) or len(artwork)!=count:raise ScopeError('DISPLAY_RECEIPT_INVALID')
     for i,(meta,frame) in enumerate(zip(artwork,frames)):
-        if not isinstance(meta,dict) or set(meta)!={'frameIndex','sha256','parentSha256','before','after','timeOrigin'} or type(meta['frameIndex']) is not int or meta['frameIndex']!=i or meta['parentSha256']!=frame['sha256'] or any(not finite_number(meta[k]) or meta[k]!=frame[k] for k in ('before','after','timeOrigin')) or not isinstance(meta['sha256'],str) or not re.fullmatch('[0-9a-f]{64}',meta['sha256']):raise ScopeError('A6_RECEIPT_INVALID')
+        if not isinstance(meta,dict) or set(meta)!={'frameIndex','sha256','parentSha256','before','after','timeOrigin'} or type(meta['frameIndex']) is not int or meta['frameIndex']!=i or meta['parentSha256']!=frame['sha256'] or any(not finite_number(meta[k]) or meta[k]!=frame[k] for k in ('before','after','timeOrigin')) or not isinstance(meta['sha256'],str) or not re.fullmatch('[0-9a-f]{64}',meta['sha256']):raise ScopeError('DISPLAY_RECEIPT_INVALID')
 
-def validate_optional_a6(evidence,scenario):
-    if not isinstance(evidence,dict):raise ScopeError('A6_RECEIPT_INVALID')
+def validate_optional_display_checks(evidence,scenario):
+    if not isinstance(evidence,dict):raise ScopeError('DISPLAY_RECEIPT_INVALID')
     if 'visualFailures' in evidence:
         failures=evidence['visualFailures'];allowed={'OWNER_WINDOW','NATIVE_VISIBILITY','CLIENT_ALIGNMENT','INTERMEDIATE_MATCH','MOTION_PAIR','ARTWORK_DERIVATIVE','STATIC_MATCH','PAINTED_FOCUS'}
-        if not isinstance(failures,list) or len(failures)>8 or any(not isinstance(v,str) or v not in allowed for v in failures) or len(set(failures))!=len(failures):raise ScopeError('A6_RECEIPT_INVALID')
+        if not isinstance(failures,list) or len(failures)>8 or any(not isinstance(v,str) or v not in allowed for v in failures) or len(set(failures))!=len(failures):raise ScopeError('DISPLAY_RECEIPT_INVALID')
     if 'timing' in evidence:
         t=evidence['timing'];keys={'source','phase','initialElapsedMs','witnessElapsedMs','sampleIndex','capturesCompleted','sampleBeforeElapsedMs','sampleAfterElapsedMs','beforeInputElapsedMs','afterInputElapsedMs'}
-        if not isinstance(t,dict) or set(t)-keys or ('source' in t and t['source'] not in ('resource-start','navigation-start')) or ('phase' in t and t['phase'] not in ('initial','witness','sample-before','sample-capture','sample-after','pre-input','trusted-input','post-input','compare')):raise ScopeError('A6_RECEIPT_INVALID')
+        if not isinstance(t,dict) or set(t)-keys or ('source' in t and t['source'] not in ('resource-start','navigation-start')) or ('phase' in t and t['phase'] not in ('initial','witness','sample-before','sample-capture','sample-after','pre-input','trusted-input','post-input','compare')):raise ScopeError('DISPLAY_RECEIPT_INVALID')
         for k,v in t.items():
             if k in ('source','phase'):continue
-            if not finite_number(v) or not 0<=v<=120000 or (k=='sampleIndex' and (type(v) is not int or v>8)) or (k=='capturesCompleted' and (type(v) is not int or v>9)):raise ScopeError('A6_RECEIPT_INVALID')
-        if 'sampleBeforeElapsedMs' in t and 'sampleAfterElapsedMs' in t and t['sampleBeforeElapsedMs']>t['sampleAfterElapsedMs']:raise ScopeError('A6_RECEIPT_INVALID')
+            if not finite_number(v) or not 0<=v<=120000 or (k=='sampleIndex' and (type(v) is not int or v>8)) or (k=='capturesCompleted' and (type(v) is not int or v>9)):raise ScopeError('DISPLAY_RECEIPT_INVALID')
+        if 'sampleBeforeElapsedMs' in t and 'sampleAfterElapsedMs' in t and t['sampleBeforeElapsedMs']>t['sampleAfterElapsedMs']:raise ScopeError('DISPLAY_RECEIPT_INVALID')
     if 'ownerTiming' in evidence:
         t=evidence['ownerTiming'];keys={'bindCount','bindTotalMs','bindMaxMs','captureMs','inputMs'}
         optional={'startSessionMs','sessionRequestMs','initialAuditMs'}
-        if not isinstance(t,dict) or not keys<=set(t) or set(t)-(keys|optional) or type(t['bindCount']) is not int or not 0<=t['bindCount']<=1000 or any(not finite_number(t[k]) or not 0<=t[k]<=120000 for k in set(t)-{'bindCount'}) or t['bindMaxMs']>t['bindTotalMs']:raise ScopeError('A6_RECEIPT_INVALID')
+        if not isinstance(t,dict) or not keys<=set(t) or set(t)-(keys|optional) or type(t['bindCount']) is not int or not 0<=t['bindCount']<=1000 or any(not finite_number(t[k]) or not 0<=t[k]<=120000 for k in set(t)-{'bindCount'}) or t['bindMaxMs']>t['bindTotalMs']:raise ScopeError('DISPLAY_RECEIPT_INVALID')
     if 'x11Diagnostic' in evidence:
         x=evidence['x11Diagnostic']
-        if not isinstance(x,dict) or set(x)!={'stage','phase','topology'} or x['stage'] not in ('foreground-before','geometry','proof-before','capture','proof-after','proof-changed','foreground-after') or x['phase'] not in ('UNAVAILABLE','OWNERSHIP','GEOMETRY','STACKING','CONTENT_CHILD'):raise ScopeError('A6_RECEIPT_INVALID')
+        if not isinstance(x,dict) or set(x)!={'stage','phase','topology'} or x['stage'] not in ('foreground-before','geometry','proof-before','capture','proof-after','proof-changed','foreground-after') or x['phase'] not in ('UNAVAILABLE','OWNERSHIP','GEOMETRY','STACKING','CONTENT_CHILD'):raise ScopeError('DISPLAY_RECEIPT_INVALID')
         t=x['topology'];keys={'inspected','intersecting','full','partial','sameClient','otherClient','ownershipUnknown','complete'}
-        if t is not None and (not isinstance(t,dict) or set(t)!=keys or type(t['complete']) is not bool or any(type(t[k]) is not int or not 0<=t[k]<=256 for k in keys-{'complete'}) or t['intersecting']>t['inspected'] or t['full']+t['partial']!=t['intersecting'] or t['sameClient']+t['otherClient']+t['ownershipUnknown']>t['full']):raise ScopeError('A6_RECEIPT_INVALID')
+        if t is not None and (not isinstance(t,dict) or set(t)!=keys or type(t['complete']) is not bool or any(type(t[k]) is not int or not 0<=t[k]<=256 for k in keys-{'complete'}) or t['intersecting']>t['inspected'] or t['full']+t['partial']!=t['intersecting'] or t['sameClient']+t['otherClient']+t['ownershipUnknown']>t['full']):raise ScopeError('DISPLAY_RECEIPT_INVALID')
     if 'checkpoints' in evidence:
         c=evidence['checkpoints'];motion={'trustedCreateWithinLimit'};layout={'effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus','createInitial','createPointerAfterScroll','createKeyboardFocus','createKeyboardScroll','createFocusPainted','createTrustedEnter','saveFocusPair','focusObservations'};extra={'effectiveReducedMotion','startupMotionSetup','startupRendererReduced','staticPaint','restoredNoRestart','rootCaptureBound','textScale','editorTitleFocus','restoreObservation','startupVisibleSample','startupLogoCoverage'}
-        if not isinstance(c,dict) or set(c)-(motion|layout|extra) or (set(c)&motion and scenario!='a6-early') or (set(c)&layout and scenario not in ('a6-600x480','a6-narrow') and not (scenario=='a6-reduced-startup' and set(c)&layout=={'trustedKeyboard'})):raise ScopeError('A6_RECEIPT_INVALID')
+        if not isinstance(c,dict) or set(c)-(motion|layout|extra) or (set(c)&motion and scenario!='create-during-entrance') or (set(c)&layout and scenario not in ('minimum-keyboard-layout','narrow-keyboard-layout') and not (scenario=='reduced-startup' and set(c)&layout=={'trustedKeyboard'})):raise ScopeError('DISPLAY_RECEIPT_INVALID')
         for k,v in c.items():
             if k=='effectiveReducedMotion':
                 t=evidence.get('timing',{})
-                if scenario!='a6-inflight' or not isinstance(v,dict) or set(v)!={'source','observedElapsedMs','animatedElementAbsent','staticElementVisible'} or v['source']!='gtk-xsettings' or v['animatedElementAbsent'] is not True or v['staticElementVisible'] is not True or not finite_number(v['observedElapsedMs']) or not 0<=v['observedElapsedMs']<4500 or v['observedElapsedMs']!=t.get('afterInputElapsedMs') or not finite_number(t.get('sampleAfterElapsedMs')) or t['sampleAfterElapsedMs']>v['observedElapsedMs']:raise ScopeError('A6_RECEIPT_INVALID')
+                if scenario!='reduce-during-entrance' or not isinstance(v,dict) or set(v)!={'source','observedElapsedMs','animatedElementAbsent','staticElementVisible'} or v['source']!='gtk-xsettings' or v['animatedElementAbsent'] is not True or v['staticElementVisible'] is not True or not finite_number(v['observedElapsedMs']) or not 0<=v['observedElapsedMs']<4500 or v['observedElapsedMs']!=t.get('afterInputElapsedMs') or not finite_number(t.get('sampleAfterElapsedMs')) or t['sampleAfterElapsedMs']>v['observedElapsedMs']:raise ScopeError('DISPLAY_RECEIPT_INVALID')
                 continue
             if k=='startupMotionSetup':
-                if scenario!='a6-reduced-startup' or v!={'source':'gtk-xsettings','readbackBeforeLaunch':True}:raise ScopeError('A6_RECEIPT_INVALID')
+                if scenario!='reduced-startup' or v!={'source':'gtk-xsettings','readbackBeforeLaunch':True}:raise ScopeError('DISPLAY_RECEIPT_INVALID')
                 continue
             if k=='textScale':continue
             if k=='startupVisibleSample':
-                if scenario!='a6-reduced-startup' or not isinstance(v,dict) or set(v)!={'source','armedBeforeLaunch','sampleCount','samplePhase','elapsedFromSessionRequestMs','staticPainted'} or v['source']!='x11-root-prelaunch-sampled' or v['armedBeforeLaunch'] is not True or v['staticPainted'] is not True or type(v['sampleCount']) is not int or not 1<=v['sampleCount']<=8 or not finite_number(v['elapsedFromSessionRequestMs']) or not 0<=v['elapsedFromSessionRequestMs']<=30000 or v['samplePhase'] not in ('BEFORE_SESSION_RETURN','AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'):raise ScopeError('A6_RECEIPT_INVALID')
+                if scenario!='reduced-startup' or not isinstance(v,dict) or set(v)!={'source','armedBeforeLaunch','sampleCount','samplePhase','elapsedFromSessionRequestMs','staticPainted'} or v['source']!='x11-root-prelaunch-sampled' or v['armedBeforeLaunch'] is not True or v['staticPainted'] is not True or type(v['sampleCount']) is not int or not 1<=v['sampleCount']<=8 or not finite_number(v['elapsedFromSessionRequestMs']) or not 0<=v['elapsedFromSessionRequestMs']<=30000 or v['samplePhase'] not in ('BEFORE_SESSION_RETURN','AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'):raise ScopeError('DISPLAY_RECEIPT_INVALID')
                 continue
             if k=='startupLogoCoverage':
                 keys={'source','armedBeforeLaunch','attempts','counts','earlier'};count_keys={'APP_UNAVAILABLE','WINDOW_UNAVAILABLE','VISIBILITY_UNAVAILABLE','IDENTITY_UNAVAILABLE','UNAVAILABLE','ELIGIBLE','POST_IDENTITY_MISMATCH','POST_GEOMETRY_MISMATCH'}
-                if scenario!='a6-reduced-startup' or not isinstance(v,dict) or not keys<=set(v) or set(v)-(keys|{'selected'}) or v['source']!='x11-root-prelaunch-sampled' or v['armedBeforeLaunch'] is not True or type(v['attempts']) is not int or not 1<=v['attempts']<=120 or not isinstance(v['counts'],dict) or set(v['counts'])!=count_keys or any(type(v['counts'][key]) is not int or v['counts'][key]<0 for key in count_keys) or sum(v['counts'].values())!=v['attempts'] or v['counts']['ELIGIBLE']>3 or not isinstance(v['earlier'],list) or len(v['earlier'])>v['counts']['ELIGIBLE'] or any(item not in ('BLANK','UNKNOWN') for item in v['earlier']):raise ScopeError('A6_RECEIPT_INVALID')
+                if scenario!='reduced-startup' or not isinstance(v,dict) or not keys<=set(v) or set(v)-(keys|{'selected'}) or v['source']!='x11-root-prelaunch-sampled' or v['armedBeforeLaunch'] is not True or type(v['attempts']) is not int or not 1<=v['attempts']<=120 or not isinstance(v['counts'],dict) or set(v['counts'])!=count_keys or any(type(v['counts'][key]) is not int or v['counts'][key]<0 for key in count_keys) or sum(v['counts'].values())!=v['attempts'] or v['counts']['ELIGIBLE']>3 or not isinstance(v['earlier'],list) or len(v['earlier'])>v['counts']['ELIGIBLE'] or any(item not in ('BLANK','UNKNOWN') for item in v['earlier']):raise ScopeError('DISPLAY_RECEIPT_INVALID')
                 if 'selected' in v:
                     s=v['selected']
-                    if not isinstance(s,dict) or set(s)!={'selectedIndex','elapsedStartMs','elapsedEndMs','samplePhase'} or type(s['selectedIndex']) is not int or s['selectedIndex']!=len(v['earlier']) or s['selectedIndex']>2 or s['selectedIndex']>=v['counts']['ELIGIBLE'] or not finite_number(s['elapsedStartMs']) or not finite_number(s['elapsedEndMs']) or not 0<=s['elapsedStartMs']<=s['elapsedEndMs']<=30000 or s['samplePhase'] not in ('BEFORE_SESSION_RETURN','AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'):raise ScopeError('A6_RECEIPT_INVALID')
+                    if not isinstance(s,dict) or set(s)!={'selectedIndex','elapsedStartMs','elapsedEndMs','samplePhase'} or type(s['selectedIndex']) is not int or s['selectedIndex']!=len(v['earlier']) or s['selectedIndex']>2 or s['selectedIndex']>=v['counts']['ELIGIBLE'] or not finite_number(s['elapsedStartMs']) or not finite_number(s['elapsedEndMs']) or not 0<=s['elapsedStartMs']<=s['elapsedEndMs']<=30000 or s['samplePhase'] not in ('BEFORE_SESSION_RETURN','AFTER_SESSION_RETURN_BEFORE_OWNER_BIND'):raise ScopeError('DISPLAY_RECEIPT_INVALID')
                 continue
             if k=='focusObservations':
-                if scenario!='a6-narrow' or not isinstance(v,dict) or set(v)-{'create','save'}:raise ScopeError('A6_RECEIPT_INVALID')
+                if scenario!='narrow-keyboard-layout' or not isinstance(v,dict) or set(v)-{'create','save'}:raise ScopeError('DISPLAY_RECEIPT_INVALID')
                 for role in v.values():
-                    if not isinstance(role,dict) or 'asTabbed' not in role or set(role)-{'asTabbed','afterScroll'}:raise ScopeError('A6_RECEIPT_INVALID')
+                    if not isinstance(role,dict) or 'asTabbed' not in role or set(role)-{'asTabbed','afterScroll'}:raise ScopeError('DISPLAY_RECEIPT_INVALID')
                     for state in role.values():
-                        if not isinstance(state,dict) or set(state)!={'geometry','registration','paint'} or state['geometry'] not in ('FULLY_VISIBLE','CLIPPED','OUTSIDE','UNKNOWN') or state['registration'] not in ('VERIFIED','UNAVAILABLE') or state['paint'] not in ('VISIBLE','EXPECTED_OUTLINE_NOT_CONFIRMED','UNAVAILABLE') or (state['registration']=='VERIFIED' and state['geometry']!='FULLY_VISIBLE') or (state['paint']!='UNAVAILABLE' and (state['registration']!='VERIFIED' or state['geometry']!='FULLY_VISIBLE')):raise ScopeError('A6_RECEIPT_INVALID')
+                        if not isinstance(state,dict) or set(state)!={'geometry','registration','paint'} or state['geometry'] not in ('FULLY_VISIBLE','CLIPPED','OUTSIDE','UNKNOWN') or state['registration'] not in ('VERIFIED','UNAVAILABLE') or state['paint'] not in ('VISIBLE','EXPECTED_OUTLINE_NOT_CONFIRMED','UNAVAILABLE') or (state['registration']=='VERIFIED' and state['geometry']!='FULLY_VISIBLE') or (state['paint']!='UNAVAILABLE' and (state['registration']!='VERIFIED' or state['geometry']!='FULLY_VISIBLE')):raise ScopeError('DISPLAY_RECEIPT_INVALID')
                 continue
-            if k=='editorTitleFocus' and scenario not in ('a6-early','a6-600x480','a6-narrow'):raise ScopeError('A6_RECEIPT_INVALID')
+            if k=='editorTitleFocus' and scenario not in ('create-during-entrance','minimum-keyboard-layout','narrow-keyboard-layout'):raise ScopeError('DISPLAY_RECEIPT_INVALID')
             if k in ('createInitial','createPointerAfterScroll'):
-                if v not in ('BELOW_FOLD','ABOVE_FOLD','CLIPPED','VISIBLE_HIT','VISIBLE_OBSTRUCTED','UNKNOWN'):raise ScopeError('A6_RECEIPT_INVALID')
+                if v not in ('BELOW_FOLD','ABOVE_FOLD','CLIPPED','VISIBLE_HIT','VISIBLE_OBSTRUCTED','UNKNOWN'):raise ScopeError('DISPLAY_RECEIPT_INVALID')
                 continue
             if k=='restoreObservation':
-                if scenario!='a6-inflight' or not isinstance(v,dict) or set(v)!={'source','elapsedMs','preference','motion'} or v['source']!='gtk-xsettings' or not finite_number(v['elapsedMs']) or not 0<=v['elapsedMs']<=120000 or v['preference'] not in ('NO_PREFERENCE','NOT_OBSERVED') or v['motion'] not in ('STATIC_NO_RESTART','RESTARTED','NOT_OBSERVED') or (v['preference']=='NO_PREFERENCE' and v['elapsedMs']>1500) or (v['motion']!='NOT_OBSERVED' and v['preference']!='NO_PREFERENCE'):raise ScopeError('A6_RECEIPT_INVALID')
+                if scenario!='reduce-during-entrance' or not isinstance(v,dict) or set(v)!={'source','elapsedMs','preference','motion'} or v['source']!='gtk-xsettings' or not finite_number(v['elapsedMs']) or not 0<=v['elapsedMs']<=120000 or v['preference'] not in ('NO_PREFERENCE','NOT_OBSERVED') or v['motion'] not in ('STATIC_NO_RESTART','RESTARTED','NOT_OBSERVED') or (v['preference']=='NO_PREFERENCE' and v['elapsedMs']>1500) or (v['motion']!='NOT_OBSERVED' and v['preference']!='NO_PREFERENCE'):raise ScopeError('DISPLAY_RECEIPT_INVALID')
                 continue
-            if (k=='startupRendererReduced' and scenario!='a6-reduced-startup') or (k=='staticPaint' and scenario not in ('a6-reduced-startup','a6-inflight')) or (k=='restoredNoRestart' and scenario!='a6-inflight') or (k=='rootCaptureBound' and scenario not in ('a6-600x480','a6-narrow')):raise ScopeError('A6_RECEIPT_INVALID')
+            if (k=='startupRendererReduced' and scenario!='reduced-startup') or (k=='staticPaint' and scenario not in ('reduced-startup','reduce-during-entrance')) or (k=='restoredNoRestart' and scenario!='reduce-during-entrance') or (k=='rootCaptureBound' and scenario not in ('minimum-keyboard-layout','narrow-keyboard-layout')):raise ScopeError('DISPLAY_RECEIPT_INVALID')
             if k=='effectiveViewport':
-                if not isinstance(v,dict) or set(v)!={'width','height'} or any(type(v[x]) is not int or not 1<=v[x]<=4096 for x in ('width','height')):raise ScopeError('A6_RECEIPT_INVALID')
-            elif v is not True:raise ScopeError('A6_RECEIPT_INVALID')
+                if not isinstance(v,dict) or set(v)!={'width','height'} or any(type(v[x]) is not int or not 1<=v[x]<=4096 for x in ('width','height')):raise ScopeError('DISPLAY_RECEIPT_INVALID')
+            elif v is not True:raise ScopeError('DISPLAY_RECEIPT_INVALID')
     if 'textScale' in evidence.get('checkpoints',{}):
         s=evidence['checkpoints']['textScale'];keys={'source','setting','requested','observed','units','nativeClient','before','after','qualification'};metrics={'width','height','dpr','rootFontPx','controlFontPx','glyphWidthPx','glyphHeightPx'}
-        if scenario!='a6-narrow' or not isinstance(s,dict) or set(s)!=keys or s['source']!='gtk-xsettings' or s['setting']!='Xft/DPI' or type(s['requested']) is not int or s['requested']!=196608 or type(s['observed']) is not int or s['observed']!=196608 or s['units']!='dpi-times-1024' or s['nativeClient']!={'width':600,'height':480} or s['qualification'] not in ('TEXT_200','NARROWER_CSS','NOT_EFFECTIVE'):raise ScopeError('A6_RECEIPT_INVALID')
+        if scenario!='narrow-keyboard-layout' or not isinstance(s,dict) or set(s)!=keys or s['source']!='gtk-xsettings' or s['setting']!='Xft/DPI' or type(s['requested']) is not int or s['requested']!=196608 or type(s['observed']) is not int or s['observed']!=196608 or s['units']!='dpi-times-1024' or s['nativeClient']!={'width':600,'height':480} or s['qualification'] not in ('TEXT_200','NARROWER_CSS','NOT_EFFECTIVE'):raise ScopeError('DISPLAY_RECEIPT_INVALID')
         for point in (s['before'],s['after']):
-            if not isinstance(point,dict) or set(point)!=metrics or any(not finite_number(point[k]) or not 0<point[k]<=10000 for k in metrics):raise ScopeError('A6_RECEIPT_INVALID')
-        if s['qualification']=='TEXT_200' and any(s['after'][k]<2*s['before'][k] for k in ('rootFontPx','controlFontPx','glyphWidthPx','glyphHeightPx')):raise ScopeError('A6_RECEIPT_INVALID')
-        if s['qualification']=='NARROWER_CSS' and not (s['after']['width']<600 and s['after']['width']<s['before']['width']):raise ScopeError('A6_RECEIPT_INVALID')
+            if not isinstance(point,dict) or set(point)!=metrics or any(not finite_number(point[k]) or not 0<point[k]<=10000 for k in metrics):raise ScopeError('DISPLAY_RECEIPT_INVALID')
+        if s['qualification']=='TEXT_200' and any(s['after'][k]<2*s['before'][k] for k in ('rootFontPx','controlFontPx','glyphWidthPx','glyphHeightPx')):raise ScopeError('DISPLAY_RECEIPT_INVALID')
+        if s['qualification']=='NARROWER_CSS' and not (s['after']['width']<600 and s['after']['width']<s['before']['width']):raise ScopeError('DISPLAY_RECEIPT_INVALID')
 
-def validate_a6(rows, cases, artifact_sha, close_traces=None, selection='all'):
-    if selection not in ('all','remainder','narrow-focus','motion-review','create-review','create-observe'):raise ScopeError('A6_RECEIPT_INVALID')
-    if selection=='remainder' and cases.get('a6-early')!='NOT_RUN':raise ScopeError('A6_RECEIPT_INVALID')
-    if selection in ('narrow-focus','create-review','create-observe') and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-inflight','a6-reduced-startup','a6-600x480')):raise ScopeError('A6_RECEIPT_INVALID')
-    if selection=='motion-review' and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-600x480','a6-narrow')):raise ScopeError('A6_RECEIPT_INVALID')
-    scenarios={'a6-narrow'} if selection in ('narrow-focus','create-review','create-observe') else {'a6-inflight','a6-reduced-startup'} if selection=='motion-review' else {'a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow'}|({'a6-early'} if selection=='all' else set())
+def validate_display_checks(rows, cases, artifact_sha, close_traces=None, selection='all'):
+    if selection not in ('all','remainder','narrow-focus','motion-review','create-review','create-observe'):raise ScopeError('DISPLAY_RECEIPT_INVALID')
+    if selection=='remainder' and cases.get('create-during-entrance')!='NOT_RUN':raise ScopeError('DISPLAY_RECEIPT_INVALID')
+    if selection in ('narrow-focus','create-review','create-observe') and any(cases.get(k)!='NOT_RUN' for k in ('create-during-entrance','reduce-during-entrance','reduced-startup','minimum-keyboard-layout')):raise ScopeError('DISPLAY_RECEIPT_INVALID')
+    if selection=='motion-review' and any(cases.get(k)!='NOT_RUN' for k in ('create-during-entrance','minimum-keyboard-layout','narrow-keyboard-layout')):raise ScopeError('DISPLAY_RECEIPT_INVALID')
+    scenarios={'narrow-keyboard-layout'} if selection in ('narrow-focus','create-review','create-observe') else {'reduce-during-entrance','reduced-startup'} if selection=='motion-review' else {'reduced-startup','reduce-during-entrance','minimum-keyboard-layout','narrow-keyboard-layout'}|({'create-during-entrance'} if selection=='all' else set())
     fields={'clock','source','start','witnessInstalled','beforeInput','pointerEvent','pointerListener','clickEvent','clickListener','afterInput','timeOrigin','elapsedMs','composite','motionComposite','staticComposite','frames','before','after','sha256','geometry','viewport','width','height','x','y','crop','left','right','top','bottom','changed','orangeA','orangeB','paleA','paleB','preferenceSource','preferenceObservedAt','preferenceTimeOrigin','kind','method','nativeClient','baseline','visualWidth','visualHeight','clientWidth','scrollWidth','scrollBefore','scrollAfter','focusPixels','captureSha256','foreground','foregroundMatch','background','backgroundMatch','frameIndex','parentSha256','devicePixelRatio','timing','phase','initialElapsedMs','witnessElapsedMs','sampleIndex','capturesCompleted','sampleBeforeElapsedMs','sampleAfterElapsedMs','beforeInputElapsedMs','afterInputElapsedMs','ownerTiming','bindCount','bindTotalMs','bindMaxMs','captureMs','inputMs','startSessionMs','sessionRequestMs','initialAuditMs','reference','assetSha256','staticSha256','referenceFirst','referenceLast','matchDistance','exclusionDistance','foregroundSupport','backgroundSupport','x11Diagnostic','stage','topology','inspected','intersecting','full','partial','sameClient','otherClient','ownershipUnknown','complete','checkpoints','trustedCreateWithinLimit','editorTitleFocus','effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus'}
     fields.update({'visualFailures','effectiveReducedMotion','observedElapsedMs','animatedElementAbsent','staticElementVisible','startupMotionSetup','readbackBeforeLaunch','startupRendererReduced','staticPaint','restoredNoRestart','rootCaptureBound','textScale','setting','requested','observed','units','dpr','rootFontPx','controlFontPx','glyphWidthPx','glyphHeightPx','qualification','viewportWidth','viewportHeight','maskWidth','maskHeight','bracketDurationMs','preCloseObservation'})
     fields.update({'createInitial','createPointerAfterScroll','createKeyboardFocus','createKeyboardScroll','createFocusPainted','createTrustedEnter','saveFocusPair','restoreObservation','preference','motion'})
@@ -442,36 +442,36 @@ def validate_a6(rows, cases, artifact_sha, close_traces=None, selection='all'):
     fields.update({'startupLogoCoverage','attempts','counts','earlier','selected','selectedIndex','elapsedStartMs','elapsedEndMs','APP_UNAVAILABLE','WINDOW_UNAVAILABLE','VISIBILITY_UNAVAILABLE','IDENTITY_UNAVAILABLE','UNAVAILABLE','ELIGIBLE','POST_IDENTITY_MISMATCH','POST_GEOMETRY_MISMATCH','sample','cropWidth','cropHeight'})
     fields.update({'clippedEdges','tabAtMs','beforeMs','afterMs','naturalScroll'})
     def value(v,depth=0):
-        if depth>9: raise ScopeError('A6_RECEIPT_INVALID')
+        if depth>9: raise ScopeError('DISPLAY_RECEIPT_INVALID')
         if v is None or isinstance(v,bool): return
         if isinstance(v,(int,float)):
-            if not math.isfinite(v): raise ScopeError('A6_RECEIPT_INVALID')
+            if not math.isfinite(v): raise ScopeError('DISPLAY_RECEIPT_INVALID')
             return
         if isinstance(v,str):
-            if len(v)>160 or (v!='Xft/DPI' and not re.fullmatch(r"[A-Za-z0-9 _.,:'-]+",v)): raise ScopeError('A6_RECEIPT_INVALID')
+            if len(v)>160 or (v!='Xft/DPI' and not re.fullmatch(r"[A-Za-z0-9 _.,:'-]+",v)): raise ScopeError('DISPLAY_RECEIPT_INVALID')
             return
         if isinstance(v,list):
-            if len(v)>8: raise ScopeError('A6_RECEIPT_INVALID')
+            if len(v)>8: raise ScopeError('DISPLAY_RECEIPT_INVALID')
             for x in v: value(x,depth+1)
             return
-        if not isinstance(v,dict) or set(v)-fields: raise ScopeError('A6_RECEIPT_INVALID')
+        if not isinstance(v,dict) or set(v)-fields: raise ScopeError('DISPLAY_RECEIPT_INVALID')
         for x in v.values(): value(x,depth+1)
-    if not isinstance(rows,list) or len(rows)!=len(scenarios): raise ScopeError('A6_RECEIPT_INVALID')
-    if selection=='remainder' and [row.get('scenario') if isinstance(row,dict) else None for row in rows]!=['a6-inflight','a6-reduced-startup','a6-600x480','a6-narrow']:raise ScopeError('A6_RECEIPT_INVALID')
-    if selection=='motion-review' and [row.get('scenario') if isinstance(row,dict) else None for row in rows]!=['a6-inflight','a6-reduced-startup']:raise ScopeError('A6_RECEIPT_INVALID')
+    if not isinstance(rows,list) or len(rows)!=len(scenarios): raise ScopeError('DISPLAY_RECEIPT_INVALID')
+    if selection=='remainder' and [row.get('scenario') if isinstance(row,dict) else None for row in rows]!=['reduce-during-entrance','reduced-startup','minimum-keyboard-layout','narrow-keyboard-layout']:raise ScopeError('DISPLAY_RECEIPT_INVALID')
+    if selection=='motion-review' and [row.get('scenario') if isinstance(row,dict) else None for row in rows]!=['reduce-during-entrance','reduced-startup']:raise ScopeError('DISPLAY_RECEIPT_INVALID')
     for row in rows:
         if not isinstance(row,dict) or set(row)-{'scenario','status','cleanup','artifactSha256','reason','evidence','artworkFramesRetained','artwork','nativeBindingVerified','diagnosticFramesRetained','diagnostic','diagnosticSameDocument','diagnosticUnavailable','logoReviewRetained','logoReview','logoReviewUnavailable','createReviewRetained','createReview','createReviewUnavailable'}:
-            raise ScopeError('A6_RECEIPT_INVALID')
+            raise ScopeError('DISPLAY_RECEIPT_INVALID')
         scenario=row.get('scenario');status=row.get('status')
-        if scenario not in scenarios or status not in ('pass','fail','blocked') or cases.get(scenario)!=status.upper(): raise ScopeError('A6_RECEIPT_INVALID')
-        if selection=='create-review' and status=='pass':raise ScopeError('A6_RECEIPT_INVALID')
+        if scenario not in scenarios or status not in ('pass','fail','blocked') or cases.get(scenario)!=status.upper(): raise ScopeError('DISPLAY_RECEIPT_INVALID')
+        if selection=='create-review' and status=='pass':raise ScopeError('DISPLAY_RECEIPT_INVALID')
         scenarios.remove(scenario)
-        if row.get('artifactSha256')!=artifact_sha or row.get('cleanup') not in ('closed','not-opened','closed-during-start','unconfirmed','withheld','unknown'): raise ScopeError('A6_RECEIPT_INVALID')
-        if status=='pass' and row.get('nativeBindingVerified') is not True: raise ScopeError('A6_RECEIPT_INVALID')
-        if 'diagnosticUnavailable' in row and (row['diagnosticUnavailable'] is not True or 'diagnosticFramesRetained' in row or 'diagnostic' in row or 'diagnosticSameDocument' in row):raise ScopeError('A6_RECEIPT_INVALID')
+        if row.get('artifactSha256')!=artifact_sha or row.get('cleanup') not in ('closed','not-opened','closed-during-start','unconfirmed','withheld','unknown'): raise ScopeError('DISPLAY_RECEIPT_INVALID')
+        if status=='pass' and row.get('nativeBindingVerified') is not True: raise ScopeError('DISPLAY_RECEIPT_INVALID')
+        if 'diagnosticUnavailable' in row and (row['diagnosticUnavailable'] is not True or 'diagnosticFramesRetained' in row or 'diagnostic' in row or 'diagnosticSameDocument' in row):raise ScopeError('DISPLAY_RECEIPT_INVALID')
         for k in ('reason','evidence','artwork','diagnostic','logoReview','createReview'):
             if k in row: value(row[k])
-        if 'evidence' in row:validate_optional_a6(row['evidence'],scenario)
+        if 'evidence' in row:validate_optional_display_checks(row['evidence'],scenario)
         if row.get('logoReviewUnavailable') is not None and (row['logoReviewUnavailable'] is not True or 'logoReviewRetained' in row or 'logoReview' in row):raise ScopeError('LOGO_CUSTODY_UNKNOWN')
         if 'logoReviewRetained' in row or 'logoReview' in row:validate_logo_metadata(row)
         if any(k in row for k in ('createReviewRetained','createReview','createReviewUnavailable')):
@@ -481,26 +481,26 @@ def validate_a6(rows, cases, artifact_sha, close_traces=None, selection='all'):
         if 'selected' in row.get('evidence',{}).get('checkpoints',{}).get('startupLogoCoverage',{}) and row.get('logoReviewRetained') is not True:raise ScopeError('STARTUP_LOGO_CUSTODY_UNAVAILABLE')
         p=row.get('evidence',{}).get('preCloseObservation')
         if 'preCloseObservation' in row.get('evidence',{}):
-            if row.get('status')!='blocked' or row.get('cleanup')!='unconfirmed' or row.get('nativeBindingVerified') is True or not isinstance(p,dict) or set(p)-{'qualification','checkpoints','focusPixels'} or p.get('qualification')!='LIVE_BOUND_CLOSE_UNCONFIRMED' or not isinstance(p.get('checkpoints'),dict) or (not p['checkpoints'] and 'focusPixels' not in p) or 'checkpoints' in row['evidence'] or 'focusPixels' in row['evidence'] or any(k in row for k in ('artworkFramesRetained','artwork','diagnosticFramesRetained','diagnostic','diagnosticSameDocument')) or not isinstance(close_traces,dict) or close_traces.get(scenario,{}).get('identity')!='VERIFIED':raise ScopeError('A6_RECEIPT_INVALID')
-            validate_optional_a6({'checkpoints':p['checkpoints'],**({'timing':row['evidence']['timing']} if 'timing' in row['evidence'] else {})},scenario)
-            pre={'a6-early':{'trustedCreateWithinLimit','editorTitleFocus'},'a6-reduced-startup':{'startupMotionSetup','startupRendererReduced','staticPaint','trustedKeyboard'},'a6-inflight':{'effectiveReducedMotion','staticPaint','restoredNoRestart'},'a6-600x480':{'effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus','rootCaptureBound'},'a6-narrow':{'effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus','rootCaptureBound','textScale'}}
-            if set(p['checkpoints'])-pre[scenario]:raise ScopeError('A6_RECEIPT_INVALID')
-            if 'focusPixels' in p and (scenario not in ('a6-600x480','a6-narrow') or type(p['focusPixels']) is not int or not 1<=p['focusPixels']<=16777216):raise ScopeError('A6_RECEIPT_INVALID')
-        if row.get('evidence',{}).get('checkpoints') and (row.get('cleanup')!='closed' or row.get('nativeBindingVerified') is not True):raise ScopeError('A6_RECEIPT_INVALID')
+            if row.get('status')!='blocked' or row.get('cleanup')!='unconfirmed' or row.get('nativeBindingVerified') is True or not isinstance(p,dict) or set(p)-{'qualification','checkpoints','focusPixels'} or p.get('qualification')!='LIVE_BOUND_CLOSE_UNCONFIRMED' or not isinstance(p.get('checkpoints'),dict) or (not p['checkpoints'] and 'focusPixels' not in p) or 'checkpoints' in row['evidence'] or 'focusPixels' in row['evidence'] or any(k in row for k in ('artworkFramesRetained','artwork','diagnosticFramesRetained','diagnostic','diagnosticSameDocument')) or not isinstance(close_traces,dict) or close_traces.get(scenario,{}).get('identity')!='VERIFIED':raise ScopeError('DISPLAY_RECEIPT_INVALID')
+            validate_optional_display_checks({'checkpoints':p['checkpoints'],**({'timing':row['evidence']['timing']} if 'timing' in row['evidence'] else {})},scenario)
+            pre={'create-during-entrance':{'trustedCreateWithinLimit','editorTitleFocus'},'reduced-startup':{'startupMotionSetup','startupRendererReduced','staticPaint','trustedKeyboard'},'reduce-during-entrance':{'effectiveReducedMotion','staticPaint','restoredNoRestart'},'minimum-keyboard-layout':{'effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus','rootCaptureBound'},'narrow-keyboard-layout':{'effectiveViewport','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus','rootCaptureBound','textScale'}}
+            if set(p['checkpoints'])-pre[scenario]:raise ScopeError('DISPLAY_RECEIPT_INVALID')
+            if 'focusPixels' in p and (scenario not in ('minimum-keyboard-layout','narrow-keyboard-layout') or type(p['focusPixels']) is not int or not 1<=p['focusPixels']<=16777216):raise ScopeError('DISPLAY_RECEIPT_INVALID')
+        if row.get('evidence',{}).get('checkpoints') and (row.get('cleanup')!='closed' or row.get('nativeBindingVerified') is not True):raise ScopeError('DISPLAY_RECEIPT_INVALID')
         if any(k in row for k in ('diagnosticFramesRetained','diagnostic','diagnosticSameDocument')):validate_diagnostic_metadata(row)
-        if scenario in ('a6-early','a6-inflight') and status=='pass' and row.get('artworkFramesRetained') is not True: raise ScopeError('A6_RECEIPT_INVALID')
-        if scenario in ('a6-early','a6-inflight') and status=='pass':validate_motion(row)
+        if scenario in ('create-during-entrance','reduce-during-entrance') and status=='pass' and row.get('artworkFramesRetained') is not True: raise ScopeError('DISPLAY_RECEIPT_INVALID')
+        if scenario in ('create-during-entrance','reduce-during-entrance') and status=='pass':validate_motion(row)
         if selection=='narrow-focus' and status=='pass':
             c=row.get('evidence',{}).get('checkpoints',{});scale=c.get('textScale',{});focus=c.get('focusObservations',{})
             required=('createKeyboardFocus','createFocusPainted','createTrustedEnter','editorTitleFocus','trustedKeyboard','wrapping','verticalScroll','noHorizontalScroll','domFocus')
-            if any(c.get(k) is not True for k in required) or c.get('effectiveViewport')!={'width':300,'height':240} or scale.get('nativeClient')!={'width':600,'height':480} or scale.get('before',{}).get('width')!=600 or scale.get('before',{}).get('height')!=480 or scale.get('after',{}).get('width')!=300 or scale.get('after',{}).get('height')!=240 or scale.get('qualification') not in ('TEXT_200','NARROWER_CSS') or any(focus.get(k,{}).get('asTabbed',{}).get('paint')!='VISIBLE' for k in ('create','save')):raise ScopeError('A6_RECEIPT_INVALID')
+            if any(c.get(k) is not True for k in required) or c.get('effectiveViewport')!={'width':300,'height':240} or scale.get('nativeClient')!={'width':600,'height':480} or scale.get('before',{}).get('width')!=600 or scale.get('before',{}).get('height')!=480 or scale.get('after',{}).get('width')!=300 or scale.get('after',{}).get('height')!=240 or scale.get('qualification') not in ('TEXT_200','NARROWER_CSS') or any(focus.get(k,{}).get('asTabbed',{}).get('paint')!='VISIBLE' for k in ('create','save')):raise ScopeError('DISPLAY_RECEIPT_INVALID')
     return rows
 
 LOGO_NAMES={'MOTION_BEFORE_1':'motion-before-1.png','MOTION_BEFORE_2':'motion-before-2.png','STATIC_AFTER_REDUCE':'static-after-reduce.png','PRESET_VISIBLE_SAMPLE':'preset-visible-sample.png'}
 
 def validate_create_metadata(row):
     frames=row.get('createReview');c=row.get('evidence',{}).get('checkpoints',{});scale=c.get('textScale',{})
-    if row.get('scenario')!='a6-narrow' or row.get('status')!='blocked' or row.get('cleanup')!='closed' or row.get('nativeBindingVerified') is not True or row.get('createReviewRetained') is not True or not isinstance(frames,list) or len(frames)!=1 or c.get('createKeyboardFocus') is not True or c.get('effectiveViewport')!={'width':300,'height':240} or scale.get('nativeClient')!={'width':600,'height':480} or scale.get('after',{}).get('width')!=300 or scale.get('after',{}).get('height')!=240 or scale.get('after',{}).get('dpr')!=2 or scale.get('qualification') not in ('NARROWER_CSS','TEXT_200'):raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+    if row.get('scenario')!='narrow-keyboard-layout' or row.get('status')!='blocked' or row.get('cleanup')!='closed' or row.get('nativeBindingVerified') is not True or row.get('createReviewRetained') is not True or not isinstance(frames,list) or len(frames)!=1 or c.get('createKeyboardFocus') is not True or c.get('effectiveViewport')!={'width':300,'height':240} or scale.get('nativeClient')!={'width':600,'height':480} or scale.get('after',{}).get('width')!=300 or scale.get('after',{}).get('height')!=240 or scale.get('after',{}).get('dpr')!=2 or scale.get('qualification') not in ('NARROWER_CSS','TEXT_200'):raise ScopeError('CREATE_CUSTODY_UNKNOWN')
     f=frames[0]
     if not isinstance(f,dict) or set(f)!={'role','sha256','parentSha256','geometry','timing','naturalScroll'} or f['role']!='CREATE_AS_TABBED' or type(f['naturalScroll']) is not bool or f['naturalScroll']!=(c.get('createKeyboardScroll') is True) or any(not isinstance(f[k],str) or not re.fullmatch('[a-f0-9]{64}',f[k]) for k in ('sha256','parentSha256')):raise ScopeError('CREATE_CUSTODY_UNKNOWN')
     g=f['geometry'];edges=['TOP','RIGHT','BOTTOM','LEFT']
@@ -546,17 +546,17 @@ def export_create_review(source,temp,rows):
         finally:os.close(handle)
     root=directory(source)
     try:
-        if set(os.listdir(root))!={'a6-narrow'}:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
-        child=directory('a6-narrow',root)
+        if set(os.listdir(root))!={'narrow-keyboard-layout'}:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+        child=directory('narrow-keyboard-layout',root)
         try:
             if set(os.listdir(child))!=set(names):raise ScopeError('CREATE_CUSTODY_UNKNOWN')
             png,png_id=leaf(child,names[0],410000);manifest,manifest_id=leaf(child,names[1],16384)
-            if json.loads(manifest)!={'schema':'kar13-create-review-v1','scenario':'a6-narrow','frames':[frame]}:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
+            if json.loads(manifest)!={'schema':'desktop-create-focus-review-v1','scenario':'narrow-keyboard-layout','frames':[frame]}:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
             g=frame['geometry'];validate_create_png(png,g['cropWidth'],g['cropHeight'])
             if hashlib.sha256(png).hexdigest()!=frame['sha256']:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
-            dest=temp/'kar13-create-review-source';os.mkdir(dest,0o700);out=directory(dest);created=[]
+            dest=temp/'kareero-desktop-create-review-source';os.mkdir(dest,0o700);out=directory(dest);created=[]
             try:
-                final_manifest=json.dumps({'schema':'kar13-create-review-v1','frames':[frame]},sort_keys=True,separators=(',',':')).encode()
+                final_manifest=json.dumps({'schema':'desktop-create-focus-review-v1','frames':[frame]},sort_keys=True,separators=(',',':')).encode()
                 for name,data in ((names[0],png),(names[1],final_manifest)):
                     fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=out);s=os.fstat(fd);created.append((name,s.st_dev,s.st_ino))
                     with os.fdopen(fd,'wb') as f:f.write(data);f.flush();os.fsync(f.fileno())
@@ -567,7 +567,7 @@ def export_create_review(source,temp,rows):
                     _,current=leaf(child,name,410000 if name==names[0] else 16384)
                     if current!=identity:raise ScopeError('CREATE_CUSTODY_UNKNOWN')
                     os.unlink(name,dir_fd=child)
-                os.rmdir('a6-narrow',dir_fd=root);return True
+                os.rmdir('narrow-keyboard-layout',dir_fd=root);return True
             except Exception:
                 try:
                     for name,dev,ino in created:
@@ -583,9 +583,9 @@ def export_create_review(source,temp,rows):
     finally:os.close(root)
 
 def validate_logo_metadata(row):
-    scenario=row.get('scenario');frames=row.get('logoReview');live=scenario=='a6-inflight'
+    scenario=row.get('scenario');frames=row.get('logoReview');live=scenario=='reduce-during-entrance'
     roles=['MOTION_BEFORE_1','MOTION_BEFORE_2','STATIC_AFTER_REDUCE'] if live else ['PRESET_VISIBLE_SAMPLE']
-    if scenario not in ('a6-inflight','a6-reduced-startup') or row.get('status') not in (('blocked','fail') if live else ('blocked',)) or row.get('cleanup')!='closed' or row.get('nativeBindingVerified') is not True or row.get('logoReviewRetained') is not True or not isinstance(frames,list) or not 1<=len(frames)<=len(roles):raise ScopeError('LOGO_CUSTODY_UNKNOWN')
+    if scenario not in ('reduce-during-entrance','reduced-startup') or row.get('status') not in (('blocked','fail') if live else ('blocked',)) or row.get('cleanup')!='closed' or row.get('nativeBindingVerified') is not True or row.get('logoReviewRetained') is not True or not isinstance(frames,list) or not 1<=len(frames)<=len(roles):raise ScopeError('LOGO_CUSTODY_UNKNOWN')
     prev=-1;previous_geometry=None
     for frame in frames:
         if not isinstance(frame,dict) or set(frame)!=({'role','sha256','parentSha256','geometry'} if live else {'role','sha256','parentSha256','geometry','sample'}) or frame['role'] not in roles or roles.index(frame['role'])<=prev or any(not isinstance(frame[k],str) or not re.fullmatch('[a-f0-9]{64}',frame[k]) for k in ('sha256','parentSha256')):raise ScopeError('LOGO_CUSTODY_UNKNOWN')
@@ -618,10 +618,10 @@ def validate_logo_png(data,width,height):
     if len(raw)!=row*height or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail or any(raw[y*row]!=0 for y in range(height)):raise ScopeError('LOGO_CUSTODY_UNKNOWN')
 
 def validate_logo_private_manifest(scenario,frames,private):
-    if not isinstance(private,dict) or set(private)!={'schema','scenario','frames'} or private['schema']!='kar13-logo-review-v1' or private['scenario']!=scenario or not isinstance(private['frames'],list) or len(private['frames'])!=len(frames):raise ScopeError('LOGO_CUSTODY_UNKNOWN')
+    if not isinstance(private,dict) or set(private)!={'schema','scenario','frames'} or private['schema']!='desktop-entrance-logo-review-v1' or private['scenario']!=scenario or not isinstance(private['frames'],list) or len(private['frames'])!=len(frames):raise ScopeError('LOGO_CUSTODY_UNKNOWN')
     timing={'rendererBeforeMs','rendererAfterMs','nativeBeforeFromApplyMs','nativeAfterFromApplyMs'};previous_renderer=-1
     for actual,public in zip(private['frames'],frames):
-        extra=timing if scenario=='a6-inflight' else set()
+        extra=timing if scenario=='reduce-during-entrance' else set()
         if not isinstance(actual,dict) or set(actual)!=set(public)|extra or {k:actual[k] for k in public}!=public:raise ScopeError('LOGO_CUSTODY_UNKNOWN')
         if extra:
             if any(not finite_number(actual[k]) for k in timing) or not 0<=actual['rendererBeforeMs']<=actual['rendererAfterMs']<=120000 or actual['rendererBeforeMs']<previous_renderer or not -120000<=actual['nativeBeforeFromApplyMs']<=actual['nativeAfterFromApplyMs']<=120000 or (actual['role'].startswith('MOTION') and actual['nativeAfterFromApplyMs']>0) or (actual['role']=='STATIC_AFTER_REDUCE' and actual['nativeBeforeFromApplyMs']<0):raise ScopeError('LOGO_CUSTODY_UNKNOWN')
@@ -631,7 +631,7 @@ def validate_logo_private_manifest(scenario,frames,private):
 def export_logo_review(source,temp,rows):
     expected={row['scenario']:validate_logo_metadata(row) for row in rows if row.get('logoReviewRetained') is True}
     if not expected:return False
-    if set(expected)-{'a6-inflight','a6-reduced-startup'}:raise ScopeError('LOGO_CUSTODY_UNKNOWN')
+    if set(expected)-{'reduce-during-entrance','reduced-startup'}:raise ScopeError('LOGO_CUSTODY_UNKNOWN')
     def directory(path,base=None):
         fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY,dir_fd=base);s=os.fstat(fd)
         if not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.getuid() or stat.S_IMODE(s.st_mode)!=0o700:os.close(fd);raise ScopeError('LOGO_CUSTODY_UNKNOWN')
@@ -648,7 +648,7 @@ def export_logo_review(source,temp,rows):
     root=directory(source);entries=[];source_files=[]
     try:
         if set(os.listdir(root))!=set(expected):raise ScopeError('LOGO_CUSTODY_UNKNOWN')
-        for scenario in ('a6-inflight','a6-reduced-startup'):
+        for scenario in ('reduce-during-entrance','reduced-startup'):
             if scenario not in expected:continue
             child=directory(scenario,root)
             try:
@@ -662,9 +662,9 @@ def export_logo_review(source,temp,rows):
                     entries.append((name,data,frame));source_files.append((scenario,name,identity))
             finally:os.close(child)
         if not 1<=len(entries)<=4 or len({name for name,_,_ in entries})!=len(entries):raise ScopeError('LOGO_CUSTODY_UNKNOWN')
-        dest=temp/'kar13-logo-review-source';os.mkdir(dest,0o700);out=directory(dest);created=[]
+        dest=temp/'kareero-desktop-logo-review-source';os.mkdir(dest,0o700);out=directory(dest);created=[]
         try:
-            public_manifest=json.dumps({'schema':'kar13-logo-review-v1','frames':[frame for _,_,frame in entries]},sort_keys=True,separators=(',',':')).encode()
+            public_manifest=json.dumps({'schema':'desktop-entrance-logo-review-v1','frames':[frame for _,_,frame in entries]},sort_keys=True,separators=(',',':')).encode()
             for name,data in [(n,d) for n,d,_ in entries]+[('manifest.json',public_manifest)]:
                 fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=out)
                 identity=os.fstat(fd);created.append((name,identity.st_dev,identity.st_ino))
@@ -695,7 +695,7 @@ def export_logo_review(source,temp,rows):
     finally:os.close(root)
 
 def validate_diagnostic_metadata(row):
-    rules={'FOCUS_BANDS':({'a6-600x480','a6-narrow'},{'CLIENT_ALIGNMENT','PAINTED_FOCUS','PAIRED_FOCUS','NARROW_FOCUS'})}
+    rules={'FOCUS_BANDS':({'minimum-keyboard-layout','narrow-keyboard-layout'},{'CLIENT_ALIGNMENT','PAINTED_FOCUS','PAIRED_FOCUS','NARROW_FOCUS'})}
     failures=row.get('evidence',{}).get('visualFailures');frames=row.get('diagnostic')
     if row.get('diagnosticFramesRetained') is not True or row.get('status') not in ('pass','blocked','fail') or row.get('cleanup')!='closed' or row.get('nativeBindingVerified') is not True or (failures is not None and not isinstance(failures,list)) or 'OWNER_WINDOW' in (failures or []) or not isinstance(frames,list) or len(frames) not in (1,2):raise ScopeError('DIAGNOSTIC_CUSTODY_UNKNOWN')
     paired=len(frames)==2;narrow_focus=all(isinstance(f,dict) and f.get('stage')=='NARROW_FOCUS' for f in frames)
@@ -703,7 +703,7 @@ def validate_diagnostic_metadata(row):
     if narrow_focus:
         evidence=row.get('evidence');checkpoints=evidence.get('checkpoints') if isinstance(evidence,dict) else None
         focus=checkpoints.get('focusObservations') if isinstance(checkpoints,dict) else None
-        if row.get('scenario')!='a6-narrow' or not isinstance(focus,dict) or len({f.get('role') for f in frames})!=len(frames) or (paired and row.get('diagnosticSameDocument') is not True) or (not paired and 'diagnosticSameDocument' in row):raise ScopeError('DIAGNOSTIC_CUSTODY_UNKNOWN')
+        if row.get('scenario')!='narrow-keyboard-layout' or not isinstance(focus,dict) or len({f.get('role') for f in frames})!=len(frames) or (paired and row.get('diagnosticSameDocument') is not True) or (not paired and 'diagnosticSameDocument' in row):raise ScopeError('DIAGNOSTIC_CUSTODY_UNKNOWN')
     elif paired:
         if row.get('diagnosticSameDocument') is not True or row.get('evidence',{}).get('checkpoints',{}).get('saveFocusPair') is not True or type(row.get('evidence',{}).get('focusPixels')) is not int or not 1<=row['evidence']['focusPixels']<=16777216:raise ScopeError('DIAGNOSTIC_CUSTODY_UNKNOWN')
     elif 'diagnosticSameDocument' in row or row['status']=='pass' or not isinstance(failures,list):raise ScopeError('DIAGNOSTIC_CUSTODY_UNKNOWN')
@@ -756,7 +756,7 @@ def export_diagnostics(source,temp,rows):
     if source.is_symlink() or not source.is_dir():raise ScopeError('DIAGNOSTIC_CUSTODY_UNKNOWN')
     if {p.name for p in source.iterdir()}!=expected:raise ScopeError('DIAGNOSTIC_CUSTODY_UNKNOWN')
     if not expected:return None
-    out=Path(tempfile.mkdtemp(prefix='kar13-review-only-',dir=temp));out.chmod(0o700)
+    out=Path(tempfile.mkdtemp(prefix='kareero-desktop-review-only-',dir=temp));out.chmod(0o700)
     for name in sorted(expected):
         row=next(r for r in rows if r['scenario']==name);validate_diagnostic_metadata(row);src=source/name
         if src.is_symlink() or not src.is_dir():raise ScopeError('DIAGNOSTIC_CUSTODY_UNKNOWN')
@@ -764,7 +764,7 @@ def export_diagnostics(source,temp,rows):
         if {p.name for p in src.iterdir()}!=names:raise ScopeError('DIAGNOSTIC_CUSTODY_UNKNOWN')
         meta=src/'diagnostic.json'
         if meta.is_symlink() or not meta.is_file() or meta.stat().st_size>4096:raise ScopeError('DIAGNOSTIC_CUSTODY_UNKNOWN')
-        expected_meta={'schema':'kar13-a6-diagnostic-v1','scenario':name,'frames':row['diagnostic']}
+        expected_meta={'schema':'desktop-focus-diagnostic-v1','scenario':name,'frames':row['diagnostic']}
         if len(row['diagnostic'])==2:expected_meta['sameDocument']=True
         if json.loads(meta.read_text(encoding='utf8'))!=expected_meta:raise ScopeError('DIAGNOSTIC_CUSTODY_UNKNOWN')
         dst=out/name;dst.mkdir(mode=0o700)
@@ -804,7 +804,7 @@ def artwork_publication_eligible(scope_exit, display_handback, isolated, cases, 
         return False
     if display_handback!='CLOSED' or cases.get('capability')!='PASS' or isolated.get('caseLimit') is not None:
         return False
-    if selection not in ('all','remainder','narrow-focus','motion-review','create-review') or (selection=='remainder' and cases.get('a6-early')!='NOT_RUN') or (selection in ('narrow-focus','create-review','create-observe') and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-inflight','a6-reduced-startup','a6-600x480'))) or (selection=='motion-review' and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-600x480','a6-narrow'))) or isolated.get('xsettings') not in ('CLOSED','UNAVAILABLE') or not isinstance(rows,list) or len(rows)!=(1 if selection in ('narrow-focus','create-review','create-observe') else 2 if selection=='motion-review' else 4 if selection=='remainder' else 5):
+    if selection not in ('all','remainder','narrow-focus','motion-review','create-review') or (selection=='remainder' and cases.get('create-during-entrance')!='NOT_RUN') or (selection in ('narrow-focus','create-review','create-observe') and any(cases.get(k)!='NOT_RUN' for k in ('create-during-entrance','reduce-during-entrance','reduced-startup','minimum-keyboard-layout'))) or (selection=='motion-review' and any(cases.get(k)!='NOT_RUN' for k in ('create-during-entrance','minimum-keyboard-layout','narrow-keyboard-layout'))) or isolated.get('xsettings') not in ('CLOSED','UNAVAILABLE') or not isinstance(rows,list) or len(rows)!=(1 if selection in ('narrow-focus','create-review','create-observe') else 2 if selection=='motion-review' else 4 if selection=='remainder' else 5):
         return False
     if any(row.get('cleanup') not in ('closed','not-opened','closed-during-start') or
            (row.get('status')=='pass' and row.get('cleanup')!='closed') for row in rows):
@@ -814,34 +814,34 @@ def artwork_publication_eligible(scope_exit, display_handback, isolated, cases, 
     return True
 
 def main():
-    facts={'schema':'kar13-linux-scope-v1','mode':'ordinary','outcome':'INCOMPLETE','phase':'initial',
-           'connectivity':'NOT_MEASURED','offlineA3':'NOT_RUN','scopeExit':None,'cases':'NOT_RUN'}
+    facts={'schema':'linux-desktop-scope-v2','mode':'ordinary','outcome':'INCOMPLETE','phase':'initial',
+           'connectivity':'NOT_MEASURED','offlineColdReopen':'NOT_RUN','scopeExit':None,'cases':'NOT_RUN'}
     namespace=None;proc=None;work=None;created=False;target_ip=None;timed_out=False;timeout_reason=None
     try:
-        scope_mode=os.environ.get('KAR13_SCOPE_MODE')
-        if scope_mode not in ('ordinary-a6','ordinary-a6-remainder','ordinary-a6-narrow-focus','ordinary-a6-motion','ordinary-a6-create-review','ordinary-create-observe','offline-diagnostic','offline-acceptance'):raise ScopeError('SCOPE_MODE_UNAVAILABLE')
-        acceptance=scope_mode=='offline-acceptance';offline=scope_mode in ('offline-diagnostic','offline-acceptance');remainder=scope_mode=='ordinary-a6-remainder';narrow_focus=scope_mode=='ordinary-a6-narrow-focus';motion=scope_mode=='ordinary-a6-motion';create_observe=scope_mode=='ordinary-create-observe';create_review=scope_mode in ('ordinary-a6-create-review','ordinary-create-observe');facts['mode']=scope_mode if offline or remainder or narrow_focus or motion or create_review else 'ordinary'
-        if remainder or narrow_focus or motion or create_review:facts['a6Early']='SEPARATE_PREVIOUS_RUN'
-        if acceptance:facts.pop('offlineA3',None)
+        scope_mode=os.environ.get('KAREERO_DESKTOP_SCOPE_MODE')
+        if scope_mode not in ('ordinary-display-checks','ordinary-remaining-display-checks','ordinary-narrow-focus','ordinary-entrance-preferences','ordinary-create-focus-review','ordinary-create-observe','offline-diagnostic','offline-acceptance'):raise ScopeError('SCOPE_MODE_UNAVAILABLE')
+        acceptance=scope_mode=='offline-acceptance';offline=scope_mode in ('offline-diagnostic','offline-acceptance');remainder=scope_mode=='ordinary-remaining-display-checks';narrow_focus=scope_mode=='ordinary-narrow-focus';motion=scope_mode=='ordinary-entrance-preferences';create_observe=scope_mode=='ordinary-create-observe';create_review=scope_mode in ('ordinary-create-focus-review','ordinary-create-observe');facts['mode']=scope_mode if offline or remainder or narrow_focus or motion or create_review else 'ordinary'
+        if remainder or narrow_focus or motion or create_review:facts['createDuringEntrance']='SEPARATE_PREVIOUS_RUN'
+        if acceptance:facts.pop('offlineColdReopen',None)
         if offline:facts['outsideAfter']='NOT_RUN'
         if os.getuid()==0: raise ScopeError('RUNNER_IS_ROOT')
-        artifact=Path(os.environ['KAR13_ARTIFACT']).resolve(strict=True)
-        driver=Path(os.environ['KAR13_DRIVER']).resolve(strict=True)
+        artifact=Path(os.environ['KAREERO_DESKTOP_BINARY']).resolve(strict=True)
+        driver=Path(os.environ['KAREERO_DESKTOP_DRIVER']).resolve(strict=True)
         node=Path(shutil.which('node') or '').resolve(strict=True)
         repo=Path.cwd();fixture=repo/'tests/linux-desktop'
         baseline.guard_checkout(repo);baseline.guard_verification(repo)
         temp=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
-        candidate_source=Path(os.environ['KAR13_SOURCE']).resolve(strict=True)
+        candidate_source=Path(os.environ['KAREERO_DESKTOP_SOURCE']).resolve(strict=True)
         if not candidate_source.is_relative_to(temp) or candidate_source.name!='source' or artifact!=candidate_source.parent/'target/x86_64-unknown-linux-gnu/release/kareero' or driver!=candidate_source.parent/'driver/bin/tauri-driver':
             raise ScopeError('BUILD_PROVENANCE_MISMATCH')
         baseline.verify(candidate_source,baseline.candidate_entries(repo),False)
         if any(str(x).startswith(('/tmp/','/run/')) for x in (temp,repo,artifact,driver,node)):
             raise ScopeError('MASKED_INPUT_LOCATION')
-        work=Path(tempfile.mkdtemp(prefix='kar13-scope-',dir=temp));work.chmod(0o700)
+        work=Path(tempfile.mkdtemp(prefix='kareero-desktop-scope-',dir=temp));work.chmod(0o700)
         (work/'progress').mkdir(mode=0o700)
-        expected_artifact=os.environ['KAR13_ARTIFACT_SHA']
-        expected_driver=os.environ['KAR13_DRIVER_SHA']
-        native_driver_sha=os.environ['KAR13_NATIVE_DRIVER_SHA']
+        expected_artifact=os.environ['KAREERO_DESKTOP_BINARY_SHA256']
+        expected_driver=os.environ['KAREERO_DESKTOP_DRIVER_SHA256']
+        native_driver_sha=os.environ['KAREERO_WEBKIT_DRIVER_SHA256']
         if expected_artifact!='0f724ff930ffd6a65260e8c5a188a51fa72ac6faf2f0379328576309c1401390' or artifact.stat().st_size!=13756224 or not re.fullmatch('[0-9a-f]{64}',native_driver_sha) or len(expected_driver)!=64 or sha(artifact)!=expected_artifact or sha(driver)!=expected_driver or sha(Path('/usr/bin/WebKitWebDriver'))!=native_driver_sha:
             raise ScopeError('BUILD_PROVENANCE_MISMATCH')
         static=candidate_source/'src/assets/vortex-static.png'
@@ -889,7 +889,7 @@ def main():
                 current=read_progress(work/'progress');new=sorted(set(current)-seen)
                 now=time.monotonic()
                 if new or now-heartbeat>=30:
-                    print(json.dumps({'schema':'kar13-linux-progress-v1','elapsedSeconds':int(now-started),'new':new},sort_keys=True),flush=True)
+                    print(json.dumps({'schema':'linux-desktop-progress-v2','elapsedSeconds':int(now-started),'new':new},sort_keys=True),flush=True)
                     if new:last_progress=now
                     seen.update(new);heartbeat=now
                 if 'result-ready' in seen and result_seen is None: result_seen=now
@@ -897,7 +897,7 @@ def main():
                     returned=proc.poll()
                     if returned is not None: facts['scopeExit']=returned;break
                     timed_out=True;timeout_reason='RESULT_TERMINAL_TIMEOUT';break
-                if not ({'owner-01-capability-window-ready','owner-01-a6-early-window-ready','owner-01-a6-inflight-window-ready','owner-01-a6-narrow-window-ready','cases-complete','result-ready'} & seen) and now-last_progress>=75:
+                if not ({'owner-01-capability-window-ready','owner-01-create-during-entrance-window-ready','owner-01-reduce-during-entrance-window-ready','owner-01-narrow-keyboard-layout-window-ready','cases-complete','result-ready'} & seen) and now-last_progress>=75:
                     returned=proc.poll()
                     if returned is not None: facts['scopeExit']=returned;break
                     timed_out=True;timeout_reason='CAPABILITY_NO_PROGRESS_TIMEOUT';break
@@ -925,7 +925,7 @@ def main():
             if (stat.S_ISREG(before.st_mode) and before.st_uid==os.getuid() and before.st_nlink==1 and before.st_size<=32768 and len(data)<=32768 and
                 (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns)==(after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns)):
                 isolated=json.loads(data.decode('utf8'))
-        if not isinstance(isolated,dict) or isolated.get('schema')!='kar13-linux-isolated-v1':
+        if not isinstance(isolated,dict) or isolated.get('schema')!='linux-desktop-isolated-v2':
             if timed_out: raise ScopeError(timeout_reason)
             raise ScopeError('SCOPE_EXIT_'+str(facts['scopeExit'])+'_RECEIPT_MISSING')
         if offline:
@@ -937,7 +937,7 @@ def main():
                 cases,evidence,limit=validate_acceptance_receipt(isolated)
                 facts['caseEvidence']=evidence
                 if limit is not None:facts['caseLimit']=limit
-            elif not isinstance(cases,dict) or cases!={k:'NOT_RUN' for k in ('capability','A1','A2','A3','A4')}:raise ScopeError('OFFLINE_RECEIPT_INVALID')
+            elif not isinstance(cases,dict) or cases!={k:'NOT_RUN' for k in ('capability','inputValidation','goalSaving','coldReopen','lockedSaveRetry')}:raise ScopeError('OFFLINE_RECEIPT_INVALID')
             validate_offline_control(loopback,control,owned)
             facts['cases']=cases;facts['restrictedControl']=control;facts['ownedLaunchState']=owned;facts['loopbackOnly']=loopback
             diagnostic_reason=isolated.get('reason')
@@ -945,7 +945,7 @@ def main():
             facts['diagnosticReason']=diagnostic_reason
             if observation is not None:
                 roles=('driver','app','network','renderer','other');keys={'processes','routeRestricted','routeNonloopback','sameNet','differentNet','currentUnix','outerUnix','currentInet','outerInet','currentNetlink','outerNetlink','unmatched','peerOwned','peerUnknown'}
-                if not isinstance(observation,dict) or set(observation)!={'schema','peerDiagnostic','roles'} or observation['schema']!='kar13-offline-observer-v1' or observation['peerDiagnostic'] not in ('AVAILABLE','UNAVAILABLE') or not isinstance(observation['roles'],dict) or set(observation['roles'])!=set(roles):raise ScopeError('OFFLINE_RECEIPT_INVALID')
+                if not isinstance(observation,dict) or set(observation)!={'schema','peerDiagnostic','roles'} or observation['schema']!='offline-route-observer-v1' or observation['peerDiagnostic'] not in ('AVAILABLE','UNAVAILABLE') or not isinstance(observation['roles'],dict) or set(observation['roles'])!=set(roles):raise ScopeError('OFFLINE_RECEIPT_INVALID')
                 for role in roles:
                     counts=observation['roles'][role]
                     if not isinstance(counts,dict) or set(counts)!=keys or any(type(x) is not int or not 0<=x<=4096 for x in counts.values()):raise ScopeError('OFFLINE_RECEIPT_INVALID')
@@ -958,9 +958,9 @@ def main():
             if acceptance:
                 if facts['scopeExit'] not in (0,1) or facts['displayHandback']!='CLOSED' or facts.get('outsideBefore')!='REACHABLE' or facts['outsideAfter']!='REACHABLE' or facts['loopbackOnly'] is not True or facts['restrictedControl']!='NO_ROUTE' or facts['ownedLaunchState']!='closed' or isolated.get('ownership')!='known':raise ScopeError('OFFLINE_ACCEPTANCE_INCOMPLETE')
                 if (facts['scopeExit']==0)!=(isolated.get('outcome')=='PASS') or (isolated.get('outcome')=='PASS' and (limit is not None or any(x!='PASS' for x in cases.values()))):raise ScopeError('OFFLINE_RECEIPT_INVALID')
-                a3=acceptance_a3(cases,limit)
-                with Path(os.environ['GITHUB_OUTPUT']).open('a',encoding='utf8') as output:output.write(f'a3={a3}\n')
-                facts['a3']=a3;facts['phase']='scope-complete'
+                coldReopen=cold_reopen_accepted(cases,limit)
+                with Path(os.environ['GITHUB_OUTPUT']).open('a',encoding='utf8') as output:output.write(f'coldReopen={coldReopen}\n')
+                facts['coldReopen']=coldReopen;facts['phase']='scope-complete'
                 if facts['scopeExit']!=0 or isolated.get('outcome')!='PASS' or any(x!='PASS' for x in cases.values()):raise ScopeError('SCENARIOS_INCOMPLETE')
                 facts['outcome']='PASS';return 0
             if facts['scopeExit']!=1 or facts['displayHandback']!='CLOSED' or facts['outsideAfter']!='REACHABLE' or facts['loopbackOnly'] is not True or facts['restrictedControl']!='NO_ROUTE' or facts['ownedLaunchState']!='closed' or isolated.get('reason')!='OFFLINE_SOCKET_PROOF_HELD' or observation is None:raise ScopeError('OFFLINE_DIAGNOSTIC_INCOMPLETE')
@@ -970,24 +970,24 @@ def main():
             return_code=None
         if offline:
             return return_code
-        allowed={'capability','A1','A2','A3','A4','a6-early','a6-reduced-startup','a6-inflight','a6-600x480','a6-narrow'}
+        allowed={'capability','inputValidation','goalSaving','coldReopen','lockedSaveRetry','create-during-entrance','reduced-startup','reduce-during-entrance','minimum-keyboard-layout','narrow-keyboard-layout'}
         cases=isolated.get('caseStatus')
         if not isinstance(cases,dict) or any(k not in allowed or v not in ('PASS','FAIL','BLOCKED','NOT_RUN') for k,v in cases.items()):
             raise ScopeError('SCOPE_RECEIPT_INVALID')
-        if any(cases.get(k)!='NOT_RUN' for k in ('A1','A2','A3','A4')) or (remainder and cases.get('a6-early')!='NOT_RUN') or ((narrow_focus or create_review) and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-inflight','a6-reduced-startup','a6-600x480'))) or (motion and any(cases.get(k)!='NOT_RUN' for k in ('a6-early','a6-600x480','a6-narrow'))):raise ScopeError('SCOPE_RECEIPT_INVALID')
+        if any(cases.get(k)!='NOT_RUN' for k in ('inputValidation','goalSaving','coldReopen','lockedSaveRetry')) or (remainder and cases.get('create-during-entrance')!='NOT_RUN') or ((narrow_focus or create_review) and any(cases.get(k)!='NOT_RUN' for k in ('create-during-entrance','reduce-during-entrance','reduced-startup','minimum-keyboard-layout'))) or (motion and any(cases.get(k)!='NOT_RUN' for k in ('create-during-entrance','minimum-keyboard-layout','narrow-keyboard-layout'))):raise ScopeError('SCOPE_RECEIPT_INVALID')
         reason=isolated.get('reason')
         if not isinstance(reason,str) or not re.fullmatch('[A-Z0-9_]{1,64}',reason): raise ScopeError('SCOPE_RECEIPT_INVALID')
-        if isolated.get('mode')!=(scope_mode if create_review else 'ordinary-a6-narrow-focus' if narrow_focus else 'ordinary-a6-motion' if motion else 'ordinary-a6-remainder' if remainder else 'ordinary') or isolated.get('outcome') not in ('PASS','INCOMPLETE') or isolated.get('loopbackOnly') is not False or isolated.get('restrictedControl')!='NOT_RUN':
+        if isolated.get('mode')!=(scope_mode if create_review else 'ordinary-narrow-focus' if narrow_focus else 'ordinary-entrance-preferences' if motion else 'ordinary-remaining-display-checks' if remainder else 'ordinary') or isolated.get('outcome') not in ('PASS','INCOMPLETE') or isolated.get('loopbackOnly') is not False or isolated.get('restrictedControl')!='NOT_RUN':
             raise ScopeError('SCOPE_RECEIPT_INVALID')
         evidence=isolated.get('caseEvidence',{})
-        validate_ordinary_evidence(cases,evidence,'a6-narrow' if narrow_focus or create_review else 'a6-inflight' if remainder or motion else 'a6-early')
+        validate_ordinary_evidence(cases,evidence,'narrow-keyboard-layout' if narrow_focus or create_review else 'reduce-during-entrance' if remainder or motion else 'create-during-entrance')
         if create_observe and set(evidence)-{'capability','capabilityStartup','ordinaryCloseTraces'}:raise ScopeError('NONIMAGE_RECEIPT_INVALID')
-        if 'A3' in evidence and evidence['A3']!={'sameStore':True,'stableIdsAndFields':True,'coldExits':2}: raise ScopeError('SCOPE_RECEIPT_INVALID')
-        if 'A4' in evidence:
-            e=evidence['A4']
+        if 'coldReopen' in evidence and evidence['coldReopen']!={'sameStore':True,'stableIdsAndFields':True,'coldExits':2}: raise ScopeError('SCOPE_RECEIPT_INVALID')
+        if 'lockedSaveRetry' in evidence:
+            e=evidence['lockedSaveRetry']
             if not isinstance(e,dict) or set(e)!={'holdMs','lockLiveThroughReadback','unchangedWhileLocked','oneRetryRow'} or any(e[k] is not True for k in ('lockLiveThroughReadback','unchangedWhileLocked','oneRetryRow')) or not isinstance(e['holdMs'],(int,float)) or isinstance(e['holdMs'],bool) or not math.isfinite(e['holdMs']) or e['holdMs']<500:
                 raise ScopeError('SCOPE_RECEIPT_INVALID')
-        if (cases.get('A3')=='PASS' and 'A3' not in evidence) or (cases.get('A4')=='PASS' and 'A4' not in evidence): raise ScopeError('SCOPE_RECEIPT_INVALID')
+        if (cases.get('coldReopen')=='PASS' and 'coldReopen' not in evidence) or (cases.get('lockedSaveRetry')=='PASS' and 'lockedSaveRetry' not in evidence): raise ScopeError('SCOPE_RECEIPT_INVALID')
         limit=isolated.get('caseLimit')
         if limit is not None and (not isinstance(limit,str) or not re.fullmatch('[A-Z0-9_]{1,64}',limit)): raise ScopeError('SCOPE_RECEIPT_INVALID')
         if create_observe:validate_nonimage_terminal(cases,isolated,facts,timed_out)
@@ -1004,11 +1004,11 @@ def main():
             if not isinstance(diagnostic,dict) or set(diagnostic)!={'phase','role','counts'} or diagnostic['phase']!='family-audit' or diagnostic['role'] not in ('driver','app','network','renderer','other','lock-helper') or not isinstance(diagnostic['counts'],dict) or set(diagnostic['counts'])!=keys or any(type(v) is not int or not 0<=v<=4096 for v in diagnostic['counts'].values()):
                 raise ScopeError('SOCKET_DIAGNOSTIC_INVALID')
             isolated_projection['socketDiagnostic']=diagnostic
-        if create_observe:validate_nonimage_create(isolated.get('a6Rows'),cases,evidence)
-        a6_rows,diagnostic_invalid=sanitize_diagnostic_rows(isolated.get('a6Rows'))
-        if a6_rows is not None:
-            a6_rows=validate_a6(a6_rows,cases,expected_artifact,evidence.get('ordinaryCloseTraces',{}),'create-observe' if create_observe else 'create-review' if create_review else 'narrow-focus' if narrow_focus else 'motion-review' if motion else 'remainder' if remainder else 'all')
-            isolated_projection['a6Rows']=[{k:v for k,v in row.items() if k!='reason'} for row in a6_rows] if create_observe else a6_rows
+        if create_observe:validate_nonimage_create(isolated.get('displayRows'),cases,evidence)
+        display_rows,diagnostic_invalid=sanitize_diagnostic_rows(isolated.get('displayRows'))
+        if display_rows is not None:
+            display_rows=validate_display_checks(display_rows,cases,expected_artifact,evidence.get('ordinaryCloseTraces',{}),'create-observe' if create_observe else 'create-review' if create_review else 'narrow-focus' if narrow_focus else 'motion-review' if motion else 'remainder' if remainder else 'all')
+            isolated_projection['displayRows']=[{k:v for k,v in row.items() if k!='reason'} for row in display_rows] if create_observe else display_rows
         if not create_observe:
             facts['cases']='SEE_ISOLATED_RECEIPT'
             facts['receiptQualification']='PROVISIONAL_SCOPE_LIFECYCLE_UNKNOWN' if timed_out else 'INNER_RECEIPT_ONLY'
@@ -1017,20 +1017,20 @@ def main():
         if sha(artifact)!=expected_artifact or artifact.stat().st_size!=13756224 or sha(driver)!=expected_driver or sha(Path('/usr/bin/WebKitWebDriver'))!=native_driver_sha:raise ScopeError('BUILD_PROVENANCE_MISMATCH')
         facts['phase']='scope-complete'
         if create_observe:
-            validate_nonimage_create(a6_rows,cases,evidence)
-            if (isolated.get('outcome')=='PASS') != (cases.get('a6-narrow')=='PASS'):raise ScopeError('NONIMAGE_RECEIPT_INVALID')
+            validate_nonimage_create(display_rows,cases,evidence)
+            if (isolated.get('outcome')=='PASS') != (cases.get('narrow-keyboard-layout')=='PASS'):raise ScopeError('NONIMAGE_RECEIPT_INVALID')
             facts['isolated']=isolated_projection
             facts['cases']='SEE_ISOLATED_RECEIPT'
             facts['receiptQualification']='INNER_RECEIPT_ONLY'
             facts['imageTransfer']='DISABLED'
         else:
-            artwork_eligible=artwork_publication_eligible(facts['scopeExit'],facts['displayHandback'],isolated,cases,a6_rows,'create-observe' if create_observe else 'create-review' if create_review else 'narrow-focus' if narrow_focus else 'motion-review' if motion else 'remainder' if remainder else 'all')
+            artwork_eligible=artwork_publication_eligible(facts['scopeExit'],facts['displayHandback'],isolated,cases,display_rows,'create-observe' if create_observe else 'create-review' if create_review else 'narrow-focus' if narrow_focus else 'motion-review' if motion else 'remainder' if remainder else 'all')
             if artwork_eligible:
-                artwork=export_artwork(work/'artwork',temp,cases,a6_rows)
+                artwork=export_artwork(work/'artwork',temp,cases,display_rows)
                 if artwork:
                     with Path(os.environ['GITHUB_OUTPUT']).open('a',encoding='utf8') as output: output.write(f'artwork={artwork}\n')
                     facts['artworkReady']=True
-                diagnostics,diagnostic_status=optional_diagnostic_export(work/'diagnostics',temp,a6_rows,diagnostic_invalid)
+                diagnostics,diagnostic_status=optional_diagnostic_export(work/'diagnostics',temp,display_rows,diagnostic_invalid)
                 if diagnostics:
                     try:
                         with Path(os.environ['GITHUB_OUTPUT']).open('a',encoding='utf8') as output: output.write(f'diagnostic_artwork={diagnostics}\n')
@@ -1039,13 +1039,13 @@ def main():
                 if diagnostic_status=='UNAVAILABLE':facts['diagnosticArtwork']='UNAVAILABLE'
                 if motion:
                     try:
-                        if export_logo_review(work/'logo-review',temp,a6_rows):
+                        if export_logo_review(work/'logo-review',temp,display_rows):
                             with Path(os.environ['GITHUB_OUTPUT']).open('a',encoding='utf8') as output:output.write('logo_review=ready\n')
                             facts['logoReview']='READY'
                     except (ScopeError,OSError,ValueError,TypeError,KeyError,zlib.error,struct.error):facts['logoReview']='UNAVAILABLE'
                 if create_review:
                     try:
-                        if export_create_review(work/'create-review',temp,a6_rows):
+                        if export_create_review(work/'create-review',temp,display_rows):
                             with Path(os.environ['GITHUB_OUTPUT']).open('a',encoding='utf8') as output:output.write('create_review=ready\n')
                             facts['createReview']='READY'
                     except (ScopeError,OSError,ValueError,TypeError,KeyError,zlib.error,struct.error):facts['createReview']='UNAVAILABLE'

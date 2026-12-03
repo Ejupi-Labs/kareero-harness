@@ -87,7 +87,7 @@ impl ProfileFactStore {
         }
     }
 
-    fn connection(&self, create: bool) -> Result<Option<Connection>, ProfileError> {
+    pub(crate) fn connection(&self, create: bool) -> Result<Option<Connection>, ProfileError> {
         let path = self.directory.join("career-profile.sqlite3");
         if create {
             #[cfg(unix)]
@@ -323,7 +323,7 @@ fn pristine(db: &Connection) -> Result<bool, ProfileError> {
     Ok(objects == 0 && schema == 0 && app == 0 && pages <= 1 && free == 0)
 }
 
-fn validate_schema(db: &Connection) -> Result<(), ProfileError> {
+pub(crate) fn validate_schema(db: &Connection) -> Result<(), ProfileError> {
     let integrity: String = db
         .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
         .map_err(|_| unavailable())?;
@@ -333,7 +333,7 @@ fn validate_schema(db: &Connection) -> Result<(), ProfileError> {
     let app: i64 = db
         .query_row("PRAGMA application_id", [], |r| r.get(0))
         .map_err(|_| unavailable())?;
-    if integrity != "ok" || version != 1 || app != 0 {
+    if integrity != "ok" || !matches!(version, 1 | 2) || app != 0 {
         return Err(unavailable());
     }
     let mut statement = db
@@ -351,7 +351,7 @@ fn validate_schema(db: &Connection) -> Result<(), ProfileError> {
         .map_err(|_| unavailable())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| unavailable())?;
-    let expected = vec![
+    let mut expected = vec![
         ("table", "profile_facts", "profile_facts", Some(FACT_SCHEMA)),
         (
             "table",
@@ -372,6 +372,36 @@ fn validate_schema(db: &Connection) -> Result<(), ProfileError> {
             None,
         ),
     ];
+    if version == 2 {
+        use crate::direction_comparison::{ORDER_INDEX, TABLE};
+        expected.extend([
+            (
+                "table",
+                "direction_decisions",
+                "direction_decisions",
+                Some(TABLE),
+            ),
+            (
+                "index",
+                "direction_history",
+                "direction_decisions",
+                Some(ORDER_INDEX),
+            ),
+            (
+                "index",
+                "sqlite_autoindex_direction_decisions_1",
+                "direction_decisions",
+                None,
+            ),
+            (
+                "index",
+                "sqlite_autoindex_direction_decisions_2",
+                "direction_decisions",
+                None,
+            ),
+        ]);
+        expected.sort_by_key(|object| object.1);
+    }
     if actual.len() != expected.len()
         || !actual.iter().zip(expected).all(|(got, want)| {
             (
@@ -385,6 +415,13 @@ fn validate_schema(db: &Connection) -> Result<(), ProfileError> {
         return Err(unavailable());
     }
     Ok(())
+}
+
+pub(crate) fn comparison_fact(
+    tx: &Transaction<'_>,
+    id: &str,
+) -> Result<Option<ProfileFact>, ProfileError> {
+    Ok(read_snapshot(tx)?.facts.remove(id))
 }
 
 fn valid_timestamp(s: &str) -> bool {

@@ -1,0 +1,93 @@
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+const RENDERER: &str = include_str!("../../src/local-search-schedule.ts");
+const HOST: &str = include_str!("../src/lib.rs");
+
+fn compiled_acl() -> (Value, Value) {
+    let capabilities =
+        serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/capabilities.json"))).unwrap();
+    let manifests = serde_json::from_str(include_str!(concat!(
+        env!("OUT_DIR"),
+        "/acl-manifests.json"
+    )))
+    .unwrap();
+    (capabilities, manifests)
+}
+
+fn permission_ids(capabilities: &Value) -> BTreeSet<&str> {
+    let cap = &capabilities["main-window"];
+    assert_eq!(cap["windows"], serde_json::json!(["main"]));
+    assert_eq!(cap["local"], true);
+    assert!(cap.get("remote").is_none());
+    cap["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .or_else(|| entry["identifier"].as_str())
+                .expect("generated permission has an identifier")
+        })
+        .collect()
+}
+
+fn allow<'a>(manifests: &'a Value, permission: &str) -> impl Iterator<Item = &'a str> {
+    manifests["__app-acl__"]["permissions"][permission]["commands"]["allow"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|command| command.as_str().unwrap())
+}
+
+fn registered_main_commands() -> BTreeSet<&'static str> {
+    let (_, after_open) = HOST.split_once("tauri::generate_handler![").unwrap();
+    let (body, _) = after_open.split_once("])").unwrap();
+    body.split(',')
+        .map(str::trim)
+        .filter(|handler| !handler.is_empty())
+        .map(|handler| handler.rsplit("::").next().unwrap())
+        .collect()
+}
+
+#[test]
+fn registered_main_commands_have_bundled_permissions() {
+    let (capabilities, manifests) = compiled_acl();
+    let granted: BTreeSet<_> = permission_ids(&capabilities)
+        .into_iter()
+        .flat_map(|permission| allow(&manifests, permission))
+        .collect();
+    let registered = registered_main_commands();
+    assert!(!registered.is_empty());
+    let missing: Vec<_> = registered.difference(&granted).collect();
+    assert!(
+        missing.is_empty(),
+        "Missing main-window commands: {missing:?}"
+    );
+}
+
+#[test]
+fn schedule_renderer_calls_match_the_bundled_schedule_permission() {
+    let (capabilities, manifests) = compiled_acl();
+    let granted = permission_ids(&capabilities);
+    let schedule_permission = "allow-local-search-schedule";
+    assert!(granted.contains(schedule_permission));
+    let names: BTreeSet<_> = ["call(", "perform("]
+        .into_iter()
+        .flat_map(|function| RENDERER.split(function).skip(1))
+        .filter_map(|args| args.trim_start().strip_prefix('\'')?.split_once('\''))
+        .map(|(command, _)| command)
+        .collect();
+    assert_eq!(names.len(), 6, "schedule calls must remain discoverable");
+    assert_eq!(names, allow(&manifests, schedule_permission).collect());
+    assert!(names.is_subset(&registered_main_commands()));
+    for (permission, command) in [("allow-listen", "listen"), ("allow-unlisten", "unlisten")] {
+        assert!(granted.contains(format!("core:event:{permission}").as_str()));
+        assert_eq!(
+            manifests["core:event"]["permissions"][permission]["commands"]["allow"],
+            serde_json::json!([command]),
+        );
+    }
+    assert!(!granted.contains("core:event:allow-emit"));
+}

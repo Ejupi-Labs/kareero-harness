@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
-import { createGoalAdapter } from './local-goals';
+import { createGoalAdapter, isGoalId } from './local-goals';
 import type { Goal, GoalAdapter, ReadResult, SaveResult } from './local-goals';
+import { createSearchAdapter, type SearchIntent } from './local-search';
 import type { ConfirmationResult, Fact, ReadResult as ProfileReadResult } from './local-profile-facts';
 
 const id = '123e4567-e89b-42d3-a456-426614174000';
@@ -20,7 +21,8 @@ function mocks() {
   const today = vi.fn<GoalAdapter['today']>().mockResolvedValue({ ok: true, value: null });
   const get = vi.fn<GoalAdapter['get']>().mockResolvedValue({ ok: true, value: goal });
   const create = vi.fn<GoalAdapter['create']>();
-  return { today, get, create, adapter: { today, get, create } };
+  const listSavedGoals = vi.fn<GoalAdapter['listSavedGoals']>().mockResolvedValue({ ok: true, value: { goals: [], nextGoalId: null } });
+  return { today, get, create, listSavedGoals, adapter: { today, get, create, listSavedGoals } };
 }
 function byAction(action: string): HTMLButtonElement {
   const button = root.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
@@ -341,6 +343,305 @@ describe('Today and goal editor', () => {
   });
 });
 
+
+describe('Earlier saved goals', () => {
+  const earlierGoal = { ...goal, id: '123e4567-e89b-42d3-a456-426614174001', aim: 'Use Python to analyze water-quality data' };
+
+  it('opens the named same-title goal by exact ID and keeps the recent shortcut', async () => {
+    const m = mocks();
+    m.today.mockResolvedValue({ ok: true, value: goal });
+    m.get.mockImplementation(async (requested) => ({ ok: true, value: requested === goal.id ? goal : earlierGoal }));
+    m.listSavedGoals.mockResolvedValue({ ok: true, value: { goals: [goal, earlierGoal], nextGoalId: null } });
+    mount(m.adapter);
+    await flush();
+    expect(m.listSavedGoals).not.toHaveBeenCalled();
+    const picker = byAction('toggle-earlier-goals');
+    picker.focus();
+    picker.click();
+    await flush();
+    expect(document.activeElement).toBe(byAction('toggle-earlier-goals'));
+    const earlier = byAction('open-earlier-goal');
+    expect(earlier.textContent).toBe('Open ' + goal.title);
+    const contextId = earlier.getAttribute('aria-describedby')!;
+    expect(document.getElementById(contextId)?.textContent).toContain('Saved goal 2');
+    expect(root.querySelectorAll('[data-action="open-earlier-goal"]')).toHaveLength(1);
+    earlier.focus();
+    earlier.click();
+    await flush();
+    expect(m.get).toHaveBeenLastCalledWith(earlierGoal.id);
+    expect(root.querySelector('.goal-aim')?.textContent).toBe(earlierGoal.aim);
+    expect(document.activeElement?.textContent).toBe(earlierGoal.title);
+    byAction('back-detail').click();
+    await flush();
+    expect(document.activeElement).toBe(byAction('open-earlier-goal'));
+    expect(root.querySelector('.saved-goal')?.textContent).toContain('Most recent goal');
+    byAction('open-recent').click();
+    await flush();
+    expect(m.get.mock.calls).toEqual([[earlierGoal.id], [goal.id]]);
+    expect(root.querySelector('.goal-aim')?.textContent).toBe(goal.aim);
+  });
+
+  it('keeps the most recent shortcut available if the optional list fails', async () => {
+    const m = mocks();
+    m.today.mockResolvedValue({ ok: true, value: goal });
+    m.listSavedGoals.mockResolvedValue({ ok: false, code: 'store_unavailable' });
+    mount(m.adapter);
+    await flush();
+    byAction('toggle-earlier-goals').click();
+    await flush();
+    expect(root.textContent).toContain('Can’t check earlier goals right now.');
+    byAction('open-recent').click();
+    await flush();
+    expect(m.get).toHaveBeenCalledOnce();
+    expect(m.get).toHaveBeenCalledWith(goal.id);
+    expect(root.querySelector('.goal-aim')?.textContent).toBe(goal.aim);
+  });
+
+  it('ignores a late selector failure after opening another view', async () => {
+    const m = mocks();
+    m.today.mockResolvedValue({ ok: true, value: goal });
+    const page = deferred<Awaited<ReturnType<GoalAdapter['listSavedGoals']>>>();
+    m.listSavedGoals.mockReturnValue(page.promise);
+    mount(m.adapter);
+    await flush();
+    byAction('toggle-earlier-goals').click();
+    byAction('open-recent').click();
+    await flush();
+    page.resolve({ ok: false, code: 'store_unavailable' });
+    await flush();
+    expect(document.activeElement?.textContent).toBe(goal.title);
+    expect(root.textContent).not.toContain('Can’t check earlier goals right now.');
+    byAction('back-detail').click();
+    expect(byAction('toggle-earlier-goals').getAttribute('aria-expanded')).toBe('false');
+  });
+});
+
+describe('Saved-goal search routing', () => {
+  const searchGoal: Goal = { ...goal, title: 'Environmental data internship', aim: 'Use Python to analyze water-quality data' };
+  const recentGoal: Goal = { ...searchGoal, id: '123e4567-e89b-42d3-a456-426614174001', aim: 'Explore spatial analysis' };
+  const runId = '123e4567-e89b-42d3-a456-426614174002';
+  const reviewId = '123e4567-e89b-42d3-a456-426614174003';
+  const observedAt = '2026-12-01T09:00:00.000Z';
+  const completedAt = '2026-12-01T09:01:00.000Z';
+  const tool = 'local_listing_fixture_v1';
+  const fixtureInput = { title: searchGoal.title, aim: searchGoal.aim };
+
+  function nativeMatch(intent: SearchIntent) {
+    return { status: 'saved', run: {
+      ...intent, authorizedAt: observedAt, phase: 'outcome_saved', connectorEnteredAt: observedAt,
+      outcome: { kind: 'match', completedAt, resultCount: 1, observation: {
+        fixtureRef: 'Local listing fixture / Water Quality Data Intern', title: 'Water Quality Data Intern', observedAt,
+        reasons: [
+          { goal: searchGoal.title, source: 'This is an internship.' },
+          { goal: searchGoal.aim!, source: 'Use Python to analyze water sampling records.' },
+        ], location: null, pay: null,
+      } },
+    } };
+  }
+
+  function searchAction(name: string): HTMLButtonElement {
+    const control = Array.from(root.querySelectorAll<HTMLButtonElement>('button[data-search-action]'))
+      .find((button) => button.dataset.searchAction === name);
+    if (!control) throw new Error('Missing search action ' + name);
+    return control;
+  }
+
+  function configuredGoals() {
+    const m = mocks();
+    m.today.mockResolvedValue({ ok: true, value: recentGoal });
+    m.get.mockImplementation(async (requested) => ({ ok: true, value: requested === searchGoal.id ? searchGoal : recentGoal }));
+    m.listSavedGoals.mockResolvedValue({ ok: true, value: { goals: [recentGoal, searchGoal], nextGoalId: null } });
+    return m;
+  }
+
+  async function openEarlier() {
+    byAction('toggle-earlier-goals').click();
+    await flush();
+    byAction('open-earlier-goal').click();
+    await flush();
+  }
+
+  it('keeps late evidence off the same-title goal and restores only the originating run', async () => {
+    const m = configuredGoals();
+    const starting = deferred<unknown>();
+    let committed: { status: string; run: Record<string, unknown> } | null = null;
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if(command==='return_to_goal_search')return {goalId:args?.goalId,checkpoint:null,attempts:[]};
+      const input = args?.input as { goalId?: string; runId?: string } | undefined;
+      if (command === 'get_goal_search') return input?.goalId === searchGoal.id && committed ? committed : { status: 'absent' };
+      if (command === 'prepare_goal_search') return { status: 'review', reviewId, goalId: searchGoal.id, tool, fixtureInput };
+      if (command === 'start_goal_search') return starting.promise;
+      if (command === 'withdraw_goal_search_review') return { status: 'already_admitted' };
+      throw new Error('Unexpected search command ' + command);
+    });
+    const searchAdapter = createSearchAdapter(call);
+    const open = () => { dispose = mountApp(root, { adapter: m.adapter, searchAdapter, makeId: () => runId, entrance: false }).dispose; };
+    open();
+    await flush();
+    await openEarlier();
+    expect(call.mock.calls.map(([command]) => command)).toEqual(['get_goal_search','return_to_goal_search']);
+    searchAction('open').click();
+    searchAction('prepare').click();
+    await vi.waitFor(() => expect(searchAction('run').disabled).toBe(false));
+    const run = searchAction('run');
+    run.focus();
+    run.click();
+    run.click();
+    const starts = () => call.mock.calls.filter(([command]) => command === 'start_goal_search');
+    const intent: SearchIntent = { reviewId, runId, goalId: searchGoal.id, tool, fixtureInput };
+    expect(starts()).toEqual([['start_goal_search', { input: intent }]]);
+    byAction('back-detail').click();
+    await vi.waitFor(() => expect(byAction('open-recent')).toBeInstanceOf(HTMLButtonElement));
+    byAction('open-recent').click();
+    await flush();
+    expect(root.querySelector('.goal-aim')?.textContent).toBe(recentGoal.aim);
+    const focused = document.activeElement;
+    const live = root.querySelector('[role="status"]');
+    const announcement = live?.textContent;
+    committed = nativeMatch(intent);
+    starting.resolve(committed);
+    await flush();
+    expect(document.activeElement).toBe(focused);
+    expect(live?.textContent).toBe(announcement);
+    expect(root.textContent).not.toContain('Water Quality Data Intern');
+    expect(root.textContent).not.toContain('Search is in progress');
+
+    byAction('back-detail').click();
+    await flush();
+    const earlier = byAction('open-earlier-goal');
+    earlier.focus();
+    earlier.click();
+    await vi.waitFor(() => expect(root.textContent).toContain('Water Quality Data Intern'));
+    expect(root.querySelector('.goal-aim')?.textContent).toBe(searchGoal.aim);
+    expect(call.mock.calls.filter(([name])=>name==='get_goal_search').at(-1)).toEqual(['get_goal_search', {input:{goalId:searchGoal.id,runId}}]);
+    expect(root.querySelectorAll('.goal-search a[href^="#"]')).toHaveLength(2);
+    expect(root.textContent).toContain('Location: Unknown');
+    expect(root.textContent).toContain('Pay: Unknown');
+
+    dispose?.();
+    open();
+    await flush();
+    await openEarlier();
+    await vi.waitFor(() => expect(root.textContent).toContain('Water Quality Data Intern'));
+    expect(call.mock.calls.filter(([name])=>name==='get_goal_search').at(-1)).toEqual(['get_goal_search', {input:{goalId:searchGoal.id}}]);
+    expect(starts()).toHaveLength(1);
+  });
+
+  it('retires the exact review before changing the route and blocks its old Run search', async () => {
+    const m = configuredGoals();
+    const withdrawal = deferred<unknown>();
+    const call = vi.fn(async (command: string,args?:Record<string,unknown>) => {
+      if(command==='return_to_goal_search')return {goalId:args?.goalId,checkpoint:null,attempts:[]};
+      if (command === 'get_goal_search') return { status: 'absent' };
+      if (command === 'prepare_goal_search') return { status: 'review', reviewId, goalId: searchGoal.id, tool, fixtureInput };
+      if (command === 'withdraw_goal_search_review') return withdrawal.promise;
+      throw new Error('Unexpected search command ' + command);
+    });
+    dispose = mountApp(root, { adapter: m.adapter, searchAdapter: createSearchAdapter(call), entrance: false }).dispose;
+    await flush();
+    await openEarlier();
+    searchAction('open').click();
+    searchAction('prepare').click();
+    await vi.waitFor(() => expect(searchAction('run').disabled).toBe(false));
+    const stale = searchAction('run');
+    byAction('back-detail').click();
+    expect(root.querySelector('h1')?.textContent).toBe(searchGoal.title);
+    expect(searchAction('run').getAttribute('aria-disabled')).toBe('true');
+    stale.click();
+    searchAction('run').click();
+    expect(call.mock.calls.map(([command]) => command)).not.toContain('start_goal_search');
+    withdrawal.resolve({ status: 'withdrawn' });
+    await vi.waitFor(() => expect(root.querySelector('h1')?.textContent).toBe('Today'));
+    expect(call).toHaveBeenLastCalledWith('withdraw_goal_search_review', { input: { reviewId } });
+  });
+
+  it('shows a completed result after a pending start by reading the same run without another action', async () => {
+    vi.useFakeTimers();
+    try {
+      const m = configuredGoals();
+      const intent: SearchIntent = { reviewId, runId, goalId: searchGoal.id, tool, fixtureInput };
+      const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if(command==='return_to_goal_search')return {goalId:args?.goalId,checkpoint:null,attempts:[]};
+        const input = args?.input as { goalId?: string; runId?: string } | undefined;
+        if (command === 'get_goal_search') return input?.runId === runId ? nativeMatch(intent) : { status: 'absent' };
+        if (command === 'prepare_goal_search') return { status: 'review', reviewId, goalId: searchGoal.id, tool, fixtureInput };
+        if (command === 'start_goal_search') {
+          return { status: 'pending', run: { ...intent, authorizedAt: observedAt, phase: 'dispatch_claimed', connectorEnteredAt: observedAt } };
+        }
+        throw new Error('Unexpected search command ' + command);
+      });
+      dispose = mountApp(root, { adapter: m.adapter, searchAdapter: createSearchAdapter(call), makeId: () => runId, entrance: false }).dispose;
+      await flush();
+      await openEarlier();
+      searchAction('open').click();
+      searchAction('prepare').click();
+      await flush();
+      searchAction('run').click();
+      await flush();
+      expect(root.textContent).toContain('Search is in progress');
+      expect(root.textContent).not.toContain('Starting the search…');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(root.textContent).toContain('Water Quality Data Intern');
+      expect(root.textContent).not.toContain('Search is in progress');
+      expect(call.mock.calls.filter(([name])=>name==='get_goal_search').at(-1)).toEqual(['get_goal_search', {input:{goalId:searchGoal.id,runId}}]);
+      expect(call.mock.calls.filter(([command]) => command === 'start_goal_search')).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('recovers Back after an uncertain retirement without waiting for or honoring the old preparation', async () => {
+    const m = configuredGoals();
+    const firstPreparation = deferred<unknown>();
+    const preparationIds: string[] = [];
+    const replacementReview = '123e4567-e89b-42d3-a456-426614174004';
+    let retirements = 0;
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if(command==='return_to_goal_search')return {goalId:args?.goalId,checkpoint:null,attempts:[]};
+      const input = args?.input as { goalId?: string; preparationId?: string; reviewId?: string } | undefined;
+      if (command === 'get_goal_search') return { status: 'absent' };
+      if (command === 'prepare_goal_search') {
+        expect(input?.goalId).toBe(searchGoal.id);
+        const preparationId = input?.preparationId;
+        if (!isGoalId(preparationId)) throw new Error('Expected the canonical preparationId wire value');
+        preparationIds.push(preparationId);
+        if (preparationIds.length === 1) return firstPreparation.promise;
+        return { status: 'review', reviewId: replacementReview, goalId: searchGoal.id, tool, fixtureInput };
+      }
+      if (command === 'withdraw_goal_search_review') {
+        if (input?.reviewId === replacementReview) return { status: 'withdrawn' };
+        expect(input).toEqual({ goalId: searchGoal.id, preparationId: preparationIds[0] });
+        if (++retirements === 1) throw new Error('Unconfirmed retirement reply');
+        return { status: 'withdrawn' };
+      }
+      throw new Error('Unexpected search command ' + command);
+    });
+    dispose = mountApp(root, { adapter: m.adapter, searchAdapter: createSearchAdapter(call), entrance: false }).dispose;
+    await flush();
+    await openEarlier();
+    searchAction('open').click();
+    searchAction('prepare').click();
+    byAction('back-detail').click();
+    await vi.waitFor(() => expect(searchAction('retry-retirement').textContent).toBe('Try clearing review'));
+    expect(root.querySelector('h1')?.textContent).toBe(searchGoal.title);
+    expect(root.querySelector('[data-search-action="run"]')).toBeNull();
+    searchAction('retry-retirement').click();
+    await vi.waitFor(() => expect(retirements).toBe(2));
+    await flush();
+    byAction('back-detail').click();
+    await vi.waitFor(() => expect(root.querySelector('h1')?.textContent).toBe('Today'));
+    byAction('open-earlier-goal').click();
+    await flush();
+    searchAction('open').click();
+    searchAction('prepare').click();
+    await vi.waitFor(() => expect(searchAction('run')).toBeInstanceOf(HTMLButtonElement));
+    expect(preparationIds[1]).not.toBe(preparationIds[0]);
+    firstPreparation.resolve({ status: 'review', reviewId, goalId: searchGoal.id, tool, fixtureInput });
+    await flush();
+    byAction('back-detail').click();
+    await vi.waitFor(() => expect(root.querySelector('h1')?.textContent).toBe('Today'));
+    expect(call).toHaveBeenLastCalledWith('withdraw_goal_search_review', { input: { reviewId: replacementReview } });
+    expect(call.mock.calls.some(([command]) => command === 'start_goal_search')).toBe(false);
+  });
+});
 
 describe('Career profile entry', () => {
   it('restarts an interrupted edit lookup after returning to Career profile and ignores the obsolete result', async () => {

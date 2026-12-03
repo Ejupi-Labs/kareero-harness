@@ -12,7 +12,7 @@ $exclude = @(':(exclude).specify/memory/constitution.md',':(exclude)specs/001-lo
   ':(exclude)tests/linux-desktop/postcommit-replay.py',':(exclude)tests/linux-desktop/display-checks/README.md',':(exclude)tests/linux-desktop/display-checks/alignment.mjs',':(exclude)tests/linux-desktop/display-checks/create-review.mjs',':(exclude)tests/linux-desktop/display-checks/diagnostic.mjs',':(exclude)tests/linux-desktop/display-checks/index.mjs',':(exclude)tests/linux-desktop/display-checks/index.seam.mjs',':(exclude)tests/linux-desktop/display-checks/logo-review.mjs',':(exclude)tests/linux-desktop/display-checks/pixels.mjs',':(exclude)tests/linux-desktop/display-checks/reference.mjs',
   ':(exclude)tests/linux-desktop/baseline.py',':(exclude)tests/linux-desktop/binding.mjs',':(exclude)tests/linux-desktop/build.py',':(exclude)tests/linux-desktop/capability-close.seam.mjs',':(exclude)tests/linux-desktop/cases.mjs',':(exclude)tests/linux-desktop/db.py',':(exclude)tests/linux-desktop/driver.mjs',':(exclude)tests/linux-desktop/driver-settle.py',':(exclude)tests/linux-desktop/isolated.mjs',':(exclude)tests/linux-desktop/media.mjs',':(exclude)tests/linux-desktop/offline-observer.py',':(exclude)tests/linux-desktop/ordinary-receipt.seam.py',':(exclude)tests/linux-desktop/owner.mjs',':(exclude)tests/linux-desktop/progress.mjs',':(exclude)tests/linux-desktop/progress.py',':(exclude)tests/linux-desktop/recorder.mjs',':(exclude)tests/linux-desktop/scope.sh',':(exclude)tests/linux-desktop/supervisor.py',':(exclude)tests/linux-desktop/x11-proof.py',':(exclude)tests/linux-desktop/stock-control.c',':(exclude)tests/linux-desktop/stock-supervisor.py',':(exclude)src-tauri/src/main.rs')
 $codes = [ordered]@{ gitBaseline=$null; gitTreeBefore=$null; gitWorktreeBefore=$null; gitIndexBefore=$null; gitUntrackedBefore=$null; gitManifest=$null; gitArchive=$null; rustupInstall=$null; rustupTarget=$null; nodeVersion=$null; npmVersion=$null; nodeArch=$null; rustVersion=$null; rustHost=$null; cargoVersion=$null; npmCi=$null; tauriBuild=$null; gitTreeAfter=$null; gitWorktreeAfter=$null; gitIndexAfter=$null; gitUntrackedAfter=$null }
-$facts = [ordered]@{ schema='kar13-build-v3'; baseline=$baseline; stage='initial'; outcome='INCOMPLETE'; reason=$null; commandExits=$codes; productInputsMatched=$false; archiveBlobsMatched=$false; archiveMismatch=$null; failurePostAudit='NOT_NEEDED'; cargoLockedForwarding=$false; artifactSha256=$null; artifactBytes=$null; node=$null; npm=$null; nodeArch=$null; rust=$null; rustHost=$null; cargo=$null }
+$facts = [ordered]@{ schema='windows-desktop-build-v3'; baseline=$baseline; stage='initial'; outcome='INCOMPLETE'; reason=$null; commandExits=$codes; productInputsMatched=$false; archiveBlobsMatched=$false; archiveMismatch=$null; failurePostAudit='NOT_NEEDED'; cargoLockedForwarding=$false; artifactSha256=$null; artifactBytes=$null; node=$null; npm=$null; nodeArch=$null; rust=$null; rustHost=$null; cargo=$null }
 $runRoot = $null
 function Invoke-Tracked([string]$Name,[scriptblock]$Command) {
   $facts.stage=$Name
@@ -91,7 +91,7 @@ function Assert-Archive([string]$Root,[hashtable]$Entries) {
   }
 }
 try {
-  $runRoot=Join-Path $env:RUNNER_TEMP ('kar13-hosted-'+[guid]::NewGuid().ToString('N'))
+  $runRoot=Join-Path $env:RUNNER_TEMP ('kareero-desktop-hosted-'+[guid]::NewGuid().ToString('N'))
   if(Test-Path -LiteralPath $runRoot){throw 'RUN_ROOT_EXISTS'}
   [void][IO.Directory]::CreateDirectory($runRoot)
   $env:CARGO_TARGET_DIR=Join-Path $runRoot 'target'

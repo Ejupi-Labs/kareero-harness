@@ -15,6 +15,14 @@ describe('native contract validation', () => {
     expect(validateDraft('A', 'X\u0085Y')).toEqual({ ok: true, title: 'A', aim: 'X\u0085Y' });
   });
 
+  it('keeps content next to a byte order mark and trims Unicode spaces from either edge', () => {
+    const title = '\uFEFF 🧪\u2003研究 \uFEFF';
+    expect(validateDraft('\u0085' + title + '\u3000', '\r\n Cité\r\n🧪\r End \u0085')).toEqual({
+      ok: true, title, aim: 'Cité\n🧪\n End',
+    });
+    expect(validateDraft(title, '\u0085\u3000')).toEqual({ ok: true, title, aim: null });
+  });
+
   it('enforces scalar limits, forbidden characters and rejects unpaired surrogates', () => {
     expect(validateDraft('😀'.repeat(200), '')).toMatchObject({ ok: true });
     expect(validateDraft('😀'.repeat(201), '')).toMatchObject({ ok: false, field: 'title' });
@@ -53,6 +61,35 @@ describe('typed native adapter', () => {
     expect(await adapter.create(request)).toEqual({ ok: false, code: 'save_outcome_unknown' });
     expect(await adapter.create(request)).toEqual({ ok: false, code: 'save_outcome_unknown' });
     expect(call).toHaveBeenLastCalledWith('create_goal', { input: request });
+  });
+
+  it('reads an exact saved-goal page and continues at the last returned ID', async () => {
+    const first = { id, title: saved.title, createdAt: saved.createdAt };
+    const second = { ...first, id: otherId };
+    const call = vi.fn().mockResolvedValueOnce({ goals: [first], nextGoalId: id })
+      .mockResolvedValueOnce({ goals: [second], nextGoalId: null });
+    const adapter = createGoalAdapter(call);
+    expect(await adapter.listSavedGoals()).toEqual({ ok: true, value: { goals: [first], nextGoalId: id } });
+    expect(await adapter.listSavedGoals(id)).toEqual({ ok: true, value: { goals: [second], nextGoalId: null } });
+    expect(call.mock.calls).toEqual([
+      ['list_saved_goals', { input: {} }],
+      ['list_saved_goals', { input: { afterGoalId: id } }],
+    ]);
+  });
+
+  it('withholds duplicate, stale and unbound saved-goal pages', async () => {
+    const goal = { id, title: saved.title, createdAt: saved.createdAt };
+    const call = vi.fn().mockResolvedValueOnce({ goals: [goal, goal], nextGoalId: null })
+      .mockResolvedValueOnce({ goals: [goal], nextGoalId: otherId })
+      .mockResolvedValueOnce({ goals: [goal], nextGoalId: id })
+      .mockRejectedValueOnce({ code: 'goal_not_found' });
+    const adapter = createGoalAdapter(call);
+    expect(await adapter.listSavedGoals()).toEqual({ ok: false, code: 'store_unavailable' });
+    expect(await adapter.listSavedGoals()).toEqual({ ok: false, code: 'store_unavailable' });
+    expect(await adapter.listSavedGoals(id)).toEqual({ ok: false, code: 'store_unavailable' });
+    expect(await adapter.listSavedGoals(id)).toEqual({ ok: false, code: 'goal_not_found' });
+    expect(await adapter.listSavedGoals('invalid')).toEqual({ ok: false, code: 'goal_not_found' });
+    expect(call).toHaveBeenCalledTimes(4);
   });
 
   it('accepts title-only confirmation, and treats transport or unrecognized errors as unknown', async () => {

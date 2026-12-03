@@ -1,0 +1,491 @@
+import { mountApplicationPacket } from './application-packet';
+import './vacancy-search.css';
+import { mountVacancyAssessment } from './vacancy-assessment';
+import {
+  createVacancyAdapter, sameFields, VacancyError, type ReadRequest, type SavedVacancy, type SwissLocation,
+  type SourceObservation, type Vacancy, type VacancyAdapter, type VacancyBrief, type VacancyResult, type VacancyReview,
+} from './vacancy-reads';
+
+const cantons: Record<string, string> = {
+  AG: 'Aargau', AI: 'Appenzell Innerrhoden', AR: 'Appenzell Ausserrhoden', BE: 'Bern',
+  BL: 'Basel-Landschaft', BS: 'Basel-Stadt', FR: 'Fribourg', GE: 'Geneva', GL: 'Glarus',
+  GR: 'Graubünden', JU: 'Jura', LU: 'Lucerne', NE: 'Neuchâtel', NW: 'Nidwalden', OW: 'Obwalden',
+  SG: 'St. Gallen', SH: 'Schaffhausen', SO: 'Solothurn', SZ: 'Schwyz', TG: 'Thurgau', TI: 'Ticino',
+  UR: 'Uri', VD: 'Vaud', VS: 'Valais', ZG: 'Zug', ZH: 'Zürich',
+};
+const geography: Record<string, string> = {
+  physical_ch: 'Physical workplace in Switzerland', remote_ch_eligible: 'Remote from Switzerland',
+  multi_country_ch: 'Switzerland among several countries', ambiguous: 'Swiss workplace unclear',
+  not_ch: 'Outside the Swiss scope', unknown: 'Workplace unknown',
+};
+const fieldNames: Record<string, string> = {
+  q: 'Role terms', limit: 'Results per page', canton: 'Canton', location_class: 'Work location',
+  contract_type: 'Contract type', offset: 'Starting offset', id: 'Panta listing ID',
+};
+const errors: Record<string, string> = {
+  validation: 'Check the terms and filters. Use generic role words and leave personal details out.',
+  invalid_brief: 'Panta could not use this brief. Check the terms and filters.',
+  invalid_request: 'These terms or filters could not be used. Edit your search.',
+  access_refused: 'Panta refused access to this request.',
+  missing_detail: 'Panta could not return this listing. Its current availability is unknown.',
+  rate_limited: 'Panta has paused requests from Kareero.', wait_until: 'Please wait before another request to Panta.',
+  provider_unavailable: 'Panta is temporarily unavailable.', timeout: 'Panta did not answer in time.',
+  network_unreachable: 'Kareero could not reach Panta. You can reopen saved vacancies offline.',
+  transport_unavailable: 'The connection to Panta is unavailable.',
+  invalid_response: 'Kareero could not verify the returned information.',
+  unsupported_endpoint: 'Panta no longer supports this request.', unexpected_http_status: 'Panta returned an unexpected response.',
+  budget_exhausted: 'This search has reached its request limit.',
+  already_attempted: 'This request has already been attempted.', retry_not_eligible: 'This request cannot be retried.',
+  unsettled_attempt: 'The earlier request has no confirmed outcome yet.',
+  clock_changed: 'Kareero cannot verify the waiting period after a clock change.',
+  stale_review: 'This review has expired. Review the request again.', stale_read: 'This result is no longer available for that action.',
+  unavailable_selection: 'This listing is unavailable for that action.', goal_not_found: 'This goal is no longer available.',
+  store_unavailable: 'Kareero could not confirm the local operation. Reopen saved vacancies to check.',
+  source_unavailable: 'This source link is no longer available for opening. Check the original link before using it.',
+  open_unavailable: 'Kareero could not open your browser. You can copy the link instead.',
+};
+const errorCopy = (code: string | null, until: number | null) =>
+  (errors[code ?? ''] ?? 'Kareero could not confirm an outcome for this request.')
+  + (until === null ? '' : ' Earliest next request: ' + new Date(until).toISOString() + '.');
+const labels = { search: 'Search with Panta', next_page: 'Read next page with Panta', detail: 'Read details with Panta' };
+type Observed = { lead: Vacancy; readId: string; receivedAt: string };
+type Screen = 'home' | 'brief' | 'review' | 'result' | 'saved';
+const emptyBrief = (): VacancyBrief => ({ terms: '', canton: null, location: null, internshipOnly: false });
+
+export function mountVacancySearch(host: HTMLElement, goalId: string, api: VacancyAdapter = createVacancyAdapter()) {
+  const doc = host.ownerDocument;
+  let alive = true;
+  let epoch = 0;
+  let listVersion = 0;
+  let screen: Screen = 'home';
+  let brief = emptyBrief();
+  let review: VacancyReview | null = null;
+  let result: VacancyResult | null = null;
+  let lastRequest: VacancyReview | null = null;
+  let returned: Observed[] = [];
+  let saved: SavedVacancy | null = null;
+  let stored: SavedVacancy[] = [];
+  let shelfState: 'loading' | 'ready' | 'failed' = 'loading';
+  let busy = '';
+  let note = '';
+  let assessment: ReturnType<typeof mountVacancyAssessment> | null = null;
+  let termProposals: ReturnType<typeof mountRoleProposals> | null = null;
+  let waitTimer: ReturnType<typeof setTimeout> | null = null;
+  host.classList.add('vacancy-search');
+
+  function el<K extends keyof HTMLElementTagNameMap>(tag: K, value?: string, style?: string) {
+    const node = doc.createElement(tag);
+    if (value !== undefined) node.textContent = value;
+    if (style) node.className = style;
+    return node;
+  }
+  const status = el('p', '', 'vacancy-notice');
+  status.setAttribute('role', 'status');
+  const body = el('div');
+  host.replaceChildren(body, status);
+  function action(label: string, run: () => void, primary = false) {
+    const button = el('button', label, 'button ' + (primary ? 'button-primary' : 'button-secondary'));
+    button.type = 'button';
+    button.addEventListener('click', run);
+    return button;
+  }
+  function actions(...buttons: HTMLButtonElement[]) {
+    const row = el('div', undefined, 'actions');
+    row.append(...buttons);
+    return row;
+  }
+  function facts(pairs: [string, string | null][]) {
+    const list = el('dl', undefined, 'vacancy-facts');
+    for (const [label, value] of pairs) list.append(el('dt', label), el('dd', value ?? 'Unknown'));
+    return list;
+  }
+  function heading(parent: HTMLElement, value: string) {
+    const title = el('h2', value);
+    title.tabIndex = -1;
+    parent.append(title);
+    return title;
+  }
+  function invalidate() {
+    epoch++;
+    termProposals?.dispose();
+    termProposals = null;
+    assessment?.dispose(); assessment=null;
+    if (waitTimer !== null) clearTimeout(waitTimer);
+    waitTimer = null;
+    if (review) void api.dismiss(review).catch(() => {});
+    review = null;
+    busy = '';
+  }
+  function go(next: Screen, message = '') {
+    invalidate();
+    screen = next;
+    note = message;
+    draw(true);
+  }
+  function localHome(message = '') { go('home', message); void refreshShelf(); }
+  async function refreshShelf() {
+    const seq = ++listVersion;
+    try {
+      const rows = await api.list(goalId);
+      if (!alive || seq !== listVersion) return;
+      stored = rows;
+      shelfState = 'ready';
+    } catch {
+      if (!alive || seq !== listVersion) return;
+      shelfState = 'failed';
+    }
+    const shelf = body.querySelector<HTMLElement>('.vacancy-shelf');
+    if (screen === 'home' && shelf) drawShelf(shelf);
+  }
+  function failed(e: unknown) {
+    return e instanceof VacancyError ? errorCopy(e.code, e.retryAfterMs) : 'Kareero could not confirm this operation.';
+  }
+  function at(seq: number) { return alive && epoch === seq; }
+  async function prepare(request: ReadRequest) {
+    if (busy) return;
+    invalidate();
+    const seq = epoch;
+    busy = 'Preparing the request for review…';
+    note = '';
+    draw(true);
+    try {
+      const next = await api.prepare(request);
+      if (!at(seq)) { void api.dismiss(next).catch(() => {}); return; }
+      if (request.operation === 'retry' || request.operation === 'next_page') {
+        const offset = next.fields.find(field => field.name === 'offset');
+        const matches = lastRequest && (request.operation === 'retry'
+          ? lastRequest.operation === next.operation && sameFields(lastRequest.fields, next.fields)
+          : !!offset && /^[1-9]\d*$/u.test(offset.value) && sameFields(lastRequest.fields, next.fields.filter(field => field.name !== 'offset')));
+        if (!matches) {
+          void api.dismiss(next).catch(() => {});
+          throw new VacancyError('invalid_response');
+        }
+      }
+      busy = '';
+      review = next;
+      screen = 'review';
+    } catch (e) {
+      if (!at(seq)) return;
+      busy = '';
+      note = failed(e);
+    }
+    drawOwned();
+  }
+  async function confirm() {
+    if (busy || !review) return;
+    const grant = review;
+    review = null;
+    const seq = ++epoch;
+    busy = 'Waiting for Panta…';
+    draw(true);
+    try {
+      const next = await api.confirm(grant);
+      if (!at(seq)) return;
+      result = next;
+      lastRequest = grant;
+      if (next.status !== 'failed') {
+        if (grant.operation === 'search') returned = [];
+        for (const lead of next.leads) {
+          const existing = returned.findIndex(row => row.lead.listingId === lead.listingId);
+          const item = { lead, receivedAt: next.receivedAt, readId: next.readId };
+          if (existing < 0) returned.push(item);
+          else if (grant.operation === 'detail') returned.splice(existing, 1, item);
+        }
+      }
+      screen = 'result';
+      note = '';
+    } catch (e) {
+      if (!at(seq)) return;
+      note = failed(e);
+      screen = result ? 'result' : 'brief';
+    }
+    busy = '';
+    drawOwned();
+  }
+  async function keep(row: Observed) {
+    if (busy) return;
+    const seq = ++epoch;
+    busy = 'Saving the reference on this device…';
+    draw(true);
+    try {
+      const kept = await api.keep(goalId, row.readId, row.lead.listingId);
+      if (!at(seq)) return;
+      stored = [kept, ...stored.filter(item => item.vacancyId !== kept.vacancyId)];
+      note = 'Saved with this goal on this device.';
+    } catch (e) { if (!at(seq)) return; note = failed(e); }
+    busy = '';
+    drawOwned();
+  }
+  async function openSaved(id: string) {
+    if (busy) return;
+    const seq = ++epoch;
+    busy = 'Opening the saved reference…';
+    draw(true);
+    try {
+      const match = await api.get(goalId, id);
+      if (!at(seq)) return;
+      saved = match;
+      screen = match ? 'saved' : 'home';
+      note = match ? '' : 'This saved reference is no longer available.';
+    } catch (e) { if (!at(seq)) return; note = failed(e); }
+    busy = '';
+    drawOwned();
+  }
+
+  function drawShelf(shelf: HTMLElement) {
+    shelf.replaceChildren(el('h3', 'Saved vacancies'));
+    if (shelfState === 'loading') { shelf.append(el('p', 'Checking this device…')); return; }
+    if (shelfState === 'failed') {
+      shelf.append(el('p', 'Kareero could not check the saved references for this goal.'),
+        action('Check saved vacancies', () => void refreshShelf()));
+      return;
+    }
+    if (!stored.length) { shelf.append(el('p', 'No vacancies saved with this goal yet.', 'supporting')); return; }
+    for (const item of stored) {
+      const line = el('div', undefined, 'vacancy-saved-row');
+      line.append(el('span', item.lead.title), action('Open ' + item.lead.title, () => void openSaved(item.vacancyId)));
+      shelf.append(line);
+    }
+  }
+  function drawBrief(parent: HTMLElement) {
+    const form = el('form');
+    const terms = el('input');
+    terms.type = 'text'; terms.required = true; terms.maxLength = 200; terms.value = brief.terms;
+    terms.autocomplete = 'off'; terms.name = 'terms'; terms.id = 'vacancy-terms';
+    const termLabel = el('label', 'Role terms'); termLabel.htmlFor = terms.id;
+    const hint = el('p', 'For example, research coordinator. Leave names, contact details and personal notes out.', 'hint');
+    hint.id = 'vacancy-term-hint'; terms.setAttribute('aria-describedby', hint.id);
+    const field = el('div', undefined, 'field'); field.append(termLabel, hint, terms);
+    function select(name: string, label: string, all: string, values: Record<string, string>, selected: string | null) {
+      const wrap = el('div', undefined, 'field');
+      const control = el('select'); control.id = 'vacancy-' + name; control.name = name;
+      const title = el('label', label); title.htmlFor = control.id;
+      for (const [value, display] of Object.entries({ '': all, ...values })) {
+        const option = el('option', display); option.value = value; option.selected = value === (selected ?? '');
+        control.append(option);
+      }
+      wrap.append(title, control);
+      return { wrap, control };
+    }
+    const region = select('canton', 'Canton', 'All cantons', cantons, brief.canton);
+    const loc = select('location', 'Work location', 'Any Swiss location', {
+      physical_ch: geography.physical_ch, remote_ch_eligible: geography.remote_ch_eligible, multi_country_ch: geography.multi_country_ch,
+    }, brief.location);
+    const filters = el('div', undefined, 'vacancy-filters'); filters.append(region.wrap, loc.wrap);
+    const internship = el('input'); internship.type = 'checkbox'; internship.checked = brief.internshipOnly;
+    const typeLabel = el('label', undefined, 'vacancy-check'); typeLabel.append(internship, 'Internships only');
+    const submit = el('button', 'Review search', 'button button-primary'); submit.type = 'submit';
+    const suggestions = el('div');
+    termProposals?.dispose();
+    form.append(field, filters, typeLabel, actions(submit, action('Keep working locally', () => localHome())));
+    termProposals = mountRoleProposals(suggestions, goalId, terms);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      brief = { terms: terms.value.trim(), canton: region.control.value || null, location: (loc.control.value || null) as SwissLocation | null, internshipOnly: internship.checked };
+      const words = brief.terms.split(/\s+/u);
+      if (!brief.terms || new TextEncoder().encode(brief.terms).length > 200 || words.length > 12) {
+        note = 'Enter up to 12 role terms and 200 UTF-8 bytes.'; status.textContent = note; terms.focus(); return;
+      }
+      void prepare({ operation: 'search', goalId, ...brief });
+    });
+    parent.append(form, suggestions);
+  }
+  function drawReview(parent: HTMLElement, current: VacancyReview) {
+    parent.append(el('p', 'Only the fields below will go to Panta. Your goal and career profile stay on this device. Panta can see ordinary connection details such as your IP address.'));
+    parent.append(facts(current.fields.map(({ name, value }) => {
+      const display = name === 'location_class' ? geography[value] : name === 'canton' ? cantons[value] : undefined;
+      return [fieldNames[name] ?? name, display ? display + ' (' + value + ')' : value];
+    })));
+    const label = current.retry ? 'Retry with Panta' : labels[current.operation];
+    parent.append(actions(action(label, () => void confirm(), true), action('Edit search', () => go('brief')),
+      action('Keep working locally', () => localHome('Request dismissed. No fields were sent.'))));
+  }
+  function sourceActions(label: string, url: string, key: string | null, observation: SourceObservation) {
+    const buttons: HTMLButtonElement[] = [];
+    if (key) {
+      let opening = false;
+      const open = action(label, async () => {
+        if (opening) return;
+        opening = true;
+        const seq = epoch;
+        open.setAttribute('aria-busy', 'true');
+        try {
+          await api.openSource(goalId, observation, key);
+          if (at(seq)) status.textContent = 'Link sent to your browser.';
+        } catch (e) { if (at(seq)) status.textContent = failed(e); }
+        finally { opening = false; open.removeAttribute('aria-busy'); }
+      });
+      buttons.push(open);
+    }
+    buttons.push(action('Copy link', async () => {
+      const seq = epoch;
+      try {
+        await doc.defaultView!.navigator.clipboard.writeText(url);
+        if (at(seq)) status.textContent = 'Link copied.';
+      } catch { if (at(seq)) status.textContent = 'Select and copy the link shown above.'; }
+    }));
+    return actions(...buttons);
+  }
+  function drawLead(parent: HTMLElement, lead: Vacancy, received: string, observation: SourceObservation) {
+    parent.append(el('p', (lead.employer ?? 'Employer unknown') + ' · ' + (lead.locationText ?? geography[lead.locationClass] ?? 'Workplace unknown'), 'supporting'));
+    parent.append(el('p', 'Panta · Received ' + received, 'supporting'));
+    const evidence = el('details', undefined, 'vacancy-evidence');
+    evidence.append(el('summary', 'Workplace and source evidence'), facts([
+      ['Work location', geography[lead.locationClass] ?? 'Workplace unknown'], ['Contract type', lead.employmentType],
+      ['Active in index', lead.activeInIndex === null ? null : lead.activeInIndex ? 'Yes' : 'No'],
+    ]));
+    if (lead.matchedLocation) {
+      const match = lead.matchedLocation;
+      evidence.append(facts([
+        ['Matched workplace', match.locationText], ['Canton', match.canton], ['Location evidence', match.basis],
+        ['Workplace source', match.sourceId], ['Workplace posting', match.sourceJobId],
+        ['Workplace source link', match.sourceUrl && safeLink(match.sourceUrl) ? match.sourceUrl : null],
+      ]));
+    }
+    for (const country of lead.countries) {
+      evidence.append(facts([['Country in listing', country.countryCode], ['Eligibility type', country.eligibilityType],
+        ['Country evidence', country.evidence], ['Country evidence updated', country.updatedAt]]));
+    }
+    if (!lead.sources.length) parent.append(el('p', 'Original source, link and availability unknown.', 'supporting'));
+    for (const post of lead.sources) {
+      parent.append(el('p', (post.sourceName ?? 'Unidentified original source') + ' · Availability ' + post.availability
+        + ' · Last verified open ' + (post.verifiedOpenAt ?? 'unknown'), 'supporting'));
+      const area = el('div', undefined, 'vacancy-posting');
+      area.append(el('h4', post.sourceName ?? 'Unidentified original source'));
+      area.append(facts([
+        ['Source type', post.sourceKind], ['Source ID', post.sourceId], ['Posting ID', post.postingId],
+        ['Source reported availability', post.availability],
+        ['Freshness', post.freshness], ['Observed open', post.observedOpenAt], ['Verified open', post.verifiedOpenAt],
+        ['Last seen', post.lastSeenAt], ['Published', post.publishedAt],
+        ['Original source link', post.linkStatus === 'https' && post.sourceUrl && safeLink(post.sourceUrl) ? post.sourceUrl
+          : post.linkStatus === 'missing' ? 'Missing' : 'Unavailable for opening'],
+      ]));
+      if (post.linkStatus === 'https' && post.sourceUrl && safeLink(post.sourceUrl)) {
+        area.append(sourceActions('Open source listing', post.sourceUrl, post.openKey, observation));
+      }
+      evidence.append(area);
+    }
+    if (lead.jobUrl && safeLink(lead.jobUrl)) {
+      evidence.append(facts([['Listing link supplied by Panta', lead.jobUrl]]),
+        sourceActions('Open listing link', lead.jobUrl, lead.jobOpenKey, observation));
+    }
+    parent.append(evidence);
+  }
+  function drawResult(parent: HTMLElement, current: VacancyResult) {
+    const disposition = {
+      matches: 'Matching leads', empty: 'No listings returned for this search.',
+      filtered_out: 'The returned listings did not meet the chosen evidence filters.',
+      partial: 'The search is incomplete. More leads or evidence may exist.',
+      detail: 'Selected listing checked.', failed: errorCopy(current.errorCode, current.retryAfterMs),
+    };
+    parent.append(el('p', disposition[current.status], current.status === 'failed' ? 'feedback' : 'intro'));
+    parent.append(el('p', 'Received ' + current.receivedAt + (current.snapshotAt ? ' · Panta snapshot ' + current.snapshotAt : ' · Panta snapshot time unknown'), 'supporting'));
+    const counts = (['loaded','excluded','unresolved','duplicates'] as const)
+      .filter(field => current[field] !== null).map(field => current[field] + ' ' + field);
+    if (counts.length) parent.append(el('p', counts.join(' · '), 'supporting'));
+    if (current.localUpdate === 'updated') parent.append(el('p', 'Your saved reference was updated on this device.', 'supporting'));
+    if (current.localUpdate === 'unconfirmed') parent.append(el('p', 'Kareero could not confirm the update to your saved reference.', 'feedback'));
+    if (current.queryChanged) parent.append(el('p', 'Panta interpreted your terms as ' + (current.interpretedTerms.join(', ') || 'unknown') + '.', 'feedback'));
+    if (current.status === 'failed' && returned.length) parent.append(el('h3', 'Previously received for this goal'));
+    for (const row of returned) {
+      const item = el('article', undefined, 'vacancy-item');
+      item.append(el('h3', row.lead.title));
+      drawLead(item, row.lead, row.receivedAt, { kind: 'read', readId: row.readId, listingId: row.lead.listingId });
+      const buttons = [action('Save with this goal', () => void keep(row))];
+      if (current.canReadDetail && current.leads.some(v => v.listingId === row.lead.listingId)) {
+        buttons.push(action('Review detail request', () => void prepare({ operation: 'detail', goalId, fromReadId: current.readId, listingId: row.lead.listingId })));
+      }
+      item.append(actions(...buttons)); parent.append(item);
+    }
+    const buttons = [];
+    if (current.canRetry) {
+      const retry = action('Review retry', () => void prepare({ operation: 'retry', goalId, fromReadId: current.readId }));
+      const until = current.retryAfterMs;
+      if (until !== null) {
+        const update = () => {
+          const delay = until - Date.now();
+          retry.disabled = delay > 0;
+          if (delay > 0) waitTimer = setTimeout(update, Math.min(delay, 2_147_483_647));
+        };
+        update();
+      }
+      buttons.push(retry);
+    }
+    if (current.canReadNext) buttons.push(action('Review next page', () => void prepare({ operation: 'next_page', goalId, fromReadId: current.readId })));
+    if (current.hasMore && !current.canReadNext) parent.append(el('p', 'Panta reported another page. The current request limit has been reached.', 'supporting'));
+    buttons.push(action('Edit search', () => go('brief')), action('Back to saved vacancies', () => localHome()));
+    parent.append(actions(...buttons));
+  }
+  function drawOwned() {
+    const focus = host.contains(doc.activeElement);
+    draw(focus);
+  }
+  function draw(focus: boolean) {
+    if (waitTimer !== null) clearTimeout(waitTimer);
+    waitTimer = null;
+    const panel = el('section');
+    let title: HTMLHeadingElement;
+    if (busy) {
+      title = heading(panel, busy);
+      panel.append(actions(action('Keep working locally', () => localHome()), action('Edit search', () => go('brief'))));
+    } else if (screen === 'brief') {
+      title = heading(panel, 'Find Swiss vacancies'); drawBrief(panel);
+    } else if (screen === 'review' && review) {
+      title = heading(panel, 'Review your Panta request'); drawReview(panel, review);
+    } else if (screen === 'result' && result) {
+      title = heading(panel, 'Search results'); drawResult(panel, result);
+    } else if (screen === 'saved' && saved) {
+      title = heading(panel, saved.lead.title);
+      panel.append(el('p', 'Saved on this device · Panta', 'supporting'), facts([
+        ['Saved evidence from', saved.observedAt], ['Last check', saved.lastCheckedAt], ['Reference status', saved.state],
+      ]));
+      if (saved.state === 'unavailable') panel.append(el('p', 'The last check was unavailable. The earlier evidence is shown.'));
+      if (saved.lastCheckErrorCode) panel.append(el('p', errorCopy(saved.lastCheckErrorCode, null), 'supporting'));
+      drawLead(panel, saved.lead, saved.observedAt, { kind: 'saved', vacancyId: saved.vacancyId });
+      if (saved.previousObservation) {
+        const old = saved.previousObservation;
+        const history = el('details', undefined, 'vacancy-evidence');
+        history.append(el('summary', 'Previous observation'), facts([
+          ['Received', old.observedAt], ['Listing', old.lead.title], ['Employer', old.lead.employer],
+          ['Work location', geography[old.lead.locationClass]], ['Listed location', old.lead.locationText],
+        ]));
+        for (const post of old.lead.sources) {
+          history.append(facts([['Original source', post.sourceName], ['Availability then', post.availability],
+            ['Verified open', post.verifiedOpenAt]]));
+        }
+        panel.append(history);
+      }
+      panel.append(actions(action('Assess for this goal', () => {
+        if (!saved) return;
+        const scope={goalId,vacancyId:saved.vacancyId};
+        const place=el('div'); body.replaceChildren(place); status.textContent='';
+        assessment=mountVacancyAssessment(place,scope,()=>go('saved'));
+      },true),action('Prepare application packet', () => {
+        if(!saved)return;
+        const place=el('div');body.replaceChildren(place);status.textContent='';
+        assessment=mountApplicationPacket(place,{goalId,vacancyId:saved.vacancyId},()=>go('saved'));
+      }),action('Back to saved vacancies', () => localHome())));
+    } else {
+      title = heading(panel, 'Swiss vacancies');
+      panel.append(actions(action('Search Swiss vacancies', () => go('brief'), true)));
+      const shelf = el('section', undefined, 'vacancy-shelf'); drawShelf(shelf); panel.append(shelf);
+    }
+    body.replaceChildren(panel); status.textContent = note;
+    if (focus) title.focus();
+  }
+  draw(false);
+  void refreshShelf();
+  return { dispose() { alive = false; invalidate(); host.replaceChildren(); } };
+}
+
+function safeLink(value: string) {
+  try {
+    const url = new URL(value);
+    const domain = url.hostname.replace(/\.$/u, '');
+    return value === value.trim() && !/[\\\u0000-\u001f]/u.test(value) && url.protocol === 'https:'
+      && !url.username && !url.password && !url.port && domain.includes('.') && !/^[\d.]+$/u.test(domain)
+      && !/\.(?:localhost|local|internal|home\.arpa)$/u.test(domain);
+  } catch { return false; }
+}
+
+import { mountRoleProposals } from './role-proposals';

@@ -1,0 +1,349 @@
+use std::{
+    future::Future,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
+use url::Url;
+use uuid::Uuid;
+
+use crate::{
+    JobDetail, JobLead, ProviderFailure, RetryDelay, ReviewedBrief, SearchPage,
+    budget::{Budget, Settlement},
+    transport::{self, Reply},
+};
+
+#[cfg(test)]
+#[path = "access_tests.rs"]
+mod tests;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AttemptKind {
+    Initial,
+    Retry,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AccessError {
+    NoCurrentReview,
+    LocalStateUnavailable,
+    TransportInitializationFailed,
+    ClockChanged,
+    /// No new reads are possible until the prior attempt is known to have settled.
+    UnsettledAttempt,
+    /// Unix milliseconds. i64::MAX denotes a provider hold without a representable expiry.
+    WaitUntil(i64),
+    BriefBudgetExhausted,
+    AlreadyAttempted,
+    RetryNotEligible,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReadFailure {
+    Source(ProviderFailure),
+    Timeout,
+    NetworkUnreachable,
+    TransportUnavailable,
+    InvalidRequest,
+}
+
+impl ReadFailure {
+    fn settlement(self) -> Settlement {
+        match self {
+            Self::Source(
+                ProviderFailure::RateLimited(delay) | ProviderFailure::Unavailable(delay),
+            ) => Settlement::Retry {
+                delay,
+                provider_wide: true,
+            },
+            Self::Timeout | Self::NetworkUnreachable | Self::TransportUnavailable => {
+                Settlement::Retry {
+                    delay: RetryDelay::Seconds(10),
+                    provider_wide: false,
+                }
+            }
+            _ => Settlement::Finished,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Query {
+    First(ReviewedBrief),
+    Next(Arc<SearchPage>),
+    Detail(Box<JobLead>),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OperationKind {
+    Search,
+    NextPage,
+    Detail,
+}
+
+/// A new search owns one brief budget. Hold this operation while editing or
+/// declining its confirmation, and reuse it for an explicit retry of that read.
+#[derive(Clone, Debug)]
+pub struct ReadOperation {
+    brief: Uuid,
+    url: Url,
+    query: Query,
+}
+
+impl ReadOperation {
+    pub fn first(brief: ReviewedBrief) -> Self {
+        Self {
+            brief: Uuid::new_v4(),
+            url: brief.first_page_url(),
+            query: Query::First(brief),
+        }
+    }
+    fn kind(&self) -> OperationKind {
+        match self.query {
+            Query::First(_) => OperationKind::Search,
+            Query::Next(_) => OperationKind::NextPage,
+            Query::Detail(_) => OperationKind::Detail,
+        }
+    }
+    fn decode(&self, reply: &Reply) -> Result<ReadData, ReadFailure> {
+        let response = reply.response();
+        let data = match &self.query {
+            Query::First(brief) => brief.read_first_page(&response),
+            Query::Next(page) => page.read_next_page(&response),
+            Query::Detail(lead) => {
+                return lead
+                    .read_detail(&response)
+                    .map(|d| ReadData::Detail(Box::new(d)))
+                    .map_err(ReadFailure::Source);
+            }
+        }
+        .map_err(ReadFailure::Source)?;
+        Ok(ReadData::Page(PageRead {
+            brief: self.brief,
+            page: Arc::new(data),
+        }))
+    }
+}
+
+/// Follow-up operations can only use a continuation or a lead actually returned
+/// for this brief. No renderer-provided URL or raw ID is passed to the HTTP client.
+#[derive(Clone, Debug)]
+pub struct PageRead {
+    brief: Uuid,
+    page: Arc<SearchPage>,
+}
+impl PageRead {
+    pub fn page(&self) -> &SearchPage {
+        &self.page
+    }
+    pub fn next(&self) -> Option<ReadOperation> {
+        Some(ReadOperation {
+            brief: self.brief,
+            url: self.page.next_page_url()?,
+            query: Query::Next(self.page.clone()),
+        })
+    }
+    pub fn detail(&self, id: &str) -> Option<ReadOperation> {
+        let lead = self.page.leads.iter().find(|lead| lead.id() == id)?;
+        Some(ReadOperation {
+            brief: self.brief,
+            url: lead.detail_url(),
+            query: Query::Detail(Box::new(lead.clone())),
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum ReadData {
+    Page(PageRead),
+    Detail(Box<JobDetail>),
+}
+
+/// The receipt belongs to the reviewed operation even if the user moved on.
+#[derive(Clone, Debug)]
+pub struct ReadReceipt {
+    pub consent_id: Uuid,
+    pub brief_id: Uuid,
+    pub provider_request_id: Option<String>,
+    pub outcome: Result<ReadData, ReadFailure>,
+}
+
+/// Display the provider, operation and the decoded fields in this exact URL.
+/// The nonce and brief ID are app-local and never appear in the outbound request.
+#[derive(Clone, Debug)]
+pub struct ReadPreview {
+    pub consent_id: Uuid,
+    pub brief_id: Uuid,
+    pub provider: &'static str,
+    pub operation: OperationKind,
+    pub attempt: AttemptKind,
+    pub url: Url,
+}
+
+struct Pending {
+    id: Uuid,
+    operation: ReadOperation,
+    attempt: AttemptKind,
+}
+
+/// The host owns one instance per application window/session. The budget and
+/// provider hold are shared by all sessions using the same existing local profile.
+pub struct PantaAccess {
+    current: Mutex<Option<Pending>>,
+    budget: Arc<Mutex<Budget>>,
+    client: reqwest::Client,
+}
+
+fn millis(time: OffsetDateTime) -> i64 {
+    (time.unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+impl PantaAccess {
+    pub fn open(profile: &Path) -> Result<Self, AccessError> {
+        let client = transport::client().map_err(|_| AccessError::TransportInitializationFailed)?;
+        Ok(Self {
+            current: Mutex::new(None),
+            budget: Arc::new(Mutex::new(Budget::open(profile)?)),
+            client,
+        })
+    }
+    /// Replacing the pending review automatically retires its previous consent.
+    pub fn review(
+        &self,
+        operation: &ReadOperation,
+        attempt: AttemptKind,
+    ) -> Result<ReadPreview, AccessError> {
+        let mut current = self
+            .current
+            .lock()
+            .map_err(|_| AccessError::LocalStateUnavailable)?;
+        let id = Uuid::new_v4();
+        *current = Some(Pending {
+            id,
+            operation: operation.clone(),
+            attempt,
+        });
+        Ok(ReadPreview {
+            consent_id: id,
+            brief_id: operation.brief,
+            provider: crate::INDEX_NAME,
+            operation: operation.kind(),
+            attempt,
+            url: operation.url.clone(),
+        })
+    }
+    /// A late dismissal cannot clear another currently displayed review.
+    pub fn dismiss(&self, consent_id: Uuid) -> Result<bool, AccessError> {
+        let mut current = self
+            .current
+            .lock()
+            .map_err(|_| AccessError::LocalStateUnavailable)?;
+        if current.as_ref().is_some_and(|p| p.id == consent_id) {
+            *current = None;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Call only from the user's deliberate confirmation of the displayed preview.
+    pub async fn confirm(&self, consent_id: Uuid) -> Result<ReadReceipt, AccessError> {
+        let client = self.client.clone();
+        self.confirm_with(
+            consent_id,
+            move |url| async move { transport::get(&client, url).await },
+            OffsetDateTime::now_utc,
+        )
+        .await
+    }
+
+    /// Application integration tests provide response bytes while retaining the
+    /// exact authorization, admission, decoder and settlement path. Enabling
+    /// this feature adds no endpoint or network transport override.
+    #[cfg(feature = "fixture-responses")]
+    pub async fn confirm_fixture(
+        &self,
+        consent_id: Uuid,
+        status: u16,
+        content_type: Option<&str>,
+        retry_after: Option<&str>,
+        body: Vec<u8>,
+    ) -> Result<ReadReceipt, AccessError> {
+        let reply = Reply {
+            status,
+            content_type: content_type.map(str::to_owned),
+            retry_after: retry_after.map(str::to_owned),
+            request_id: None,
+            received_at: OffsetDateTime::now_utc(),
+            body,
+        };
+        self.confirm_with(
+            consent_id,
+            move |_| async move { Ok(reply) },
+            OffsetDateTime::now_utc,
+        )
+        .await
+    }
+
+    async fn confirm_with<F, Fut, C>(
+        &self,
+        consent_id: Uuid,
+        read: F,
+        clock: C,
+    ) -> Result<ReadReceipt, AccessError>
+    where
+        F: FnOnce(Url) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Reply, ReadFailure>> + Send,
+        C: Fn() -> OffsetDateTime + Send + 'static,
+    {
+        let pending = {
+            let mut current = self
+                .current
+                .lock()
+                .map_err(|_| AccessError::LocalStateUnavailable)?;
+            if current.as_ref().is_none_or(|p| p.id != consent_id) {
+                return Err(AccessError::NoCurrentReview);
+            }
+            current.take().ok_or(AccessError::NoCurrentReview)?
+        };
+        let request = pending.operation;
+        let key: [u8; 32] = Sha256::digest(request.url.as_str().as_bytes()).into();
+        self.budget
+            .lock()
+            .map_err(|_| AccessError::LocalStateUnavailable)?
+            .reserve(
+                consent_id,
+                request.brief,
+                &key,
+                pending.attempt,
+                millis(clock()),
+            )?;
+        let budget = Arc::clone(&self.budget);
+        // Once admitted, settlement is owned by this task even if the UI drops
+        // its waiter. Across abrupt process exit the persisted in-flight row
+        // prevents a duplicate request or bypass of an unobserved provider hold.
+        tokio::spawn(async move {
+            let (request_id, outcome) = match read(request.url.clone()).await {
+                Ok(reply) => (reply.request_id.clone(), request.decode(&reply)),
+                Err(failure) => (None, Err(failure)),
+            };
+            let settlement = match &outcome {
+                Ok(_) => Settlement::Finished,
+                Err(e) => e.settlement(),
+            };
+            budget
+                .lock()
+                .map_err(|_| AccessError::LocalStateUnavailable)?
+                .settle(consent_id, settlement, millis(clock()))?;
+            Ok(ReadReceipt {
+                consent_id,
+                brief_id: request.brief,
+                provider_request_id: request_id,
+                outcome,
+            })
+        })
+        .await
+        .map_err(|_| AccessError::UnsettledAttempt)?
+    }
+}

@@ -9,13 +9,17 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use time::{OffsetDateTime, format_description::BorrowedFormatItem, macros::format_description};
 
 use crate::goals::{
-    CreateGoalInput, ErrorCode, Goal, GoalError, GoalSummary, Today, normalize_input, validate_id,
+    CreateGoalInput, ErrorCode, Goal, GoalError, GoalSummary, SavedGoalPage, Today,
+    normalize_input, validate_id,
 };
 
 const SCHEMA: &str = "CREATE TABLE goals (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, aim TEXT, created_at TEXT NOT NULL)";
 const TIMESTAMP: &[BorrowedFormatItem<'_>] =
     format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z");
 const BUSY_TIMEOUT: Duration = Duration::from_millis(500);
+// Cover first creation and all local opens so a create_new descriptor cannot
+// close after a different thread has opened the same goal database in SQLite.
+static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Clone)]
 pub struct GoalStore {
@@ -29,8 +33,9 @@ impl GoalStore {
         }
     }
 
-    fn connection(&self) -> Result<Connection, GoalError> {
+    pub(crate) fn connection(&self) -> Result<Connection, GoalError> {
         let unavailable = || GoalError::code(ErrorCode::StoreUnavailable);
+        let opening = OPENING.lock().map_err(|_| unavailable())?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
@@ -54,8 +59,11 @@ impl GoalStore {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
             Err(_) => return Err(unavailable()),
         }
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI;
         let mut db = Connection::open_with_flags(&path, flags).map_err(|_| unavailable())?;
+        drop(opening);
         db.busy_timeout(BUSY_TIMEOUT).map_err(|_| unavailable())?;
         let check: String = db
             .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
@@ -122,6 +130,166 @@ impl GoalStore {
         })
     }
 
+    fn existing_connection(
+        &self,
+    ) -> Result<Option<(Connection, crate::store_file::StoreFile)>, GoalError> {
+        let unavailable = || GoalError::code(ErrorCode::StoreUnavailable);
+        let opening = OPENING.lock().map_err(|_| unavailable())?;
+        if !crate::store_file::directory_exists(&self.directory).map_err(|_| unavailable())? {
+            return Ok(None);
+        }
+        let path = self.directory.join("goals.sqlite3");
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                for suffix in ["-journal", "-wal", "-shm"] {
+                    let mut name = path.as_os_str().to_os_string();
+                    name.push(suffix);
+                    match fs::symlink_metadata(PathBuf::from(name)) {
+                        Err(error) if error.kind() == ErrorKind::NotFound => (),
+                        _ => return Err(unavailable()),
+                    }
+                }
+                match fs::symlink_metadata(&path) {
+                    Err(error) if error.kind() == ErrorKind::NotFound => (),
+                    _ => return Err(unavailable()),
+                }
+                return Ok(None);
+            }
+            Ok(m) if m.file_type().is_file() && !m.file_type().is_symlink() => (),
+            _ => return Err(unavailable()),
+        }
+        let binding = crate::store_file::StoreFile::bind(&self.directory, "goals.sqlite3", false)
+            .map_err(|_| unavailable())?;
+        #[cfg(windows)]
+        binding.rollback_header(false).map_err(|_| unavailable())?;
+        let db = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(|_| unavailable())?;
+        drop(opening);
+        #[cfg(unix)]
+        binding
+            .rollback_header(&db, false)
+            .map_err(|_| unavailable())?;
+        db.busy_timeout(BUSY_TIMEOUT).map_err(|_| unavailable())?;
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|_| unavailable())?;
+        let check: String = db
+            .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
+            .map_err(|_| unavailable())?;
+        let journal: String = db
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .map_err(|_| unavailable())?;
+        if version != 1 || check != "ok" || !journal.eq_ignore_ascii_case("delete") {
+            return Err(unavailable());
+        }
+        validate_schema(&db)?;
+        let mut stmt = db
+            .prepare("SELECT type,name,sql FROM sqlite_schema ORDER BY name")
+            .map_err(|_| unavailable())?;
+        let objects: Vec<(String, String, Option<String>)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(|_| unavailable())?
+            .collect::<Result<_, _>>()
+            .map_err(|_| unavailable())?;
+        if objects
+            != vec![
+                (
+                    "table".to_owned(),
+                    "goals".to_owned(),
+                    Some(SCHEMA.to_owned()),
+                ),
+                (
+                    "index".to_owned(),
+                    "sqlite_autoindex_goals_1".to_owned(),
+                    None,
+                ),
+            ]
+        {
+            return Err(unavailable());
+        }
+        drop(stmt);
+        binding.recheck().map_err(|_| unavailable())?;
+        Ok(Some((db, binding)))
+    }
+
+    pub fn get_existing_goal(&self, id: &str) -> Result<Goal, GoalError> {
+        validate_id(id)?;
+        let (db, binding) = self
+            .existing_connection()?
+            .ok_or_else(|| GoalError::code(ErrorCode::GoalNotFound))?;
+        let result = db
+            .query_row(
+                "SELECT id,title,aim,created_at FROM goals WHERE id=?1",
+                [id],
+                read_goal,
+            )
+            .optional()
+            .map_err(|_| GoalError::code(ErrorCode::StoreUnavailable))?;
+        binding
+            .recheck()
+            .map_err(|_| GoalError::code(ErrorCode::StoreUnavailable))?;
+        result.ok_or_else(|| GoalError::code(ErrorCode::GoalNotFound))
+    }
+
+    /// Page existing rows without creating or changing the goal store.
+    pub fn list_saved_goals(
+        &self,
+        after_goal_id: Option<&str>,
+    ) -> Result<SavedGoalPage, GoalError> {
+        if let Some(id) = after_goal_id {
+            validate_id(id)?;
+        }
+        let unavailable = || GoalError::code(ErrorCode::StoreUnavailable);
+        let Some((db, binding)) = self.existing_connection()? else {
+            return if after_goal_id.is_none() {
+                Ok(SavedGoalPage {
+                    goals: Vec::new(),
+                    next_goal_id: None,
+                })
+            } else {
+                Err(GoalError::code(ErrorCode::GoalNotFound))
+            };
+        };
+        let anchor: Option<(String, String)> = if let Some(id) = after_goal_id {
+            let anchor = db
+                .query_row("SELECT created_at,id FROM goals WHERE id=?1", [id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()
+                .map_err(|_| unavailable())?;
+            binding.recheck().map_err(|_| unavailable())?;
+            Some(anchor.ok_or_else(|| GoalError::code(ErrorCode::GoalNotFound))?)
+        } else {
+            None
+        };
+        let mut stmt = db.prepare("SELECT id,title,aim,created_at FROM goals WHERE (?1 IS NULL OR created_at < ?1 OR (created_at = ?1 AND id < ?2)) ORDER BY created_at DESC,id DESC LIMIT 21").map_err(|_| unavailable())?;
+        let mut goals: Vec<GoalSummary> = stmt
+            .query_map(
+                params![anchor.as_ref().map(|a| &a.0), anchor.as_ref().map(|a| &a.1)],
+                read_goal,
+            )
+            .map_err(|_| unavailable())?
+            .map(|row| row.map(GoalSummary::from))
+            .collect::<Result<_, _>>()
+            .map_err(|_| unavailable())?;
+        let next_goal_id = if goals.len() > 20 {
+            goals.truncate(20);
+            goals.last().map(|g| g.id.clone())
+        } else {
+            None
+        };
+        binding.recheck().map_err(|_| unavailable())?;
+        Ok(SavedGoalPage {
+            goals,
+            next_goal_id,
+        })
+    }
+
     pub fn get_goal(&self, id: &str) -> Result<Goal, GoalError> {
         validate_id(id)?;
         let db = self.connection()?;
@@ -180,8 +348,8 @@ impl GoalStore {
                 Err(GoalError::code(ErrorCode::RequestConflict))
             };
         }
-        let created_at = match OffsetDateTime::now_utc().format(TIMESTAMP) {
-            Ok(value) => value,
+        let goal = match insert_new_goal(&transaction, &input) {
+            Ok(goal) => goal,
             Err(_) => {
                 return Err(if transaction.rollback().is_ok() {
                     no_write()
@@ -190,17 +358,6 @@ impl GoalStore {
                 });
             }
         };
-        let inserted = transaction.execute(
-            "INSERT INTO goals(id,title,aim,created_at) VALUES (?1,?2,?3,?4)",
-            params![input.id, input.title, input.aim, created_at],
-        );
-        if inserted.is_err() {
-            return Err(if transaction.rollback().is_ok() {
-                no_write()
-            } else {
-                unknown()
-            });
-        }
         if fail_before_commit() {
             return Err(if transaction.rollback().is_ok() {
                 no_write()
@@ -208,15 +365,27 @@ impl GoalStore {
                 unknown()
             });
         }
-        let goal = Goal {
-            id: input.id,
-            title: input.title,
-            aim: input.aim,
-            created_at,
-        };
         transaction.commit().map_err(|_| unknown())?;
         if lose_ack() { Err(unknown()) } else { Ok(goal) }
     }
+}
+
+pub(crate) fn insert_new_goal(db: &Connection, input: &CreateGoalInput) -> Result<Goal, GoalError> {
+    let no_write = || GoalError::code(ErrorCode::SaveNotWritten);
+    let created_at = OffsetDateTime::now_utc()
+        .format(TIMESTAMP)
+        .map_err(|_| no_write())?;
+    db.execute(
+        "INSERT INTO main.goals(id,title,aim,created_at) VALUES (?1,?2,?3,?4)",
+        params![input.id, input.title, input.aim, created_at],
+    )
+    .map_err(|_| no_write())?;
+    Ok(Goal {
+        id: input.id.clone(),
+        title: input.title.clone(),
+        aim: input.aim.clone(),
+        created_at,
+    })
 }
 
 fn read_goal(row: &rusqlite::Row<'_>) -> rusqlite::Result<Goal> {
@@ -228,7 +397,7 @@ fn read_goal(row: &rusqlite::Row<'_>) -> rusqlite::Result<Goal> {
     })
 }
 
-fn validate_schema(db: &Connection) -> Result<(), GoalError> {
+pub(crate) fn validate_schema(db: &Connection) -> Result<(), GoalError> {
     let unavailable = || GoalError::code(ErrorCode::StoreUnavailable);
     let schema: Option<String> = db
         .query_row(
@@ -268,6 +437,91 @@ fn is_pristine_empty(db: &Connection) -> Result<bool, GoalError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "child-only independent goal writer"]
+    fn independent_goal_writer_probe() {
+        let path = std::env::var_os("KAREERO_GOAL_LOCK_PROBE").expect("owned child path");
+        let db = Connection::open(path).unwrap();
+        db.busy_timeout(Duration::from_millis(100)).unwrap();
+        let error = db.execute_batch("BEGIN IMMEDIATE").unwrap_err();
+        assert!(
+            matches!(error, rusqlite::Error::SqliteFailure(code, _) if code.code == rusqlite::ErrorCode::DatabaseBusy || code.code == rusqlite::ErrorCode::DatabaseLocked)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_goal_read_does_not_release_local_goal_writer_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = GoalStore::new(temp.path());
+        let input = CreateGoalInput {
+            id: "9a468e69-4375-44e4-95e8-e0dfe2a8225c".into(),
+            title: "Goal".into(),
+            aim: None,
+        };
+        store.create_goal(input.clone()).unwrap();
+        let path = temp.path().join("goals.sqlite3");
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(store.get_existing_goal(&input.id).unwrap().id, input.id);
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "goal_store::tests::independent_goal_writer_probe",
+                "--ignored",
+            ])
+            .env("KAREERO_GOAL_LOCK_PROBE", &path)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed; 0 failed"));
+        writer.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[test]
+    fn existing_goal_authority_refuses_hardlinks_and_wal_without_sidecars() {
+        let temp = tempfile::tempdir().unwrap();
+        let origin = temp.path().join("origin");
+        let profile = temp.path().join("profile");
+        std::fs::create_dir(&origin).unwrap();
+        std::fs::create_dir(&profile).unwrap();
+        let store = GoalStore::new(&origin);
+        let input = CreateGoalInput {
+            id: "9a468e69-4375-44e4-95e8-e0dfe2a8225c".into(),
+            title: "Goal".into(),
+            aim: None,
+        };
+        store.create_goal(input.clone()).unwrap();
+        let path = origin.join("goals.sqlite3");
+        let link = profile.join("goals.sqlite3");
+        std::fs::hard_link(&path, &link).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(
+            GoalStore::new(&profile)
+                .get_existing_goal(&input.id)
+                .is_err()
+        );
+        assert_eq!(before, std::fs::read(&path).unwrap());
+        std::fs::remove_file(link).unwrap();
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0))
+                .unwrap()
+                .to_lowercase(),
+            "wal"
+        );
+        drop(db);
+        let before = std::fs::read(&path).unwrap();
+        assert!(!origin.join("goals.sqlite3-wal").exists());
+        assert!(!origin.join("goals.sqlite3-shm").exists());
+        assert!(store.get_existing_goal(&input.id).is_err());
+        assert!(store.list_saved_goals(None).is_err());
+        assert_eq!(before, std::fs::read(path).unwrap());
+        assert!(!origin.join("goals.sqlite3-wal").exists());
+        assert!(!origin.join("goals.sqlite3-shm").exists());
+    }
 
     #[test]
     fn every_open_uses_required_durable_settings() {
