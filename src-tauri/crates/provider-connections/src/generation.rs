@@ -69,7 +69,7 @@ impl ModelTurn {
 }
 
 impl ModelOutput {
-    fn parse(value: &str) -> Result<Self> {
+    pub(crate) fn parse(value: &str) -> Result<Self> {
         if value.len() > MAX_OUTPUT {
             return Err(Failure::UnusableOutput);
         }
@@ -138,6 +138,9 @@ pub async fn generate<V: Vault>(
 ) -> Result<ModelOutput> {
     connection.validate()?;
     let input = turn.validate()?;
+    if let ProviderRoute::CopilotSubscription { executable, model } = &connection.route {
+        return crate::copilot::generate(executable, model, &input, INSTRUCTION).await;
+    }
     let (url, model, credential) = match &connection.route {
         ProviderRoute::OpenAiApi {
             model,
@@ -155,7 +158,9 @@ pub async fn generate<V: Vault>(
             model,
             None,
         ),
-        ProviderRoute::OfficialCli { .. } => return Err(Failure::Unsupported),
+        ProviderRoute::OfficialCli { .. } | ProviderRoute::CopilotSubscription { .. } => {
+            return Err(Failure::Unsupported);
+        }
     };
     let body = json!({
         "model": model, "stream": false, "max_tokens": 1024,

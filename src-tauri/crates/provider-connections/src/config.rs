@@ -4,7 +4,9 @@ use std::{
     time::Duration,
 };
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -28,11 +30,20 @@ pub struct ConnectionStatus {
     pub account_label: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CatalogState {
+    CurrentOrAbsent,
+    LegacyReconnectionRequired,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProviderRoute {
     /// Authentication remains entirely owned by the user's official CLI.
     OfficialCli { executable: PathBuf, model: String },
+    /// Official Copilot CLI controlled by the SDK with no ambient tools.
+    CopilotSubscription { executable: PathBuf, model: String },
     /// The API endpoint is fixed; a key cannot be sent to a different host.
     OpenAiApi {
         model: String,
@@ -74,6 +85,17 @@ impl ProviderConnection {
                     return Err(Failure::InvalidInput);
                 }
             }
+            ProviderRoute::CopilotSubscription { executable, model } => {
+                let name = executable.file_name().and_then(|n| n.to_str());
+                if !executable.is_absolute()
+                    || !matches!(name, Some("copilot" | "copilot.exe"))
+                    || !valid_model(model)
+                    || model.bytes().any(|byte| matches!(byte, b'/' | b':'))
+                    || matches!(model.as_str(), "auto" | "fusion")
+                {
+                    return Err(Failure::InvalidInput);
+                }
+            }
             ProviderRoute::OpenAiApi {
                 model,
                 credential_ref,
@@ -98,7 +120,150 @@ pub struct ProviderStore {
     db: Connection,
 }
 
+fn bind_secret(tx: &Transaction<'_>, owner: &str, reference: &SecretRef) -> Result<()> {
+    let existing: Option<String> = tx
+        .query_row(
+            "SELECT id FROM used_generations WHERE kind='secret' AND generation=?1 LIMIT 1",
+            [reference.id()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| Failure::Unavailable)?;
+    if existing.as_deref().is_some_and(|id| id != owner) {
+        return Err(Failure::InvalidInput);
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO used_generations(kind,id,generation) VALUES ('secret',?1,?2)",
+        params![owner, reference.id()],
+    )
+    .map_err(|_| Failure::Unavailable)?;
+    Ok(())
+}
+
 impl ProviderStore {
+    /// Settings may show the explicit recovery action without creating state.
+    pub fn read_catalog_state(path: &Path) -> Result<CatalogState> {
+        Self::read_snapshot(path)?;
+        if !path.exists() {
+            return Ok(CatalogState::CurrentOrAbsent);
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let db = Connection::open_with_flags(path, flags).map_err(|_| Failure::Unavailable)?;
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(|_| Failure::Unavailable)?;
+        let app_id: i64 = db
+            .pragma_query_value(None, "application_id", |r| r.get(0))
+            .map_err(|_| Failure::Unavailable)?;
+        match (version, app_id) {
+            (1, 1263551566) => Ok(CatalogState::LegacyReconnectionRequired),
+            (2, 1263551566) => Ok(CatalogState::CurrentOrAbsent),
+            _ => Err(Failure::Unavailable),
+        }
+    }
+    /// Explicit, non-destructive recovery for the unpublished v1 catalog. Old
+    /// entries and vault references are retained but disabled; the user must
+    /// configure and authorize new connections with fresh identities.
+    pub fn prepare_legacy_reconnection(path: &Path) -> Result<()> {
+        if !path.is_absolute() || path.parent().is_none_or(|parent| !parent.is_dir()) {
+            return Err(Failure::InvalidInput);
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let mut db = Connection::open_with_flags(path, flags).map_err(|_| Failure::Unavailable)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Failure::Unavailable)?;
+        let version: i64 = tx
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(|_| Failure::Unavailable)?;
+        let app_id: i64 = tx
+            .pragma_query_value(None, "application_id", |r| r.get(0))
+            .map_err(|_| Failure::Unavailable)?;
+        if (version, app_id) != (1, 1263551566) {
+            return Err(Failure::Unavailable);
+        }
+        tx.execute_batch("CREATE TABLE used_generations (kind TEXT NOT NULL, id TEXT NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(kind,id,generation)) STRICT;").map_err(|_| Failure::Unavailable)?;
+        {
+            let mut query = tx
+                .prepare("SELECT id,generation,active,config FROM provider_connections")
+                .map_err(|_| Failure::Unavailable)?;
+            let rows = query
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, bool>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(|_| Failure::Unavailable)?;
+            for row in rows {
+                let (id, generation, active, encoded) = row.map_err(|_| Failure::Unavailable)?;
+                let value: ProviderConnection =
+                    serde_json::from_str(&encoded).map_err(|_| Failure::Unavailable)?;
+                value.validate()?;
+                if value.id.to_string() != id
+                    || (active && value.generation.to_string() != generation)
+                {
+                    return Err(Failure::Unavailable);
+                }
+                tx.execute(
+                    "INSERT INTO used_generations(kind,id,generation) VALUES ('provider',?1,?2)",
+                    params![id, generation],
+                )
+                .map_err(|_| Failure::Unavailable)?;
+                if let ProviderRoute::OpenAiApi { credential_ref, .. } = value.route {
+                    bind_secret(
+                        &tx,
+                        &format!("provider:{}", value.id),
+                        &SecretRef::parse(&credential_ref)?,
+                    )?;
+                }
+            }
+        }
+        {
+            let mut query = tx
+                .prepare("SELECT id,generation,active,config FROM gmail_connections")
+                .map_err(|_| Failure::Unavailable)?;
+            let rows = query
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, bool>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(|_| Failure::Unavailable)?;
+            for row in rows {
+                let (id, generation, active, encoded) = row.map_err(|_| Failure::Unavailable)?;
+                let account: GmailAccount =
+                    serde_json::from_str(&encoded).map_err(|_| Failure::Unavailable)?;
+                account.validate()?;
+                // Disabled v1 entries deliberately had their row revision rotated.
+                if account.id.to_string() != id
+                    || (active && account.generation.to_string() != generation)
+                {
+                    return Err(Failure::Unavailable);
+                }
+                tx.execute(
+                    "INSERT INTO used_generations(kind,id,generation) VALUES ('gmail',?1,?2)",
+                    params![id, generation],
+                )
+                .map_err(|_| Failure::Unavailable)?;
+                let owner = format!("gmail:{}", account.id);
+                bind_secret(&tx, &owner, &account.refresh_token)?;
+                if let Some(reference) = &account.client_secret {
+                    bind_secret(&tx, &owner, reference)?;
+                }
+            }
+        }
+        tx.execute_batch("UPDATE provider_connections SET active=0; UPDATE gmail_connections SET active=0; PRAGMA user_version=2;").map_err(|_| Failure::Unavailable)?;
+        tx.commit().map_err(|_| Failure::Unavailable)
+    }
+
     /// Called only by a user-initiated native settings command. The secret is
     /// acquired in an OS dialog and never crosses the renderer boundary.
     pub fn configure_openai<V: Vault>(
@@ -187,10 +352,16 @@ impl ProviderStore {
         let app_id: i64 = db
             .pragma_query_value(None, "application_id", |r| r.get(0))
             .map_err(|_| Failure::Unavailable)?;
-        if (version, app_id) != (1, 1263551566) {
+        if !matches!((version, app_id), (1 | 2, 1263551566)) {
             return Err(Failure::Unavailable);
         }
-        Self { db }.list_connections()
+        let mut statuses = Self { db }.list_connections()?;
+        if version == 1 {
+            for status in &mut statuses {
+                status.state = "unavailable";
+            }
+        }
+        Ok(statuses)
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -225,8 +396,17 @@ impl ProviderStore {
             db.execute_batch("BEGIN IMMEDIATE;
                 CREATE TABLE provider_connections (id TEXT PRIMARY KEY NOT NULL, generation TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)), config TEXT NOT NULL) STRICT;
                 CREATE TABLE gmail_connections (id TEXT PRIMARY KEY NOT NULL, generation TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)), config TEXT NOT NULL, revocation TEXT NOT NULL DEFAULT 'none' CHECK(revocation IN ('none','unconfirmed','confirmed'))) STRICT;
-                PRAGMA application_id=1263551566; PRAGMA user_version=1; COMMIT;").map_err(|_| Failure::Unavailable)?;
-        } else if (version, app_id) != (1, 1263551566) {
+                CREATE TABLE used_generations (kind TEXT NOT NULL, id TEXT NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(kind,id,generation)) STRICT;
+                PRAGMA application_id=1263551566; PRAGMA user_version=2; COMMIT;").map_err(|_| Failure::Unavailable)?;
+        } else if (version, app_id) == (1, 1263551566) {
+            // A legacy populated catalog cannot prove which older revisions
+            // were used. Preserve it and require explicit reconnection.
+            let count: i64 = db.query_row("SELECT (SELECT count(*) FROM provider_connections) + (SELECT count(*) FROM gmail_connections)", [], |row| row.get(0)).map_err(|_| Failure::Unavailable)?;
+            if count != 0 {
+                return Err(Failure::Unavailable);
+            }
+            db.execute_batch("BEGIN IMMEDIATE; CREATE TABLE used_generations (kind TEXT NOT NULL, id TEXT NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(kind,id,generation)) STRICT; PRAGMA user_version=2; COMMIT;").map_err(|_| Failure::Unavailable)?;
+        } else if (version, app_id) != (2, 1263551566) {
             return Err(Failure::Unavailable);
         }
         Ok(Self { db })
@@ -240,18 +420,30 @@ impl ProviderStore {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Failure::Unavailable)?;
-        let old: Option<String> = tx
+        let old: Option<(String, bool)> = tx
             .query_row(
-                "SELECT generation FROM provider_connections WHERE id=?1",
+                "SELECT generation, active FROM provider_connections WHERE id=?1",
                 [value.id.to_string()],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(|_| Failure::Unavailable)?;
-        if old.as_deref() != previous.map(|id| id.to_string()).as_deref()
-            || old.as_deref() == Some(value.generation.to_string().as_str())
+        if old.as_ref().map(|(generation, _)| generation.as_str())
+            != previous.map(|id| id.to_string()).as_deref()
+            || old.as_ref().is_some_and(|(_, active)| !active)
         {
             return Err(Failure::Disconnected);
+        }
+        let inserted = tx.execute("INSERT OR IGNORE INTO used_generations(kind,id,generation) VALUES ('provider',?1,?2)", params![value.id.to_string(), value.generation.to_string()]).map_err(|_| Failure::Unavailable)?;
+        if inserted != 1 {
+            return Err(Failure::Disconnected);
+        }
+        if let ProviderRoute::OpenAiApi { credential_ref, .. } = &value.route {
+            bind_secret(
+                &tx,
+                &format!("provider:{}", value.id),
+                &SecretRef::parse(credential_ref)?,
+            )?;
         }
         tx.execute("INSERT INTO provider_connections(id,generation,active,config) VALUES (?1,?2,1,?3)
             ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,active=1,config=excluded.config",
@@ -293,6 +485,13 @@ impl ProviderStore {
                 ProviderRoute::OfficialCli { model, .. } => {
                     ("officialCli", "unsupported", Some(model), None, None)
                 }
+                ProviderRoute::CopilotSubscription { model, .. } => (
+                    "officialCli",
+                    "authorizationRequired",
+                    Some(model),
+                    Some("GitHub Copilot via signed-in GitHub CLI".to_owned()),
+                    None,
+                ),
                 ProviderRoute::OpenAiApi {
                     model,
                     credential_ref,
@@ -373,7 +572,11 @@ impl ProviderStore {
         vault: &V,
     ) -> Result<()> {
         let account = self.disable_gmail(id, generation)?;
-        vault.remove(&account.refresh_token)
+        if crate::gmail::remove_owned_secrets(vault, &account) {
+            Ok(())
+        } else {
+            Err(Failure::VaultUnavailable)
+        }
     }
 
     /// Disable first; secret removal may then be attempted without reviving it.
@@ -392,18 +595,36 @@ impl ProviderStore {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Failure::Unavailable)?;
-        let old: Option<String> = tx
+        let old: Option<(String, bool)> = tx
             .query_row(
-                "SELECT generation FROM gmail_connections WHERE id=?1",
+                "SELECT generation, active FROM gmail_connections WHERE id=?1",
                 [account.id.to_string()],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(|_| Failure::Unavailable)?;
-        if old.as_deref() != previous.map(|id| id.to_string()).as_deref()
-            || old.as_deref() == Some(account.generation.to_string().as_str())
+        if old.as_ref().map(|(generation, _)| generation.as_str())
+            != previous.map(|id| id.to_string()).as_deref()
+            || old.as_ref().is_some_and(|(_, active)| !active)
         {
             return Err(Failure::Disconnected);
+        }
+        let inserted = tx
+            .execute(
+                "INSERT OR IGNORE INTO used_generations(kind,id,generation) VALUES ('gmail',?1,?2)",
+                params![account.id.to_string(), account.generation.to_string()],
+            )
+            .map_err(|_| Failure::Unavailable)?;
+        if inserted != 1 {
+            return Err(Failure::Disconnected);
+        }
+        if account.client_secret.as_ref() == Some(&account.refresh_token) {
+            return Err(Failure::InvalidInput);
+        }
+        let owner = format!("gmail:{}", account.id);
+        bind_secret(&tx, &owner, &account.refresh_token)?;
+        if let Some(reference) = &account.client_secret {
+            bind_secret(&tx, &owner, reference)?;
         }
         tx.execute("INSERT INTO gmail_connections(id,generation,active,config) VALUES (?1,?2,1,?3)
             ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,active=1,config=excluded.config,revocation='none'",
@@ -533,6 +754,16 @@ mod tests {
             store.resolve(first.id, first.generation),
             Err(Failure::Disconnected)
         );
+        let mut reused = changed.clone();
+        reused.generation = first.generation;
+        assert_eq!(
+            store.save(&reused, Some(changed.generation)),
+            Err(Failure::Disconnected)
+        );
+        assert_eq!(
+            store.resolve(changed.id, changed.generation).unwrap(),
+            changed
+        );
         store.disable(changed.id, changed.generation).unwrap();
         assert_eq!(
             store.resolve(changed.id, changed.generation),
@@ -550,11 +781,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = ProviderStore::open(&dir.path().join("connections.sqlite3")).unwrap();
         let credential = SecretRef::fresh();
-        let connection = connection(ProviderRoute::OpenAiApi {
+        let provider = connection(ProviderRoute::OpenAiApi {
             model: "synthetic-model".into(),
             credential_ref: credential.id(),
         });
-        store.save(&connection, None).unwrap();
+        store.save(&provider, None).unwrap();
         let gmail = GmailAccount {
             id: Uuid::new_v4(),
             generation: Uuid::new_v4(),
@@ -565,6 +796,22 @@ mod tests {
             refresh_token: SecretRef::fresh(),
         };
         store.save_gmail(&gmail, None).unwrap();
+        let mut foreign = gmail.clone();
+        foreign.id = Uuid::new_v4();
+        foreign.generation = Uuid::new_v4();
+        assert_eq!(store.save_gmail(&foreign, None), Err(Failure::InvalidInput));
+        let shared = connection(ProviderRoute::OpenAiApi {
+            model: "synthetic-model".into(),
+            credential_ref: gmail.refresh_token.id(),
+        });
+        assert_eq!(store.save(&shared, None), Err(Failure::InvalidInput));
+        let mut changed = gmail.clone();
+        changed.generation = Uuid::new_v4();
+        store.save_gmail(&changed, Some(gmail.generation)).unwrap();
+        assert_eq!(
+            store.save_gmail(&gmail, Some(changed.generation)),
+            Err(Failure::Disconnected)
+        );
         let json = serde_json::to_string(&store.list_connections().unwrap()).unwrap();
         assert!(json.contains("synthetic-model"));
         assert!(json.contains("owner@example.org"));
@@ -572,7 +819,7 @@ mod tests {
         assert!(!json.contains(&credential.id()));
         assert!(!json.contains(&gmail.refresh_token.id()));
         store
-            .begin_google_revocation(gmail.id, gmail.generation)
+            .begin_google_revocation(gmail.id, changed.generation)
             .unwrap();
         assert_eq!(
             store.resolve_gmail(gmail.id, gmail.generation).err(),
@@ -596,6 +843,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("connections.sqlite3");
         assert!(ProviderStore::read_snapshot(&path).unwrap().is_empty());
+        assert_eq!(
+            ProviderStore::read_catalog_state(&path).unwrap(),
+            CatalogState::CurrentOrAbsent
+        );
         assert!(!path.exists());
         let mut store = ProviderStore::open(&path).unwrap();
         let value = connection(ProviderRoute::LocalServer {
@@ -604,7 +855,102 @@ mod tests {
         });
         store.save(&value, None).unwrap();
         drop(store);
-        assert_eq!(ProviderStore::read_snapshot(&path).unwrap().len(), 1);
+        let snapshot = ProviderStore::read_snapshot(&path).unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].state, "ready");
+    }
+
+    #[test]
+    fn populated_legacy_catalog_is_preserved_and_not_reused_without_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.sqlite3");
+        let mut store = ProviderStore::open(&path).unwrap();
+        let value = connection(ProviderRoute::LocalServer {
+            port: 1234,
+            model: "local".into(),
+        });
+        store.save(&value, None).unwrap();
+        store
+            .db
+            .execute_batch("DROP TABLE used_generations; PRAGMA user_version=1;")
+            .unwrap();
+        drop(store);
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(
+            ProviderStore::read_catalog_state(&path).unwrap(),
+            CatalogState::LegacyReconnectionRequired
+        );
+        let snapshot = ProviderStore::read_snapshot(&path).unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].state, "unavailable");
+        assert!(ProviderStore::open(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        ProviderStore::prepare_legacy_reconnection(&path).unwrap();
+        assert_eq!(
+            ProviderStore::read_catalog_state(&path).unwrap(),
+            CatalogState::CurrentOrAbsent
+        );
+        let mut recovered = ProviderStore::open(&path).unwrap();
+        assert_eq!(
+            recovered.resolve(value.id, value.generation),
+            Err(Failure::Disconnected)
+        );
+        let retained: i64 = recovered
+            .db
+            .query_row(
+                "SELECT count(*) FROM provider_connections WHERE active=0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(retained, 1);
+        let replacement = connection(ProviderRoute::LocalServer {
+            port: 1234,
+            model: "local".into(),
+        });
+        recovered.save(&replacement, None).unwrap();
+        assert_eq!(
+            recovered
+                .resolve(replacement.id, replacement.generation)
+                .unwrap(),
+            replacement
+        );
+        assert!(ProviderStore::prepare_legacy_reconnection(&path).is_err());
+    }
+
+    #[test]
+    fn malformed_legacy_catalog_rolls_back_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.sqlite3");
+        let mut store = ProviderStore::open(&path).unwrap();
+        let value = connection(ProviderRoute::LocalServer {
+            port: 1234,
+            model: "local".into(),
+        });
+        store.save(&value, None).unwrap();
+        store.db.execute_batch("UPDATE provider_connections SET config='{}'; DROP TABLE used_generations; PRAGMA user_version=1;").unwrap();
+        drop(store);
+        assert!(ProviderStore::prepare_legacy_reconnection(&path).is_err());
+        let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        let (active, encoded): (bool, String) = db
+            .query_row(
+                "SELECT active, config FROM provider_connections",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((version, active, encoded.as_str()), (1, true, "{}"));
+        let tables: i64 = db
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name='used_generations'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0);
     }
 
     #[test]
