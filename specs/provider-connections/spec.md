@@ -6,7 +6,7 @@
 ## User outcomes
 
 1. A person selects an AI route for an agent session: an independently installed and authenticated official provider CLI, an API-key-backed provider, or a local model server. Kareero generates a real response using the selected route. It does not purchase a subscription, collect a CLI account password, or make a paid request merely to inspect settings.
-2. A person connects Gmail through Google's desktop OAuth consent. The only Gmail access scope in the initial authorization is `https://www.googleapis.com/auth/gmail.send`. OpenID identity scopes may be requested solely to bind the connection to the selected Google account and display its verified label. They can disconnect locally and request remote token revocation. A later feature that reads replies requires separate consent and scopes.
+2. A person connects Gmail through Google's desktop OAuth consent. The only Gmail access scope in the initial authorization is `https://www.googleapis.com/auth/gmail.send`. OpenID identity scopes may be requested solely to bind the connection to the selected Google account and display its verified label. They can disconnect locally and separately request remote token revocation. Google revocation can remove all scopes granted to the same project, including other clients, so the UI must state that effect before that distinct action. A later feature that reads replies requires separate consent and scopes.
 3. Before any email leaves the device, the person reviews the exact recipient, subject and body and gives a separate, one-use approval. The connector sends at most once for that approval and reports a provider acknowledgement, a known refusal, or an unresolved outcome. An unresolved outcome is never silently retried.
 
 ## Acceptance criteria

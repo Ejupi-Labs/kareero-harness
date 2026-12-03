@@ -9,4 +9,4 @@
 
 ## Rollback and prerequisites
 
-Disconnection disables the relevant connection before secret deletion; failed remote revocation remains visible. Existing goals and local model settings are not migrated or rewritten. A system credential store and a user-managed official provider installation are prerequisites for their respective routes. Google OAuth requires an appropriately configured desktop client; verification requirements and real account behavior are not inferred from synthetic tests.
+Disconnection disables the relevant connection before secret deletion. A separately requested Google revocation may remove grants shared by other clients in the same project; disclose this before that action and report a failed or unknown result. Existing goals and local model settings are not migrated or rewritten. A system credential store and a user-managed official provider installation are prerequisites for their respective routes. Google OAuth requires an appropriately configured desktop client; verification requirements and real account behavior are not inferred from synthetic tests.
