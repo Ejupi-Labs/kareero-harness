@@ -17,8 +17,11 @@ import uuid
 sys.dont_write_bytecode = True
 from pair_listing_browser import BROWSERS, absolute, ensure_directory, flush_directory, read_file, write_new
 
-FILES = {"kareero": 0o700, "kareero-cli": 0o700, "kareero-listing-host": 0o700,
-         "linux_install.py": 0o700, "pair_listing_browser.py": 0o700, "kareero-mark.png": 0o600}
+SECRET_HELPER = "kareero-connection-secret"
+LEGACY_FILES = {"kareero": 0o700, "kareero-cli": 0o700, "kareero-listing-host": 0o700,
+                "linux_install.py": 0o700, "pair_listing_browser.py": 0o700, "kareero-mark.png": 0o600}
+FILES = {**LEGACY_FILES, SECRET_HELPER: 0o700}
+NATIVE = {"kareero", "kareero-cli", "kareero-listing-host", SECRET_HELPER}
 LIMIT = 160 * 1024 * 1024
 MAGIC = b"Kareero Linux installation v1\n"
 
@@ -36,19 +39,23 @@ def manifest(directory, pin=None, installed=False):
     if pin and hashed(raw) != pin:
         raise ValueError("The installed manifest changed.")
     obj = json.loads(raw)
-    if (set(obj) != {"format", "revision", "version", "architecture", "files"} or obj["format"] != 1
+    if (set(obj) != {"format", "revision", "version", "architecture", "files"}
+            or type(obj["format"]) is not int or obj["format"] not in ((1, 2) if installed else (2,))
             or not re.fullmatch(r"[a-f0-9]{40}", obj["revision"])
             or not re.fullmatch(r"\d+\.\d+\.\d+", obj["version"])
-            or obj["architecture"] != platform.machine() or set(obj["files"]) != set(FILES)):
+            or obj["architecture"] != platform.machine()):
         raise ValueError("The distribution does not match this host or package format.")
+    files = LEGACY_FILES if obj["format"] == 1 else FILES
+    if set(obj["files"]) != set(files) or (obj["format"] == 1 and os.path.lexists(directory / SECRET_HELPER)):
+        raise ValueError("The distribution does not match its package format.")
     machine = {"x86_64": 62, "aarch64": 183}.get(obj["architecture"])
-    for name in FILES:
-        content = read_file(directory / name, LIMIT, FILES[name] if installed else None)[0]
+    for name, mode in files.items():
+        content = read_file(directory / name, LIMIT, mode if installed else None)[0]
         expected = obj["files"][name]
         if (set(expected) != {"sha256", "bytes"} or len(content) != expected["bytes"]
                 or hashed(content) != expected["sha256"]):
             raise ValueError(f"Changed package component: {name}")
-        if name in ("kareero", "kareero-cli", "kareero-listing-host") and (
+        if name in NATIVE and (
                 content[:6] != b"\x7fELF\x02\x01" or int.from_bytes(content[18:20], "little") != machine):
             raise ValueError(f"Wrong executable architecture: {name}")
     return {"revision": obj["revision"], "manifest": hashed(raw)}
@@ -108,9 +115,11 @@ def desktop_entry(executable, icon):
             f'Exec="{quoted}"\nIcon={icon_value}\nTerminal=false\nCategories=Office;\n').encode()
 
 
-def entry_points(q, root, bin_dir, apps):
+def entry_points(q, root, bin_dir, apps, secret_helper):
     payload = root / "current" / "payload"
     links = {"kareero": "kareero", "kareero-cli": "kareero-cli", "kareero-distribution": "linux_install.py"}
+    if secret_helper:
+        links[SECRET_HELPER] = SECRET_HELPER
     menu = apps / "com.ejupilabs.kareero.desktop"
     desired = desktop_entry(bin_dir / "kareero", payload / "kareero-mark.png")
     # Check every collision before creating any shared user entry.
@@ -155,7 +164,7 @@ def install(root, here, old, bin_dir, apps):
     checked_release(root, new)
     if old:
         checked_release(root, old["active"])
-    entry_points("install", root, bin_dir, apps)
+    entry_points("install", root, bin_dir, apps, secret_helper=True)
     if not old or new != old["active"]:
         activate(root, new, old["active"] if old else None)
 
@@ -202,16 +211,18 @@ def main():
             prior = old["previous"]
             if not prior:
                 raise ValueError("No retained earlier release.")
-            checked_release(root, prior)
+            previous_payload = checked_release(root, prior)
             try:
                 checked_release(root, old["active"])
                 previous = old["active"]
             except (OSError, ValueError):
                 previous = None
+            if (previous_payload / SECRET_HELPER).is_file():
+                entry_points("install", root, bin_dir, apps, secret_helper=True)
             activate(root, prior, previous)
         active = state(root)
         payload = checked_release(root, active["active"])
-        entry_points("verify", root, bin_dir, apps)
+        entry_points("verify", root, bin_dir, apps, secret_helper=(payload / SECRET_HELPER).is_file())
         if args.action in ("pair", "unpair"):
             command = [sys.executable, "-B", str(payload / "pair_listing_browser.py"),
                        "install" if args.action == "pair" else "uninstall", "--browser", args.browser]

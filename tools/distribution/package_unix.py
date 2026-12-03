@@ -18,7 +18,8 @@ import tarfile
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-LINUX_BINS = ("kareero", "kareero-cli", "kareero-listing-host")
+SECRET_HELPER = "kareero-connection-secret"
+LINUX_BINS = ("kareero", "kareero-cli", "kareero-listing-host", SECRET_HELPER)
 
 
 def command(args, cwd, env=None):
@@ -57,7 +58,7 @@ def linux_archive(product, programs, dest, rev, version):
         "pair_listing_browser.py": (product / "tools/pair_listing_browser.py").read_bytes(),
         "kareero-mark.png": (product / "src/assets/kareero-mark.png").read_bytes(),
     })
-    manifest = {"format": 1, "revision": rev, "version": version, "architecture": machine,
+    manifest = {"format": 2, "revision": rev, "version": version, "architecture": machine,
                 "files": {name: {"sha256": digest(data), "bytes": len(data)} for name, data in contents.items()}}
     contents["release.json"] = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
     contents["INSTALL.txt"] = ((HERE / "linux-install.txt").read_bytes().rstrip() + b"\n\n"
@@ -82,21 +83,22 @@ def mac_archive(product, programs, dest, rev, version, identifier):
             or info["CFBundleExecutable"] != "kareero"):
         raise ValueError("Unexpected Apple bundle identity.")
     mac = bundle / "Contents/MacOS"
-    cli = mac / "kareero-cli"
-    if not cli.exists() and not cli.is_symlink():
-        shutil.copy2(programs / "kareero-cli", cli)
+    helpers = (mac / "kareero-cli", mac / SECRET_HELPER)
+    for helper in helpers:
+        if not helper.exists() and not helper.is_symlink():
+            shutil.copy2(programs / helper.name, helper)
     notice = bundle / "Contents/Resources/Kareero-artwork-notice.txt"
     notice.parent.mkdir(exist_ok=True)
     with notice.open("xb") as file:
         file.write((product / "src/assets/NOTICE.md").read_bytes())
-    for binary in (mac / info["CFBundleExecutable"], cli):
+    for binary in (mac / info["CFBundleExecutable"], *helpers):
         if (binary.is_symlink() or not binary.is_file()
                 or binary.read_bytes() != (programs / binary.name).read_bytes()):
             raise ValueError(f"{binary.name} does not match the paired release build.")
         if output(["lipo", "-archs", binary], product) != "arm64":
             raise ValueError("Expected a native Apple Silicon program.")
-    # Sign the validated helper, then the bundle including the installed artwork notice.
-    for path in (cli, bundle):
+    # Sign the validated helpers before the bundle and its installed artwork notice.
+    for path in (*helpers, bundle):
         command(["codesign", "--force", "--sign", "-", "--timestamp=none", path], product)
     command(["codesign", "--verify", "--deep", "--strict", bundle], product)
     archive = dest / f"Kareero-{version}-macos-arm64-{rev[:12]}.zip"
@@ -132,6 +134,8 @@ def build(product, dest):
         tauri += ["--bundles", "app", "--no-sign", "--config", json.dumps(cfg)]
     command(["npm", "ci", "--no-audit", "--no-fund"], product, env)
     command(tauri + ["--", "--locked", "--bin", "kareero", "--bin", "kareero-cli"], product, env)
+    command(["cargo", "build", "--release", "--locked", "--manifest-path",
+             str(product / "src-tauri/crates/provider-connections/Cargo.toml"), "--bin", SECRET_HELPER], product, env)
     manifest = str(product / "src-tauri/Cargo.toml")
     if linux:
         command(["cargo", "build", "--release", "--locked", "--manifest-path",

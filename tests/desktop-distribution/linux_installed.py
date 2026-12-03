@@ -19,6 +19,7 @@ import uuid
 
 NAMES = {"kareero", "kareero-cli", "kareero-listing-host", "linux_install.py",
          "pair_listing_browser.py", "kareero-mark.png", "release.json", "INSTALL.txt"}
+SECRET_HELPER = "kareero-connection-secret"
 ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
 
 
@@ -43,15 +44,18 @@ def unpack(archive, root):
         seen = set()
         for item in tar:
             parts = item.name.split("/")
-            check(len(parts) == 2 and parts[0] == archive.name[:-7] and parts[1] in NAMES and
+            check(len(parts) == 2 and parts[0] == archive.name[:-7] and parts[1] in NAMES | {SECRET_HELPER} and
                   parts[1] not in seen and item.isfile() and 0 < item.size <= 160 * 1024 * 1024, "Unexpected archive member.")
             seen.add(parts[1])
             target = root / parts[1]
             with tar.extractfile(item) as source, target.open("xb") as file:
                 shutil.copyfileobj(source, file)
             target.chmod(0o700 if item.mode & 0o111 else 0o600)
-        check(seen == NAMES, "Missing package member.")
-    return json.loads((root / "release.json").read_bytes())["revision"]
+        manifest = json.loads((root / "release.json").read_bytes())
+        package_format = manifest["format"]
+        check(package_format in (1, 2) and seen == (NAMES if package_format == 1 else NAMES | {SECRET_HELPER}),
+              "Unexpected package members for this format.")
+    return manifest["revision"]
 
 
 def window_child():
@@ -151,10 +155,19 @@ def verify(earlier, later, window):
             return json.loads(command([root / pkg / "linux_install.py", "install"], env))
         def status():
             return json.loads(command(["kareero-distribution", "status"], env))
+        def verify_helper(pkg):
+            expected = root / pkg / SECRET_HELPER
+            installed = shutil.which(SECRET_HELPER, path=env["PATH"])
+            if expected.is_file():
+                check(installed == str(home / ".local/bin" / SECRET_HELPER) and digest(Path(installed)) == digest(expected),
+                      "Credential helper did not resolve to the active release.")
+            else:
+                check(installed is None, "A credential helper was exposed by a release without it.")
         def snapshot(path):
             inode = path.stat()
             return (inode.st_dev, inode.st_ino, digest(path))
         prior = install("older")
+        verify_helper("older")
         check(status()["revision"] == prior["revision"] == old, "Earlier release selection failed.")
         command(["desktop-file-validate", prior["menu"]], env)
         for name, key in [("kareero", "desktop"), ("kareero-cli", "cli")]:
@@ -198,7 +211,17 @@ def verify(earlier, later, window):
                   and answer["commitReceiptId"] == sent["commitReceiptId"], "The same listing receipt was not retained.")
         receiver()
         registration = snapshot(manifest)
+        if not (root / "older" / SECRET_HELPER).exists() and (root / "newer" / SECRET_HELPER).exists():
+            collision = home / ".local/bin" / SECRET_HELPER
+            collision.write_bytes(b"foreign program")
+            collision.chmod(0o755)
+            foreign = snapshot(collision)
+            command([root / "newer" / "linux_install.py", "install"], env, ok=False)
+            check(snapshot(collision) == foreign and status()["revision"] == old and snapshot(db) == baseline,
+                  "A credential helper collision changed the active release or foreign program.")
+            collision.unlink()
         next_ = install("newer")
+        verify_helper("newer")
         check(next_["previous"]["revision"] == old and status()["revision"] == new and snapshot(db) == baseline and
               registration == snapshot(manifest) and draft() == first, "Upgrade lost program, draft, or pairing identity.")
         command(["desktop-file-validate", next_["menu"]], env)
@@ -211,6 +234,7 @@ def verify(earlier, later, window):
             output_file.write(b"BAD!")
         command(["kareero-distribution", "status"], env, ok=False)
         recovered = json.loads(command(["kareero-distribution", "rollback"], env))
+        verify_helper("older")
         check(recovered["revision"] == status()["revision"] == old and snapshot(db) == baseline and draft() == first,
               "Rollback did not restore executable or data.")
         receiver()
@@ -221,6 +245,7 @@ def verify(earlier, later, window):
                 "earlierPackageSha256": digest(earlier), "laterPackageSha256": digest(later),
                 "syntheticGoal": first["goalId"], "draftDatabaseIdentityAndBytesRetained": True,
                 "desktopMenuAndCliDiscovery": True, "registeredOriginAndFramedReceiver": True,
+                "credentialHelperDiscoveryAndRollback": (root / "newer" / SECRET_HELPER).is_file(),
                 "actualChromeHandshake": "not measured", "corruptProgramDetectedAndRecovered": True,
                 "installedWindow": graphics}
 

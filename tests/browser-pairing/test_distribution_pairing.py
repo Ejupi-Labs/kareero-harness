@@ -29,7 +29,7 @@ class InstalledBrowserPairing(unittest.TestCase):
             programs = scratch / "programs"
             programs.mkdir()
             # Only the receiver is executed in this focused distribution test.
-            for name in ("kareero", "kareero-cli", "kareero-listing-host"):
+            for name in ("kareero", "kareero-cli", "kareero-listing-host", "kareero-connection-secret"):
                 (programs / name).symlink_to(built_host)
             spec = importlib.util.spec_from_file_location("package_unix", ROOT / "tools/distribution/package_unix.py")
             package = importlib.util.module_from_spec(spec)

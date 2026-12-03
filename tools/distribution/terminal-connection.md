@@ -1,0 +1,31 @@
+# Connect OpenAI from a terminal
+
+Use the terminal helper as the same user who runs Kareero. It writes connection metadata to the app's local catalog and places the key in the system credential store. Open a terminal with an unlocked Secret Service session on Linux or an accessible Keychain on macOS.
+
+On Linux, use the data home selected for the installed app.
+
+```sh
+helper="$HOME/.local/bin/kareero-connection-secret"
+store="${XDG_DATA_HOME:-$HOME/.local/share}/com.ejupilabs.kareero/provider-connections.sqlite3"
+```
+
+On macOS, use the actual installed app path. This example uses the user's Applications folder.
+
+```sh
+helper="$HOME/Applications/Kareero.app/Contents/MacOS/kareero-connection-secret"
+store="$HOME/Library/Application Support/com.ejupilabs.kareero/provider-connections.sqlite3"
+```
+
+Choose a model identifier and enter the key only when the hidden prompt appears. This saves the connection locally. Settings lists the result after refresh.
+
+```sh
+"$helper" add-openai --store "$store" --model MODEL_ID
+```
+
+To remove the local connection and its stored key, use its ID and current generation from the setup result or current connection inventory.
+
+```sh
+"$helper" disconnect --store "$store" --id CONNECTION_ID --generation GENERATION
+```
+
+After an interrupted operation, use `"$helper" status --store "$store"`. Inspect the current connections before acknowledging an unresolved request with `"$helper" acknowledge --store "$store" --request-id REQUEST_ID`. Start another change only after reviewing the outcome.

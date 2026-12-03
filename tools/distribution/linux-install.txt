@@ -4,6 +4,17 @@ Extract the archive in your own directory. Verify the archive's published SHA-25
 
 Run ./linux_install.py install as the ordinary user who will use Kareero. Choose Kareero in the desktop Applications menu. From a terminal use ~/.local/bin/kareero or ~/.local/bin/kareero-cli. Include ~/.local/bin in your PATH to use either name without the directory. Use ~/.local/bin/kareero-distribution status for the installed paths and revision.
 
+For OpenAI API-key entry, use ~/.local/bin/kareero-connection-secret from a terminal in your own desktop session with an unlocked Secret Service. Use the same XDG_DATA_HOME as the app.
+
+  store="${XDG_DATA_HOME:-$HOME/.local/share}/com.ejupilabs.kareero/provider-connections.sqlite3"
+  ~/.local/bin/kareero-connection-secret add-openai --store "$store" --model MODEL_ID
+
+Enter the key at the hidden prompt. Keep the connection ID and generation from the result for disconnection.
+
+  ~/.local/bin/kareero-connection-secret disconnect --store "$store" --id CONNECTION_ID --generation GENERATION
+
+When rolling back to a release produced without the terminal helper, the helper entry no longer resolves to an executable. The connection catalog stays with the current user across program changes.
+
 The CLI stages a goal for review in the app. It accepts a JSON request on standard input with version 1, a fresh UUID requestId, a title and an optional aim:
   ~/.local/bin/kareero-cli setup draft-goal
 

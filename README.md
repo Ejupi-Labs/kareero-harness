@@ -29,7 +29,7 @@ For a release-mode desktop build, run `npm run tauri -- build --no-bundle -- --l
 
 ## Platform and packaging
 
-The Linux distribution includes the desktop, CLI and per-user browser pairing tools. The Windows ARM64 distribution includes an unsigned current-user installer, the desktop and CLI. Browser pairing is implemented for Linux. The macOS packaging tools build an app bundle. These are source and packaging capabilities. Check the repository's Releases page for published downloads. [Linux installation and pairing](tools/distribution/linux-install.txt) · [Windows installation](tools/windows-installation.txt) · [Releases](https://github.com/Ejupi-Labs/kareero-harness/releases)
+The Linux distribution includes the desktop, CLI and per-user browser pairing tools. The Windows ARM64 distribution includes an unsigned current-user installer, the desktop and CLI. Browser pairing is implemented for Linux. The macOS packaging tools build an app bundle. Linux and macOS packages include a terminal helper for OpenAI API-key entry. These are source and packaging capabilities. Check the repository's Releases page for published downloads. [Linux installation and pairing](tools/distribution/linux-install.txt) · [Windows installation](tools/windows-installation.txt) · [Terminal connection setup](tools/distribution/terminal-connection.md) · [Releases](https://github.com/Ejupi-Labs/kareero-harness/releases)
 
 ## Run the checks
 
