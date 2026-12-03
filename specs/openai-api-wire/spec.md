@@ -2,7 +2,7 @@
 
 ## Behavior
 
-The saved OpenAI API-key connection sends each explicitly authorized agent round to the fixed OpenAI Chat Completions endpoint. Both ordinary and final rounds request strict structured output; a final round cannot propose actions. The native parser still enforces the application limits and rejects malformed, refused, incomplete, or unexpected output.
+The saved OpenAI API-key connection sends each explicitly authorized agent round to the fixed OpenAI Chat Completions endpoint. Both ordinary and final rounds require a model that supports Structured Outputs with a strict JSON Schema on Chat Completions; a model offering only JSON mode does not satisfy this path. A final round cannot propose actions. The native parser still enforces the application limits and rejects malformed, refused, incomplete, or unexpected output.
 
 ## Acceptance criteria
 
