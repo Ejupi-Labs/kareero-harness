@@ -332,6 +332,7 @@ pub(crate) enum TurnStatus {
     Interrupted,
     BudgetExhausted,
     ModelUnavailable,
+    ModelOutputInvalid,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

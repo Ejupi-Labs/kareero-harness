@@ -9,6 +9,7 @@ use crate::{
     vacancies::{Lead, SavedVacancy},
     vacancy_store::VacancyStore,
 };
+use serde_json::value::to_raw_value;
 use std::{
     collections::VecDeque,
     sync::atomic::{AtomicUsize, Ordering},
@@ -492,6 +493,123 @@ impl Model for FakeModel {
     }
 }
 
+fn local_turn_response(contents: &[(&str, &str)]) -> (Session, Vec<serde_json::Value>) {
+    use crate::model_proposal_tests::{metadata, serve};
+    use serde_json::json;
+
+    let f = Fixture::new();
+    f.vacancy(FIRST, "example/coast");
+    let mut replies = metadata("selected");
+    for (finish, content) in contents {
+        replies.extend(metadata("selected"));
+        replies.push((
+            "/v1/chat/completions?autoload=false",
+            json!({"model":"selected","choices":[{"finish_reason":finish,
+                "message":{"role":"assistant","content":content}}]}),
+        ));
+    }
+    let (port, server) = serve(replies);
+    let session = tauri::async_runtime::block_on(async {
+        let model = ModelServer::new(port).unwrap().inspect().await.unwrap();
+        let model_id = model.identity.clone();
+        model_proposals::store_choice(f.root(), FIRST, model).unwrap();
+        let (_, generation) = model_proposals::preference_selection(f.root(), FIRST)
+            .unwrap()
+            .unwrap();
+        turns::run(
+            f.root(),
+            &LiveOperations::default(),
+            &LocalModelAdapter {
+                root: f.root(),
+                goal: FIRST,
+            },
+            RunTurnInput {
+                goal_id: FIRST.into(),
+                request_id: new_id(),
+                expected_revision: 0,
+                model_id,
+                connection_generation: generation,
+                instruction: "Find the saved coastal vacancy.".into(),
+                context_scope: ContextScope {
+                    include_session_note: false,
+                    include_selected_vacancy: false,
+                },
+            },
+        )
+        .await
+        .unwrap()
+    });
+    assert_eq!(f.session(FIRST).turns[0].id, session.turns[0].id);
+    (session, server.join().unwrap())
+}
+
+#[test]
+fn local_turn_requires_the_structured_wire_contract_and_refuses_duplicate_tool_fields() {
+    let (session, wire) = local_turn_response(&[
+        (
+            "stop",
+            r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"wrong","terms":"coastal"},{"kind":"search_saved_vacancies","terms":"coastal"}]}"#,
+        ),
+        (
+            "stop",
+            r#"{"reply":"I found one saved vacancy.","tools":[]}"#,
+        ),
+    ]);
+    let turn = &session.turns[0];
+    assert_eq!(turn.status, TurnStatus::Complete);
+    assert_eq!(turn.model_calls, 2);
+    assert_eq!(turn.tool_calls, 2);
+    assert_eq!(
+        turn.entries
+            .iter()
+            .filter(|e| e.kind == "tool_result")
+            .count(),
+        1
+    );
+    assert_eq!(
+        turn.entries
+            .iter()
+            .filter(|e| e.kind == "tool_refused")
+            .count(),
+        1
+    );
+    assert_eq!(wire[0]["response_format"]["type"], "json_schema");
+    assert_eq!(
+        wire[0]["response_format"]["json_schema"]["schema"]["additionalProperties"],
+        false
+    );
+    let model_input = wire[1]["messages"][1]["content"].as_str().unwrap();
+    assert!(model_input.contains("Coastal research assistant"));
+    assert!(model_input.contains("tool_not_allowed"));
+}
+
+#[test]
+fn local_turn_persists_invalid_output_without_provider_text_or_a_tool() {
+    for (finish, content) in [
+        (
+            "stop",
+            r#"{"instruction":"SYNTHETIC_UNEXPECTED_OUTPUT","context":{}}"#,
+        ),
+        (
+            "length",
+            r#"{"reply":"SYNTHETIC_UNEXPECTED_OUTPUT","tools":[]}"#,
+        ),
+    ] {
+        let (session, _) = local_turn_response(&[(finish, content)]);
+        let turn = &session.turns[0];
+        assert_eq!(
+            serde_json::to_value(turn.status).unwrap(),
+            "model_output_invalid"
+        );
+        assert_eq!((turn.model_calls, turn.tool_calls), (1, 0));
+        assert!(
+            !serde_json::to_string(turn)
+                .unwrap()
+                .contains("SYNTHETIC_UNEXPECTED_OUTPUT")
+        );
+    }
+}
+
 #[test]
 fn a_turn_reports_allowed_and_refused_tools_and_resumes_after_disconnect() {
     let f = Fixture::new();
@@ -501,8 +619,8 @@ fn a_turn_reports_allowed_and_refused_tools_and_resumes_after_disconnect() {
             Ok(ModelReply {
                 reply: "I will look in the saved vacancies.".into(),
                 tools: vec![
-                    serde_json::json!({"kind":"search_saved_vacancies","terms":"coastal"}),
-                    serde_json::json!({"kind":"send_mail","recipient":"somebody@example.invalid"}),
+                    to_raw_value(&serde_json::json!({"kind":"search_saved_vacancies","terms":"coastal"})).unwrap(),
+                    to_raw_value(&serde_json::json!({"kind":"send_mail","recipient":"somebody@example.invalid"})).unwrap(),
                 ],
             }),
             Err(ModelFailure::Disconnected),
@@ -579,7 +697,7 @@ fn a_turn_keeps_its_admission_limits_and_an_unexpected_model_generation_never_ru
                     Ok(ModelReply {
                         reply: "One more local check.".into(),
                         tools: vec![
-                            serde_json::json!({"kind":"search_saved_vacancies","terms":"coastal"}),
+                            to_raw_value(&serde_json::json!({"kind":"search_saved_vacancies","terms":"coastal"})).unwrap(),
                         ],
                     })
                 })
@@ -783,7 +901,12 @@ impl Model for PausedModel {
             .await;
             return Ok(ModelReply {
                 reply: "Late reply after stop".into(),
-                tools: vec![serde_json::json!({"kind":"search_saved_vacancies","terms":"coastal"})],
+                tools: vec![
+                    to_raw_value(
+                        &serde_json::json!({"kind":"search_saved_vacancies","terms":"coastal"}),
+                    )
+                    .unwrap(),
+                ],
             });
         }
         Ok(ModelReply {

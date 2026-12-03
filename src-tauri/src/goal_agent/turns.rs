@@ -1,6 +1,6 @@
 use super::{LiveOperations, store::Store, tools, types::*};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use std::{future::Future, path::Path, time::Duration};
 
 const MODEL_CALLS: u8 = 4;
@@ -22,7 +22,8 @@ pub(crate) struct ModelRequest {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModelReply {
     pub reply: String,
-    pub tools: Vec<Value>,
+    // Keep each proposal's original keys so typed decoding can reject duplicate fields.
+    pub tools: Vec<Box<RawValue>>,
 }
 
 pub(crate) enum ModelFailure {
@@ -277,16 +278,22 @@ async fn drive(
                     reply
                 }
                 failure => {
-                    turn.status = match failure {
-                        Err(ModelFailure::Disconnected) => TurnStatus::Disconnected,
-                        _ => TurnStatus::ModelUnavailable,
+                    let (status, detail) = match failure {
+                        Err(ModelFailure::Disconnected) => (
+                            TurnStatus::Disconnected,
+                            "The connection to the selected model was interrupted.",
+                        ),
+                        Err(ModelFailure::Unavailable) => (
+                            TurnStatus::ModelUnavailable,
+                            "The selected model is unavailable.",
+                        ),
+                        Err(ModelFailure::InvalidOutput) | Ok(_) => (
+                            TurnStatus::ModelOutputInvalid,
+                            "The selected model did not return a usable bounded response.",
+                        ),
                     };
-                    entry(
-                        turn,
-                        "status",
-                        "The selected model did not return a usable bounded response.",
-                        None,
-                    )?;
+                    turn.status = status;
+                    entry(turn, "status", detail, None)?;
                     return Ok(None);
                 }
             };
@@ -295,7 +302,7 @@ async fn drive(
                     entry(turn, "reply", &reply, None)?;
                 }
             } else {
-                turn.status = TurnStatus::ModelUnavailable;
+                turn.status = TurnStatus::ModelOutputInvalid;
                 entry(turn, "status", "The model reply had invalid text.", None)?;
                 return Ok(None);
             }
@@ -325,7 +332,7 @@ async fn drive(
         for proposal in proposals {
             let (snapshot, continued) = store.checkpoint(goal, |_, session| {
                 if find(session, id)?.status != TurnStatus::Running { return Ok(false); }
-                match serde_json::from_value(proposal) {
+                match serde_json::from_str(proposal.get()) {
                     Ok(proposal) => match tools::run_proposal(root, session, proposal) {
                         Ok(data) => {
                             let output = if serde_json::to_vec(&data).is_ok_and(|bytes| bytes.len() <= RESULT_BYTES) {

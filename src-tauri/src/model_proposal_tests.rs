@@ -29,7 +29,7 @@ fn profile() -> tempfile::TempDir {
     dir
 }
 
-fn serve(replies: Vec<(&'static str, Value)>) -> (u16, thread::JoinHandle<Vec<Value>>) {
+pub(crate) fn serve(replies: Vec<(&'static str, Value)>) -> (u16, thread::JoinHandle<Vec<Value>>) {
     serve_with_close(replies, None)
 }
 fn serve_with_close(
@@ -114,7 +114,7 @@ fn serve_with_close(
     });
     (port, thread)
 }
-fn metadata(name: &str) -> Vec<(&'static str, Value)> {
+pub(crate) fn metadata(name: &str) -> Vec<(&'static str, Value)> {
     vec![
         (
             "/v1/models?autoload=false",

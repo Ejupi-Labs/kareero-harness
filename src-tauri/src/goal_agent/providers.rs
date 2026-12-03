@@ -285,13 +285,13 @@ impl Model for Connections<'_> {
             Failure::Disconnected | Failure::Timeout | Failure::Unavailable => {
                 ModelFailure::Disconnected
             }
-            Failure::UnusableOutput | Failure::InvalidInput => ModelFailure::InvalidOutput,
+            Failure::UnusableOutput => ModelFailure::InvalidOutput,
             _ => ModelFailure::Unavailable,
         })?;
         let tools = response
             .proposals
             .into_iter()
-            .map(serde_json::to_value)
+            .map(|proposal| serde_json::value::to_raw_value(&proposal))
             .collect::<std::result::Result<_, _>>()
             .map_err(|_| ModelFailure::InvalidOutput)?;
         Ok(ModelReply {

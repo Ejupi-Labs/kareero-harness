@@ -160,7 +160,10 @@ impl ModelServer {
     ) -> Result<String> {
         let payload = json!({
             "model": model.name, "temperature": 0, "max_tokens": max_tokens,
-            "stream": false, "response_format": {"type":"json_object"},
+            "stream": false, "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "goal_agent_reply", "strict": true, "schema": goal_agent_reply_schema()}
+            },
             "messages": [{"role":"system", "content":system}, {"role":"user", "content":context}]
         });
         let response = self
@@ -251,6 +254,25 @@ impl ModelServer {
             msg["content"].as_str().ok_or("unusable_output")?,
         )
     }
+}
+
+fn goal_agent_reply_schema() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false,
+        "required": ["reply", "tools"],
+        "properties": {
+            "reply": {"type": "string", "maxLength": 384},
+            "tools": {"type": "array", "maxItems": 6, "items": {"anyOf": [
+                {"type": "object", "additionalProperties": false, "required": ["kind", "terms"],
+                    "properties": {"kind": {"const": "search_saved_vacancies"}, "terms": {"type": "string", "maxLength": 150}}},
+                {"type": "object", "additionalProperties": false, "required": ["kind", "vacancyId"],
+                    "properties": {"kind": {"const": "assess_vacancy"}, "vacancyId": {"type": "string", "maxLength": 160},
+                        "criteria": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": true}]}}},
+                {"type": "object", "additionalProperties": false, "required": ["kind", "vacancyId"],
+                    "properties": {"kind": {"const": "prepare_materials"}, "vacancyId": {"type": "string", "maxLength": 160}}}
+            ]}}
+        }
+    })
 }
 
 struct IndexedWord<'a> {
