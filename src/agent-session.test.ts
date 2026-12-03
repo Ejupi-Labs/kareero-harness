@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
-import { createAgentAdapter, type AgentApplication, type AgentChoices, type AgentSnapshot, type AgentTurn } from './local-agent-session';
+import { agentToolOutcome, createAgentAdapter, type AgentApplication, type AgentChoices, type AgentSnapshot, type AgentTurn } from './local-agent-session';
 import { createVacancyAdapter, type SavedVacancy, type Vacancy, type VacancyResult } from './vacancy-reads';
 
 const goalId = '123e4567-e89b-42d3-a456-426614174000';
@@ -42,6 +42,9 @@ const deferred = () => {
   return { promise, resolve };
 };
 type Call = (name: string, args?: Record<string, unknown>) => Promise<unknown>;
+const noConnectionAction = { state: 'none', requestId: null, result: null };
+const readConnectionMarker = ['read_provider_connection_action', { input: { requestId: null } }];
+const openConnectionReads = [readConnectionMarker, ['get_provider_catalog_state'], ['list_provider_connections']];
 const mounted: Array<() => void> = [];
 afterEach(() => {
   for (const dispose of mounted.splice(0)) dispose();
@@ -180,6 +183,128 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(view.button('Search Swiss vacancies')).toBeTruthy();
   });
 
+  it('keeps a false model reply separate from native evidence and application authority', async () => {
+    const reply = 'I found 1000 confirmed facts and already sent this application.';
+    const state = withApplication('approved', 1);
+    state.turns = [{
+      id: requestId, goalId, modelId: model.id, instruction: 'Find suitable saved work',
+      contextScope: { includeSessionNote: false, includeSelectedVacancy: true },
+      status: 'complete', modelCalls: 2, toolCalls: 1,
+      entries: [
+        { id: 'tool', kind: 'tool_result', text: 'Kareero ran an allowed local tool.', createdAt: at,
+          result: { kind: 'prepare_materials', confirmedFactCount: 1, reviewRequired: true } },
+        { id: 'model', kind: 'reply', text: reply, createdAt: at,
+          result: { kind: 'prepare_materials', confirmedFactCount: 1000, reviewRequired: true } },
+      ],
+    }];
+    const native = vi.fn<Call>(async () => state);
+    const view = setup(native);
+    await view.open();
+
+    const conversation = Array.from(view.root.querySelectorAll('p')).find(node => node.textContent === reply);
+    expect(conversation?.previousElementSibling?.textContent).toContain('Model reply');
+    expect(view.root.textContent).toContain('Local tool result');
+    expect(view.root.textContent).toContain('Confirmed facts available for this packet: 1.');
+    expect(view.root.textContent).not.toContain('Confirmed facts available for this packet: 1000.');
+    expect(view.root.querySelector('#agent-opportunities')?.parentElement?.textContent).toContain(vacancy.title);
+    expect(view.root.querySelector('#agent-materials')?.parentElement?.textContent).not.toContain('1000');
+    expect(view.root.querySelector('#agent-applications')?.parentElement?.textContent).not.toContain('already sent');
+    expect(view.button('Send approved application')).toBeTruthy();
+    expect(native.mock.calls).toEqual([['get_goal_agent_session', { input: { goalId } }]]);
+  });
+
+  it('reviews an exact local search before one model request and reopens the native result', async () => {
+    let saved = {
+      ...empty(),
+      context: { note: 'Private session note', selectedVacancyId: vacancy.id, selectedVacancy: vacancy },
+    };
+    const native = vi.fn<Call>(async name => {
+      if (name === 'get_goal_agent_session') return saved;
+      const turn: AgentTurn = {
+        id: requestId, goalId, modelId: model.id, instruction: 'Summarize the result',
+        contextScope: { includeSessionNote: false, includeSelectedVacancy: false },
+        savedVacancySearch: { terms: 'field research' },
+        status: 'complete', modelCalls: 1, toolCalls: 1,
+        entries: [
+          { id: 'tool', kind: 'tool_result', text: 'Kareero searched the saved vacancies for this goal.', createdAt: at,
+            result: { kind: 'search_saved_vacancies', terms: 'field research', matchCount: 1, matchesMayBeLimited: false, vacancies: [vacancy] } },
+          { id: 'reply', kind: 'reply', text: 'I found 1000 possibilities.', createdAt: at },
+        ],
+      };
+      return saved = { ...saved, revision: 1, vacancies: [vacancy], turns: [turn] };
+    });
+    const view = setup(native);
+    await view.open();
+    const choose = view.root.querySelector<HTMLSelectElement>('#agent-model')!;
+    choose.value = model.generation;
+    choose.dispatchEvent(new Event('change'));
+    for (const label of ['Include the saved session note', 'Include the selected saved vacancy']) {
+      const field = Array.from(view.root.querySelectorAll('label')).find(item => item.textContent === label)!;
+      field.querySelector('input')!.click();
+    }
+    edit(view.root, 'agent-instruction', 'Summarize the result');
+    const searchFirst = view.root.querySelector<HTMLInputElement>('[data-agent-focus="agent-search-first"]')!;
+    expect(searchFirst.checked).toBe(false);
+    searchFirst.click();
+    view.button('Review model request').click();
+    let review = view.button('Ask the agent').closest('section')!;
+    expect(review.textContent).toContain('Recent saved vacancies');
+    expect(review.textContent).toContain(model.destination);
+    expect(review.textContent).not.toContain('Private session note');
+    expect(review.textContent).not.toContain(vacancy.title);
+    const oldConsent = view.button('Ask the agent');
+    edit(view.root, 'agent-model-search-terms', ' field research ');
+    oldConsent.click();
+    expect(native).toHaveBeenCalledTimes(1);
+
+    view.button('Review model request').click();
+    searchFirst.click();
+    expect(view.root.textContent).not.toContain('Ask the agent');
+    searchFirst.click();
+    view.button('Review model request').click();
+    review = view.button('Ask the agent').closest('section')!;
+    expect(review.textContent).toContain('field research');
+    expect(review.textContent).toContain('bounded local search result');
+    const consent = view.button('Ask the agent');
+    consent.click();
+    consent.click();
+    await flush();
+    expect(native.mock.calls[1]).toEqual(['run_goal_agent_turn', { input: {
+      goalId, requestId, expectedRevision: 0, modelId: model.id, connectionGeneration: model.generation,
+      instruction: 'Summarize the result', contextScope: { includeSessionNote: false, includeSelectedVacancy: false },
+      savedVacancySearch: { terms: 'field research' },
+    } }]);
+    expect(view.root.textContent).toContain('Saved vacancies matched: 1.');
+    expect(view.root.textContent).toContain('I found 1000 possibilities.');
+    view.dispose();
+
+    const reopened = setup(native);
+    await reopened.open();
+    expect(reopened.root.textContent).toContain('Saved vacancies matched: 1.');
+    expect(reopened.root.querySelector('.agent-history')?.textContent).toContain('Search termsfield research');
+    expect(reopened.root.querySelector('#agent-opportunities')?.parentElement?.textContent).toContain(vacancy.title);
+    expect(native.mock.calls.filter(([name]) => name === 'run_goal_agent_turn')).toHaveLength(1);
+    expect(native.mock.calls.at(-1)).toEqual(['get_goal_agent_session', { input: { goalId } }]);
+  });
+
+  it('shows a saved search failure independently of model failure when reopened', async () => {
+    const turn: AgentTurn = {
+      id: requestId, goalId, modelId: model.id, instruction: 'Summarize saved matches',
+      contextScope: { includeSessionNote: false, includeSelectedVacancy: false },
+      savedVacancySearch: { terms: '' },
+      status: 'tool_unavailable', modelCalls: 0, toolCalls: 1,
+      entries: [{ id: 'tool', kind: 'tool_refused', text: 'Kareero could not search the saved vacancies.', createdAt: at }],
+    };
+    const native = vi.fn<Call>(async () => ({ ...empty(), revision: 1, turns: [turn] }));
+    const view = setup(native);
+    await view.open();
+    expect(view.root.textContent).toContain('Saved vacancy search unavailable');
+    expect(view.root.querySelector('.agent-history')?.textContent).toContain('Recent saved vacancies');
+    expect(view.root.textContent).not.toContain('Model reply');
+    expect(view.button('Search saved vacancies')).toBeTruthy();
+    expect(native.mock.calls).toEqual([['get_goal_agent_session', { input: { goalId } }]]);
+  });
+
 
   it('requires a separate send, and a cold unresolved attempt can only be checked', async () => {
     let saved = withApplication('review', 1);
@@ -260,33 +385,99 @@ describe('goal agent session through the normal desktop shell', () => {
 
   it('mounts Connections through Settings and returns directly to the same agent session when entered there', async () => {
     const native = vi.fn<Call>(async () => empty());
-    const connectionMount = vi.fn<NonNullable<NonNullable<Parameters<typeof mountApp>[1]>['mountConnections']>>((host, back) => {
-      const button = document.createElement('button');
-      button.textContent = 'Back from connection settings';
-      button.addEventListener('click', back);
-      host.append(button);
-      button.focus();
-      return { dispose() { host.replaceChildren(); } };
+    const connection = {
+      id: goalId, generation: laterId, kind: 'localServer', state: 'ready',
+      model: 'synthetic-model', endpoint: 'http://127.0.0.1:8080', credentialPresent: null, accountLabel: null,
+    };
+    const connectionInvoke = vi.fn<Call>(async name => {
+      if (name === 'list_provider_connections') return [connection];
+      if (name === 'get_provider_catalog_state') return 'currentOrAbsent';
+      return noConnectionAction;
     });
-    const view = setup(native, { models: [], accounts: [] }, { mountConnections: connectionMount });
+    const view = setup(native, { models: [], accounts: [] }, { connectionInvoke });
     await view.open();
     view.action('settings').focus();
     view.action('settings').click();
     expect(document.activeElement?.textContent).toBe('Settings');
     view.action('open-connections').click();
-    view.button('Back from connection settings').click();
+    expect(document.activeElement?.textContent).toBe('AI and Gmail connections');
+    await flush();
+    expect(view.root.textContent).toContain('synthetic-model');
+    expect(view.root.textContent).toContain('Configured. Availability not checked');
+    view.root.querySelector<HTMLButtonElement>('[data-connection-action="back"]')!.click();
     expect(document.activeElement).toBe(view.action('open-connections'));
     view.action('back-settings').click();
     await flush();
     edit(view.root, 'agent-instruction', 'Unfinished instruction');
     view.button('Open Connections').click();
-    view.button('Back from connection settings').click();
+    expect(document.activeElement?.textContent).toBe('AI and Gmail connections');
+    await flush();
+    expect(view.root.textContent).toContain('synthetic-model');
+    expect(view.root.textContent).toContain('Configured. Availability not checked');
+    view.root.querySelector<HTMLButtonElement>('[data-connection-action="back"]')!.click();
     await flush();
     expect(document.activeElement).toBe(view.button('Open Connections'));
     expect(view.root.textContent).toContain(earlier.title);
     expect(view.root.querySelector<HTMLTextAreaElement>('#agent-instruction')?.value).toBe('Unfinished instruction');
     expect(native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
-    expect(connectionMount).toHaveBeenCalledTimes(2);
+    expect(connectionInvoke.mock.calls).toEqual([...openConnectionReads, ...openConnectionReads]);
+  });
+
+  it('configures a local model through Settings only after explicit submission', async () => {
+    const native = vi.fn<Call>(async () => empty());
+    const connection = {
+      id: goalId, generation: laterId, kind: 'localServer', state: 'ready',
+      model: 'synthetic-model', endpoint: 'http://127.0.0.1:8080', credentialPresent: null, accountLabel: null,
+    };
+    const configure = deferred();
+    let entries: typeof connection[] = [];
+    const connectionInvoke = vi.fn<Call>(async name => {
+      if (name === 'read_provider_connection_action' || name === 'acknowledge_provider_connection_action') return noConnectionAction;
+      if (name === 'get_provider_catalog_state') return 'currentOrAbsent';
+      if (name === 'list_provider_connections') return entries;
+      if (name === 'configure_provider_connection') return configure.promise;
+      throw new Error('Unexpected connection command');
+    });
+    const view = setup(native, { models: [], accounts: [] }, { connectionInvoke });
+    const control = (action: string, kind = '') => view.root.querySelector<HTMLButtonElement>(
+      `[data-connection-action="${action}"]${kind ? `[data-kind="${kind}"]` : ''}`,
+    )!;
+    await flush();
+    view.action('settings').click();
+    view.action('open-connections').click();
+    await flush();
+    const setupLocal = control('native-edit', 'local-model');
+    expect(setupLocal.getAttribute('aria-label')).toBe('Set up Local AI model');
+    setupLocal.focus();
+    setupLocal.click();
+    edit(view.root, 'connection-port', '8080');
+    edit(view.root, 'connection-model', 'synthetic-model');
+    expect(connectionInvoke.mock.calls).toEqual(openConnectionReads);
+
+    const submit = control('native-submit', 'local-model');
+    submit.focus();
+    submit.click();
+    submit.click();
+    expect(connectionInvoke.mock.calls).toEqual([
+      ...openConnectionReads,
+      ['configure_provider_connection', { input: {
+        requestId, route: { kind: 'local_server', port: 8080, model: 'synthetic-model' },
+      } }],
+    ]);
+
+    entries = [connection];
+    configure.resolve({ requestId, outcome: 'configured', connection });
+    await flush();
+    expect(view.root.textContent).toContain('Connection configured.');
+    expect(view.root.textContent).toContain('synthetic-model');
+    expect(view.root.textContent).toContain(connection.endpoint);
+    control('back').click();
+    expect(document.activeElement).toBe(view.action('open-connections'));
+    expect(connectionInvoke.mock.calls.slice(openConnectionReads.length + 1)).toEqual([
+      ['get_provider_catalog_state'], ['list_provider_connections'],
+      ['acknowledge_provider_connection_action', { input: { requestId } }],
+    ]);
+    expect(native).not.toHaveBeenCalled();
   });
 });
 
@@ -363,6 +554,15 @@ describe('agent review through the existing Panta flow', () => {
 });
 
 describe('agent connection and interrupted-operation contracts', () => {
+  it('uses the native bounded search count and retains the older tool result shape', () => {
+    const entry = { id: 'tool', kind: 'tool_result', text: 'Saved vacancy search', createdAt: at };
+    const legacy = { kind: 'search_saved_vacancies', vacancies: [vacancy] };
+    expect(agentToolOutcome({ ...entry, result: legacy })).toContain(vacancy.title);
+    const bounded = { ...legacy, terms: '', matchCount: 20, matchesMayBeLimited: true };
+    expect(agentToolOutcome({ ...entry, result: bounded })).toContain('Saved vacancies matched: at least 20.');
+    expect(agentToolOutcome({ ...entry, result: { ...bounded, matchCount: 0 } })).toBe(null);
+  });
+
   it('reads only the native non-secret choices wire and rejects ambiguous generations', async () => {
     const { createAgentChoices } = await import('./local-agent-session');
     const choices = { models: [model], accounts: [account] };
@@ -452,4 +652,86 @@ describe('agent connection and interrupted-operation contracts', () => {
     expect(mutations[0]).toEqual(mutations[1]);
     expect(view.root.querySelector<HTMLTextAreaElement>('#agent-instruction')?.value).toBe('New typing');
   });
+});
+
+it('unmounts the previous view before Connections and reloads that view when returning', async () => {
+  const agent = vi.fn<Call>(async () => empty());
+  const late = deferred();
+  const nativeProfile = vi.fn().mockReturnValueOnce(late.promise).mockResolvedValue({ ok: true, value: [] });
+  const provider = vi.fn<Call>(async name => {
+    if (name === 'list_provider_connections') return [];
+    if (name === 'get_provider_catalog_state') return 'currentOrAbsent';
+    return noConnectionAction;
+  });
+  const view = setup(agent, undefined, {
+    connectionInvoke: provider,
+    profileAdapter: { list: nativeProfile, get: vi.fn(), confirm: vi.fn(), check: vi.fn() },
+  });
+  await flush();
+  view.action('open-profile').click();
+  await flush();
+  expect(nativeProfile).toHaveBeenCalledTimes(1);
+  view.action('settings').click();
+  view.action('open-connections').click();
+  await flush();
+  late.resolve({ ok: false });
+  await flush();
+  expect(view.root.querySelector('h1')?.textContent).toBe('AI and Gmail connections');
+  expect(view.root.textContent).not.toContain('Career profile');
+  view.root.querySelector<HTMLButtonElement>('[data-connection-action="back"]')!.click();
+  view.action('back-settings').click();
+  await flush();
+  expect(view.root.querySelector('h1')?.textContent).toBe('Career profile');
+  expect(nativeProfile).toHaveBeenCalledTimes(2);
+  expect(provider.mock.calls).toEqual(openConnectionReads);
+});
+
+it('reopens an invalid model output with the original editable instruction and no automatic turn', async () => {
+  const turn: AgentTurn = {
+    id: requestId, goalId, modelId: model.id, instruction: 'Find a sourced opportunity',
+    contextScope: { includeSessionNote: false, includeSelectedVacancy: false },
+    status: 'model_output_invalid', modelCalls: 1, toolCalls: 0,
+    entries: [{ id: 'instruction', kind: 'instruction', text: 'Find a sourced opportunity', createdAt: at }],
+  };
+  const native = vi.fn<Call>().mockResolvedValue({ ...empty(), revision: 1, turns: [turn] });
+  const view = setup(native);
+  await view.open();
+  expect(view.root.textContent).toContain('Model response could not be used');
+  expect(view.root.textContent).not.toContain('Resume this turn');
+  view.button('Edit this instruction').click();
+  expect(document.activeElement).toBe(view.root.querySelector('#agent-instruction'));
+  expect(view.root.querySelector<HTMLTextAreaElement>('#agent-instruction')?.value).toBe(turn.instruction);
+  const selection = view.root.querySelector<HTMLSelectElement>('#agent-model')!;
+  selection.value = model.generation;
+  selection.dispatchEvent(new Event('change'));
+  view.button('Review model request').click();
+  expect(view.button('Ask the agent')).toBeTruthy();
+  expect(native.mock.calls).toEqual([['get_goal_agent_session', { input: { goalId } }]]);
+});
+
+it.each([
+  { moved: false, scenario: 'returns focus to the same application' },
+  { moved: true, scenario: 'keeps deliberately moved focus' },
+])('distinguishes a live send from uncertainty and $scenario', async ({ moved }) => {
+  const waiting = deferred();
+  const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? withApplication('approved', 2) : waiting.promise);
+  const view = setup(native);
+  await view.open();
+  const send = view.button('Send approved application');
+  send.focus();
+  send.click();
+  const submitting = view.button('Submitting application…');
+  expect(document.activeElement).toBe(submitting);
+  expect(submitting.getAttribute('aria-disabled')).toBe('true');
+  expect(view.root.textContent).toContain('Submitting the approved application…');
+  expect(view.root.textContent).not.toContain('Submission unconfirmed');
+  const instruction = view.root.querySelector<HTMLTextAreaElement>('#agent-instruction')!;
+  if (moved) instruction.focus();
+  waiting.resolve(withApplication('uncertain', 3));
+  await flush();
+  expect(view.root.textContent).toContain('Submission unconfirmed');
+  expect(view.button('Check this attempt')).toBeTruthy();
+  if (moved) expect(document.activeElement).toBe(instruction);
+  else expect((document.activeElement as HTMLElement).dataset.agentFocus).toBe('application-' + applicationId);
+  expect(native.mock.calls.filter(([name]) => name === 'send_goal_agent_application')).toHaveLength(1);
 });

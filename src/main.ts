@@ -1,4 +1,7 @@
 import './styles.css';
+import { createConnectionSettings, createNativeConnectionSettingsService } from './connection-settings';
+import { createNativeConnectionStatusReader } from './local-connection-status';
+import { createNativeConnectionActions } from './native-connection-actions';
 import { mountAgentSession, type AgentView } from './agent-session';
 import { createAgentAdapter, createAgentChoices, type AgentAction, type AgentAdapter, type ReadAgentChoices } from './local-agent-session';
 import { mountApplicationPacket } from './application-packet';
@@ -23,7 +26,7 @@ import { mountVacancySearch } from './vacancy-search';
 import { mountLocalSearchSchedule } from './local-search-schedule';
 import type { VacancyAdapter } from './vacancy-reads';
 import type { ProfileAdapter } from './local-profile-facts';
-import { createGoalAdapter, newGoalId, validateDraft, type Field, type Goal, type GoalAdapter, type GoalInput, type GoalSummary } from './local-goals';
+import { createGoalAdapter, newGoalId, validateDraft, type Field, type Goal, type GoalAdapter, type GoalInput, type GoalSummary, type Invoke } from './local-goals';
 
 type TodayRead = 'loading' | 'ready' | 'unavailable';
 type DetailOrigin = 'recent' | 'confirmed' | 'saved' | 'earlier';
@@ -62,7 +65,7 @@ type Options = {
   applicationFollowupAdapter?: ApplicationFollowupAdapter;
   agentAdapter?: AgentAdapter;
   readAgentChoices?: ReadAgentChoices;
-  mountConnections?: (host: HTMLElement, back: () => void, announce: (message: string) => void) => Mounted;
+  connectionInvoke?: Invoke;
   makeId?: () => string;
   entrance?: boolean;
 };
@@ -145,7 +148,16 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let applications: Mounted | null = null;
   let agentSession: Mounted | null = null;
   let agentTool: Mounted | null = null;
-  let connectionScreen: Mounted | null = null;
+  const connectionScreen = createConnectionSettings({
+    service: createNativeConnectionSettingsService(
+      createNativeConnectionStatusReader(options.connectionInvoke),
+      createNativeConnectionActions(options.connectionInvoke),
+    ),
+    onBack: leaveConnections,
+    announce,
+    makeRequestId: makeId,
+  });
+  let connectionsMounted = false;
   let goalListings: ReturnType<typeof mountGoalBrowserListings> | null = null;
 
   function announce(message: string) {
@@ -266,7 +278,16 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     if (agentSession && route.kind !== 'agent') { agentSession.dispose(); agentSession = null; }
     if (agentTool && route.kind !== 'agent-tool') { agentTool.dispose(); agentTool = null; }
-    if (connectionScreen && route.kind !== 'connections') { connectionScreen.dispose(); connectionScreen = null; }
+    if (connectionsMounted && route.kind !== 'connections') { connectionScreen.unmount(); connectionsMounted = false; }
+    if (directionsMounted && route.kind !== 'directions') { directions.unmount(); directionsMounted = false; }
+    if (inbox && route.kind !== 'inbox') { inbox.dispose(); inbox = null; }
+    if (manualListings && route.kind !== 'listings') { manualListings.dispose(); manualListings = null; }
+    if (applications && route.kind !== 'applications') { applications.dispose(); applications = null; }
+    if (route.kind !== 'goal-draft' && draftReview) {
+      draftReview.dispose();
+      draftReview = null;
+    }
+    if (profileMounted && route.kind !== 'profile') { profile.unmount(); profileMounted = false; }
     if (route.kind === 'agent') {
       if (!agentSession) {
         const session = route;
@@ -285,22 +306,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (!agentTool) agentTool = mountAgentTool(route);
       return;
     }
-    if (route.kind === 'connections' && options.mountConnections) {
-      if (!connectionScreen) {
+    if (route.kind === 'connections') {
+      if (!connectionsMounted) {
         content.replaceChildren();
-        connectionScreen = options.mountConnections(content, leaveConnections, announce);
+        connectionScreen.mount(content);
+        connectionsMounted = true;
       }
       return;
     }
-    if (directionsMounted && route.kind !== 'directions') { directions.unmount(); directionsMounted = false; }
-    if (inbox && route.kind !== 'inbox') { inbox.dispose(); inbox = null; }
-    if (manualListings && route.kind !== 'listings') { manualListings.dispose(); manualListings = null; }
-    if (applications && route.kind !== 'applications') { applications.dispose(); applications = null; }
-    if (route.kind !== 'goal-draft' && draftReview) {
-      draftReview.dispose();
-      draftReview = null;
-    }
-    if (profileMounted && route.kind !== 'profile') { profile.unmount(); profileMounted = false; }
     if (route.kind === 'directions') {
       if (!directionsMounted) { directionsMounted = true; directions.mount(content); }
       return;
@@ -330,8 +343,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (!profileMounted) { content.replaceChildren(); profileMounted = true; profile.mount(content); }
       return;
     }
-    if (route.kind === 'settings' || route.kind === 'connections') {
-      content.innerHTML = settingsMarkup(route.kind);
+    if (route.kind === 'settings') {
+      content.innerHTML = '<section class="detail"><h1 tabindex="-1" data-focus="settings-heading">Settings</h1><div class="actions form-actions">'
+        + button('Connections', 'open-connections') + button('Back', 'back-settings', { secondary: true }) + '</div></section>';
       restoreFocus(focus ?? 'settings-heading');
       return;
     }
@@ -500,14 +514,6 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       });
   }
 
-  function settingsMarkup(kind: SettingsRoute['kind']) {
-    return kind === 'settings'
-      ? '<section class="detail"><h1 tabindex="-1" data-focus="settings-heading">Settings</h1><div class="actions form-actions">'
-        + button('Connections', 'open-connections') + button('Back', 'back-settings', { secondary: true }) + '</div></section>'
-      : '<section class="detail"><h1 tabindex="-1" data-focus="settings-heading">Connections</h1><p class="supporting">Kareero could not open connection settings.</p>'
-        + button('Back', 'back-connections', { secondary: true }) + '</section>';
-  }
-
   function openSettings(kind: SettingsRoute['kind'] = 'settings') {
     const from = route;
     if (from.kind === 'settings' || from.kind === 'connections') return;
@@ -526,7 +532,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const { from, focus } = route;
     epoch++;
     route = from;
-    if (from.kind === 'agent' && route.kind === 'agent') from.view.returnFocus = 'connections';
+    if (from.kind === 'agent') from.view.returnFocus = 'connections';
     if (from.kind === 'detail' && from.state === 'loading') {
       void openGoal(from.id, from.origin);
       return;
@@ -688,7 +694,6 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (route.kind === 'settings') { route = { ...route, kind: 'connections' }; render('settings-heading'); }
         break;
       case 'back-settings': leaveSettings(); break;
-      case 'back-connections': leaveConnections(); break;
       case 'browser-inbox': openInbox(); break;
       case 'listings': openListingRoute('listings'); break;
       case 'applications':
@@ -743,7 +748,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     applications?.dispose();
     agentSession?.dispose();
     agentTool?.dispose();
-    connectionScreen?.dispose();
+    connectionScreen.dispose();
     directions.unmount();
     search.dispose();
     profile.dispose();

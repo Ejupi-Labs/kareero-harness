@@ -2,11 +2,15 @@ import './agent-session.css';
 import {
   agentToolOutcome, type AgentAction, type AgentAdapter, type AgentApplication, type AgentChoices, type AgentContextScope,
   type AgentModelChoice, type AgentMutation, type AgentResult, type AgentSnapshot, type AgentTurn,
-  type AgentVacancy, type ReadAgentChoices,
+  type AgentVacancy, type ReadAgentChoices, type SavedVacancySearch,
 } from './local-agent-session';
 import type { Goal } from './local-goals';
+import { trimUnicodeWhitespace } from './unicode-whitespace';
 
-export type AgentView = { instruction?: string; terms?: string; returnFocus?: string; handback?: AgentAction };
+export type AgentView = {
+  instruction?: string; terms?: string; returnFocus?: string; handback?: AgentAction;
+  searchSavedVacanciesFirst?: boolean; savedVacancySearchTerms?: string;
+};
 type Options = {
   goal: Goal;
   adapter: AgentAdapter;
@@ -26,10 +30,12 @@ type ModelReview = {
   scope: AgentContextScope;
   note: string | null;
   vacancy: AgentVacancy | null;
+  savedVacancySearch: SavedVacancySearch | null;
 };
 type Request = { requestId: string; expectedRevision: number; mutation: AgentMutation };
 
 const planState = { ready: 'Ready', pending: 'Pending', complete: 'Complete', blocked: 'Blocked' };
+const recentSavedVacancies = 'Recent saved vacancies';
 const planLinks = {
   search: ['agent-opportunities', 'Go to opportunities'],
   assessment: ['agent-opportunities', 'Go to assessment'],
@@ -41,6 +47,8 @@ const planLinks = {
 const turnState: Record<AgentTurn['status'], string> = {
   running: 'Running', complete: 'Complete', stopped: 'Stopped', disconnected: 'Disconnected',
   interrupted: 'Interrupted', budget_exhausted: 'Budget reached', model_unavailable: 'Model unavailable',
+  model_output_invalid: 'Model response could not be used',
+  tool_unavailable: 'Saved vacancy search unavailable',
 };
 const deliveryState: Record<AgentApplication['status'], string> = {
   review: 'Ready for review', approved: 'Approved to send', revoked: 'Approval revoked',
@@ -70,6 +78,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   let reading = false;
   let mutating = false;
   let startingTurn = false;
+  let submittingApplication: string | null = null;
   let checkingChoices = false;
   let choices: AgentChoices = { models: [], accounts: [] };
   let snapshot: AgentSnapshot | null = null;
@@ -147,14 +156,28 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   instruction.value = view.instruction ?? '';
   const modelInput = el('select');
   modelInput.id = 'agent-model';
+  const searchFirst = checkbox('Search saved vacancies before asking the model');
+  searchFirst.input.checked = view.searchSavedVacanciesFirst ?? false;
+  searchFirst.input.dataset.agentFocus = 'agent-search-first';
+  const searchTerms = el('input');
+  searchTerms.id = 'agent-model-search-terms';
+  searchTerms.maxLength = 300;
+  searchTerms.value = view.savedVacancySearchTerms ?? '';
+  const searchDetails = el('div');
+  const searchHint = el('p', 'Leave the terms blank for recent saved vacancies. Use up to 150 characters.', 'hint');
+  searchHint.id = 'agent-model-search-hint';
+  searchTerms.setAttribute('aria-describedby', searchHint.id);
+  searchDetails.append(field('Search terms', searchTerms), searchHint);
   const includeNote = checkbox('Include the saved session note');
   const includeVacancy = checkbox('Include the selected saved vacancy');
+  const optionalContext = el('div');
+  optionalContext.append(includeNote.wrap, includeVacancy.wrap);
   const modelHelp = el('p', undefined, 'hint');
   const save = button('Save instruction', 'save-instruction', () => change({ kind: 'save_context', note: instruction.value }));
   const ask = button('Review model request', 'review-model', openModelReview, true);
   conversation.append(
     field('Instruction for this goal', instruction), actions(save),
-    field('Model connection', modelInput), modelHelp, includeNote.wrap, includeVacancy.wrap,
+    field('Model connection', modelInput), modelHelp, searchFirst.wrap, searchDetails, optionalContext,
     actions(ask, button('Open Connections', 'connections', options.connections)),
   );
   const modelReview = el('div');
@@ -177,6 +200,16 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   for (const control of [modelInput, includeNote.input, includeVacancy.input]) {
     control.addEventListener('change', () => { invalidateReview(); refreshControls(); });
   }
+  searchFirst.input.addEventListener('change', () => {
+    view.searchSavedVacanciesFirst = searchFirst.input.checked;
+    invalidateReview();
+    refreshControls();
+  });
+  searchTerms.addEventListener('input', () => {
+    view.savedVacancySearchTerms = searchTerms.value;
+    invalidateReview();
+  });
+  refreshControls();
 
   function invalidateReview() {
     if (!review) return;
@@ -214,8 +247,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     block(save, !usable());
     block(ask, !usable() || startingTurn || uncertainTurn !== null || hasRunningTurn() || !modelSelection());
     block(check, reading);
-    includeNote.input.disabled = !snapshot?.context.note;
-    includeVacancy.input.disabled = !selected();
+    searchDetails.hidden = !searchFirst.input.checked;
+    optionalContext.hidden = searchFirst.input.checked;
+    includeNote.input.disabled = searchFirst.input.checked || !snapshot?.context.note;
+    includeVacancy.input.disabled = searchFirst.input.checked || !selected();
   }
 
   function apply(next: AgentSnapshot) {
@@ -288,7 +323,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (previous && !modelSelection()) invalidateReview();
     modelHelp.textContent = next === null
       ? 'Kareero could not check Connections. Manual tools are available.'
-      : choices.models.length ? 'Choose a connection before reviewing your request.' : 'Manual tools are available. Open Connections to choose a model.';
+      : choices.models.length ? 'Choose a connection before reviewing your request.' : 'Manual tools are available. Open Connections to check setup.';
     draw();
   }
   async function refresh(interactive: boolean) {
@@ -346,6 +381,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         return;
       }
     }
+    if (sending) submittingApplication = sending;
     if (model) startingTurn = true;
     else mutating = true;
     retryLocal = null;
@@ -357,6 +393,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       result = await adapter.mutate({ goalId: goal.id, requestId: request.requestId, expectedRevision: request.expectedRevision }, mutation);
     } catch { result = { ok: false, code: 'unconfirmed' }; }
     if (!alive) return;
+    if (sending) submittingApplication = null;
     if (model) startingTurn = false;
     else mutating = false;
     if (result.ok && result.value.goalId === goal.id && result.value.revision >= request.expectedRevision) {
@@ -383,10 +420,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const active = doc.activeElement;
     const stillOwnsFocus = initiating && active instanceof HTMLElement && active.dataset.agentFocus === initiating;
     draw();
+    if (sending && stillOwnsFocus && doc.activeElement === check) {
+      focusKey('application-' + sending);
+    }
     if (result.ok && stillOwnsFocus && doc.activeElement === check && mutation.command === 'update_goal_agent_session') {
       const action = mutation.action;
       if (action.kind === 'approve_application') focusKey('send-' + action.applicationId);
-      else if (action.kind === 'revoke_application') focusKey('revoked-' + action.applicationId);
+      else if (action.kind === 'revoke_application') focusKey('application-' + action.applicationId);
       else if (action.kind === 'record_vacancy_search') focusKey('check-assessment');
     }
     scheduleRead();
@@ -397,13 +437,19 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const command = instruction.value.trim();
     if (!snapshot || !choice || !usable() || startingTurn || uncertainTurn !== null || hasRunningTurn()) return;
     if (!command) { setStatus('Enter an instruction before asking the agent.'); instruction.focus(); return; }
+    const savedVacancySearch = searchFirst.input.checked ? { terms: trimUnicodeWhitespace(searchTerms.value) } : null;
+    if (savedVacancySearch && ([...savedVacancySearch.terms].length > 150 || /\p{Cc}/u.test(savedVacancySearch.terms))) {
+      setStatus('Enter search terms of up to 150 characters without control characters.');
+      searchTerms.focus();
+      return;
+    }
     const scope = {
-      includeSessionNote: !includeNote.input.disabled && includeNote.input.checked,
-      includeSelectedVacancy: !includeVacancy.input.disabled && includeVacancy.input.checked,
+      includeSessionNote: !savedVacancySearch && !includeNote.input.disabled && includeNote.input.checked,
+      includeSelectedVacancy: !savedVacancySearch && !includeVacancy.input.disabled && includeVacancy.input.checked,
     };
     review = { model: choice, revision: snapshot.revision, instruction: command, scope,
       note: scope.includeSessionNote ? snapshot.context.note : null,
-      vacancy: scope.includeSelectedVacancy ? selected() : null };
+      vacancy: scope.includeSelectedVacancy ? selected() : null, savedVacancySearch };
     drawModelReview(true);
   }
   function drawModelReview(focus = false) {
@@ -415,18 +461,25 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     heading.tabIndex = -1;
     const fields: [string, string][] = [
       ['Model', request.model.label], ['Destination', request.model.destination], ['Instruction', request.instruction],
-      ['Goal title', goal.title],
     ];
-    if (goal.aim !== null) fields.push(['Goal aim', goal.aim]);
-    if (request.note !== null) fields.push(['Saved session note', request.note]);
-    if (request.vacancy) {
-      fields.push(['Saved vacancy', request.vacancy.title], ['Vacancy employer', request.vacancy.employer ?? 'Unknown'],
-        ['Vacancy source', request.vacancy.provider], ['Observed', request.vacancy.observedAt]);
+    if (request.savedVacancySearch) {
+      fields.push(['Action', 'Search saved vacancies for this goal'], ['Search terms', request.savedVacancySearch.terms || recentSavedVacancies]);
+    } else {
+      fields.push(['Goal title', goal.title]);
+      if (goal.aim !== null) fields.push(['Goal aim', goal.aim]);
+      if (request.note !== null) fields.push(['Saved session note', request.note]);
+      if (request.vacancy) {
+        fields.push(['Saved vacancy', request.vacancy.title], ['Vacancy employer', request.vacancy.employer ?? 'Unknown'],
+          ['Vacancy source', request.vacancy.provider], ['Observed', request.vacancy.observedAt]);
+      }
     }
+    const disclosure = request.savedVacancySearch
+      ? 'The model receives your instruction and the bounded local search result. Use the saved assessment to compare a vacancy with your confirmed evidence.'
+      : 'During this turn, the model can receive results from its allowed local tools: saved vacancy summaries, listing assessment findings and the number of confirmed facts available for a packet.';
     box.append(heading, el('p', request.model.local
       ? 'This request goes to the local model on this device.'
       : 'This request shares the information below with the selected provider.'),
-      facts(fields), el('p', 'During this turn, the model can receive results from its allowed local tools: saved vacancy summaries, listing assessment findings and the number of confirmed facts available for a packet.', 'supporting'), actions(
+      facts(fields), el('p', disclosure, 'supporting'), actions(
         button('Ask the agent', 'ask-model', () => {
           if (review !== request || !usable() || startingTurn || uncertainTurn || snapshot?.revision !== request.revision ||
             modelSelection()?.generation !== request.model.generation) return;
@@ -436,6 +489,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           start({
             command: 'run_goal_agent_turn', modelId: request.model.id, connectionGeneration: request.model.generation,
             instruction: request.instruction, contextScope: request.scope,
+            ...(request.savedVacancySearch ? { savedVacancySearch: request.savedVacancySearch } : {}),
           });
         }, true),
         button('Cancel model request', 'cancel-model', () => {
@@ -456,13 +510,27 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       for (const turn of snapshot.turns) {
         const item = el('article', undefined, 'agent-record');
         item.append(el('p', turnState[turn.status], 'agent-state'));
+        if (turn.savedVacancySearch) {
+          item.append(facts([['Action', 'Saved vacancy search'], ['Search terms', turn.savedVacancySearch.terms || recentSavedVacancies]]));
+        }
         for (const entry of turn.entries) {
-          const label = entry.kind === 'instruction' ? 'You' : entry.kind === 'reply' ? 'Agent' : 'Agent action';
+          const label = entry.kind === 'instruction' ? 'You'
+            : entry.kind === 'reply' ? 'Model reply'
+              : entry.kind === 'tool_result' ? 'Local tool result' : 'Agent action';
           item.append(el('p', label + ' · ' + entry.createdAt, 'hint'), el('p', entry.text, 'agent-verbatim'));
           const outcome = agentToolOutcome(entry);
           if (outcome) item.append(el('p', outcome, 'supporting'));
         }
-        if (turn.status === 'running') {
+        if (turn.status === 'model_output_invalid') {
+          item.append(el('p', 'You can edit the instruction or choose a model, then review a new request.', 'supporting'),
+            actions(button('Edit this instruction', 'edit-instruction-' + turn.id, () => {
+              instruction.value = turn.instruction;
+              instructionEdited = true;
+              view.instruction = instruction.value;
+              invalidateReview();
+              instruction.focus();
+            })));
+        } else if (turn.status === 'running') {
           item.append(actions(button('Stop turn', 'stop-' + turn.id,
             () => start({ command: 'control_goal_agent_turn', turnId: turn.id, action: 'stop' }), false, !usable())));
         } else if (['stopped', 'interrupted', 'disconnected'].includes(turn.status)) {
@@ -602,10 +670,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const record = el('article', undefined, 'agent-record');
       const applicationHeading = el('h3', reviewed.vacancyTitle);
       applicationHeading.tabIndex = -1;
-      applicationHeading.dataset.agentFocus = 'revoked-' + item.id;
-      record.append(applicationHeading, el('p',
-        fenced(item.id) && item.status === 'approved' ? 'Submission unconfirmed. Check the saved session before continuing.' :
-          deliveryState[item.status], 'agent-state'), facts([
+      applicationHeading.dataset.agentFocus = 'application-' + item.id;
+      let status = deliveryState[item.status];
+      if (item.status === 'approved' && submittingApplication === item.id) status = 'Submitting the approved application…';
+      else if (item.status === 'approved' && fenced(item.id)) status = 'Submission unconfirmed. Check the saved session before continuing.';
+      const stateLabel = el('p', status, 'agent-state');
+      stateLabel.id = 'agent-application-status-' + item.id;
+      applicationHeading.setAttribute('aria-describedby', stateLabel.id);
+      record.append(applicationHeading, stateLabel, facts([
         ['Gmail account', reviewed.accountLabel], ['Recipient', reviewed.recipient], ['Subject', reviewed.subject],
         ['Message', reviewed.body], ['Reviewed packet version', String(reviewed.packetVersion)],
       ]));
@@ -642,11 +714,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       return;
     }
     const accountReady = choices.accounts.some(account => account.id === item.review.accountId && account.generation === item.review.accountGeneration);
-    const send = fenced(item.id)
+    const submitting = submittingApplication === item.id;
+    const send = fenced(item.id) && !submitting
       ? button('Check saved application state', 'check-fenced-' + item.id, () => void refresh(true))
-      : button('Send approved application', 'send-' + item.id,
+      : button(submitting ? 'Submitting application…' : 'Send approved application', 'send-' + item.id,
         () => start({ command: 'send_goal_agent_application', applicationId: item.id, mandateId }), true,
-        !usable() || sendStorageUnavailable || !accountReady);
+        !usable() || submitting || sendStorageUnavailable || !accountReady);
     record.append(actions(send, button('Revoke approval', 'revoke-' + item.id, () => {
       revokeId = item.id; draw(); focusKey('confirm-revoke-' + item.id);
     }, false, !usable())));

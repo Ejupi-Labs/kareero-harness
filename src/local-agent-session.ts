@@ -12,9 +12,11 @@ export type AgentPlanStep = {
   detail: string;
 };
 export type AgentContextScope = { includeSessionNote: boolean; includeSelectedVacancy: boolean };
+export type SavedVacancySearch = { terms: string };
 export type AgentTurn = {
   id: string; goalId: string; modelId: string; instruction: string; contextScope: AgentContextScope;
-  status: 'running' | 'complete' | 'stopped' | 'disconnected' | 'interrupted' | 'budget_exhausted' | 'model_unavailable';
+  savedVacancySearch?: SavedVacancySearch | null;
+  status: 'running' | 'complete' | 'stopped' | 'disconnected' | 'interrupted' | 'budget_exhausted' | 'model_unavailable' | 'model_output_invalid' | 'tool_unavailable';
   modelCalls: number; toolCalls: number;
   entries: { id: string; kind: string; text: string; createdAt: string; result?: unknown }[];
 };
@@ -48,7 +50,7 @@ export type AgentAction =
   | { kind: 'save_followup'; applicationId: string; note: string; reminderOn: string | null };
 export type AgentMutation =
   | { command: 'update_goal_agent_session'; action: AgentAction }
-  | { command: 'run_goal_agent_turn'; modelId: string; connectionGeneration: string; instruction: string; contextScope: AgentContextScope }
+  | { command: 'run_goal_agent_turn'; modelId: string; connectionGeneration: string; instruction: string; contextScope: AgentContextScope; savedVacancySearch?: SavedVacancySearch }
   | { command: 'control_goal_agent_turn'; turnId: string; action: 'stop' | 'resume' }
   | { command: 'send_goal_agent_application'; applicationId: string; mandateId: string }
   | { command: 'reconcile_goal_agent_application'; applicationId: string };
@@ -116,10 +118,16 @@ function application(v: unknown): v is AgentApplication {
 function entry(v: unknown): v is AgentTurn['entries'][number] {
   return object(v) && key(v.id) && key(v.kind) && text(v.text) && timestamp(v.createdAt);
 }
+function validSearchTerms(v: unknown): v is string {
+  return text(v) && [...v].length <= 150 && !/\p{Cc}/u.test(v);
+}
 function turn(v: unknown): v is AgentTurn {
   return object(v) && isGoalId(v.id) && isGoalId(v.goalId) && key(v.modelId) && text(v.instruction) && object(v.contextScope)
     && typeof v.contextScope.includeSessionNote === 'boolean' && typeof v.contextScope.includeSelectedVacancy === 'boolean'
-    && oneOf(v.status, ['running', 'complete', 'stopped', 'disconnected', 'interrupted', 'budget_exhausted', 'model_unavailable'])
+    && (v.savedVacancySearch === undefined || v.savedVacancySearch === null ||
+      (object(v.savedVacancySearch) && validSearchTerms(v.savedVacancySearch.terms) &&
+        !v.contextScope.includeSessionNote && !v.contextScope.includeSelectedVacancy))
+    && oneOf(v.status, ['running', 'complete', 'stopped', 'disconnected', 'interrupted', 'budget_exhausted', 'model_unavailable', 'model_output_invalid', 'tool_unavailable'])
     && integer(v.modelCalls) && integer(v.toolCalls) && v.modelCalls <= 4 && v.toolCalls <= 6 && every(v.entries, entry);
 }
 function snapshot(v: unknown, goalId: string): v is AgentSnapshot {
@@ -198,9 +206,21 @@ export function createAgentChoices(call: Invoke = invoke): ReadAgentChoices {
 export function agentToolOutcome(entry: AgentTurn['entries'][number]): string | null {
   const value = entry.result;
   if (!object(value)) return null;
+  if (entry.kind === 'tool_refused') {
+    return value.code === 'tool_not_allowed' ? 'The proposed action was outside this turn’s permissions.' : null;
+  }
+  if (entry.kind !== 'tool_result') return null;
   switch (value.kind) {
     case 'search_saved_vacancies':
       if (!every(value.vacancies, vacancy) || value.vacancies.length > 8) return null;
+      if (['terms', 'matchCount', 'matchesMayBeLimited'].some(field => Object.hasOwn(value, field))) {
+        if (!validSearchTerms(value.terms) || !integer(value.matchCount) ||
+          value.matchCount > 20 || value.matchCount < value.vacancies.length || value.matchesMayBeLimited !== (value.matchCount === 20)) return null;
+        const count = 'Saved vacancies matched: ' + (value.matchesMayBeLimited ? 'at least ' : '') + value.matchCount + '.';
+        return value.vacancies.length
+          ? count + ' Included in the bounded result: ' + value.vacancies.map(result => result.title).join(', ') + '.'
+          : count;
+      }
       return value.vacancies.length
         ? 'Saved vacancies returned to the model: ' + value.vacancies.map(result => result.title).join(', ') + '.'
         : 'No saved vacancies matched this search.';
@@ -214,7 +234,6 @@ export function agentToolOutcome(entry: AgentTurn['entries'][number]): string | 
         ? 'Confirmed facts available for this packet: ' + value.confirmedFactCount + '. Review the documents before use.' : null;
     default:
       if (value.outcome === 'result_omitted_from_model') return 'The full result is available in this session.';
-      if (value.code === 'tool_not_allowed') return 'The proposed action was outside this turn’s permissions.';
       return null;
   }
 }
