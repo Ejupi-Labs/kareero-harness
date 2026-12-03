@@ -31,6 +31,7 @@ mod packet_store;
 mod portal_checkpoint;
 pub mod profile_fact_store;
 pub mod profile_facts;
+mod provider_connection_actions;
 mod provider_connection_commands;
 mod schedule_commands;
 mod search_schedule;
@@ -274,6 +275,13 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             provider_connection_commands::list_provider_connections,
+            provider_connection_actions::configure_provider_connection,
+            provider_connection_actions::connect_gmail_account,
+            provider_connection_actions::disconnect_provider_connection,
+            provider_connection_actions::revoke_google_grant,
+            provider_connection_actions::read_provider_connection_action,
+            provider_connection_actions::acknowledge_provider_connection_action,
+            provider_connection_actions::list_provider_models,
             goal_agent::get_goal_agent_session,
             goal_agent::get_goal_agent_choices,
             goal_agent::update_goal_agent_session,

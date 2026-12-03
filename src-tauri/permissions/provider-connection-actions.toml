@@ -1,0 +1,12 @@
+[[permission]]
+identifier = "allow-provider-connection-actions"
+description = "Manage explicit provider settings actions and check their native outcomes."
+commands.allow = [
+  "configure_provider_connection",
+  "connect_gmail_account",
+  "disconnect_provider_connection",
+  "revoke_google_grant",
+  "read_provider_connection_action",
+  "acknowledge_provider_connection_action",
+  "list_provider_models"
+]

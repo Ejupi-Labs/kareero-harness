@@ -124,3 +124,24 @@ fn provider_status_permission_exposes_only_the_local_catalog_reader() {
     assert_eq!(allowed, BTreeSet::from(["list_provider_connections"]));
     assert!(allowed.is_subset(&registered_main_commands()));
 }
+
+#[test]
+fn provider_action_permission_only_exposes_typed_settings_operations() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-provider-connection-actions";
+    assert!(permission_ids(&capabilities).contains(permission));
+    let allowed: BTreeSet<_> = allow(&manifests, permission).collect();
+    assert_eq!(
+        allowed,
+        BTreeSet::from([
+            "configure_provider_connection",
+            "connect_gmail_account",
+            "disconnect_provider_connection",
+            "revoke_google_grant",
+            "read_provider_connection_action",
+            "acknowledge_provider_connection_action",
+            "list_provider_models",
+        ])
+    );
+    assert!(allowed.is_subset(&registered_main_commands()));
+}
