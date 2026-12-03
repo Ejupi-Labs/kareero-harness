@@ -80,8 +80,8 @@ jobs:
           rustup target add aarch64-pc-windows-msvc --toolchain 1.96.0
           npm.cmd ci --no-audit --no-fund
           npm.cmd run tauri -- build --verbose --target aarch64-pc-windows-msvc -- --locked
-          git diff --exit-code HEAD
-          git diff --cached --exit-code
+          git diff --quiet HEAD
+          git diff --cached --quiet
           $status = @(git status --porcelain --untracked-files=all)
           if ($status.Count -ne 0) {
             $untracked = @($status | Where-Object { $_.StartsWith('?? ') }).Count

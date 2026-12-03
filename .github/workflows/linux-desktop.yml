@@ -142,8 +142,8 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           npm ci --no-audit --no-fund
           npm run tauri -- build --verbose --target x86_64-unknown-linux-gnu -- --locked
-          git diff --exit-code HEAD
-          git diff --cached --exit-code
+          git diff --quiet HEAD
+          git diff --cached --quiet
           test -z "$(git status --porcelain --untracked-files=all)"
           python3 - <<'PY'
           import hashlib, json, os
