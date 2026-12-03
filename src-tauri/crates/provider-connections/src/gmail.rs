@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     Failure, Result,
-    config::ProviderStore,
+    config::{ConnectionStatus, ProviderStore},
     vault::{SecretRef, Vault},
 };
 
@@ -47,6 +47,20 @@ pub struct GmailAccount {
 }
 
 impl GmailAccount {
+    /// Only this projection may cross into the settings renderer.
+    pub fn public_status(&self) -> ConnectionStatus {
+        ConnectionStatus {
+            id: self.id,
+            generation: self.generation,
+            kind: "gmailSend",
+            state: "unavailable",
+            model: None,
+            endpoint: None,
+            credential_present: None,
+            account_label: Some(self.label.clone()),
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         if self.id.get_version_num() != 4
             || self.generation.get_version_num() != 4
