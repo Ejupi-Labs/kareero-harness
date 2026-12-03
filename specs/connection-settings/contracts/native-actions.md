@@ -27,12 +27,19 @@ validated `ConnectionStatus` or null. Invalid input fails with a fixed
 are rejected. Provider output, credential values and authorization URLs are not
 part of these responses.
 
-The renderer refreshes the validated status after a settled result. It never
-retries a write automatically. A fresh status is not itself a settlement of a
-lost or unresolved reply: retain the operation fence until the original result or
-a separately specified authoritative correlated check settles it. Restart
-recovery and per-platform support must be positively provided by the native
-owner rather than inferred from the presence of a command.
+`read_provider_connection_action({input:{requestId}})` returns
+`{requestId,state,result}` with state `pending`, `settled` or `unknown` and a
+non-null original action result only for `settled`. The native process ledger
+deduplicates request IDs while the process lives. After restart `unknown` is not
+permission to replay the prior action; the user may review the refreshed
+inventory and deliberately start a new action. The renderer never retries a
+write automatically. A fresh status alone does not settle a lost reply.
+
+Ports are integers from 1 through 65535. Model identifiers use ASCII letters,
+digits, underscore, dot, colon, slash and hyphen, up to 128 characters, and do
+not begin with a hyphen. Copilot identifiers additionally exclude slash, colon,
+`auto` and `fusion`. Reported model labels are bounded to 128 characters with
+no controls. Unsupported platforms return a native `unsupported` result.
 
 The requested Gmail scopes are OpenID identity, email identity and Gmail send.
 The UI describes these before the person starts authorization and separately
