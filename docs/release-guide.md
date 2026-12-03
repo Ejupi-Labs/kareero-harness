@@ -20,8 +20,22 @@ Close the app before upgrading or rolling back. The program and its user data ha
 
 ## Connections in candidate builds
 
-When the build offers **Open agent session**, start from the saved goal. Review the selected model, destination and included goal data before choosing **Ask the agent**. If an external search is needed, review and authorize it separately, save the result to the original goal, then choose **Use in agent session** where available. Opening **Settings → Connections** reads the local configuration. A configured connection needs a successful request to establish that it is reachable. See the [verification matrix](release-support.md) for what has been exercised.
+Open **Settings → Connections** in a build that offers setup. Opening the page reads the saved inventory. A successful request establishes whether a configured connection is reachable. The [verification matrix](release-support.md) lists the measured paths.
 
-When a build offers Gmail authorization, enable the Gmail API in a Google Cloud project, configure the OAuth consent screen and audience, create a **Desktop app** OAuth client and add permitted test users if the app is in External testing. Use the build's native protected prompt for any requested client credential. [Gmail desktop client prerequisites](https://developers.google.com/workspace/gmail/api/quickstart/python) · [Desktop OAuth flow](https://developers.google.com/identity/protocols/oauth2/native-app)
+| Connection | Set it up and understand the cost |
+| --- | --- |
+| Local model | Start a compatible single-model llama.cpp server on `127.0.0.1`. Under **Local AI model**, choose **Set up**, enter its port and choose **Find available models**. Select the reported model and choose **Continue**. This route runs on your device without provider inference charges. |
+| GitHub Copilot | On Windows ARM64 or Linux ARM64, install the official Copilot CLI version accepted by the build and put the native executable on your PATH. Sign in through the CLI with your own eligible GitHub access. Under **AI provider account**, choose **Set up** and **Find available models**, select an eligible model and choose **Continue**. GitHub manages the plan, allowance and any charges. [Copilot CLI](https://github.com/github/copilot-cli/releases) · [GitHub billing](https://docs.github.com/en/copilot/concepts/billing-and-usage/individuals/billing) |
+| OpenAI API | On Windows, create a key for your OpenAI API project. Under **AI API key**, choose **Set up**, enter a model identifier and choose **Continue**. Use only the native protected prompt for the key. OpenAI bills API usage to the API project. [OpenAI API pricing](https://platform.openai.com/pricing/) |
+
+When the build offers **Open agent session**, start from the saved goal. Review the selected model, destination and included goal data before choosing **Ask the agent**. If an external search is needed, review and authorize it separately, save the result to the original goal, then choose **Use in agent session** where available.
+
+Use **Disconnect** on a saved row and **Confirm local disconnect** to disable that connection on this device. Manage Copilot access in GitHub and OpenAI key revocation in your OpenAI API project. Use **Check previous action** if a Settings change stays unconfirmed. Review the refreshed inventory before acknowledging the outcome and starting another change.
+
+### Gmail authorization and delivery
+
+When a build offers Gmail authorization, enable the Gmail API in a Google Cloud project, configure the OAuth consent screen and audience, create a **Desktop app** OAuth client and add permitted test users if the app is in External testing. Under **Gmail**, choose **Set up**, enter the OAuth client ID and choose **Continue to Google consent**. Use only the native protected prompt for a requested client secret. [Gmail desktop client prerequisites](https://developers.google.com/workspace/gmail/api/quickstart/python) · [Desktop OAuth flow](https://developers.google.com/identity/protocols/oauth2/native-app)
 
 Kareero requests identity and `gmail.send`. Review the account, recipient, message and attachments before authorizing a send. Gmail API acceptance and delivery to the recipient are separate outcomes. After an uncertain attempt, a send-only grant cannot inspect Sent mail to confirm it. [Gmail scopes](https://developers.google.com/workspace/gmail/api/auth/scopes)
+
+To revoke the Google grant as well as disabling the local connection, use **Revoke Google access** on the saved Gmail row and review **Confirm Google revocation**. Google may also revoke access for other clients in the same OAuth project. If Kareero cannot confirm revocation, check the grant in your Google account. [Google grant revocation](https://developers.google.com/identity/protocols/oauth2/native-app#tokenrevoke)
