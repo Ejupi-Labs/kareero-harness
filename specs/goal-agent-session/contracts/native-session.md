@@ -45,6 +45,8 @@ At most four model calls and six tool proposals are admitted during a turn. Nati
 
 A proposal identical to one already completed in the turn is reported as `tool_already_completed` when the saved vacancy selection, matches, assessment and packet are unchanged from that completion. The previous tool result remains visible and available to the model. The duplicate performs no operation and consumes no tool admission. The model still spends one of its bounded calls on the round. The completion record is local and continues to apply after an explicit resume. Different proposals or a changed working snapshot are validated through the ordinary tool path.
 
+After a repeat against unchanged work, or on the last available model round, the native runtime requests a final response with a reply-only schema instead of a tool catalogue. It sends the original request and the scoped observations already saved in the turn, still within the original context and output limits. The model writes the answer. A valid final reply completes the turn. An empty or malformed reply or an attempted tool at this stage records the fixed invalid-response outcome and performs no additional operation. A late reply after Stop is discarded.
+
 ## Connector boundary
 
 Local research reuses the saved vacancy and assessment services. External research uses the existing reviewed provider flow. That flow owns per-request consent and writes the native vacancy with its source evidence. Session commands adopt the saved evidence by goal and vacancy ID. Configuration or access to a model/provider does not grant transport authority for unrelated tools.
