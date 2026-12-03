@@ -116,6 +116,15 @@ pub struct RevocationOutcome {
     pub local_secret_removed: bool,
 }
 
+pub(crate) fn remove_owned_secrets<V: Vault>(vault: &V, account: &GmailAccount) -> bool {
+    let refresh_removed = vault.remove(&account.refresh_token).is_ok();
+    let client_removed = account
+        .client_secret
+        .as_ref()
+        .is_none_or(|reference| vault.remove(reference).is_ok());
+    refresh_removed && client_removed
+}
+
 /// A separate explicit user action: Google may revoke other grants issued to
 /// the same project. Local disablement is durable before the network request.
 pub async fn revoke_google_grant<V: Vault>(
@@ -136,7 +145,7 @@ pub async fn revoke_google_grant<V: Vault>(
     {
         confirmed = response.status().is_success();
     }
-    let removed = vault.remove(&account.refresh_token).is_ok();
+    let removed = remove_owned_secrets(vault, &account);
     if confirmed {
         store.confirm_google_revocation(id)?;
     }
@@ -457,6 +466,35 @@ mod tests {
         fn remove(&self, _: &SecretRef) -> Result<()> {
             unreachable!()
         }
+    }
+
+    struct RemovalVault(Mutex<Vec<String>>);
+    impl Vault for RemovalVault {
+        fn put(&self, _: &SecretRef, _: &[u8]) -> Result<()> {
+            unreachable!()
+        }
+        fn get(&self, _: &SecretRef) -> Result<Zeroizing<Vec<u8>>> {
+            unreachable!()
+        }
+        fn remove(&self, id: &SecretRef) -> Result<()> {
+            self.0.lock().unwrap().push(id.id());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn disconnect_removes_both_owned_google_secrets() {
+        let (mut account, _) = account_and_message();
+        account.client_secret = Some(SecretRef::fresh());
+        let vault = RemovalVault(Mutex::new(Vec::new()));
+        assert!(remove_owned_secrets(&vault, &account));
+        assert_eq!(
+            *vault.0.lock().unwrap(),
+            vec![
+                account.refresh_token.id(),
+                account.client_secret.unwrap().id()
+            ]
+        );
     }
 
     fn account_and_message() -> (GmailAccount, ClaimedEmail) {

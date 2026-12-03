@@ -16,7 +16,7 @@ use crate::{
     Failure, Result,
     config::ProviderStore,
     gmail::{self, GmailAccount},
-    vault::{SecretRef, Vault},
+    vault::{SecretPurpose, SecretRef, Vault, prompt_secret},
 };
 
 const AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -24,6 +24,52 @@ const TOKEN: &str = "https://oauth2.googleapis.com/token";
 const USERINFO: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 const GMAIL_SEND: &str = "https://www.googleapis.com/auth/gmail.send";
 const LIFETIME: Duration = Duration::from_secs(120);
+
+/// A newly entered client secret is removed on a best-effort basis on
+/// cancellation, denial or pre-commit error. Once saved, its reference stays native.
+struct NewClientSecret<'a, V: Vault> {
+    vault: &'a V,
+    reference: SecretRef,
+    committed: bool,
+}
+
+impl<V: Vault> Drop for NewClientSecret<'_, V> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = self.vault.remove(&self.reference);
+        }
+    }
+}
+
+/// User-initiated native flow. The renderer supplies the public client ID only;
+/// the optional client secret and OAuth callback remain outside the webview.
+pub async fn authorize_and_save<V: Vault>(
+    client_id: String,
+    requires_client_secret: bool,
+    vault: &V,
+    store: &mut ProviderStore,
+) -> Result<crate::config::ConnectionStatus> {
+    if !gmail::valid_client_id(&client_id) {
+        return Err(Failure::InvalidInput);
+    }
+    let mut secret = if requires_client_secret {
+        Some(NewClientSecret {
+            vault,
+            reference: prompt_secret(vault, SecretPurpose::GoogleClientSecret)?,
+            committed: false,
+        })
+    } else {
+        None
+    };
+    let pending =
+        PendingAuthorization::begin(client_id, secret.as_ref().map(|s| s.reference.clone()))
+            .await?;
+    let account = pending.finish_and_save(vault, store).await?;
+    if let Some(value) = secret.as_mut() {
+        value.committed = true;
+    }
+    Ok(account.public_status())
+}
 
 /// Kept only in native memory; never serialize a verifier, state or callback code.
 pub struct PendingAuthorization {
@@ -276,7 +322,43 @@ impl PendingAuthorization {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use tokio::{io::AsyncWriteExt, net::TcpStream};
+
+    struct TrackingVault(Mutex<Vec<String>>);
+    impl Vault for TrackingVault {
+        fn put(&self, _: &SecretRef, _: &[u8]) -> Result<()> {
+            unreachable!()
+        }
+        fn get(&self, _: &SecretRef) -> Result<Zeroizing<Vec<u8>>> {
+            unreachable!()
+        }
+        fn remove(&self, id: &SecretRef) -> Result<()> {
+            self.0.lock().unwrap().push(id.id());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn pending_client_secret_is_discarded_unless_committed() {
+        let vault = TrackingVault(Mutex::new(Vec::new()));
+        let first = SecretRef::fresh();
+        {
+            let _pending = NewClientSecret {
+                vault: &vault,
+                reference: first.clone(),
+                committed: false,
+            };
+        }
+        {
+            let _saved = NewClientSecret {
+                vault: &vault,
+                reference: SecretRef::fresh(),
+                committed: true,
+            };
+        }
+        assert_eq!(*vault.0.lock().unwrap(), vec![first.id()]);
+    }
 
     #[test]
     fn verifier_has_pkce_length_and_entropy_source() {
