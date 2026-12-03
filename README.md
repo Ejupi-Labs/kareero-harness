@@ -8,7 +8,7 @@ Kareero is a Tauri desktop app for managing a career search. Start on **Today**,
 - Review the inputs for a saved-goal search and reopen its results. **Search with Panta** makes a network request. Saved vacancies can be reopened offline. You can also enter a listing manually and link it to a goal.
 - If you already run a compatible single-model llama.cpp server on this computer, connect it to review role suggestions drawn from the goal text.
 - Compare a vacancy with a goal using **Match**, **Gap** and **Unknown**. Prepare application materials and keep a local follow-up record.
-- With the Linux browser receiver configured, open **Review browser inbox** on Today. For a received listing, choose **Review later** to leave it pending, or **Choose a goal** and **Link to selected goal** to file it. The browser companion provides the separate Read, Preview and Send controls. End-to-end delivery from a stock browser remains unconfirmed. [Browser companion](https://github.com/Ejupi-Labs/kareero-browser-extension)
+- With the Linux browser receiver configured, open **Review browser inbox** on Today. For a received listing, choose **Review later** to leave it pending, or **Choose a goal** and **Link to selected goal** to file it. The browser companion's Read, Preview and Send controls target its supported synthetic Odoo listing. End-to-end delivery from a stock browser remains unconfirmed. [Browser companion and supported page](https://github.com/Ejupi-Labs/kareero-browser-extension#kareero-listing-preview)
 
 ## Run from source
 
