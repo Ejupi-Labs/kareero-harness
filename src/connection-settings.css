@@ -1,0 +1,13 @@
+.connection-settings { max-width: 48rem; }
+.connection-list { display: grid; gap: 1rem; margin-top: 2rem; }
+.connection-card { min-width: 0; padding: 1.25rem; border: 1px solid var(--border); border-radius: .7rem; background: var(--surface); overflow-wrap: anywhere; }
+.connection-card .supporting { margin-top: .5rem; }
+.connection-status { margin-top: 1rem; }
+.connection-card p + p { margin-top: .5rem; }
+.connection-entries { display: grid; gap: .75rem; margin-top: 1rem; }
+.connection-entry { border-left: 3px solid var(--border); padding-left: .75rem; min-width: 0; }
+.connection-editor { margin-top: 1rem; }
+.connection-editor .field { margin-top: 1rem; }
+.connection-editor input:not([type="checkbox"]) { max-width: 100%; }
+.connection-models { display: grid; gap: .5rem; margin-block: .75rem; padding-left: 1.25rem; }
+.connection-models button { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
