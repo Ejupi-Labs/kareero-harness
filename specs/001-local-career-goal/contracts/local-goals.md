@@ -1,4 +1,4 @@
-# KAR-12 Native Contract — Local career goals for KAR-13
+# Native interface for local career goals
 
 Use the app’s main bundled Tauri webview and one TypeScript adapter. Tauri handler payloads have a single named argument `input` where shown. Field names on the bridge are camelCase. Commands return their data or a serialized safe error as specified below. Interfaces are stable for this slice.
 
