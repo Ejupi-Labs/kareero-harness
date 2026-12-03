@@ -69,6 +69,8 @@ struct Preference {
     version: u8,
     goal_id: String,
     model: LocalModel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection_generation: Option<String>,
 }
 
 fn preference_path(dir: &Path, id: &str) -> Result<std::path::PathBuf> {
@@ -76,6 +78,10 @@ fn preference_path(dir: &Path, id: &str) -> Result<std::path::PathBuf> {
     Ok(dir.join(format!("model-choice-{id}.json")))
 }
 pub fn preference(dir: &Path, id: &str) -> Result<Option<LocalModel>> {
+    Ok(preference_selection(dir, id)?.map(|(model, _)| model))
+}
+
+pub(crate) fn preference_selection(dir: &Path, id: &str) -> Result<Option<(LocalModel, String)>> {
     let path = preference_path(dir, id)?;
     let file_meta = match fs::symlink_metadata(&path) {
         Ok(value) if value.is_file() && value.len() <= 4096 => value,
@@ -90,7 +96,6 @@ pub fn preference(dir: &Path, id: &str) -> Result<Option<LocalModel>> {
         .map_err(|_| "store_unavailable")?;
     let value: Preference = serde_json::from_slice(&bytes).map_err(|_| "store_unavailable")?;
     if bytes.len() > 4096
-        || value.version != 1
         || value.goal_id != id
         || value.model.port == 0
         || value.model.name.is_empty()
@@ -99,7 +104,12 @@ pub fn preference(dir: &Path, id: &str) -> Result<Option<LocalModel>> {
     {
         return Err("store_unavailable");
     }
-    Ok(Some(value.model))
+    let generation = match (value.version, value.selection_generation) {
+        (1, None) => format!("local:legacy:{}:{}", value.model.port, value.model.identity),
+        (2, Some(id)) if validate_id(&id).is_ok() => format!("local:{id}"),
+        _ => return Err("store_unavailable"),
+    };
+    Ok(Some((value.model, generation)))
 }
 pub fn store_choice(dir: &Path, id: &str, model: LocalModel) -> Result<()> {
     goal(dir, id)?;
@@ -107,9 +117,10 @@ pub fn store_choice(dir: &Path, id: &str, model: LocalModel) -> Result<()> {
     let path = preference_path(dir, id)?;
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|_| "store_unavailable")?;
     let pref = Preference {
-        version: 1,
+        version: 2,
         goal_id: id.into(),
         model,
+        selection_generation: Some(uuid::Uuid::new_v4().to_string()),
     };
     serde_json::to_writer(&mut file, &pref).map_err(|_| "store_unavailable")?;
     file.flush()
