@@ -1,0 +1,6 @@
+.connection-settings { max-width: 48rem; }
+.connection-list { display: grid; gap: 1rem; margin-top: 2rem; }
+.connection-card { min-width: 0; padding: 1.25rem; border: 1px solid var(--border); border-radius: .7rem; background: var(--surface); overflow-wrap: anywhere; }
+.connection-card .supporting { margin-top: .5rem; }
+.connection-status { margin-top: 1rem; }
+.connection-card p + p { margin-top: .5rem; }
