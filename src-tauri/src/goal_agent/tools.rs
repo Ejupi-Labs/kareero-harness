@@ -11,7 +11,7 @@ use crate::{
     vacancy_assessment::{self, Criteria, EvidenceSource},
     vacancy_store::VacancyStore,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub(super) fn goal(root: &Path, id: &str) -> Result<crate::goals::Goal> {
@@ -339,7 +339,7 @@ pub(super) fn posting_identity(source: &EvidenceSource) -> Result<String> {
     Ok(sha_hex(&key))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",

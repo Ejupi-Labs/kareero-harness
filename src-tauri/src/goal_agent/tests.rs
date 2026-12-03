@@ -548,7 +548,7 @@ fn local_turn_requires_the_structured_wire_contract_and_refuses_duplicate_tool_f
     let (session, wire) = local_turn_response(&[
         (
             "stop",
-            r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"wrong","terms":"coastal"},{"kind":"search_saved_vacancies","terms":"coastal"}]}"#,
+            r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"wrong","terms":"coastal"},{"kind":"search_saved_vacancies","terms":"coastal"},{"kind":"search_saved_vacancies","terms":"coastal"}]}"#,
         ),
         (
             "stop",
@@ -571,7 +571,7 @@ fn local_turn_requires_the_structured_wire_contract_and_refuses_duplicate_tool_f
             .iter()
             .filter(|e| e.kind == "tool_refused")
             .count(),
-        1
+        2
     );
     assert_eq!(wire[0]["response_format"]["type"], "json_schema");
     assert_eq!(
@@ -581,6 +581,7 @@ fn local_turn_requires_the_structured_wire_contract_and_refuses_duplicate_tool_f
     let model_input = wire[1]["messages"][1]["content"].as_str().unwrap();
     assert!(model_input.contains("Coastal research assistant"));
     assert!(model_input.contains("tool_not_allowed"));
+    assert!(model_input.contains("tool_already_completed"));
 }
 
 #[test]
@@ -625,6 +626,12 @@ fn a_turn_reports_allowed_and_refused_tools_and_resumes_after_disconnect() {
             }),
             Err(ModelFailure::Disconnected),
             Ok(ModelReply {
+                reply: "Check the same result.".into(),
+                tools: vec![
+                    to_raw_value(&serde_json::json!({"kind":"search_saved_vacancies","terms":"coastal"})).unwrap(),
+                ],
+            }),
+            Ok(ModelReply {
                 reply: "I found one saved vacancy.".into(),
                 tools: Vec::new(),
             }),
@@ -664,7 +671,7 @@ fn a_turn_reports_allowed_and_refused_tools_and_resumes_after_disconnect() {
         assert_eq!(resumed.turns[0].status, TurnStatus::Complete);
         assert_eq!(
             (resumed.turns[0].model_calls, resumed.turns[0].tool_calls),
-            (3, 2)
+            (4, 2)
         );
     });
     let calls = model.calls.lock().unwrap();
@@ -672,11 +679,12 @@ fn a_turn_reports_allowed_and_refused_tools_and_resumes_after_disconnect() {
     assert!(calls[1].context.contains("tool_not_allowed"));
     assert!(!calls[1].context.contains("somebody@example.invalid"));
     assert_eq!(calls[2].max_output_tokens, 1024);
+    assert!(calls[3].context.contains("tool_already_completed"));
     assert!(f.session(SECOND).turns.is_empty());
 }
 
 #[test]
-fn a_turn_keeps_its_admission_limits_and_an_unexpected_model_generation_never_runs() {
+fn repeated_tools_reuse_saved_work_without_resetting_the_model_budget() {
     let f = Fixture::new();
     let make = |generation: &str| RunTurnInput {
         goal_id: FIRST.into(),
@@ -729,7 +737,31 @@ fn a_turn_keeps_its_admission_limits_and_an_unexpected_model_generation_never_ru
         .unwrap();
         let turn = &session.turns[0];
         assert_eq!(turn.status, TurnStatus::BudgetExhausted);
-        assert_eq!((turn.model_calls, turn.tool_calls), (4, 4));
+        assert_eq!((turn.model_calls, turn.tool_calls), (4, 1));
+        assert_eq!(turn.completed_tools.len(), 1);
+        assert_eq!(
+            turn.entries
+                .iter()
+                .filter(|e| e.kind == "tool_result")
+                .count(),
+            1
+        );
+        assert_eq!(
+            turn.entries
+                .iter()
+                .filter(|e| e
+                    .result
+                    .as_ref()
+                    .is_some_and(|v| v["code"] == "tool_already_completed"))
+                .count(),
+            3
+        );
+        let render = snapshot(f.session(FIRST), f.root(), &LiveOperations::default());
+        assert!(
+            serde_json::to_value(render).unwrap()["turns"][0]
+                .get("completedTools")
+                .is_none()
+        );
         let resume = ControlTurnInput {
             goal_id: FIRST.into(),
             request_id: new_id(),

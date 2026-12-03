@@ -1,4 +1,9 @@
-use super::{LiveOperations, store::Store, tools, types::*};
+use super::{
+    LiveOperations,
+    store::{Store, digest},
+    tools,
+    types::*,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use std::{future::Future, path::Path, time::Duration};
@@ -113,6 +118,7 @@ pub(super) async fn run(
             entries: Vec::new(),
             context_data,
             model_binding: generation,
+            completed_tools: Vec::new(),
         };
         entry(&mut turn, "instruction", &instruction, None)?;
         session.turns.push(turn);
@@ -170,7 +176,7 @@ pub(super) async fn control(
         ) {
             return Err(AgentError::new("turn_not_resumable"));
         }
-        if turn.model_calls >= MODEL_CALLS || turn.tool_calls >= TOOL_CALLS {
+        if turn.model_calls >= MODEL_CALLS {
             return Err(AgentError::new("turn_budget_exhausted"));
         }
         model.check(&input.goal_id, &turn.model_id, &turn.model_binding)?;
@@ -208,6 +214,16 @@ fn projection(turn: &Turn) -> Result<String> {
         }
         entries.remove(0);
     }
+}
+
+fn tool_work(session: &Session) -> Result<[u8; 32]> {
+    digest(&(
+        &session.context.selected_vacancy_id,
+        &session.context.selected_vacancy,
+        &session.vacancies,
+        &session.assessment,
+        &session.packet,
+    ))
 }
 
 async fn drive(
@@ -310,20 +326,16 @@ async fn drive(
                 turn.status = TurnStatus::Complete;
                 return Ok(None);
             }
-            let remaining = usize::from(TOOL_CALLS.saturating_sub(turn.tool_calls));
-            if reply.tools.len() > remaining {
-                turn.tool_calls = TOOL_CALLS;
+            if reply.tools.len() > usize::from(TOOL_CALLS) {
                 turn.status = TurnStatus::BudgetExhausted;
                 entry(
                     turn,
                     "tool_refused",
-                    "The proposal exceeds the remaining tool budget.",
+                    "The model proposed too many tools in one response.",
                     None,
                 )?;
                 return Ok(None);
             }
-            // Admitted proposals consume their budget before any local tool runs.
-            turn.tool_calls += reply.tools.len() as u8;
             Ok(Some(reply.tools))
         })?;
         let Some(proposals) = proposals else {
@@ -332,17 +344,38 @@ async fn drive(
         for proposal in proposals {
             let (snapshot, continued) = store.checkpoint(goal, |_, session| {
                 if find(session, id)?.status != TurnStatus::Running { return Ok(false); }
-                match serde_json::from_str(proposal.get()) {
-                    Ok(proposal) => match tools::run_proposal(root, session, proposal) {
+                let proposal = serde_json::from_str::<tools::Proposal>(proposal.get());
+                let proposal_id = proposal.as_ref().ok().map(digest).transpose()?;
+                if let Some(proposal_id) = proposal_id {
+                    let completed = ToolCompletion { proposal: proposal_id, work: tool_work(session)? };
+                    let turn = find(session, id)?;
+                    if turn.completed_tools.contains(&completed) {
+                        entry(turn, "tool_refused", "Kareero already ran this tool for the same saved work.", Some(json!({"code":"tool_already_completed"})))?;
+                        return Ok(true);
+                    }
+                }
+                let turn = find(session, id)?;
+                if turn.tool_calls >= TOOL_CALLS {
+                    turn.status = TurnStatus::BudgetExhausted;
+                    entry(turn, "tool_refused", "The proposal exceeds the remaining tool budget.", None)?;
+                    return Ok(false);
+                }
+                // Admission and any local session change commit together.
+                turn.tool_calls += 1;
+                match (proposal, proposal_id) {
+                    (Ok(proposal), Some(proposal_id)) => match tools::run_proposal(root, session, proposal) {
                         Ok(data) => {
+                            let completion = ToolCompletion { proposal: proposal_id, work: tool_work(session)? };
+                            let turn = find(session, id)?;
+                            turn.completed_tools.push(completion);
                             let output = if serde_json::to_vec(&data).is_ok_and(|bytes| bytes.len() <= RESULT_BYTES) {
                                 data
                             } else { json!({"outcome":"result_omitted_from_model","detail":"The complete tool result is in the saved session."}) };
-                            entry(find(session, id)?, "tool_result", "Kareero ran an allowed local tool.", Some(output))?;
+                            entry(turn, "tool_result", "Kareero ran an allowed local tool.", Some(output))?;
                         }
                         Err(error) => entry(find(session, id)?, "tool_refused", "The local tool could not complete.", Some(json!({"code":error.code})))?,
                     },
-                    Err(_) => entry(find(session, id)?, "tool_refused", "The model proposed a tool outside the permitted contract.", Some(json!({"code":"tool_not_allowed"})))?,
+                    _ => entry(find(session, id)?, "tool_refused", "The model proposed a tool outside the permitted contract.", Some(json!({"code":"tool_not_allowed"})))?,
                 }
                 Ok(true)
             })?;

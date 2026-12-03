@@ -359,6 +359,14 @@ pub(crate) struct Turn {
     pub entries: Vec<TurnEntry>,
     pub(super) context_data: serde_json::Value,
     pub(super) model_binding: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) completed_tools: Vec<ToolCompletion>,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct ToolCompletion {
+    pub proposal: [u8; 32],
+    pub work: [u8; 32],
 }
 
 #[derive(Debug, Deserialize, Serialize)]

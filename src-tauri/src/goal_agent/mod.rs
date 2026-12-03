@@ -77,6 +77,7 @@ fn snapshot(mut session: Session, root: &Path, live: &LiveOperations) -> Session
         if turn.status == TurnStatus::Running && !live.contains(&turn.id) && !other_turn {
             turn.status = TurnStatus::Interrupted;
         }
+        turn.completed_tools.clear();
     }
     for batch in &mut session.batches {
         if batch.status == BatchStatus::Running && !live.contains(&batch.id) {
