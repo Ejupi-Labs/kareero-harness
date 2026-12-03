@@ -200,10 +200,16 @@ impl ProviderStore {
         let app_id: i64 = db
             .pragma_query_value(None, "application_id", |r| r.get(0))
             .map_err(|_| Failure::Unavailable)?;
-        if (version, app_id) != (1, 1263551566) {
+        if !matches!((version, app_id), (1 | 2, 1263551566)) {
             return Err(Failure::Unavailable);
         }
-        Self { db }.list_connections()
+        let mut statuses = Self { db }.list_connections()?;
+        if version == 1 {
+            for status in &mut statuses {
+                status.state = "unavailable";
+            }
+        }
+        Ok(statuses)
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -238,8 +244,17 @@ impl ProviderStore {
             db.execute_batch("BEGIN IMMEDIATE;
                 CREATE TABLE provider_connections (id TEXT PRIMARY KEY NOT NULL, generation TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)), config TEXT NOT NULL) STRICT;
                 CREATE TABLE gmail_connections (id TEXT PRIMARY KEY NOT NULL, generation TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)), config TEXT NOT NULL, revocation TEXT NOT NULL DEFAULT 'none' CHECK(revocation IN ('none','unconfirmed','confirmed'))) STRICT;
-                PRAGMA application_id=1263551566; PRAGMA user_version=1; COMMIT;").map_err(|_| Failure::Unavailable)?;
-        } else if (version, app_id) != (1, 1263551566) {
+                CREATE TABLE used_generations (kind TEXT NOT NULL, id TEXT NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(kind,id,generation)) STRICT;
+                PRAGMA application_id=1263551566; PRAGMA user_version=2; COMMIT;").map_err(|_| Failure::Unavailable)?;
+        } else if (version, app_id) == (1, 1263551566) {
+            // A legacy populated catalog cannot prove which older revisions
+            // were used. Preserve it and require explicit reconnection.
+            let count: i64 = db.query_row("SELECT (SELECT count(*) FROM provider_connections) + (SELECT count(*) FROM gmail_connections)", [], |row| row.get(0)).map_err(|_| Failure::Unavailable)?;
+            if count != 0 {
+                return Err(Failure::Unavailable);
+            }
+            db.execute_batch("BEGIN IMMEDIATE; CREATE TABLE used_generations (kind TEXT NOT NULL, id TEXT NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(kind,id,generation)) STRICT; PRAGMA user_version=2; COMMIT;").map_err(|_| Failure::Unavailable)?;
+        } else if (version, app_id) != (2, 1263551566) {
             return Err(Failure::Unavailable);
         }
         Ok(Self { db })
@@ -253,17 +268,22 @@ impl ProviderStore {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Failure::Unavailable)?;
-        let old: Option<String> = tx
+        let old: Option<(String, bool)> = tx
             .query_row(
-                "SELECT generation FROM provider_connections WHERE id=?1",
+                "SELECT generation, active FROM provider_connections WHERE id=?1",
                 [value.id.to_string()],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(|_| Failure::Unavailable)?;
-        if old.as_deref() != previous.map(|id| id.to_string()).as_deref()
-            || old.as_deref() == Some(value.generation.to_string().as_str())
+        if old.as_ref().map(|(generation, _)| generation.as_str())
+            != previous.map(|id| id.to_string()).as_deref()
+            || old.as_ref().is_some_and(|(_, active)| !active)
         {
+            return Err(Failure::Disconnected);
+        }
+        let inserted = tx.execute("INSERT OR IGNORE INTO used_generations(kind,id,generation) VALUES ('provider',?1,?2)", params![value.id.to_string(), value.generation.to_string()]).map_err(|_| Failure::Unavailable)?;
+        if inserted != 1 {
             return Err(Failure::Disconnected);
         }
         tx.execute("INSERT INTO provider_connections(id,generation,active,config) VALUES (?1,?2,1,?3)
@@ -412,17 +432,27 @@ impl ProviderStore {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Failure::Unavailable)?;
-        let old: Option<String> = tx
+        let old: Option<(String, bool)> = tx
             .query_row(
-                "SELECT generation FROM gmail_connections WHERE id=?1",
+                "SELECT generation, active FROM gmail_connections WHERE id=?1",
                 [account.id.to_string()],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(|_| Failure::Unavailable)?;
-        if old.as_deref() != previous.map(|id| id.to_string()).as_deref()
-            || old.as_deref() == Some(account.generation.to_string().as_str())
+        if old.as_ref().map(|(generation, _)| generation.as_str())
+            != previous.map(|id| id.to_string()).as_deref()
+            || old.as_ref().is_some_and(|(_, active)| !active)
         {
+            return Err(Failure::Disconnected);
+        }
+        let inserted = tx
+            .execute(
+                "INSERT OR IGNORE INTO used_generations(kind,id,generation) VALUES ('gmail',?1,?2)",
+                params![account.id.to_string(), account.generation.to_string()],
+            )
+            .map_err(|_| Failure::Unavailable)?;
+        if inserted != 1 {
             return Err(Failure::Disconnected);
         }
         tx.execute("INSERT INTO gmail_connections(id,generation,active,config) VALUES (?1,?2,1,?3)
@@ -553,6 +583,16 @@ mod tests {
             store.resolve(first.id, first.generation),
             Err(Failure::Disconnected)
         );
+        let mut reused = changed.clone();
+        reused.generation = first.generation;
+        assert_eq!(
+            store.save(&reused, Some(changed.generation)),
+            Err(Failure::Disconnected)
+        );
+        assert_eq!(
+            store.resolve(changed.id, changed.generation).unwrap(),
+            changed
+        );
         store.disable(changed.id, changed.generation).unwrap();
         assert_eq!(
             store.resolve(changed.id, changed.generation),
@@ -585,6 +625,13 @@ mod tests {
             refresh_token: SecretRef::fresh(),
         };
         store.save_gmail(&gmail, None).unwrap();
+        let mut changed = gmail.clone();
+        changed.generation = Uuid::new_v4();
+        store.save_gmail(&changed, Some(gmail.generation)).unwrap();
+        assert_eq!(
+            store.save_gmail(&gmail, Some(changed.generation)),
+            Err(Failure::Disconnected)
+        );
         let json = serde_json::to_string(&store.list_connections().unwrap()).unwrap();
         assert!(json.contains("synthetic-model"));
         assert!(json.contains("owner@example.org"));
@@ -592,7 +639,7 @@ mod tests {
         assert!(!json.contains(&credential.id()));
         assert!(!json.contains(&gmail.refresh_token.id()));
         store
-            .begin_google_revocation(gmail.id, gmail.generation)
+            .begin_google_revocation(gmail.id, changed.generation)
             .unwrap();
         assert_eq!(
             store.resolve_gmail(gmail.id, gmail.generation).err(),
@@ -624,7 +671,32 @@ mod tests {
         });
         store.save(&value, None).unwrap();
         drop(store);
-        assert_eq!(ProviderStore::read_snapshot(&path).unwrap().len(), 1);
+        let snapshot = ProviderStore::read_snapshot(&path).unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].state, "ready");
+    }
+
+    #[test]
+    fn populated_legacy_catalog_is_preserved_and_not_reused_without_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.sqlite3");
+        let mut store = ProviderStore::open(&path).unwrap();
+        let value = connection(ProviderRoute::LocalServer {
+            port: 1234,
+            model: "local".into(),
+        });
+        store.save(&value, None).unwrap();
+        store
+            .db
+            .execute_batch("DROP TABLE used_generations; PRAGMA user_version=1;")
+            .unwrap();
+        drop(store);
+        let before = std::fs::read(&path).unwrap();
+        let snapshot = ProviderStore::read_snapshot(&path).unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].state, "unavailable");
+        assert!(ProviderStore::open(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]
