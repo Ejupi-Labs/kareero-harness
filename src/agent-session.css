@@ -1,0 +1,38 @@
+.workspace-nav { display: flex; flex-wrap: wrap; gap: .35rem; }
+.nav-link { border: 0; border-radius: .45rem; background: transparent; color: var(--ink); padding: .55rem 1rem; }
+.nav-link:hover { background: var(--soft); }
+.agent-entry { margin: 0 0 2rem; }
+.agent-section { margin-top: 2rem; border-top: 1px solid var(--border); padding-top: 1.15rem; }
+.agent-session .actions { margin-top: .75rem; }
+.agent-session select {
+  max-width: 100%; padding: .65rem .75rem; border: 1px solid #85756b;
+  border-radius: .4rem; background: var(--surface); color: var(--ink); font: inherit;
+}
+.agent-session select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.agent-session .button[aria-disabled='true'] { color: var(--muted); background: var(--canvas); border-color: var(--border); cursor: default; }
+.agent-check { display: flex; gap: .65rem; width: fit-content; margin-top: .55rem; font-weight: 400; align-items: baseline; }
+.agent-check input { flex: none; width: auto; accent-color: var(--action); }
+.agent-history, .agent-record { margin-top: 1rem; }
+.agent-record { padding: .9rem 0 0; border-top: 1px solid var(--border); }
+.agent-plan { padding-left: 1.45rem; }
+.agent-plan li + li { margin-top: .75rem; }
+.agent-plan p, .agent-state { color: var(--muted); }
+.agent-plan a { color: var(--action); text-underline-offset: .15em; }
+.agent-plan a:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.agent-verbatim, .agent-facts dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-facts { display: grid; grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr); gap: .3rem .85rem; }
+.agent-facts dt { font-weight: 650; }
+.agent-facts dd { margin: 0; }
+.agent-review h3 + p { margin-top: .45rem; }
+@media (max-width: 600px) {
+  .agent-facts { grid-template-columns: minmax(0, 1fr); gap: .1rem; }
+  .agent-facts dt:not(:first-child) { margin-top: .45rem; }
+  .agent-session select { width: 100%; }
+}
+@media (prefers-color-scheme: dark) {
+  .agent-session select { border-color: #bba89a; }
+}
+@media (forced-colors: active) {
+  .agent-session .button[aria-disabled='true'] { color: GrayText; border-color: GrayText; }
+  .agent-session select:focus-visible { outline-color: Highlight; }
+}

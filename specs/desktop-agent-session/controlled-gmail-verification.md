@@ -1,0 +1,19 @@
+# Controlled desktop Gmail verification
+
+Verify the normal saved-goal agent session with a wholly synthetic applicant, posting, career fact, packet, mailbox identity and one recipient per case. Exercise the displayed draft and the same approval, claim, MIME construction, Gmail response handling, local history and restart paths used by the desktop program.
+
+## Fixture boundary
+
+Use an isolated verification build and a fresh application-data identifier. Bind the Gmail token, identity and send endpoints to one owned IPv4 loopback listener in the verification build. The public build keeps its original endpoints, authorization scopes, commands and configuration. Seed a synthetic mailbox record only in the isolated local catalog. Use a fixture secret for that record, with no Google account, OAuth grant, real credential or external request. The transport fixture must refuse unexpected routes, identity, authorization, recipients or attachment shapes. Use a copy when preparing a synthetic listing backup.
+
+The fixture returns a matching synthetic identity and either acknowledges exactly one accepted submission or closes after recording a complete submission. The application must send through its existing Gmail connector and assemble the actual reviewed documents. The verifier checks the MIME recipient, subject, body, Message-ID and both exact document hashes. Keep only bounded private receipt information. Retain the executable hash and the respective renderer, runtime and fixture revisions. Separate this result from real Gmail OAuth, public distribution and mailbox delivery.
+
+Release qualification uses the same controlled executable in independent profiles for a first-internship journey, an acknowledged application and a lost acknowledgement. The internship never invokes Gmail. Where Windows binds the executable identifier to one data path, archive each positively owned profile directory after normal process exit and create the next fresh directory at the bound path. Record the distinct profile identity and preserve each directory through that journey's restarts. The normal executable and the controlled executable retain separate hashes and receipts.
+
+## Acceptance
+
+1. Open a synthetic saved goal and select the sourced listing from its saved opportunities. Use a confirmed synthetic career fact to prepare and save both documents in the normal packet editor. Return with the exact selected packet version.
+2. Review the synthetic account, recipient, subject, body and both attachment names. Leave one review without approval and revoke a different approval before Send. Reopening preserves the revoked authority state and the receiver records zero submissions for those cases.
+3. Approve an exact reviewed application. Approval alone leaves the receiver count unchanged. Activate Send once. Observe the correlated durable claim through a read-only native store check while the receiver is serving the final identity check, before it releases the connector to POST. Exactly one admitted POST matches the reviewed packet and current recipient. While waiting, the app keeps focus on its Send control and shows that submission is in progress. A settled result places retained focus on the same application. The original attempt and returned provider reference remain after normal close and cold reopen.
+4. In a separate synthetic attempt, let the receiver read the entire approved message and close without acknowledgement. The application shows uncertainty. Read-only Check and cold reopen preserve the original attempt ID and add zero further submissions. Keep receipt and delivery claims separate in the report.
+5. The proposed recipient and preloaded fixture are synthetic. Record which steps crossed the real desktop, native store, connector and transport boundary. Source tests and an isolated sender fixture qualify only the boundaries they exercise.
