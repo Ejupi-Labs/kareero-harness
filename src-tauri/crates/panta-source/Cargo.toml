@@ -1,0 +1,24 @@
+[package]
+name = "panta-source"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[features]
+fixture-responses = []
+
+[dependencies]
+httpdate = "1.0.3"
+reqwest = { version = "=0.13.5", default-features = false, features = ["native-tls-no-alpn"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "=0.10.9"
+time = { version = "0.3", features = ["parsing", "macros"] }
+tokio = { version = "1", features = ["rt", "time"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }

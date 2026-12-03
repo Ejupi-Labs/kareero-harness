@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-local-profile-facts"
+description = "Read local profile facts and confirm an explicitly reviewed fact."
+commands.allow = ["list_profile_facts", "get_profile_fact", "confirm_profile_fact", "check_profile_confirmation"]

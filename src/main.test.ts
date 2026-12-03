@@ -1,0 +1,700 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mountApp } from './main';
+import { createGoalAdapter, isGoalId } from './local-goals';
+import type { Goal, GoalAdapter, ReadResult, SaveResult } from './local-goals';
+import { createSearchAdapter, type SearchIntent } from './local-search';
+import type { ConfirmationResult, Fact, ReadResult as ProfileReadResult } from './local-profile-facts';
+
+const id = '123e4567-e89b-42d3-a456-426614174000';
+const goal: Goal = { id, title: 'Research work', aim: 'First\nSecond', createdAt: '2026-11-29T13:40:00.123456Z' };
+const deferred = <T>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+};
+const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+let root: HTMLElement;
+let dispose: (() => void) | undefined;
+
+function mocks() {
+  const today = vi.fn<GoalAdapter['today']>().mockResolvedValue({ ok: true, value: null });
+  const get = vi.fn<GoalAdapter['get']>().mockResolvedValue({ ok: true, value: goal });
+  const create = vi.fn<GoalAdapter['create']>();
+  const listSavedGoals = vi.fn<GoalAdapter['listSavedGoals']>().mockResolvedValue({ ok: true, value: { goals: [], nextGoalId: null } });
+  return { today, get, create, listSavedGoals, adapter: { today, get, create, listSavedGoals } };
+}
+function byAction(action: string): HTMLButtonElement {
+  const button = root.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
+  if (!button) throw new Error(`Missing action ${action}`);
+  return button;
+}
+function saveButton(): HTMLButtonElement {
+  const button = root.querySelector<HTMLButtonElement>('[data-focus="save"]');
+  if (!button) throw new Error('Missing save action');
+  return button;
+}
+function setField(id: string, value: string) {
+  const field = root.querySelector<HTMLInputElement | HTMLTextAreaElement>(`#${id}`)!;
+  field.value = value;
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+}
+function mount(adapter: GoalAdapter) {
+  const instance = mountApp(root, { adapter, makeId: () => id, entrance: false });
+  dispose = instance.dispose;
+}
+
+beforeEach(() => { root = document.createElement('div'); document.body.append(root); });
+afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); });
+
+describe('Today and goal editor', () => {
+  it('offers Create while loading; blank validation keeps aim and focuses the linked error', async () => {
+    const pending = deferred<ReadResult<null>>();
+    const m = mocks(); m.today.mockReturnValue(pending.promise);
+    mount(m.adapter);
+    expect(root.textContent).toContain('Checking saved goals');
+    byAction('create').click();
+    expect(document.activeElement?.id).toBe('goal-title');
+    setField('goal-aim', 'first\nsecond');
+    saveButton().click();
+    expect(m.create).not.toHaveBeenCalled();
+    expect(document.activeElement?.id).toBe('goal-title');
+    expect(root.querySelector('#goal-title')?.getAttribute('aria-invalid')).toBe('true');
+    expect(root.querySelector('#goal-title')?.getAttribute('aria-describedby')).toContain('title-error');
+    expect(root.querySelector('[role="status"]')?.textContent).toBe('Enter a goal title.');
+    expect((root.querySelector('#goal-aim') as HTMLTextAreaElement).value).toBe('first\nsecond');
+    pending.resolve({ ok: true, value: null });
+    await flush();
+    expect(root.querySelector('#goal-form')).not.toBeNull();
+  });
+
+  it('prevents parallel saves and shows confirmed multiline data only after the reply', async () => {
+    const pending = deferred<SaveResult>();
+    const m = mocks(); m.create.mockReturnValue(pending.promise);
+    m.today.mockResolvedValueOnce({ ok: true, value: null }).mockResolvedValue({ ok: true, value: goal });
+    mount(m.adapter); await flush();
+    byAction('create').click(); setField('goal-title', '  Research work  '); setField('goal-aim', ' First\nSecond ');
+    saveButton().focus(); saveButton().click(); saveButton().click();
+    expect(m.create).toHaveBeenCalledTimes(1);
+    expect(m.create).toHaveBeenCalledWith({ id, title: 'Research work', aim: 'First\nSecond' });
+    expect(root.textContent).toContain('Saving…');
+    expect(root.textContent).not.toContain('Goal saved on this device');
+    pending.resolve({ ok: true, value: goal }); await flush();
+    expect(root.textContent).toContain('Goal saved on this device');
+    expect(root.querySelector('[role="status"]')?.textContent).toBe('Goal saved on this device');
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('open-saved');
+    byAction('open-saved').click(); await flush();
+    expect(m.get).toHaveBeenCalledWith(id);
+    expect(root.textContent).toContain('First\nSecond');
+    byAction('back-detail').click(); await flush();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('open-recent');
+    expect(root.textContent).toContain('Research work');
+  });
+
+  it('retains a title-only draft and reuses its id after a definitive no-write and edits', async () => {
+    const m = mocks();
+    m.create.mockResolvedValueOnce({ ok: false, code: 'save_not_written' }).mockResolvedValueOnce({ ok: true, value: { ...goal, title: 'New title', aim: null } });
+    mount(m.adapter); await flush(); byAction('create').click();
+    setField('goal-title', ' Research work '); setField('goal-aim', '  ');
+    saveButton().focus(); saveButton().click(); await flush();
+    expect(root.textContent).toContain('Couldn’t save this goal. Your entries are still here.');
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('save');
+    expect((root.querySelector('#goal-title') as HTMLInputElement).value).toBe(' Research work ');
+    expect((root.querySelector('#goal-aim') as HTMLTextAreaElement).value).toBe('  ');
+    setField('goal-title', ' New title '); saveButton().click(); await flush();
+    expect(m.create.mock.calls[1][0]).toEqual({ id, title: 'New title', aim: null });
+    expect(root.textContent).toContain('Goal saved on this device');
+  });
+
+  it('keeps uncertainty sticky, preserves raw values across Today, and replays the exact payload', async () => {
+    const m = mocks();
+    m.create.mockResolvedValueOnce({ ok: false, code: 'save_outcome_unknown' }).mockResolvedValueOnce({ ok: false, code: 'save_not_written' }).mockResolvedValueOnce({ ok: true, value: goal });
+    mount(m.adapter); await flush(); byAction('create').click();
+    setField('goal-title', ' Research work '); setField('goal-aim', ' First\nSecond ');
+    saveButton().focus(); saveButton().click(); await flush();
+    expect(root.textContent).toContain('can’t confirm');
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('save');
+    expect((root.querySelector('#goal-title') as HTMLInputElement).readOnly).toBe(true);
+    byAction('back-editor').click(); await flush();
+    expect(byAction('resume').textContent).toBe('Resume and check draft');
+    expect(root.querySelector('[data-action="create"]')).toBeNull();
+    byAction('resume').click();
+    expect((root.querySelector('#goal-title') as HTMLInputElement).value).toBe(' Research work ');
+    expect((root.querySelector('#goal-aim') as HTMLTextAreaElement).value).toBe(' First\nSecond ');
+    saveButton().click(); await flush();
+    expect(root.textContent).toContain('can’t confirm');
+    expect((root.querySelector('#goal-aim') as HTMLTextAreaElement).readOnly).toBe(true);
+    saveButton().click(); await flush();
+    expect(m.create).toHaveBeenCalledTimes(3);
+    expect(m.create.mock.calls.map(([arg]) => arg)).toEqual(Array(3).fill({ id, title: 'Research work', aim: 'First\nSecond' }));
+    expect(root.textContent).toContain('Goal saved on this device');
+  });
+
+  it('retains a leading newline through failure, uncertainty, navigation and exact replay', async () => {
+    const m = mocks();
+    m.create.mockResolvedValueOnce({ ok: false, code: 'save_not_written' }).mockResolvedValueOnce({ ok: false, code: 'save_outcome_unknown' }).mockResolvedValueOnce({ ok: true, value: goal });
+    mount(m.adapter); await flush(); byAction('create').click();
+    setField('goal-title', ' Research work '); setField('goal-aim', '\nFirst\nSecond ');
+    saveButton().click(); await flush();
+    expect((root.querySelector('#goal-aim') as HTMLTextAreaElement).value).toBe('\nFirst\nSecond ');
+    saveButton().click(); await flush();
+    byAction('back-editor').click(); await flush(); byAction('resume').click();
+    expect((root.querySelector('#goal-aim') as HTMLTextAreaElement).value).toBe('\nFirst\nSecond ');
+    saveButton().click(); await flush();
+    expect(m.create.mock.calls.map(([input]) => input)).toEqual(Array(3).fill({ id, title: 'Research work', aim: 'First\nSecond' }));
+  });
+
+  it.each(['save_not_written', 'save_outcome_unknown'] as const)('moves focus from an implicit title submit to retry on %s', async (code) => {
+    const pending = deferred<SaveResult>(); const m = mocks(); m.create.mockReturnValue(pending.promise);
+    mount(m.adapter); await flush(); byAction('create').click(); setField('goal-title', 'Research work');
+    const title = root.querySelector<HTMLInputElement>('#goal-title')!; title.focus();
+    root.querySelector<HTMLFormElement>('#goal-form')!.requestSubmit();
+    pending.resolve({ ok: false, code }); await flush();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('save');
+  });
+
+  it('preserves deliberate focus movement after an implicit title submit', async () => {
+    const pending = deferred<SaveResult>(); const m = mocks(); m.create.mockReturnValue(pending.promise);
+    mount(m.adapter); await flush(); byAction('create').click(); setField('goal-title', 'Research work');
+    root.querySelector<HTMLInputElement>('#goal-title')!.focus();
+    root.querySelector<HTMLFormElement>('#goal-form')!.requestSubmit();
+    byAction('back-editor').focus(); pending.resolve({ ok: false, code: 'save_outcome_unknown' }); await flush();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('back-editor');
+  });
+
+  it('does not reclaim title focus after a deliberate departure and return', async () => {
+    const pending = deferred<SaveResult>(); const m = mocks(); m.create.mockReturnValue(pending.promise);
+    mount(m.adapter); await flush(); byAction('create').click(); setField('goal-title', 'Research work');
+    root.querySelector<HTMLInputElement>('#goal-title')!.focus();
+    root.querySelector<HTMLFormElement>('#goal-form')!.requestSubmit();
+    byAction('back-editor').focus(); root.querySelector<HTMLInputElement>('#goal-title')!.focus();
+    pending.resolve({ ok: false, code: 'save_not_written' }); await flush();
+    expect(document.activeElement?.id).toBe('goal-title');
+  });
+
+  it('does not replace a conflicting draft without explicit discard confirmation', async () => {
+    const m = mocks(); m.create.mockResolvedValue({ ok: false, code: 'request_conflict' });
+    mount(m.adapter); await flush(); byAction('create').click(); setField('goal-title', 'Research work');
+    saveButton().click(); await flush();
+    expect(root.textContent).toContain('conflicts with a saved record');
+    byAction('back-editor').click(); await flush();
+    expect(root.querySelector('[data-action="create"]')).toBeNull();
+    byAction('ask-discard').click();
+    expect(root.textContent).toContain('not a saved goal');
+    byAction('confirm-discard').click(); await flush();
+    expect(byAction('create')).toBeTruthy();
+  });
+
+  it('keeps a conflicted uncertain draft reachable with a valid focus target', async () => {
+    const m = mocks();
+    m.create.mockResolvedValueOnce({ ok: false, code: 'save_outcome_unknown' }).mockResolvedValueOnce({ ok: false, code: 'request_conflict' });
+    mount(m.adapter); await flush(); byAction('create').click(); setField('goal-title', 'Research work');
+    saveButton().focus(); saveButton().click(); await flush(); saveButton().click(); await flush();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('back-editor');
+    byAction('back-editor').click(); await flush(); byAction('resume').click();
+    expect(root.textContent).toContain('conflicts with a saved record');
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('back-editor');
+    expect(root.querySelector('[data-focus="save"]')).toBeNull();
+  });
+
+  it('focuses Back when a focused save receives an id validation failure', async () => {
+    const m = mocks(); m.create.mockResolvedValue({ ok: false, code: 'validation', field: 'id' });
+    mount(m.adapter); await flush(); byAction('create').click(); setField('goal-title', 'Research work');
+    saveButton().focus(); saveButton().click(); await flush();
+    expect(root.querySelector('[data-focus="save"]')).toBeNull();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('back-editor');
+  });
+
+  it('preserves deliberately moved focus when a conflicting save completes', async () => {
+    const pending = deferred<SaveResult>(); const m = mocks(); m.create.mockReturnValue(pending.promise);
+    mount(m.adapter); await flush(); byAction('create').click(); setField('goal-title', 'Research work');
+    saveButton().focus(); saveButton().click(); root.querySelector<HTMLInputElement>('#goal-title')!.focus();
+    pending.resolve({ ok: false, code: 'request_conflict' }); await flush();
+    expect(document.activeElement?.id).toBe('goal-title');
+  });
+
+  it('does not steal deliberate focus when an asynchronous failure returns', async () => {
+    const pending = deferred<SaveResult>(); const m = mocks(); m.create.mockReturnValue(pending.promise);
+    mount(m.adapter); await flush(); byAction('create').click(); setField('goal-title', 'Research work');
+    saveButton().focus(); saveButton().click(); byAction('back-editor').focus();
+    pending.resolve({ ok: false, code: 'save_not_written' }); await flush();
+    expect(root.textContent).toContain('Your entries are still here');
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('back-editor');
+  });
+
+  it('reports unavailable reads without presenting an empty store, then retries', async () => {
+    const m = mocks(); m.today.mockResolvedValueOnce({ ok: false, code: 'store_unavailable' }).mockResolvedValueOnce({ ok: true, value: null });
+    mount(m.adapter); await flush();
+    expect(root.textContent).toContain('Can’t check saved goals');
+    expect(root.textContent).not.toContain('No saved goals yet');
+    byAction('retry-today').click(); await flush();
+    expect(root.textContent).toContain('No saved goals yet');
+  });
+
+  it('keeps Today retry focus through loading and repeated failed reads', async () => {
+    const pending = deferred<ReadResult<null>>(); const m = mocks();
+    m.today.mockResolvedValueOnce({ ok: false, code: 'store_unavailable' }).mockReturnValueOnce(pending.promise);
+    mount(m.adapter); await flush();
+    byAction('retry-today').focus(); byAction('retry-today').click();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('retry-today');
+    pending.resolve({ ok: false, code: 'store_unavailable' }); await flush();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('retry-today');
+  });
+
+  it('does not steal focus if the user moves away during a Today retry', async () => {
+    const pending = deferred<ReadResult<null>>(); const m = mocks();
+    m.today.mockResolvedValueOnce({ ok: false, code: 'store_unavailable' }).mockReturnValueOnce(pending.promise);
+    mount(m.adapter); await flush(); byAction('retry-today').focus(); byAction('retry-today').click();
+    byAction('create').focus(); pending.resolve({ ok: false, code: 'store_unavailable' }); await flush();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('create');
+  });
+
+  it('keeps authoritative newer recency when an older uncertain replay succeeds', async () => {
+    const newer = { ...goal, id: '123e4567-e89b-42d3-a456-426614174001', title: 'Newer goal', createdAt: '2026-11-30T13:40:00.123456Z' };
+    const pending = deferred<SaveResult>(); const m = mocks();
+    m.today.mockResolvedValue({ ok: true, value: newer });
+    m.create.mockResolvedValueOnce({ ok: false, code: 'save_outcome_unknown' }).mockReturnValueOnce(pending.promise);
+    mount(m.adapter); await flush(); byAction('create').click(); setField('goal-title', 'Research work'); setField('goal-aim', 'First\nSecond');
+    saveButton().click(); await flush(); saveButton().click(); byAction('back-editor').click(); await flush();
+    byAction('open-recent').focus(); pending.resolve({ ok: true, value: goal }); await flush();
+    const latest = root.querySelector('[data-action="open-recent"]')?.closest('article');
+    expect(latest?.textContent).toContain('Most recent goal');
+    expect(latest?.textContent).toContain('Newer goal');
+    expect(byAction('open-confirmed').closest('article')?.textContent).toContain('Research work');
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('open-recent');
+  });
+
+  it('does not discard an in-flight authoritative Today read when an older replay confirms', async () => {
+    const newer = { ...goal, id: '123e4567-e89b-42d3-a456-426614174001', title: 'Newer goal', createdAt: '2026-11-30T13:40:00.123456Z' };
+    const pendingSave = deferred<SaveResult>(); const pendingRead = deferred<ReadResult<Goal>>(); const m = mocks();
+    m.today.mockResolvedValueOnce({ ok: true, value: newer }).mockReturnValueOnce(pendingRead.promise).mockResolvedValue({ ok: true, value: newer });
+    m.create.mockResolvedValueOnce({ ok: false, code: 'save_outcome_unknown' }).mockReturnValueOnce(pendingSave.promise);
+    mount(m.adapter); await flush(); byAction('create').click(); setField('goal-title', 'Research work'); setField('goal-aim', 'First\nSecond');
+    saveButton().click(); await flush(); saveButton().click(); byAction('back-editor').click();
+    pendingSave.resolve({ ok: true, value: goal }); await flush();
+    expect(m.today).toHaveBeenCalledTimes(2);
+    pendingRead.resolve({ ok: true, value: newer }); await flush();
+    expect(m.today).toHaveBeenCalledTimes(3);
+    expect(byAction('open-recent').closest('article')?.textContent).toContain('Newer goal');
+    expect(byAction('open-confirmed').closest('article')?.textContent).toContain('Research work');
+  });
+
+  it('exposes a retry when an identified goal cannot be opened', async () => {
+    const m = mocks(); m.today.mockResolvedValue({ ok: true, value: goal });
+    m.get.mockResolvedValueOnce({ ok: false, code: 'goal_not_found' }).mockResolvedValueOnce({ ok: true, value: goal });
+    mount(m.adapter); await flush(); byAction('open-recent').click(); await flush();
+    expect(root.textContent).toContain('could not be found');
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('retry-detail');
+    byAction('retry-detail').click(); await flush();
+    expect(root.textContent).toContain('Research work');
+  });
+
+  it('uses separate ids for two deliberate creates with the same title', async () => {
+    const nextId = '123e4567-e89b-42d3-a456-426614174001';
+    const m = mocks(); m.create.mockImplementation(async (input) => ({ ok: true, value: { ...input, createdAt: goal.createdAt } }));
+    const instance = mountApp(root, { adapter: m.adapter, makeId: vi.fn().mockReturnValueOnce(id).mockReturnValueOnce(nextId), entrance: false });
+    dispose = instance.dispose;
+    await flush(); byAction('create').click(); setField('goal-title', 'Research work'); saveButton().click(); await flush();
+    byAction('back-editor').click(); await flush(); byAction('create').click(); setField('goal-title', 'Research work'); saveButton().click(); await flush();
+    expect(m.create.mock.calls.map(([input]) => input.id)).toEqual([id, nextId]);
+  });
+
+  it('ignores a stale detail result after leaving and reopening the same id', async () => {
+    const first = deferred<ReadResult<Goal>>(); const second = deferred<ReadResult<Goal>>();
+    const m = mocks(); m.today.mockResolvedValue({ ok: true, value: goal }); m.get.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    mount(m.adapter); await flush(); byAction('open-recent').click(); byAction('back-detail').click(); await flush(); byAction('open-recent').click();
+    first.resolve({ ok: true, value: { ...goal, title: 'Stale' } }); await flush();
+    expect(root.textContent).toContain('Loading saved goal');
+    expect(root.textContent).not.toContain('Stale');
+    second.resolve({ ok: true, value: goal }); await flush();
+    expect(root.textContent).toContain('Research work');
+  });
+
+  it('keeps a later detail route and deliberately moved focus when a save completes', async () => {
+    const pending = deferred<SaveResult>();
+    const previous = { ...goal, id: '123e4567-e89b-42d3-a456-426614174001', title: 'Earlier goal' };
+    const m = mocks(); m.today.mockResolvedValue({ ok: true, value: previous }); m.get.mockResolvedValue({ ok: true, value: previous }); m.create.mockReturnValue(pending.promise);
+    mount(m.adapter); await flush(); byAction('create').click(); setField('goal-title', 'Research work'); setField('goal-aim', 'First\nSecond');
+    saveButton().focus(); saveButton().click(); byAction('back-editor').click(); await flush(); byAction('open-recent').click(); await flush();
+    byAction('back-detail').focus();
+    pending.resolve({ ok: true, value: goal }); await flush();
+    expect(root.textContent).toContain('Earlier goal');
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('back-detail');
+  });
+
+  it('moves the owned resume focus to the confirmed goal when a save finishes on Today', async () => {
+    const pending = deferred<SaveResult>(); const m = mocks(); m.create.mockReturnValue(pending.promise);
+    mount(m.adapter); await flush(); byAction('create').click(); setField('goal-title', 'Research work'); setField('goal-aim', 'First\nSecond');
+    saveButton().click(); byAction('back-editor').click(); await flush();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('resume');
+    pending.resolve({ ok: true, value: goal }); await flush();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('open-confirmed');
+    expect(root.textContent).toContain('Goal saved on this device');
+  });
+
+  it('makes a malformed successful native response an uncertain, replayable draft', async () => {
+    const call = vi.fn(async (command: string) => command === 'get_today' ? { recentGoal: null } : { ...goal, id: 'invalid' });
+    mount(createGoalAdapter(call)); await flush(); byAction('create').click(); setField('goal-title', 'Research work');
+    saveButton().focus(); saveButton().click(); await flush();
+    expect(root.textContent).toContain('can’t confirm');
+    expect(root.textContent).not.toContain('Goal saved on this device');
+    expect((root.querySelector('#goal-title') as HTMLInputElement).readOnly).toBe(true);
+    expect(saveButton().textContent).toBe('Check and try again');
+  });
+});
+
+
+describe('Earlier saved goals', () => {
+  const earlierGoal = { ...goal, id: '123e4567-e89b-42d3-a456-426614174001', aim: 'Use Python to analyze water-quality data' };
+
+  it('opens the named same-title goal by exact ID and keeps the recent shortcut', async () => {
+    const m = mocks();
+    m.today.mockResolvedValue({ ok: true, value: goal });
+    m.get.mockImplementation(async (requested) => ({ ok: true, value: requested === goal.id ? goal : earlierGoal }));
+    m.listSavedGoals.mockResolvedValue({ ok: true, value: { goals: [goal, earlierGoal], nextGoalId: null } });
+    mount(m.adapter);
+    await flush();
+    expect(m.listSavedGoals).not.toHaveBeenCalled();
+    const picker = byAction('toggle-earlier-goals');
+    picker.focus();
+    picker.click();
+    await flush();
+    expect(document.activeElement).toBe(byAction('toggle-earlier-goals'));
+    const earlier = byAction('open-earlier-goal');
+    expect(earlier.textContent).toBe('Open ' + goal.title);
+    const contextId = earlier.getAttribute('aria-describedby')!;
+    expect(document.getElementById(contextId)?.textContent).toContain('Saved goal 2');
+    expect(root.querySelectorAll('[data-action="open-earlier-goal"]')).toHaveLength(1);
+    earlier.focus();
+    earlier.click();
+    await flush();
+    expect(m.get).toHaveBeenLastCalledWith(earlierGoal.id);
+    expect(root.querySelector('.goal-aim')?.textContent).toBe(earlierGoal.aim);
+    expect(document.activeElement?.textContent).toBe(earlierGoal.title);
+    byAction('back-detail').click();
+    await flush();
+    expect(document.activeElement).toBe(byAction('open-earlier-goal'));
+    expect(root.querySelector('.saved-goal')?.textContent).toContain('Most recent goal');
+    byAction('open-recent').click();
+    await flush();
+    expect(m.get.mock.calls).toEqual([[earlierGoal.id], [goal.id]]);
+    expect(root.querySelector('.goal-aim')?.textContent).toBe(goal.aim);
+  });
+
+  it('keeps the most recent shortcut available if the optional list fails', async () => {
+    const m = mocks();
+    m.today.mockResolvedValue({ ok: true, value: goal });
+    m.listSavedGoals.mockResolvedValue({ ok: false, code: 'store_unavailable' });
+    mount(m.adapter);
+    await flush();
+    byAction('toggle-earlier-goals').click();
+    await flush();
+    expect(root.textContent).toContain('Can’t check earlier goals right now.');
+    byAction('open-recent').click();
+    await flush();
+    expect(m.get).toHaveBeenCalledOnce();
+    expect(m.get).toHaveBeenCalledWith(goal.id);
+    expect(root.querySelector('.goal-aim')?.textContent).toBe(goal.aim);
+  });
+
+  it('ignores a late selector failure after opening another view', async () => {
+    const m = mocks();
+    m.today.mockResolvedValue({ ok: true, value: goal });
+    const page = deferred<Awaited<ReturnType<GoalAdapter['listSavedGoals']>>>();
+    m.listSavedGoals.mockReturnValue(page.promise);
+    mount(m.adapter);
+    await flush();
+    byAction('toggle-earlier-goals').click();
+    byAction('open-recent').click();
+    await flush();
+    page.resolve({ ok: false, code: 'store_unavailable' });
+    await flush();
+    expect(document.activeElement?.textContent).toBe(goal.title);
+    expect(root.textContent).not.toContain('Can’t check earlier goals right now.');
+    byAction('back-detail').click();
+    expect(byAction('toggle-earlier-goals').getAttribute('aria-expanded')).toBe('false');
+  });
+});
+
+describe('Saved-goal search routing', () => {
+  const searchGoal: Goal = { ...goal, title: 'Environmental data internship', aim: 'Use Python to analyze water-quality data' };
+  const recentGoal: Goal = { ...searchGoal, id: '123e4567-e89b-42d3-a456-426614174001', aim: 'Explore spatial analysis' };
+  const runId = '123e4567-e89b-42d3-a456-426614174002';
+  const reviewId = '123e4567-e89b-42d3-a456-426614174003';
+  const observedAt = '2026-12-01T09:00:00.000Z';
+  const completedAt = '2026-12-01T09:01:00.000Z';
+  const tool = 'local_listing_fixture_v1';
+  const fixtureInput = { title: searchGoal.title, aim: searchGoal.aim };
+
+  function nativeMatch(intent: SearchIntent) {
+    return { status: 'saved', run: {
+      ...intent, authorizedAt: observedAt, phase: 'outcome_saved', connectorEnteredAt: observedAt,
+      outcome: { kind: 'match', completedAt, resultCount: 1, observation: {
+        fixtureRef: 'Local listing fixture / Water Quality Data Intern', title: 'Water Quality Data Intern', observedAt,
+        reasons: [
+          { goal: searchGoal.title, source: 'This is an internship.' },
+          { goal: searchGoal.aim!, source: 'Use Python to analyze water sampling records.' },
+        ], location: null, pay: null,
+      } },
+    } };
+  }
+
+  function searchAction(name: string): HTMLButtonElement {
+    const control = Array.from(root.querySelectorAll<HTMLButtonElement>('button[data-search-action]'))
+      .find((button) => button.dataset.searchAction === name);
+    if (!control) throw new Error('Missing search action ' + name);
+    return control;
+  }
+
+  function configuredGoals() {
+    const m = mocks();
+    m.today.mockResolvedValue({ ok: true, value: recentGoal });
+    m.get.mockImplementation(async (requested) => ({ ok: true, value: requested === searchGoal.id ? searchGoal : recentGoal }));
+    m.listSavedGoals.mockResolvedValue({ ok: true, value: { goals: [recentGoal, searchGoal], nextGoalId: null } });
+    return m;
+  }
+
+  async function openEarlier() {
+    byAction('toggle-earlier-goals').click();
+    await flush();
+    byAction('open-earlier-goal').click();
+    await flush();
+  }
+
+  it('keeps late evidence off the same-title goal and restores only the originating run', async () => {
+    const m = configuredGoals();
+    const starting = deferred<unknown>();
+    let committed: { status: string; run: Record<string, unknown> } | null = null;
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if(command==='return_to_goal_search')return {goalId:args?.goalId,checkpoint:null,attempts:[]};
+      const input = args?.input as { goalId?: string; runId?: string } | undefined;
+      if (command === 'get_goal_search') return input?.goalId === searchGoal.id && committed ? committed : { status: 'absent' };
+      if (command === 'prepare_goal_search') return { status: 'review', reviewId, goalId: searchGoal.id, tool, fixtureInput };
+      if (command === 'start_goal_search') return starting.promise;
+      if (command === 'withdraw_goal_search_review') return { status: 'already_admitted' };
+      throw new Error('Unexpected search command ' + command);
+    });
+    const searchAdapter = createSearchAdapter(call);
+    const open = () => { dispose = mountApp(root, { adapter: m.adapter, searchAdapter, makeId: () => runId, entrance: false }).dispose; };
+    open();
+    await flush();
+    await openEarlier();
+    expect(call.mock.calls.map(([command]) => command)).toEqual(['get_goal_search','return_to_goal_search']);
+    searchAction('open').click();
+    searchAction('prepare').click();
+    await vi.waitFor(() => expect(searchAction('run').disabled).toBe(false));
+    const run = searchAction('run');
+    run.focus();
+    run.click();
+    run.click();
+    const starts = () => call.mock.calls.filter(([command]) => command === 'start_goal_search');
+    const intent: SearchIntent = { reviewId, runId, goalId: searchGoal.id, tool, fixtureInput };
+    expect(starts()).toEqual([['start_goal_search', { input: intent }]]);
+    byAction('back-detail').click();
+    await vi.waitFor(() => expect(byAction('open-recent')).toBeInstanceOf(HTMLButtonElement));
+    byAction('open-recent').click();
+    await flush();
+    expect(root.querySelector('.goal-aim')?.textContent).toBe(recentGoal.aim);
+    const focused = document.activeElement;
+    const live = root.querySelector('[role="status"]');
+    const announcement = live?.textContent;
+    committed = nativeMatch(intent);
+    starting.resolve(committed);
+    await flush();
+    expect(document.activeElement).toBe(focused);
+    expect(live?.textContent).toBe(announcement);
+    expect(root.textContent).not.toContain('Water Quality Data Intern');
+    expect(root.textContent).not.toContain('Search is in progress');
+
+    byAction('back-detail').click();
+    await flush();
+    const earlier = byAction('open-earlier-goal');
+    earlier.focus();
+    earlier.click();
+    await vi.waitFor(() => expect(root.textContent).toContain('Water Quality Data Intern'));
+    expect(root.querySelector('.goal-aim')?.textContent).toBe(searchGoal.aim);
+    expect(call.mock.calls.filter(([name])=>name==='get_goal_search').at(-1)).toEqual(['get_goal_search', {input:{goalId:searchGoal.id,runId}}]);
+    expect(root.querySelectorAll('.goal-search a[href^="#"]')).toHaveLength(2);
+    expect(root.textContent).toContain('Location: Unknown');
+    expect(root.textContent).toContain('Pay: Unknown');
+
+    dispose?.();
+    open();
+    await flush();
+    await openEarlier();
+    await vi.waitFor(() => expect(root.textContent).toContain('Water Quality Data Intern'));
+    expect(call.mock.calls.filter(([name])=>name==='get_goal_search').at(-1)).toEqual(['get_goal_search', {input:{goalId:searchGoal.id}}]);
+    expect(starts()).toHaveLength(1);
+  });
+
+  it('retires the exact review before changing the route and blocks its old Run search', async () => {
+    const m = configuredGoals();
+    const withdrawal = deferred<unknown>();
+    const call = vi.fn(async (command: string,args?:Record<string,unknown>) => {
+      if(command==='return_to_goal_search')return {goalId:args?.goalId,checkpoint:null,attempts:[]};
+      if (command === 'get_goal_search') return { status: 'absent' };
+      if (command === 'prepare_goal_search') return { status: 'review', reviewId, goalId: searchGoal.id, tool, fixtureInput };
+      if (command === 'withdraw_goal_search_review') return withdrawal.promise;
+      throw new Error('Unexpected search command ' + command);
+    });
+    dispose = mountApp(root, { adapter: m.adapter, searchAdapter: createSearchAdapter(call), entrance: false }).dispose;
+    await flush();
+    await openEarlier();
+    searchAction('open').click();
+    searchAction('prepare').click();
+    await vi.waitFor(() => expect(searchAction('run').disabled).toBe(false));
+    const stale = searchAction('run');
+    byAction('back-detail').click();
+    expect(root.querySelector('h1')?.textContent).toBe(searchGoal.title);
+    expect(searchAction('run').getAttribute('aria-disabled')).toBe('true');
+    stale.click();
+    searchAction('run').click();
+    expect(call.mock.calls.map(([command]) => command)).not.toContain('start_goal_search');
+    withdrawal.resolve({ status: 'withdrawn' });
+    await vi.waitFor(() => expect(root.querySelector('h1')?.textContent).toBe('Today'));
+    expect(call).toHaveBeenLastCalledWith('withdraw_goal_search_review', { input: { reviewId } });
+  });
+
+  it('shows a completed result after a pending start by reading the same run without another action', async () => {
+    vi.useFakeTimers();
+    try {
+      const m = configuredGoals();
+      const intent: SearchIntent = { reviewId, runId, goalId: searchGoal.id, tool, fixtureInput };
+      const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if(command==='return_to_goal_search')return {goalId:args?.goalId,checkpoint:null,attempts:[]};
+        const input = args?.input as { goalId?: string; runId?: string } | undefined;
+        if (command === 'get_goal_search') return input?.runId === runId ? nativeMatch(intent) : { status: 'absent' };
+        if (command === 'prepare_goal_search') return { status: 'review', reviewId, goalId: searchGoal.id, tool, fixtureInput };
+        if (command === 'start_goal_search') {
+          return { status: 'pending', run: { ...intent, authorizedAt: observedAt, phase: 'dispatch_claimed', connectorEnteredAt: observedAt } };
+        }
+        throw new Error('Unexpected search command ' + command);
+      });
+      dispose = mountApp(root, { adapter: m.adapter, searchAdapter: createSearchAdapter(call), makeId: () => runId, entrance: false }).dispose;
+      await flush();
+      await openEarlier();
+      searchAction('open').click();
+      searchAction('prepare').click();
+      await flush();
+      searchAction('run').click();
+      await flush();
+      expect(root.textContent).toContain('Search is in progress');
+      expect(root.textContent).not.toContain('Starting the search…');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(root.textContent).toContain('Water Quality Data Intern');
+      expect(root.textContent).not.toContain('Search is in progress');
+      expect(call.mock.calls.filter(([name])=>name==='get_goal_search').at(-1)).toEqual(['get_goal_search', {input:{goalId:searchGoal.id,runId}}]);
+      expect(call.mock.calls.filter(([command]) => command === 'start_goal_search')).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('recovers Back after an uncertain retirement without waiting for or honoring the old preparation', async () => {
+    const m = configuredGoals();
+    const firstPreparation = deferred<unknown>();
+    const preparationIds: string[] = [];
+    const replacementReview = '123e4567-e89b-42d3-a456-426614174004';
+    let retirements = 0;
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if(command==='return_to_goal_search')return {goalId:args?.goalId,checkpoint:null,attempts:[]};
+      const input = args?.input as { goalId?: string; preparationId?: string; reviewId?: string } | undefined;
+      if (command === 'get_goal_search') return { status: 'absent' };
+      if (command === 'prepare_goal_search') {
+        expect(input?.goalId).toBe(searchGoal.id);
+        const preparationId = input?.preparationId;
+        if (!isGoalId(preparationId)) throw new Error('Expected the canonical preparationId wire value');
+        preparationIds.push(preparationId);
+        if (preparationIds.length === 1) return firstPreparation.promise;
+        return { status: 'review', reviewId: replacementReview, goalId: searchGoal.id, tool, fixtureInput };
+      }
+      if (command === 'withdraw_goal_search_review') {
+        if (input?.reviewId === replacementReview) return { status: 'withdrawn' };
+        expect(input).toEqual({ goalId: searchGoal.id, preparationId: preparationIds[0] });
+        if (++retirements === 1) throw new Error('Unconfirmed retirement reply');
+        return { status: 'withdrawn' };
+      }
+      throw new Error('Unexpected search command ' + command);
+    });
+    dispose = mountApp(root, { adapter: m.adapter, searchAdapter: createSearchAdapter(call), entrance: false }).dispose;
+    await flush();
+    await openEarlier();
+    searchAction('open').click();
+    searchAction('prepare').click();
+    byAction('back-detail').click();
+    await vi.waitFor(() => expect(searchAction('retry-retirement').textContent).toBe('Try clearing review'));
+    expect(root.querySelector('h1')?.textContent).toBe(searchGoal.title);
+    expect(root.querySelector('[data-search-action="run"]')).toBeNull();
+    searchAction('retry-retirement').click();
+    await vi.waitFor(() => expect(retirements).toBe(2));
+    await flush();
+    byAction('back-detail').click();
+    await vi.waitFor(() => expect(root.querySelector('h1')?.textContent).toBe('Today'));
+    byAction('open-earlier-goal').click();
+    await flush();
+    searchAction('open').click();
+    searchAction('prepare').click();
+    await vi.waitFor(() => expect(searchAction('run')).toBeInstanceOf(HTMLButtonElement));
+    expect(preparationIds[1]).not.toBe(preparationIds[0]);
+    firstPreparation.resolve({ status: 'review', reviewId, goalId: searchGoal.id, tool, fixtureInput });
+    await flush();
+    byAction('back-detail').click();
+    await vi.waitFor(() => expect(root.querySelector('h1')?.textContent).toBe('Today'));
+    expect(call).toHaveBeenLastCalledWith('withdraw_goal_search_review', { input: { reviewId: replacementReview } });
+    expect(call.mock.calls.some(([command]) => command === 'start_goal_search')).toBe(false);
+  });
+});
+
+describe('Career profile entry', () => {
+  it('restarts an interrupted edit lookup after returning to Career profile and ignores the obsolete result', async () => {
+    const m=mocks(); const id2='123e4567-e89b-42d3-a456-426614174001';
+    const first:Fact={id,revision:id,kind:'project',contribution:'First fact',source:'First source',confirmedAt:'2026-11-29T13:40:00.123Z'};
+    const second:Fact={id:id2,revision:id2,kind:'employment',contribution:'Second fact',source:'Second source',confirmedAt:'2026-11-29T13:40:00.123Z'};
+    const old=deferred<ProfileReadResult<Fact | null>>();const current=deferred<ProfileReadResult<Fact | null>>();
+    const get=vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+    const profile={list:vi.fn().mockResolvedValue({ok:true,value:[first,second]}),get,confirm:vi.fn(),check:vi.fn()};
+    const app=mountApp(root,{adapter:m.adapter,profileAdapter:profile,entrance:false});dispose=app.dispose;await flush();
+    byAction('open-profile').click();await flush();
+    const edit=(key:string)=>root.querySelector<HTMLButtonElement>(`[data-profile-action="edit:${key}"]`)!;
+    edit(id).focus();edit(id).click();expect(edit(id).getAttribute('aria-disabled')).toBe('true');expect(document.activeElement).toBe(edit(id));
+    expect(edit(id2).getAttribute('aria-disabled')).toBe('true');edit(id2).click();expect(get).toHaveBeenCalledTimes(1);
+    expect(root.querySelector('#profile-edit-busy')?.textContent).toContain('Other edits');
+    root.querySelector<HTMLButtonElement>('[data-profile-action="back"]')!.click();await flush();byAction('open-profile').click();await flush();
+    expect(root.querySelector('#profile-edit-busy')).toBeNull();expect(edit(id2).getAttribute('aria-disabled')).toBeNull();
+    edit(id2).focus();edit(id2).click();expect(get).toHaveBeenCalledTimes(2);
+    old.resolve({ok:true,value:first});await flush();expect(root.querySelector('#profile-form')).toBeNull();expect(edit(id2).getAttribute('aria-disabled')).toBe('true');
+    current.resolve({ok:true,value:second});await flush();
+    expect(root.querySelector<HTMLTextAreaElement>('#profile-contribution')?.value).toBe('Second fact');expect(document.activeElement?.id).toBe('profile-contribution');
+  });
+  it('keeps a pinned confirmation alive when navigating through Today', async () => {
+    const m=mocks();const pending=deferred<ConfirmationResult>();let saved:Fact[]=[];
+    const profile={list:vi.fn(async()=>({ok:true as const,value:saved})),get:vi.fn(),confirm:vi.fn().mockReturnValue(pending.promise),check:vi.fn()};
+    const app=mountApp(root,{adapter:m.adapter,profileAdapter:profile,makeId:()=>id,entrance:false});dispose=app.dispose;await flush();
+    byAction('open-profile').click();await flush();
+    const act=(name:string)=>root.querySelector<HTMLButtonElement>(`[data-profile-action="${name}"]`)!;
+    act('add').click();setField('profile-contribution','Pending fact');setField('profile-source','Evidence');
+    root.querySelector<HTMLFormElement>('#profile-form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));act('confirm').click();
+    const pinned=profile.confirm.mock.calls[0][0];act('back-list').click();await flush();act('back').click();await flush();byAction('open-profile').click();await flush();
+    expect(root.textContent).toContain('Resume and check draft');act('resume').click();expect(root.textContent).toContain('Saving');expect(profile.confirm).toHaveBeenCalledTimes(1);
+    const fact:Fact={id,revision:id,kind:'project',contribution:'Pending fact',source:'Evidence',confirmedAt:'2026-11-29T13:40:00.123Z'};saved=[fact];
+    pending.resolve({outcome:'committed',receipt:{requestId:id,factId:id,baseRevision:null,resultRevision:id,confirmedAt:fact.confirmedAt},currentFact:fact});await flush();
+    expect(profile.confirm).toHaveBeenCalledTimes(1);expect(profile.confirm.mock.calls[0][0]).toEqual(pinned);expect(root.textContent).toContain('Pending fact');
+  });
+  it('announces a profile save result through the same mounted shell live region', async () => {
+    const m=mocks(); const profile={list:vi.fn().mockResolvedValue({ok:true,value:[]}),get:vi.fn(),confirm:vi.fn().mockResolvedValue({outcome:'failure',code:'save_outcome_unknown',settled:false}),check:vi.fn()};
+    const app=mountApp(root,{adapter:m.adapter,profileAdapter:profile,entrance:false});dispose=app.dispose;await flush();
+    const live=root.querySelector<HTMLElement>('[aria-live="polite"]')!;byAction('open-profile').click();await flush();
+    root.querySelector<HTMLButtonElement>('[data-profile-action="add"]')!.click();setField('profile-contribution','Project work');setField('profile-source','Course notes');
+    root.querySelector<HTMLFormElement>('#profile-form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+    root.querySelector<HTMLButtonElement>('[data-profile-action="confirm"]')!.click();await flush();
+    expect(root.querySelector('[aria-live="polite"]')).toBe(live);expect(live.textContent).toContain('can’t confirm');expect(root.querySelectorAll('[role="status"]').length).toBe(1);
+  });
+  it('is available while goals load and returns focus to Today even when profile storage is unavailable', async () => {
+    const m=mocks(); const pending=deferred<ReadResult<null>>();m.today.mockReturnValue(pending.promise);
+    const profile={list:vi.fn().mockResolvedValue({ok:false}),get:vi.fn(),confirm:vi.fn(),check:vi.fn()};
+    const app=mountApp(root,{adapter:m.adapter,profileAdapter:profile,entrance:false});dispose=app.dispose;
+    byAction('open-profile').click();await flush();
+    expect(root.textContent).toContain('Career profile could not be refreshed');expect(root.textContent).not.toContain('No confirmed facts yet');
+    root.querySelector<HTMLButtonElement>('[data-profile-action="back"]')!.click();await flush();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('open-profile');expect(root.textContent).toContain('Checking saved goals');
+    pending.resolve({ok:true,value:null});await flush();expect(byAction('create')).toBeTruthy();
+  });
+});

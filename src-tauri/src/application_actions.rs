@@ -1,0 +1,363 @@
+use crate::controlled_portal::{ControlledPortal, canonical_id, digest_text};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use uuid::Uuid;
+
+#[path = "application_action_store.rs"]
+mod store;
+type Result<T> = std::result::Result<T, &'static str>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ApplicationForm {
+    pub name: String,
+    pub reply_address: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DocumentView {
+    pub filename: String,
+    pub sha256: String,
+    pub paragraphs: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ApplicationPreview {
+    #[serde(default)]
+    pub goal_title: String,
+    #[serde(default)]
+    pub version_number: Option<u32>,
+    pub attempt_id: String,
+    pub preview_id: String,
+    pub goal_id: String,
+    pub vacancy_id: String,
+    pub packet_version: String,
+    pub role: String,
+    pub source: String,
+    pub observed_at: String,
+    pub destination: String,
+    pub destination_id: String,
+    pub requires_checkpoint: bool,
+    pub payload_sha256: String,
+    pub form: ApplicationForm,
+    pub documents: [DocumentView; 2],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PortalReceipt {
+    pub state: String,
+    pub attempt_id: String,
+    pub preview_id: String,
+    pub payload_sha256: String,
+    pub receipt_id: String,
+    pub received_at: String,
+    pub destination_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ActionState {
+    Approved,
+    Stopped,
+    Unconfirmed,
+    RetryAvailable,
+    Sent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ApplicationSummary {
+    pub attempt_id: String,
+    pub preview_id: String,
+    pub goal_id: String,
+    pub vacancy_id: String,
+    pub packet_version: String,
+    pub role: String,
+    pub source: String,
+    pub observed_at: String,
+    pub destination: String,
+    pub destination_id: String,
+    pub payload_sha256: String,
+    pub generation: i64,
+    pub approved_at: String,
+    pub state: ActionState,
+    pub receipt: Option<PortalReceipt>,
+}
+
+pub(crate) struct ApprovedPortalAction {
+    summary: ApplicationSummary,
+}
+impl ApprovedPortalAction {
+    pub(crate) fn generation(&self) -> i64 {
+        self.summary.generation
+    }
+    pub(crate) fn attempt_id(&self) -> &str {
+        &self.summary.attempt_id
+    }
+    pub(crate) fn preview_id(&self) -> &str {
+        &self.summary.preview_id
+    }
+    pub(crate) fn payload_sha256(&self) -> &str {
+        &self.summary.payload_sha256
+    }
+    pub(crate) fn destination_id(&self) -> &str {
+        &self.summary.destination_id
+    }
+    #[cfg(all(test, windows))]
+    pub(crate) fn test_fixture(
+        attempt: &str,
+        preview: &str,
+        digest: &str,
+        destination: &str,
+    ) -> Self {
+        Self {
+            summary: ApplicationSummary {
+                attempt_id: attempt.into(),
+                preview_id: preview.into(),
+                payload_sha256: digest.into(),
+                destination_id: destination.into(),
+                goal_id: String::new(),
+                vacancy_id: String::new(),
+                packet_version: String::new(),
+                role: String::new(),
+                source: String::new(),
+                observed_at: String::new(),
+                destination: String::new(),
+                approved_at: String::new(),
+                generation: 0,
+                state: ActionState::Approved,
+                receipt: None,
+            },
+        }
+    }
+}
+
+pub(crate) struct PacketMaterial {
+    pub goal_title: String,
+    pub version_number: u32,
+    pub goal_id: String,
+    pub vacancy_id: String,
+    pub packet_version: String,
+    pub role: String,
+    pub source: String,
+    pub observed_at: String,
+    pub text: [Vec<String>; 2],
+    pub bytes: [Vec<u8>; 2],
+}
+pub(crate) struct ReviewedAction {
+    pub preview: ApplicationPreview,
+    encoded_payload: String,
+}
+
+fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+pub(crate) fn build_review(
+    packet: PacketMaterial,
+    form: ApplicationForm,
+    portal: &ControlledPortal,
+) -> Result<ReviewedAction> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    if form.name.chars().count() > 160
+        || form.reply_address.chars().count() > 320
+        || form.message.chars().count() > 4000
+        || form.name.chars().any(char::is_control)
+        || form.reply_address.chars().any(char::is_control)
+        || form.message.contains('\0')
+        || packet
+            .bytes
+            .iter()
+            .any(|b| b.is_empty() || b.len() > 2 * 1024 * 1024)
+    {
+        return Err("invalid_application");
+    }
+    let names = ["CV.docx", "Cover letter.docx"];
+    let documents = std::array::from_fn(|i| DocumentView {
+        filename: names[i].into(),
+        sha256: hash(&packet.bytes[i]),
+        paragraphs: packet.text[i].clone(),
+    });
+    let outgoing: Vec<_> = documents
+        .iter()
+        .zip(packet.bytes.iter())
+        .map(|(doc, bytes)| {
+            serde_json::json!({
+                "filename":doc.filename,"sha256":doc.sha256,"content":STANDARD.encode(bytes)
+            })
+        })
+        .collect();
+    let payload=serde_json::to_vec(&serde_json::json!({"destinationId":portal.destination_id(),"form":form,"documents":outgoing})).map_err(|_|"invalid_application")?;
+    let encoded_payload = STANDARD.encode(&payload);
+    if encoded_payload.len() + 1024 > crate::controlled_portal::MAX_REQUEST_BYTES {
+        return Err("documents_too_large");
+    }
+    Ok(ReviewedAction {
+        preview: ApplicationPreview {
+            goal_title: packet.goal_title,
+            version_number: Some(packet.version_number),
+            attempt_id: Uuid::new_v4().to_string(),
+            preview_id: Uuid::new_v4().to_string(),
+            goal_id: packet.goal_id,
+            vacancy_id: packet.vacancy_id,
+            packet_version: packet.packet_version,
+            role: packet.role,
+            source: packet.source,
+            observed_at: packet.observed_at,
+            destination: portal.destination(),
+            destination_id: portal.destination_id().into(),
+            requires_checkpoint: portal.requires_checkpoint(),
+            payload_sha256: hash(&payload),
+            form,
+            documents,
+        },
+        encoded_payload,
+    })
+}
+
+pub(crate) fn approve(dir: &Path, review: &ReviewedAction) -> Result<ApplicationSummary> {
+    store::approve(
+        dir,
+        review,
+        OffsetDateTime::now_utc()
+            .format(&Rfc3339)
+            .map_err(|_| "unavailable")?,
+    )
+}
+pub(crate) fn application_history(dir: &Path) -> Result<Vec<ApplicationSummary>> {
+    store::history(dir)
+}
+pub(crate) fn approved(dir: &Path, attempt: &str, preview: &str) -> Result<ApprovedPortalAction> {
+    if !canonical_id(attempt) || !canonical_id(preview) {
+        return Err("invalid_application");
+    }
+    let item = store::record(dir, attempt, preview)?;
+    if item.state != ActionState::Approved {
+        return Err("already_attempted");
+    }
+    Ok(ApprovedPortalAction { summary: item })
+}
+
+fn confirm_receipt(
+    dir: &Path,
+    item: &ApplicationSummary,
+    value: serde_json::Value,
+) -> Result<ApplicationSummary> {
+    let receipt: PortalReceipt = serde_json::from_value(value).map_err(|_| "portal_unconfirmed")?;
+    if receipt.state != "received"
+        || receipt.attempt_id != item.attempt_id
+        || receipt.preview_id != item.preview_id
+        || receipt.destination_id != item.destination_id
+        || receipt.payload_sha256 != item.payload_sha256
+        || !canonical_id(&receipt.receipt_id)
+        || !digest_text(&receipt.payload_sha256)
+        || OffsetDateTime::parse(&receipt.received_at, &Rfc3339).is_err()
+    {
+        return Err("portal_unconfirmed");
+    }
+    store::confirm(dir, item, &receipt)
+}
+
+pub(crate) async fn dispatch(
+    dir: &Path,
+    action: &ApprovedPortalAction,
+    portal: &ControlledPortal,
+) -> Result<ApplicationSummary> {
+    if portal.destination_id() != action.destination_id()
+        || portal.destination() != action.summary.destination
+    {
+        return Err("portal_changed");
+    }
+    // Check an approved human/credential checkpoint before making a durable dispatch claim.
+    if portal.requires_checkpoint() {
+        let v = portal
+            .checkpoint_request(reqwest::Method::GET, action.attempt_id(), "status", None)
+            .await?;
+        if v.get("state").and_then(|v| v.as_str()) != Some("ready")
+            || v.get("attemptId").and_then(|v| v.as_str()) != Some(action.attempt_id())
+            || v.get("previewId").and_then(|v| v.as_str()) != Some(action.preview_id())
+            || v.get("payloadSha256").and_then(|v| v.as_str()) != Some(action.payload_sha256())
+        {
+            return Err("checkpoint_required");
+        }
+    }
+    let body = store::claim(dir, &action.summary)?;
+    match portal.submit(&body).await {
+        Ok(v) => confirm_receipt(dir, &action.summary, v),
+        Err(_) => Err("portal_unconfirmed"),
+    }
+}
+
+pub(crate) async fn reconcile(
+    dir: &Path,
+    attempt: &str,
+    preview: &str,
+) -> Result<ApplicationSummary> {
+    let item = store::record(dir, attempt, preview)?;
+    if item.state != ActionState::Unconfirmed {
+        return Ok(item);
+    }
+    let portal = ControlledPortal::open(dir)?;
+    if portal.destination_id() != item.destination_id || portal.destination() != item.destination {
+        return Err("portal_changed");
+    }
+    let value = portal.status(attempt).await?;
+    if value.get("state").and_then(|v| v.as_str()) == Some("unconfirmed")
+        && value.get("attemptId").and_then(|v| v.as_str()) == Some(attempt)
+        && value.get("destinationId").and_then(|v| v.as_str()) == Some(item.destination_id.as_str())
+    {
+        return Ok(item);
+    }
+    confirm_receipt(dir, &item, value)
+}
+
+pub(crate) fn stop(dir: &Path, attempt: &str, preview: &str) -> Result<ApplicationSummary> {
+    store::stop(dir, attempt, preview)
+}
+
+pub(crate) async fn fence(dir: &Path, attempt: &str, preview: &str) -> Result<ApplicationSummary> {
+    let item = store::record(dir, attempt, preview)?;
+    if item.state != ActionState::Unconfirmed {
+        return Ok(item);
+    }
+    let portal = ControlledPortal::open(dir)?;
+    if portal.destination_id() != item.destination_id || portal.destination() != item.destination {
+        return Err("portal_changed");
+    }
+    let value=portal.fence(attempt, &serde_json::json!({"previewId":preview,"payloadSha256":item.payload_sha256,"generation":item.generation})).await?;
+    if value.get("state").and_then(|v| v.as_str()) == Some("received") {
+        return confirm_receipt(dir, &item, value);
+    }
+    if value.get("state").and_then(|v| v.as_str()) != Some("fenced")
+        || value.get("attemptId").and_then(|v| v.as_str()) != Some(attempt)
+        || value.get("previewId").and_then(|v| v.as_str()) != Some(preview)
+        || value.get("payloadSha256").and_then(|v| v.as_str()) != Some(item.payload_sha256.as_str())
+        || value.get("destinationId").and_then(|v| v.as_str()) != Some(item.destination_id.as_str())
+        || value.get("generation").and_then(|v| v.as_i64()) != item.generation.checked_add(1)
+    {
+        return Err("portal_unconfirmed");
+    }
+    store::mark_fenced(dir, &item)
+}
+
+pub(crate) fn allow_retry(
+    dir: &Path,
+    attempt: &str,
+    preview: &str,
+    generation: i64,
+) -> Result<ApplicationSummary> {
+    store::allow_retry(dir, attempt, preview, generation)
+}
+
+pub(crate) fn stored_review(
+    dir: &Path,
+    attempt: &str,
+    preview: &str,
+) -> Result<ApplicationPreview> {
+    store::stored_review(dir, attempt, preview)
+}

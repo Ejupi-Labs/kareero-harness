@@ -1,0 +1,71 @@
+name: Checks
+
+on:
+  push:
+    branches:
+      - main
+      - kar22-profile-fact-draft
+      - 'feature/*'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-native:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 50
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          cache: npm
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev
+          rustup toolchain install 1.96.0 --profile minimal --component clippy
+      - run: npm ci
+      - run: npm run build
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --locked --all-targets -- -D warnings
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
+      - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features --all-targets -- -D warnings
+      - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
+      - name: Check installed Linux browser registrations with the built receiver
+        env:
+          KAREERO_TEST_LISTING_HOST: ${{ github.workspace }}/src-tauri/target/debug/kareero-listing-host
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --locked -p listing-inbox --bin kareero-listing-host
+          python3 -B -m unittest discover -s tests/browser-pairing -p 'test_*.py' -v
+
+  windows-arm64:
+    runs-on: windows-11-arm
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          cache: npm
+      - name: Install Rust components
+        run: rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --locked --all-targets -- -D warnings
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
+      - run: cargo fmt --manifest-path src-tauri/crates/panta-source/Cargo.toml --check
+      - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-targets -- -D warnings
+      - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked

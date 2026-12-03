@@ -1,0 +1,681 @@
+import {
+  createAssessmentAdapter,
+  AssessmentError,
+  type AssessmentAdapter,
+  type AssessmentScope,
+  type Assessment,
+  type Criteria,
+  type PostingChoice,
+  type EvidenceSource,
+  type Preview,
+  type SaveAssessment,
+} from './local-assessments';
+
+export function mountVacancyAssessment(
+  host: HTMLElement,
+  scope: AssessmentScope,
+  onBack: () => void,
+  api: AssessmentAdapter = createAssessmentAdapter(),
+) {
+  const d = host.ownerDocument;
+  const panel = d.createElement('section');
+  panel.className = 'vacancy-assessment';
+  const notice = d.createElement('p');
+  notice.setAttribute('role', 'status');
+  host.replaceChildren(panel, notice);
+  let live = true,
+    sequence = 0,
+    busy = false;
+  let choices: PostingChoice[] = [],
+    picked: PostingChoice | null = null,
+    form: HTMLFormElement | null = null;
+  let draft: Criteria | null = null,
+    reviewed: Preview | null = null,
+    attempt: SaveAssessment | null = null;
+  let history: Assessment[] | null = null,
+    historyError = false,
+    readyToResend = false;
+  const storageKey = 'kareero.assessment.pending.' + scope.goalId + '.' + scope.vacancyId;
+
+  function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, cls?: string) {
+    const n = d.createElement(tag);
+    if (text !== undefined) n.textContent = text;
+    if (cls) n.className = cls;
+    return n;
+  }
+  function button(label: string, fn: () => void, primary = false) {
+    const b = el('button', label, 'button ' + (primary ? 'button-primary' : 'button-secondary'));
+    b.type = 'button';
+    b.onclick = fn;
+    return b;
+  }
+  function row(...children: HTMLElement[]) {
+    const n = el('div', undefined, 'actions');
+    n.append(...children);
+    return n;
+  }
+  function title(label: string) {
+    const h = el('h2', label);
+    h.tabIndex = -1;
+    panel.replaceChildren(h);
+    h.focus();
+    notice.textContent = '';
+  }
+  function facts(pairs: [string, string | null][]) {
+    const list = el('dl', undefined, 'vacancy-facts');
+    for (const [key, value] of pairs) list.append(el('dt', key), el('dd', value ?? 'Unknown'));
+    return list;
+  }
+  function provenance(s: EvidenceSource) {
+    if (s.browserObservation) {
+      const { payload, commitReceiptId, operationId, payloadSha256 } = s.browserObservation;
+      const evidence = el('div');
+      evidence.append(
+        facts([
+          ['Goal', s.goalTitle],
+          ['Vacancy', s.listingTitle],
+          ['Employer', payload.employer],
+          ['Browser source', payload.source.kind],
+          ['Original listing', payload.source.originalUrl],
+          ['Read in the browser', payload.observedAt],
+        ]),
+        el('h3', 'Captured excerpt'),
+        el('p', payload.excerpt ?? 'No excerpt was available when this listing was read.'),
+      );
+      const receipt = el('details', undefined, 'vacancy-evidence');
+      receipt.append(
+        el('summary', 'Local capture receipt'),
+        facts([
+          ['Origin', payload.source.origin],
+          ['Listing ID', payload.source.listingId],
+          ['Receipt', commitReceiptId],
+          ['Send operation', operationId],
+          ['Observation digest', payloadSha256],
+        ]),
+      );
+      evidence.append(receipt);
+      return evidence;
+    }
+    return facts([
+      ['Goal', s.goalTitle],
+      ['Vacancy', s.listingTitle],
+      ['Original posting', s.source?.sourceName ?? null],
+      ['Posting ID', s.source?.postingId ?? null],
+      ['Source ID', s.source?.sourceId ?? null],
+      ['Original link', s.source?.sourceUrl ?? null],
+      ['Index', s.provider],
+      ['Listing observation', s.observedAt],
+      ['Source observed open', s.source?.observedOpenAt ?? null],
+      ['Verified open', s.source?.verifiedOpenAt ?? null],
+      ['Availability in this observation', s.source?.availability ?? null],
+    ]);
+  }
+  function findingList(preview: Preview) {
+    const container = el('div');
+    container.append(provenance(preview.source));
+    for (const f of preview.findings) {
+      const a = el('article', undefined, 'vacancy-item');
+      a.append(
+        el('h3', f.criterion + ' · ' + { match: 'Match', gap: 'Gap', unknown: 'Unknown' }[f.outcome]),
+        facts([
+          ['Your criterion', f.expected],
+          ['Observed', f.observed],
+          ['Evidence origin', f.origin],
+          [
+            'Source',
+            preview.source.browserObservation?.payload.source.kind ??
+              preview.source.source?.sourceName ??
+              null,
+          ],
+          ['Observation', preview.source.observedAt],
+        ]),
+      );
+      if (f.quote)
+        a.append(
+          el('blockquote', f.quote),
+          el('p', 'Interpretation confirmed ' + preview.interpretedAt, 'supporting'),
+        );
+      a.append(el('p', f.reason));
+      if (f.followUp) a.append(el('p', f.followUp, 'supporting'));
+      container.append(a);
+    }
+    return container;
+  }
+  const copies: Record<string, string> = {
+    stale_evidence: 'The saved posting changed. Choose the current posting and review its evidence again.',
+    invalid_criteria:
+      'Check the selected criteria and evidence. Use exact non-negative amounts and ordered ranges. Office days must be between zero and seven.',
+    assessment_conflict:
+      'This save ID belongs to a different assessment. Your reviewed entries are still here.',
+    store_unavailable: 'Kareero could not read or write the local assessment.',
+    vacancy_not_found: 'This vacancy is no longer saved with this goal.',
+    goal_not_found: 'This goal is no longer available.',
+  };
+  function errorMessage(e: unknown) {
+    return (e instanceof AssessmentError && copies[e.message]) || 'Kareero could not confirm the response.';
+  }
+  function owned(seq: number) {
+    return live && seq === sequence;
+  }
+  function begin() {
+    busy = true;
+    return ++sequence;
+  }
+  function end(seq: number) {
+    if (!owned(seq)) return false;
+    busy = false;
+    return true;
+  }
+  function readPending(): SaveAssessment | null {
+    const raw = d.defaultView!.localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as SaveAssessment;
+    if (
+      typeof value.operationId !== 'string' ||
+      typeof value.interpretedAt !== 'string' ||
+      value.draft?.selection?.goalId !== scope.goalId ||
+      value.draft.selection.vacancyId !== scope.vacancyId ||
+      !value.draft.criteria
+    )
+      throw new Error('Pending save unavailable');
+    return value;
+  }
+  function clearPending(request: SaveAssessment) {
+    try {
+      if (readPending()?.operationId === request.operationId)
+        d.defaultView!.localStorage.removeItem(storageKey);
+    } catch {
+      /* The saved copy stays available in history. */
+    }
+  }
+  function historyPanel() {
+    const area = el('section', undefined, 'vacancy-shelf');
+    area.append(el('h3', 'Saved assessments'));
+    if (historyError)
+      area.append(
+        el('p', 'Could not check assessment history.'),
+        button('Check history again', async () => {
+          const seq = sequence;
+          try {
+            const items = await api.history(scope);
+            if (!owned(seq)) return;
+            history = items;
+            historyError = false;
+            area.replaceWith(historyPanel());
+          } catch {
+            if (owned(seq)) notice.textContent = 'Could not check assessment history.';
+          }
+        }),
+      );
+    else if (!history?.length) area.append(el('p', 'No assessments saved for this vacancy.', 'supporting'));
+    else
+      for (const item of history) {
+        const b = button('Open assessment from ' + item.savedAt, () => {
+          title('Saved assessment');
+          panel.append(
+            el('p', 'Saved on this device ' + item.savedAt, 'supporting'),
+            findingList(item.preview),
+            row(
+              button('Back to assessments', () => void start()),
+              button('Back to vacancy', onBack),
+            ),
+          );
+        });
+        area.append(b);
+      }
+    return area;
+  }
+  async function start() {
+    if (busy) return;
+    const seq = begin();
+    title('Assess for this goal');
+    panel.append(el('p', 'Opening the saved evidence…'));
+    const [c, h] = await Promise.allSettled([api.choices(scope), api.history(scope)]);
+    if (!end(seq)) return;
+    historyError = h.status === 'rejected';
+    history = h.status === 'fulfilled' ? h.value : null;
+    choices = c.status === 'fulfilled' ? c.value : [];
+    title('Assess for this goal');
+    try {
+      attempt = readPending();
+    } catch {
+      panel.append(
+        el('p', 'Kareero could not read the pending save on this device.'),
+        historyPanel(),
+        button('Back to vacancy', onBack),
+      );
+      return;
+    }
+    if (attempt) {
+      pendingView();
+      return;
+    }
+    if (!choices.length) {
+      panel.append(
+        el('p', 'Could not open the saved posting for review.'),
+        historyPanel(),
+        row(
+          button('Try opening the posting again', () => void start()),
+          button('Back to vacancy', onBack),
+        ),
+      );
+      return;
+    }
+    picked = choices.length === 1 ? choices[0] : null;
+    form = null;
+    draft = null;
+    reviewed = null;
+    editor(host.contains(d.activeElement));
+  }
+  function field(text: string, control: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement) {
+    const wrap = el('div', undefined, 'field');
+    const label = el('label', text);
+    control.id = 'assessment-' + (control.name || 'posting');
+    label.htmlFor = control.id;
+    wrap.append(label, control);
+    return wrap;
+  }
+  function select(name: string, values: Record<string, string>, defaultValue?: string) {
+    const input = el('select');
+    input.name = name;
+    for (const [value, text] of Object.entries(values)) {
+      const o = el('option', text);
+      o.value = value;
+      input.append(o);
+    }
+    if (defaultValue !== undefined) input.value = defaultValue;
+    return input;
+  }
+  function input(name: string, amount = false) {
+    const n = el('input');
+    n.name = name;
+    n.type = 'text';
+    n.maxLength = amount ? 27 : 400;
+    if (amount) n.inputMode = 'decimal';
+    return n;
+  }
+  function check(name: string, label: string) {
+    const n = el('input');
+    n.type = 'checkbox';
+    n.name = name;
+    const wrap = el('label', undefined, 'vacancy-check');
+    wrap.append(n, label);
+    return { n, wrap };
+  }
+  function group(parent: HTMLElement, name: string, label: string) {
+    const toggle = check(name, label);
+    const box = el('fieldset');
+    box.hidden = true;
+    box.disabled = true;
+    box.append(el('legend', label));
+    toggle.n.onchange = () => {
+      box.hidden = box.disabled = !toggle.n.checked;
+    };
+    parent.append(toggle.wrap, box);
+    return box;
+  }
+  function payUnits(parent: HTMLElement, prefix: string, unknown: boolean) {
+    const missing: Record<string, string> = unknown ? { unknown: 'Unknown' } : {};
+    const currency = input(prefix + 'Currency');
+    currency.maxLength = 3;
+    currency.value = unknown ? '' : 'CHF';
+    parent.append(
+      field(unknown ? 'Quoted currency (blank if unknown)' : 'Currency (three letters)', currency),
+      field(
+        'Pay period',
+        select(
+          prefix + 'Period',
+          { ...missing, hour: 'Hour', week: 'Week', month: 'Month', year: 'Year' },
+          unknown ? 'unknown' : 'month',
+        ),
+      ),
+      field(
+        'Pay basis',
+        select(prefix + 'Basis', { ...missing, gross: 'Gross', net: 'Net' }, unknown ? 'unknown' : 'gross'),
+      ),
+    );
+  }
+  function quote(parent: HTMLElement, name: string) {
+    const q = el('textarea');
+    q.name = name;
+    q.maxLength = 400;
+    q.rows = 2;
+    parent.append(field('Exact excerpt from this posting (up to 400 characters)', q));
+  }
+  function makeForm(choice: PostingChoice) {
+    const f = el('form');
+    f.noValidate = true;
+    const placement = group(f, 'wantPlacement', 'Placement type');
+    const types = {
+      internship: 'Internship',
+      apprenticeship: 'Apprenticeship',
+      permanent: 'Permanent',
+      'fixed-term': 'Fixed-term',
+    };
+    placement.append(field('Desired placement', select('placement', types)));
+    const evidenceTypes: Record<string, string> = {
+      unknown: 'No confirmed evidence',
+      advertised: 'Use the advertised listing field',
+    };
+    const hasPosting = !!(choice.source.source || choice.source.browserObservation);
+    if (choice.source.browserObservation) delete evidenceTypes.advertised;
+    if (hasPosting) evidenceTypes.quote = 'Use my interpretation of an exact excerpt';
+    const mode = select('placementMode', evidenceTypes);
+    placement.append(
+      field('Placement evidence', mode),
+      el(
+        'p',
+        choice.source.browserObservation
+          ? 'Confirm an exact passage if the original advert states the placement type.'
+          : 'Advertised field: ' + (choice.source.advertisedType ?? 'unknown'),
+        'supporting',
+      ),
+    );
+    const quoteArea = el('fieldset');
+    quoteArea.hidden = quoteArea.disabled = true;
+    quote(quoteArea, 'placementQuote');
+    quoteArea.append(field('Placement stated by the excerpt', select('statedPlacement', types)));
+    placement.append(quoteArea);
+    mode.onchange = () => {
+      quoteArea.hidden = quoteArea.disabled = mode.value !== 'quote';
+    };
+    const pay = group(f, 'wantPay', 'Minimum base pay');
+    pay.append(field('Minimum amount', input('minimum', true)));
+    payUnits(pay, 'desired', false);
+    if (hasPosting) {
+      const evidence = group(pay, 'hasPay', 'Interpret a pay excerpt');
+      quote(evidence, 'payQuote');
+      evidence.append(
+        field('Lower quoted amount (blank if unknown)', input('payLow', true)),
+        field('Upper quoted amount (blank for one exact amount)', input('payHigh', true)),
+      );
+      payUnits(evidence, 'quoted', true);
+      evidence.append(check('exactBase', 'The amount is exact base pay for the stated period.').wrap);
+    }
+    const office = group(f, 'wantOffice', 'Required days on site');
+    const max = input('maximum');
+    max.inputMode = 'numeric';
+    office.append(field('Maximum mandatory days on site per week (0–7)', max));
+    if (hasPosting) {
+      const evidence = group(office, 'hasOffice', 'Interpret an attendance excerpt');
+      quote(evidence, 'officeQuote');
+      evidence.append(
+        field('Lower required days (blank if unknown)', input('daysLow')),
+        field('Upper required days (blank for one exact count)', input('daysHigh')),
+        check('mandatoryWeekly', 'The excerpt states a mandatory number of days per week.').wrap,
+      );
+    }
+    const submit = el('button', 'Review findings', 'button button-primary');
+    submit.type = 'submit';
+    f.append(
+      el(
+        'p',
+        'By reviewing, you confirm that the excerpts and interpretations you entered describe this selected posting.',
+        'supporting',
+      ),
+      row(submit, button('Back to vacancy', onBack)),
+    );
+    f.oninput = () => {
+      if (busy) {
+        sequence++;
+        busy = false;
+      }
+    };
+    f.onsubmit = (e) => {
+      e.preventDefault();
+      void compare(f, choice);
+    };
+    return f;
+  }
+  function editor(moveFocus: boolean) {
+    if (moveFocus) title('Assess for this goal');
+    else panel.replaceChildren(el('h2', 'Assess for this goal'));
+    const options = el('select');
+    options.setAttribute('aria-label', 'Original posting');
+    if (choices.length > 1) {
+      const empty = el('option', 'Choose the original posting');
+      empty.value = '';
+      options.append(empty);
+    }
+    for (const [i, c] of choices.entries()) {
+      const p = c.source.source;
+      if (c.source.browserObservation) {
+        const o = el(
+          'option',
+          c.source.browserObservation.payload.source.kind +
+            ' · ' +
+            c.source.browserObservation.payload.source.originalUrl,
+        );
+        o.value = String(i);
+        options.append(o);
+        continue;
+      }
+      const label = p
+        ? [p.sourceName ?? 'Source unknown', p.postingId ?? p.sourceId, p.sourceUrl]
+            .filter(Boolean)
+            .join(' · ')
+        : 'Listing with no original posting';
+      const o = el('option', label);
+      o.value = String(i);
+      options.append(o);
+    }
+    options.value = picked ? String(choices.indexOf(picked)) : '';
+    options.onchange = () => {
+      sequence++;
+      busy = false;
+      picked = options.value === '' ? null : choices[Number(options.value)];
+      form = null;
+      editor(false);
+      panel.querySelector('select')?.focus();
+    };
+    panel.append(field('Original posting for this assessment', options));
+    if (picked) {
+      panel.append(provenance(picked.source));
+      form ??= makeForm(picked);
+      panel.append(form);
+    } else panel.append(button('Back to vacancy', onBack));
+    panel.append(historyPanel());
+  }
+  async function compare(f: HTMLFormElement, choice: PostingChoice) {
+    if (busy) return;
+    const data = new FormData(f);
+    const v = (name: string) => String(data.get(name) ?? '').trim();
+    const units = (prefix: string) => ({
+      currency: v(prefix + 'Currency').toUpperCase() || 'unknown',
+      period: v(prefix + 'Period'),
+      basis: v(prefix + 'Basis'),
+    });
+    function days(name: string) {
+      const s = v(name);
+      if (!s) return null;
+      if (!/^[0-7]$/u.test(s)) throw new Error('Use whole days from 0 to 7.');
+      return Number(s);
+    }
+    try {
+      const maximum = days('maximum');
+      if (data.has('wantOffice') && maximum === null)
+        throw new Error('Enter your maximum days on site from 0 to 7.');
+      const low = days('daysLow'),
+        high = days('daysHigh');
+      draft = {
+        placement: data.has('wantPlacement')
+          ? {
+              wanted: v('placement'),
+              evidence:
+                v('placementMode') === 'quote'
+                  ? { kind: 'quote', quote: v('placementQuote'), value: v('statedPlacement') }
+                  : { kind: v('placementMode') === 'advertised' ? 'advertised' : 'unknown' },
+            }
+          : null,
+        pay: data.has('wantPay')
+          ? {
+              minimum: v('minimum'),
+              units: units('desired'),
+              evidence: data.has('hasPay')
+                ? {
+                    quote: v('payQuote'),
+                    low: v('payLow'),
+                    high: v('payHigh') || v('payLow'),
+                    units: units('quoted'),
+                    exactBase: data.has('exactBase'),
+                  }
+                : null,
+            }
+          : null,
+        office: data.has('wantOffice')
+          ? {
+              maximum: maximum!,
+              evidence: data.has('hasOffice')
+                ? {
+                    quote: v('officeQuote'),
+                    low,
+                    high: high ?? low,
+                    mandatoryWeekly: data.has('mandatoryWeekly'),
+                  }
+                : null,
+            }
+          : null,
+      };
+      if (!draft.placement && !draft.pay && !draft.office) throw new Error('Choose at least one criterion.');
+    } catch (e) {
+      notice.textContent = (e as Error).message;
+      return;
+    }
+    const current = { selection: choice.selection, criteria: draft! };
+    const seq = begin();
+    try {
+      const out = await api.preview(current, choice.source);
+      if (!end(seq)) return;
+      picked = choice;
+      reviewed = out;
+      title('Review findings');
+      panel.append(
+        findingList(out),
+        row(
+          button('Save assessment', () => void saveNew(), true),
+          button('Edit criteria', () => editor(true)),
+          button('Back to vacancy', onBack),
+        ),
+      );
+    } catch (e) {
+      if (!end(seq)) return;
+      notice.textContent = errorMessage(e);
+      if (e instanceof AssessmentError && e.message === 'stale_evidence')
+        panel.append(button('Review the current posting', () => void start()));
+    }
+  }
+  function pendingView() {
+    title('Check assessment save');
+    panel.append(
+      el('p', 'An earlier save needs checking on this device. Your original review is retained.'),
+      row(
+        button(
+          readyToResend ? 'Retry this save' : 'Check this save',
+          () => (readyToResend ? void persist() : void checkSaved()),
+          true,
+        ),
+        button('Back to vacancy', onBack),
+      ),
+      historyPanel(),
+    );
+  }
+  async function saveNew() {
+    if (busy || !picked || !draft || !reviewed || attempt) return;
+    const request = {
+      operationId: crypto.randomUUID(),
+      draft: { selection: picked.selection, criteria: draft },
+      interpretedAt: reviewed.interpretedAt,
+    };
+    try {
+      const previous = readPending();
+      if (previous) {
+        attempt = previous;
+        readyToResend = false;
+        pendingView();
+        return;
+      }
+      d.defaultView!.localStorage.setItem(storageKey, JSON.stringify(request));
+    } catch {
+      notice.textContent =
+        'Kareero could not retain the save request for recovery on this device. Your review is still here.';
+      return;
+    }
+    attempt = request;
+    await persist();
+  }
+  function savedResult(a: Assessment) {
+    clearPending(a.request);
+    attempt = null;
+    readyToResend = false;
+    title('Assessment saved');
+    panel.append(
+      el('p', 'Saved on this device ' + a.savedAt, 'supporting'),
+      findingList(a.preview),
+      row(
+        button('Back to vacancy', onBack),
+        button('Assess again', () => void start()),
+      ),
+    );
+  }
+  async function persist() {
+    if (busy || !attempt) return;
+    const request = attempt,
+      seq = begin();
+    notice.textContent = 'Saving assessment…';
+    try {
+      const a = await api.save(request);
+      if (!end(seq)) return;
+      savedResult(a);
+    } catch (e) {
+      if (!end(seq)) return;
+      if (e instanceof AssessmentError && ['stale_evidence', 'invalid_criteria'].includes(e.message)) {
+        clearPending(request);
+        attempt = null;
+        readyToResend = false;
+        editor(true);
+        notice.textContent = errorMessage(e);
+        if (e.message === 'stale_evidence')
+          panel.append(button('Review the current posting', () => void start()));
+        return;
+      }
+      readyToResend = false;
+      pendingView();
+      notice.textContent = errorMessage(e);
+    }
+  }
+  async function checkSaved() {
+    if (busy || !attempt) return;
+    const seq = begin();
+    try {
+      const a = await api.check(attempt);
+      if (!end(seq)) return;
+      if (a) savedResult(a);
+      else {
+        readyToResend = true;
+        pendingView();
+        notice.textContent = 'No saved record for this exact request was found. You can retry it safely.';
+      }
+    } catch (e) {
+      if (!end(seq)) return;
+      notice.textContent = errorMessage(e);
+      if (e instanceof AssessmentError && e.message === 'assessment_conflict' && attempt) {
+        const conflict = attempt;
+        panel.append(
+          button('Review a new assessment', () => {
+            clearPending(conflict);
+            attempt = null;
+            void start();
+          }),
+        );
+      }
+    }
+  }
+  void start();
+  return {
+    dispose() {
+      live = false;
+      sequence++;
+      host.replaceChildren();
+    },
+  };
+}
