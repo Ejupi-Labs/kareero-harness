@@ -33,6 +33,8 @@ pub struct ConnectionStatus {
 pub enum ProviderRoute {
     /// Authentication remains entirely owned by the user's official CLI.
     OfficialCli { executable: PathBuf, model: String },
+    /// Official Copilot CLI controlled by the SDK with no ambient tools.
+    CopilotSubscription { executable: PathBuf, model: String },
     /// The API endpoint is fixed; a key cannot be sent to a different host.
     OpenAiApi {
         model: String,
@@ -70,6 +72,17 @@ impl ProviderConnection {
                 if !executable.is_absolute()
                     || !matches!(name, Some("codex" | "codex.exe"))
                     || !valid_model(model)
+                {
+                    return Err(Failure::InvalidInput);
+                }
+            }
+            ProviderRoute::CopilotSubscription { executable, model } => {
+                let name = executable.file_name().and_then(|n| n.to_str());
+                if !executable.is_absolute()
+                    || !matches!(name, Some("copilot" | "copilot.exe"))
+                    || !valid_model(model)
+                    || model.bytes().any(|byte| matches!(byte, b'/' | b':'))
+                    || matches!(model.as_str(), "auto" | "fusion")
                 {
                     return Err(Failure::InvalidInput);
                 }
@@ -293,6 +306,13 @@ impl ProviderStore {
                 ProviderRoute::OfficialCli { model, .. } => {
                     ("officialCli", "unsupported", Some(model), None, None)
                 }
+                ProviderRoute::CopilotSubscription { model, .. } => (
+                    "officialCli",
+                    "authorizationRequired",
+                    Some(model),
+                    Some("GitHub Copilot via signed-in GitHub CLI".to_owned()),
+                    None,
+                ),
                 ProviderRoute::OpenAiApi {
                     model,
                     credential_ref,
