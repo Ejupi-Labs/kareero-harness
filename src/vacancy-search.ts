@@ -52,18 +52,23 @@ type Observed = { lead: Vacancy; readId: string; receivedAt: string };
 type Screen = 'home' | 'brief' | 'review' | 'result' | 'saved';
 const emptyBrief = (): VacancyBrief => ({ terms: '', canton: null, location: null, internshipOnly: false });
 
-export function mountVacancySearch(host: HTMLElement, goalId: string, api: VacancyAdapter = createVacancyAdapter()) {
+type AgentVacancyNavigation = { initial: 'brief'; onUseSaved: (item: SavedVacancy) => void };
+
+export function mountVacancySearch(
+  host: HTMLElement, goalId: string, api: VacancyAdapter = createVacancyAdapter(), agent?: AgentVacancyNavigation,
+) {
   const doc = host.ownerDocument;
   let alive = true;
   let epoch = 0;
   let listVersion = 0;
-  let screen: Screen = 'home';
+  let screen: Screen = agent?.initial ?? 'home';
   let brief = emptyBrief();
   let review: VacancyReview | null = null;
   let result: VacancyResult | null = null;
   let lastRequest: VacancyReview | null = null;
   let returned: Observed[] = [];
   let saved: SavedVacancy | null = null;
+  const keptFromRead = new Map<string, SavedVacancy>();
   let stored: SavedVacancy[] = [];
   let shelfState: 'loading' | 'ready' | 'failed' = 'loading';
   let busy = '';
@@ -210,7 +215,9 @@ export function mountVacancySearch(host: HTMLElement, goalId: string, api: Vacan
     try {
       const kept = await api.keep(goalId, row.readId, row.lead.listingId);
       if (!at(seq)) return;
+      if (kept.goalId !== goalId || kept.lead.listingId !== row.lead.listingId) throw new Error('Unmatched saved vacancy');
       stored = [kept, ...stored.filter(item => item.vacancyId !== kept.vacancyId)];
+      if (agent) keptFromRead.set(row.readId + ':' + row.lead.listingId, kept);
       note = 'Saved with this goal on this device.';
     } catch (e) { if (!at(seq)) return; note = failed(e); }
     busy = '';
@@ -395,6 +402,8 @@ export function mountVacancySearch(host: HTMLElement, goalId: string, api: Vacan
       if (current.canReadDetail && current.leads.some(v => v.listingId === row.lead.listingId)) {
         buttons.push(action('Review detail request', () => void prepare({ operation: 'detail', goalId, fromReadId: current.readId, listingId: row.lead.listingId })));
       }
+      const kept = keptFromRead.get(row.readId + ':' + row.lead.listingId);
+      if (agent && kept) buttons.push(action('Use in agent session', () => agent.onUseSaved(kept)));
       item.append(actions(...buttons)); parent.append(item);
     }
     const buttons = [];
@@ -455,6 +464,10 @@ export function mountVacancySearch(host: HTMLElement, goalId: string, api: Vacan
         }
         panel.append(history);
       }
+      if (agent && saved.goalId === goalId) {
+        const selected = saved;
+        panel.append(actions(action('Use in agent session', () => agent.onUseSaved(selected), true)));
+      }
       panel.append(actions(action('Assess for this goal', () => {
         if (!saved) return;
         const scope={goalId,vacancyId:saved.vacancyId};
@@ -473,7 +486,7 @@ export function mountVacancySearch(host: HTMLElement, goalId: string, api: Vacan
     body.replaceChildren(panel); status.textContent = note;
     if (focus) title.focus();
   }
-  draw(false);
+  draw(!!agent);
   void refreshShelf();
   return { dispose() { alive = false; invalidate(); host.replaceChildren(); } };
 }

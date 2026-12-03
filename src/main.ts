@@ -1,4 +1,8 @@
 import './styles.css';
+import { mountAgentSession, type AgentView } from './agent-session';
+import { createAgentAdapter, createLocalAgentChoices, type AgentAction, type AgentAdapter, type ReadAgentChoices } from './local-agent-session';
+import { mountApplicationPacket } from './application-packet';
+import { mountVacancyAssessment } from './vacancy-assessment';
 import { createApplicationFollowup } from './application-followup';
 import { createApplicationFollowupAdapter, type ApplicationFollowupAdapter } from './local-application-followup';
 import markUrl from './assets/kareero-mark.png';
@@ -25,7 +29,13 @@ type TodayRead = 'loading' | 'ready' | 'unavailable';
 type DetailOrigin = 'recent' | 'confirmed' | 'saved' | 'earlier';
 type Detail = { kind: 'detail'; id: string; origin: DetailOrigin; state: 'loading' | 'ready' | 'unavailable' | 'missing'; goal?: Goal };
 type ListingRoute = { kind: 'inbox'; from: Detail | null } | { kind: 'listings'; from: Detail | null };
-type Route = { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | Detail;
+type AgentRoute = { kind: 'agent'; from: Detail; goal: Goal; view: AgentView };
+type AgentTool = { kind: 'panta' } | { kind: 'assessment' | 'packet'; vacancyId: string };
+type AgentToolRoute = { kind: 'agent-tool'; from: AgentRoute; tool: AgentTool };
+type WorkRoute = { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | Detail | AgentRoute | AgentToolRoute;
+type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' }) & { from: WorkRoute; focus: string | null; direct: boolean };
+type Route = WorkRoute | SettingsRoute;
+type Mounted = { dispose(): void };
 type Draft = {
   title: string;
   aim: string;
@@ -50,6 +60,9 @@ type Options = {
   inboxAdapter?: BrowserInbox;
   manualListingsAdapter?: ManualListings;
   applicationFollowupAdapter?: ApplicationFollowupAdapter;
+  agentAdapter?: AgentAdapter;
+  readAgentChoices?: ReadAgentChoices;
+  mountConnections?: (host: HTMLElement, back: () => void, announce: (message: string) => void) => Mounted;
   makeId?: () => string;
   entrance?: boolean;
 };
@@ -76,6 +89,8 @@ const savedDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', time
 export function mountApp(root: HTMLElement, options: Options = {}): { dispose(): void } {
   const adapter = options.adapter ?? createGoalAdapter();
   const makeId = options.makeId ?? newGoalId;
+  const agentAdapter = options.agentAdapter ?? createAgentAdapter();
+  const readAgentChoices = options.readAgentChoices ?? createLocalAgentChoices();
   const doc = root.ownerDocument;
   let route: Route = { kind: 'today' };
   let epoch = 0;
@@ -94,9 +109,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let restoringFocus = false;
   let focusVersion = 0;
 
-  root.innerHTML = `<div class="app-shell"><header class="app-header"><div class="brand"><img src="${markUrl}" alt="" width="40" height="40"><span>Kareero</span></div><nav aria-label="Workspace"><button type="button" class="nav-current" data-action="today" data-focus="nav-today" aria-current="page">Today</button></nav></header><div class="workspace"><main id="main-content" class="content"></main><div class="entrance" aria-hidden="true"></div></div><footer class="app-footer"><details><summary>Artwork notice</summary><p>${escapeHtml(artworkNotice.replace(/^# Kareero artwork\s*/, ''))}</p></details></footer></div>`;
+  root.innerHTML = `<div class="app-shell"><header class="app-header"><div class="brand"><img src="${markUrl}" alt="" width="40" height="40"><span>Kareero</span></div><nav class="workspace-nav" aria-label="Workspace"><button type="button" class="nav-current" data-action="today" data-focus="nav-today" aria-current="page">Today</button><button type="button" class="nav-link" data-action="settings" data-focus="nav-settings">Settings</button></nav></header><div class="workspace"><main id="main-content" class="content"></main><div class="entrance" aria-hidden="true"></div></div><footer class="app-footer"><details><summary>Artwork notice</summary><p>${escapeHtml(artworkNotice.replace(/^# Kareero artwork\s*/, ''))}</p></details></footer></div>`;
   const shell = root.querySelector<HTMLElement>('.app-shell')!;
   const content = root.querySelector<HTMLElement>('#main-content')!;
+  const todayNav = shell.querySelector<HTMLButtonElement>('[data-action="today"]')!;
+  const settingsNav = shell.querySelector<HTMLButtonElement>('[data-action="settings"]')!;
   const live = doc.createElement('div');
   live.className = 'visually-hidden';
   live.setAttribute('role', 'status');
@@ -125,7 +142,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let manualListings: ReturnType<typeof mountManualListings> | null = null;
   let goalManualListings: ReturnType<typeof mountGoalManualListings> | null = null;
   const mountApplications = createApplicationFollowup(options.applicationFollowupAdapter ?? createApplicationFollowupAdapter(), makeId);
-  let applications: { dispose(): void } | null = null;
+  let applications: Mounted | null = null;
+  let agentSession: Mounted | null = null;
+  let agentTool: Mounted | null = null;
+  let connectionScreen: Mounted | null = null;
   let goalListings: ReturnType<typeof mountGoalBrowserListings> | null = null;
 
   function announce(message: string) {
@@ -209,7 +229,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const back = button('Back to Today', 'back-detail', { secondary: true, focus: 'back-detail' });
     if (view.state === 'loading') return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">Opening goal</h1><p class="supporting">Loading saved goal…</p>${back}</section>`;
     if (view.state !== 'ready' || !view.goal) return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">Goal unavailable</h1><div class="feedback"><p>${view.state === 'missing' ? 'This goal could not be found. Your saved work has not been changed.' : 'Can’t open this goal right now. Your saved work has not been changed.'}</p>${button('Try opening again', 'retry-detail', { focus: 'retry-detail' })}</div>${back}</section>`;
-    return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">${escapeHtml(view.goal.title)}</h1><p class="supporting">Saved on this device</p><div class="detail-body"><h2>Aim</h2><p class="goal-aim">${view.goal.aim === null ? 'No aim added.' : escapeHtml(view.goal.aim)}</p></div><div class="goal-search-host"></div>${back}</section>`;
+    return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">${escapeHtml(view.goal.title)}</h1><p class="supporting">Saved on this device</p><div class="detail-body"><h2>Aim</h2><p class="goal-aim">${view.goal.aim === null ? 'No aim added.' : escapeHtml(view.goal.aim)}</p></div><div class="actions agent-entry">${button('Open agent session', 'open-agent')}</div><div class="goal-search-host"></div>${back}</section>`;
   }
 
   function render(focus: string | null = null) {
@@ -239,6 +259,39 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     let oldKey = active instanceof HTMLElement && content.contains(active) ? active.dataset.focus ?? null : null;
     const selection: [number | null, number | null] | undefined = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : undefined;
     shell.dataset.route = route.kind;
+    for (const [control, activePage] of [[todayNav, route.kind === 'today'], [settingsNav, route.kind === 'settings' || route.kind === 'connections']] as const) {
+      control.className = activePage ? 'nav-current' : 'nav-link';
+      if (activePage) control.setAttribute('aria-current', 'page');
+      else control.removeAttribute('aria-current');
+    }
+    if (agentSession && route.kind !== 'agent') { agentSession.dispose(); agentSession = null; }
+    if (agentTool && route.kind !== 'agent-tool') { agentTool.dispose(); agentTool = null; }
+    if (connectionScreen && route.kind !== 'connections') { connectionScreen.dispose(); connectionScreen = null; }
+    if (route.kind === 'agent') {
+      if (!agentSession) {
+        const session = route;
+        agentSession = mountAgentSession(content, {
+          goal: session.goal, view: session.view, adapter: agentAdapter, readChoices: readAgentChoices, makeId,
+          back: () => { if (route === session) void openGoal(session.from.id, session.from.origin, 'open-agent'); },
+          connections: () => { if (route === session) openSettings('connections'); },
+          panta: () => openAgentTool(session, { kind: 'panta' }),
+          assess: vacancyId => openAgentTool(session, { kind: 'assessment', vacancyId }),
+          packet: vacancyId => openAgentTool(session, { kind: 'packet', vacancyId }),
+        });
+      }
+      return;
+    }
+    if (route.kind === 'agent-tool') {
+      if (!agentTool) agentTool = mountAgentTool(route);
+      return;
+    }
+    if (route.kind === 'connections' && options.mountConnections) {
+      if (!connectionScreen) {
+        content.replaceChildren();
+        connectionScreen = options.mountConnections(content, leaveConnections, announce);
+      }
+      return;
+    }
     if (directionsMounted && route.kind !== 'directions') { directions.unmount(); directionsMounted = false; }
     if (inbox && route.kind !== 'inbox') { inbox.dispose(); inbox = null; }
     if (manualListings && route.kind !== 'listings') { manualListings.dispose(); manualListings = null; }
@@ -275,6 +328,11 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     if (route.kind === 'profile') {
       if (!profileMounted) { content.replaceChildren(); profileMounted = true; profile.mount(content); }
+      return;
+    }
+    if (route.kind === 'settings' || route.kind === 'connections') {
+      content.innerHTML = settingsMarkup(route.kind);
+      restoreFocus(focus ?? 'settings-heading');
       return;
     }
     content.innerHTML = route.kind === 'today' ? todayMarkup() : route.kind === 'editor' ? editorMarkup() : detailMarkup(route);
@@ -359,22 +417,29 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (refreshAfterToday) { refreshAfterToday = false; void loadToday(); }
   }
 
+  function leaveCurrentGoal(enter: () => void) {
+    if (leavingGoal) return;
+    const previous = route;
+    const decision = mountedSearchGoal ? search.beforeLeave() : true;
+    if (decision === true) { enter(); return; }
+    leavingGoal = true;
+    void decision.then(canLeave => {
+      leavingGoal = false;
+      if (canLeave && !disposed && previous === route) enter();
+    }, () => { leavingGoal = false; });
+  }
+
   function openInbox() { openListingRoute('inbox'); }
 
   function openListingRoute(kind: ListingRoute['kind']) {
-    if (leavingGoal || (route.kind !== 'today' && route.kind !== 'detail')) return;
     const previous = route;
-    function enter() {
-      if (disposed || previous !== route) return;
+    if (previous.kind !== 'today' && previous.kind !== 'detail') return;
+    leaveCurrentGoal(() => {
       epoch++;
       refreshAfterToday = false;
       route = { kind, from: previous.kind === 'detail' ? previous : null };
       render();
-    }
-    const decision = mountedSearchGoal ? search.beforeLeave() : true;
-    if (decision === true) { enter(); return; }
-    leavingGoal = true;
-    void decision.then(canLeave => { leavingGoal = false; if (canLeave) enter(); }, () => { leavingGoal = false; });
+    });
   }
 
   function leaveListingRoute() {
@@ -383,16 +448,102 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     else showToday(route.kind);
   }
 
+  function openAgent() {
+    const from = route;
+    if (from.kind !== 'detail' || from.state !== 'ready' || !from.goal) return;
+    const goal = from.goal;
+    leaveCurrentGoal(() => {
+      epoch++;
+      route = { kind: 'agent', from, goal, view: {} };
+      render();
+    });
+  }
+
+  function openAgentTool(from: AgentRoute, tool: AgentTool) {
+    if (route !== from) return;
+    epoch++;
+    route = { kind: 'agent-tool', from, tool };
+    render();
+  }
+
+  function mountAgentTool(page: AgentToolRoute): Mounted {
+    const { from, tool } = page;
+    const panel = doc.createElement('section');
+    panel.className = 'detail';
+    panel.innerHTML = button('Back to agent session', 'back-agent-tool', { secondary: true });
+    const child = doc.createElement('div');
+    panel.append(child);
+    content.replaceChildren(panel);
+    function back(action?: AgentAction) {
+      if (route !== page) return;
+      if (action) from.view.handback = action;
+      from.view.returnFocus = tool.kind === 'panta' ? 'search-panta' : tool.kind === 'assessment' ? 'open-assessment' : 'open-packet';
+      epoch++;
+      route = from;
+      render();
+    }
+    const backControl = panel.querySelector<HTMLButtonElement>('[data-action="back-agent-tool"]')!;
+    backControl.addEventListener('click', () => back());
+    backControl.focus();
+    if (tool.kind === 'panta') return mountVacancySearch(child, from.goal.id, options.vacancyAdapter, {
+      initial: 'brief',
+      onUseSaved: item => {
+        if (item.goalId === from.goal.id) back({ kind: 'record_vacancy_search', vacancyId: item.vacancyId });
+      },
+    });
+    const scope = { goalId: from.goal.id, vacancyId: tool.vacancyId };
+    return tool.kind === 'assessment' ? mountVacancyAssessment(child, scope, () => back())
+      : mountApplicationPacket(child, scope, () => back(), undefined, item => {
+        if (item.operation.goalId === scope.goalId && item.operation.vacancyId === scope.vacancyId) {
+          back({ kind: 'use_reviewed_packet', vacancyId: scope.vacancyId, packetOperationId: item.operation.operationId });
+        }
+      });
+  }
+
+  function settingsMarkup(kind: SettingsRoute['kind']) {
+    return kind === 'settings'
+      ? '<section class="detail"><h1 tabindex="-1" data-focus="settings-heading">Settings</h1><div class="actions form-actions">'
+        + button('Connections', 'open-connections') + button('Back', 'back-settings', { secondary: true }) + '</div></section>'
+      : '<section class="detail"><h1 tabindex="-1" data-focus="settings-heading">Connections</h1><p class="supporting">Kareero could not open connection settings.</p>'
+        + button('Back', 'back-connections', { secondary: true }) + '</section>';
+  }
+
+  function openSettings(kind: SettingsRoute['kind'] = 'settings') {
+    const from = route;
+    if (from.kind === 'settings' || from.kind === 'connections') return;
+    const active = doc.activeElement;
+    const focus = active instanceof HTMLElement ? active.dataset.focus ?? null : null;
+    leaveCurrentGoal(() => {
+      epoch++;
+      refreshAfterToday = false;
+      route = { kind, from, focus, direct: kind === 'connections' };
+      render('settings-heading');
+    });
+  }
+
+  function leaveSettings() {
+    if (route.kind !== 'settings' && route.kind !== 'connections') return;
+    const { from, focus } = route;
+    epoch++;
+    route = from;
+    if (from.kind === 'agent' && route.kind === 'agent') from.view.returnFocus = 'connections';
+    if (from.kind === 'detail' && from.state === 'loading') {
+      void openGoal(from.id, from.origin);
+      return;
+    }
+    render(focus ?? 'nav-settings');
+    if (from.kind === 'today') void loadToday();
+  }
+
+  function leaveConnections() {
+    if (route.kind !== 'connections') return;
+    if (route.direct) { leaveSettings(); return; }
+    route = { ...route, kind: 'settings' };
+    render('open-connections');
+  }
+
   function goToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav') {
-    if (leavingGoal) return;
-    const decision = mountedSearchGoal ? search.beforeLeave() : true;
-    if (decision === true) { showToday(origin); return; }
-    leavingGoal = true;
-    const current = route;
-    void decision.then((canLeave) => {
-      leavingGoal = false;
-      if (canLeave && !disposed && route === current) showToday(origin);
-    }, () => { leavingGoal = false; });
+    leaveCurrentGoal(() => showToday(origin));
   }
 
   function showToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav' | 'directions' | 'inbox' | 'listings' | 'applications') {
@@ -425,7 +576,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     render(draft.conflict ? 'back-editor' : draft.uncertain ? 'save' : 'title');
   }
 
-  async function openGoal(id: string, origin: DetailOrigin) {
+  async function openGoal(id: string, origin: DetailOrigin, returnFocus?: string) {
     epoch++;
     const owner = epoch;
     refreshAfterToday = false;
@@ -439,7 +590,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     else route = { kind: 'detail', id, origin, state: !result.ok && result.code === 'goal_not_found' ? 'missing' : 'unavailable' };
     const active = doc.activeElement as HTMLElement | null;
     const shouldFocusRetry = !opened && active?.dataset.focus === 'detail-heading';
-    render(shouldFocusRetry ? 'retry-detail' : null);
+    render(shouldFocusRetry ? 'retry-detail' : opened && active?.dataset.focus === 'detail-heading' ? returnFocus ?? null : null);
     if (!opened) announce(!result.ok && result.code === 'goal_not_found' ? 'This goal could not be found.' : 'Can’t open this goal right now.');
   }
 
@@ -531,6 +682,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-action]') : null;
     if (!target || !root.contains(target)) return;
     switch (target.dataset.action) {
+      case 'open-agent': openAgent(); break;
+      case 'settings': openSettings(); break;
+      case 'open-connections':
+        if (route.kind === 'settings') { route = { ...route, kind: 'connections' }; render('settings-heading'); }
+        break;
+      case 'back-settings': leaveSettings(); break;
+      case 'back-connections': leaveConnections(); break;
       case 'browser-inbox': openInbox(); break;
       case 'listings': openListingRoute('listings'); break;
       case 'applications':
@@ -583,6 +741,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     inbox?.dispose();
     manualListings?.dispose();
     applications?.dispose();
+    agentSession?.dispose();
+    agentTool?.dispose();
+    connectionScreen?.dispose();
     directions.unmount();
     search.dispose();
     profile.dispose();
