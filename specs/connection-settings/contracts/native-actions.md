@@ -33,15 +33,22 @@ before IPC. A successful configuration must return a connection for the
 requested kind and model, and a local-server result must match the requested
 loopback port. A successful Gmail connection must return a Gmail connection.
 
-`read_provider_connection_action({input:{requestId}})` returns
-`{requestId,state,result}` with state `pending`, `settled` or `unknown` and a
-non-null original action result only for `settled`. The native process ledger
-deduplicates request IDs while the process lives. After restart `unknown` is not
-permission to replay the prior action; the user may review the refreshed
-inventory and deliberately start a new action. After the UI has declared a
-timeout or lost response, even a later original response requires the person's
-explicit correlated check. The renderer never retries a write automatically. A
-fresh status alone does not settle a lost reply.
+`read_provider_connection_action({input:{requestId}})` accepts a UUID or null
+for the latest durable marker and returns `{requestId,state,result}`. State is
+`none` with null ID/result when no marker exists, or `pending`, `settled` or
+`unknown` with an ID. Only `settled` carries the original action result.
+`acknowledge_provider_connection_action({input:{requestId}})` returns the same
+shape; `none` is the positive removal of the exact marker after the worker has
+stopped. Native history continues to prohibit reuse of the old request ID.
+
+Before enabling changes the UI reads both the marker and a fresh inventory. A
+correlated current result already displayed alongside the refreshed inventory
+can be acknowledged automatically. A timeout, lost response or restart
+requires explicit review of the inventory and recognition of the same marker;
+neither an unknown result nor a generic refresh settles the original action.
+Only a positive acknowledgement permits a separately reviewed new action with a
+fresh ID. The renderer never retries a write automatically. Missing, malformed,
+mismatched or unavailable marker/ack results keep changes fenced.
 
 Ports are integers from 1 through 65535. Model identifiers use ASCII letters,
 digits, underscore, dot, colon, slash and hyphen, up to 128 characters, and do
