@@ -67,6 +67,12 @@ pub struct RevokeInput {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LegacyRecoveryInput {
+    pub request_id: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ModelListInput {
     LocalServer { port: u16 },
@@ -566,6 +572,78 @@ pub async fn configure(
     .await
 }
 
+/// Terminal-only API-key setup. The secret is read without echo from the
+/// controlling terminal and never included in the operation fingerprint.
+pub async fn configure_openai_from_terminal(
+    path: PathBuf,
+    input: ConfigureInput,
+) -> Result<ConnectionAction, &'static str> {
+    use crate::vault::{SecretRef, Vault};
+    use zeroize::Zeroizing;
+    uuid(&input.request_id)?;
+    let ConfigureRoute::ApiKey { model } = &input.route else {
+        return Err("invalid_input");
+    };
+    let model = model.clone();
+    let reference = SecretRef::fresh();
+    let value = ProviderConnection {
+        id: Uuid::new_v4(),
+        generation: Uuid::new_v4(),
+        route: ProviderRoute::OpenAiApi {
+            model,
+            credential_ref: reference.id(),
+        },
+    };
+    value.validate().map_err(|_| "invalid_input")?;
+    let request_id = input.request_id.clone();
+    let marker = path.clone();
+    execute(
+        &marker,
+        input,
+        request_id,
+        "configure_openai_terminal",
+        move || async move {
+            let task = tokio::task::spawn_blocking(move || -> crate::Result<ConnectionStatus> {
+                let key = Zeroizing::new(
+                    rpassword::prompt_password("OpenAI API key (input hidden): ")
+                        .map_err(|_| Failure::Unavailable)?,
+                );
+                if key.is_empty() || key.len() > 4096 || !key.bytes().all(|b| b.is_ascii_graphic())
+                {
+                    return Err(Failure::InvalidInput);
+                }
+                let mut store = store(&path)?;
+                let vault = SystemVault::default();
+                vault.put(&reference, key.as_bytes())?;
+                if let Err(error) = store.save(&value, None) {
+                    vault.remove(&reference)?;
+                    return Err(error);
+                }
+                let ProviderRoute::OpenAiApi { model, .. } = value.route else {
+                    unreachable!()
+                };
+                Ok(ConnectionStatus {
+                    id: value.id,
+                    generation: value.generation,
+                    kind: "apiKey",
+                    state: "unavailable",
+                    model: Some(model),
+                    endpoint: None,
+                    credential_present: None,
+                    account_label: None,
+                })
+            })
+            .await;
+            match task {
+                Ok(Ok(status)) => ("configured", Some(status)),
+                Ok(Err(error)) => (fail(error), None),
+                Err(_) => panic!("native settings worker failed"),
+            }
+        },
+    )
+    .await
+}
+
 pub async fn connect_gmail(
     path: PathBuf,
     input: ConnectGmailInput,
@@ -671,6 +749,30 @@ pub async fn revoke_google(
     .await
 }
 
+/// Explicitly prepare an undistributed v1 catalog for fresh connections. Old
+/// records are retained disabled; this never restores a consent or a secret.
+pub async fn prepare_legacy_reconnection(
+    path: PathBuf,
+    input: LegacyRecoveryInput,
+) -> Result<ConnectionAction, &'static str> {
+    uuid(&input.request_id)?;
+    let request_id = input.request_id.clone();
+    let marker = path.clone();
+    execute(
+        &marker,
+        input,
+        request_id,
+        "prepare_legacy_reconnection",
+        move || async move {
+            match ProviderStore::prepare_legacy_reconnection(&path) {
+                Ok(()) => ("prepared", None),
+                Err(error) => (fail(error), None),
+            }
+        },
+    )
+    .await
+}
+
 pub async fn list_models(input: ModelListInput) -> Result<ModelList, &'static str> {
     let result = match input {
         ModelListInput::LocalServer { port: 0 } => return Err("invalid_input"),
@@ -717,6 +819,68 @@ mod tests {
         assert_eq!(uuid("not-a-uuid"), Err("invalid_input"));
         assert!(serde_json::from_str::<ReadInput>("{}").is_err());
         assert!(serde_json::from_str::<ReadInput>(r#"{"requestId":null}"#).is_ok());
+    }
+
+    #[tokio::test]
+    async fn legacy_recovery_is_explicit_fenced_and_preserves_old_records() {
+        let _gate = TEST_GATE.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.sqlite3");
+        let old = ProviderConnection {
+            id: Uuid::new_v4(),
+            generation: Uuid::new_v4(),
+            route: ProviderRoute::LocalServer {
+                port: 4321,
+                model: "local-test".into(),
+            },
+        };
+        let mut store = ProviderStore::open(&path).unwrap();
+        store.save(&old, None).unwrap();
+        drop(store);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("DROP TABLE used_generations; PRAGMA user_version=1;")
+            .unwrap();
+        drop(db);
+        let input = LegacyRecoveryInput {
+            request_id: Uuid::new_v4().to_string(),
+        };
+        let result = prepare_legacy_reconnection(path.clone(), input.clone())
+            .await
+            .unwrap();
+        assert_eq!(result.outcome, "prepared");
+        assert_eq!(
+            prepare_legacy_reconnection(path.clone(), input.clone())
+                .await
+                .unwrap()
+                .outcome,
+            "prepared"
+        );
+        assert_eq!(
+            ProviderStore::open(&path)
+                .unwrap()
+                .resolve(old.id, old.generation),
+            Err(Failure::Disconnected)
+        );
+        assert_eq!(
+            acknowledge_action(
+                &path,
+                ReadInput {
+                    request_id: Some(input.request_id)
+                }
+            )
+            .unwrap()
+            .state,
+            "none"
+        );
+        let db = Connection::open(&path).unwrap();
+        let count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM provider_connections WHERE active=0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
     }
 
     #[tokio::test]
@@ -797,6 +961,18 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(other.outcome, "busy");
+        let terminal = configure_openai_from_terminal(
+            path.clone(),
+            ConfigureInput {
+                request_id: Uuid::new_v4().to_string(),
+                route: ConfigureRoute::ApiKey {
+                    model: "fixture".into(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(terminal.outcome, "busy"); // no terminal prompt or vault access
         task.abort();
         release.notify_one();
         tokio::time::timeout(Duration::from_secs(2), async {
