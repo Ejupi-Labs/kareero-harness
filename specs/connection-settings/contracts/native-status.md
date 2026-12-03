@@ -1,0 +1,9 @@
+# Read-only native connection status
+
+This contract describes the public projection in the native connection core at commit `86fd30c33fee882d1cd3d11140de79ecef561207`. It does not register a Tauri command or establish that a normal app path is available. The integration owner supplies a read-only callback only after the actual command and its empty-store behavior are verified.
+
+The callback returns an array of closed objects with `id`, `generation`, `kind`, `state`, `model`, `endpoint`, `credentialPresent` and `accountLabel`. IDs and generations are opaque canonical version-4 UUIDs. Types and values follow the native status contract: kinds are `officialCli`, `apiKey`, `localServer` and `gmailSend`; states are `notConfigured`, `ready`, `authorizationRequired`, `unavailable`, `vaultLocked`, `unsupported` and `revocationUnconfirmed`. Model, endpoint, credential presence and account label are null when not applicable. Multiple connections and an empty array are valid.
+
+The reader validates the complete bounded response, rejects duplicate identities, extra fields, malformed values and unsafe endpoints, and returns a fixed unavailable result without exposing exception text. It never writes, tests a connection, opens a vault, performs a network request or returns secret material. A `ready` value from this core means locally configured; it does not prove that the destination is reachable. Gmail account labels are private runtime display data and are not logged or published as evidence.
+
+This status reader does not authorize configuration, native secure entry, disconnection, Google revocation or a retry. Those operations and their correlation/recovery contract remain with the native owner. The provisional settings screen must not turn a locally configured row into a verified provider connection or infer capabilities from the presence of a row.
