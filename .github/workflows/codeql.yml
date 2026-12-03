@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - main
-      - kar22-profile-fact-draft
+      - '*profile-fact-draft'
       - 'feature/*'
   pull_request:
     branches: [main]

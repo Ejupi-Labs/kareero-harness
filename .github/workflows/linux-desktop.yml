@@ -21,8 +21,7 @@ jobs:
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       RUSTUP_TOOLCHAIN: 1.96.0
-      KAR13_BUILD_MODE: stock26-product
-      KAR13_SCOPE_MODE: ${{ matrix.scope }}
+      KAREERO_DESKTOP_BUILD_MODE: stock26-product
       KAREERO_DESKTOP_SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
       KAREERO_DESKTOP_SCOPE_MODE: ${{ matrix.scope }}
     steps:
@@ -58,13 +57,13 @@ jobs:
       - name: Run Linux verification scope
         id: scope
         env:
-          KAR13_ARTIFACT: ${{ steps.build.outputs.artifact }}
-          KAR13_ARTIFACT_SHA: ${{ steps.build.outputs.artifact_sha }}
-          KAR13_ARTIFACT_BYTES: ${{ steps.build.outputs.artifact_bytes }}
-          KAR13_SOURCE: ${{ steps.build.outputs.source }}
-          KAR13_DRIVER: ${{ steps.build.outputs.driver }}
-          KAR13_DRIVER_SHA: ${{ steps.build.outputs.driver_sha }}
-          KAR13_NATIVE_DRIVER_SHA: ${{ steps.build.outputs.native_driver_sha }}
+          KAREERO_DESKTOP_ARTIFACT: ${{ steps.build.outputs.artifact }}
+          KAREERO_DESKTOP_ARTIFACT_SHA: ${{ steps.build.outputs.artifact_sha }}
+          KAREERO_DESKTOP_ARTIFACT_BYTES: ${{ steps.build.outputs.artifact_bytes }}
+          KAREERO_DESKTOP_SOURCE: ${{ steps.build.outputs.source }}
+          KAREERO_DESKTOP_DRIVER: ${{ steps.build.outputs.driver }}
+          KAREERO_DESKTOP_DRIVER_SHA: ${{ steps.build.outputs.driver_sha }}
+          KAREERO_DESKTOP_NATIVE_DRIVER_SHA: ${{ steps.build.outputs.native_driver_sha }}
         working-directory: historical
         run: python3 "$GITHUB_WORKSPACE/candidate/tests/linux-desktop/historical-launch.py" supervisor
       - name: State scope disposition
