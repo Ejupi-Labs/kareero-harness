@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import platform
 import plistlib
-import pwd
 import stat
 import subprocess
 import sys
@@ -70,18 +69,22 @@ def wait_for(probe, bundle, mode, seconds=15):
 def open_and_close(probe, bundle):
     cmd(probe, "ready", bundle)
     cmd("open", "-n", bundle)
-    pid = int(wait_for(probe, bundle, "window"))
-    check(pid > 0, "Invalid owned process.")
-    cmd(probe, "quit", bundle)
+    identity = wait_for(probe, bundle, "window").split()
+    check(len(identity) == 2 and all(value.isdigit() for value in identity), "Invalid window process identity.")
+    pid, launch_time_bits = map(int, identity)
+    check(0 < pid < 2**31 and 0 < launch_time_bits < 2**64, "Invalid window process identity.")
+    cmd(probe, "quit", bundle, str(pid), str(launch_time_bits))
     wait_for(probe, bundle, "ready")
     check(cmd("ps", "-p", str(pid), "-o", "pid=", ok=False).returncode == 1, "Original process is still present.")
-    return {"pid": pid, "windowObserved": True, "normalQuitAndOriginalProcessAbsent": True}
+    return {"pid": pid, "windowObserved": True, "sameProcessGeneration": True, "normalQuitAndOriginalProcessAbsent": True}
 
 
 def verify(args):
     check(sys.platform == "darwin" and platform.machine() == "arm64" and os.getuid() == os.geteuid() != 0
           and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("GITHUB_ACTIONS") == "true",
           "Run only in a fresh standard hosted Apple Silicon user account.")
+    import pwd
+
     home = Path.home()
     check(home == Path(pwd.getpwuid(os.getuid()).pw_dir) and home.is_dir() and not home.is_symlink(),
           "HOME must be the real disposable account's home.")
