@@ -1,6 +1,6 @@
 import './connection-settings.css';
 import { connectionStateLabel, parseConnectionStatuses, type NativeConnectionRead, type NativeConnectionStatus } from './local-connection-status';
-import { createNativeConnectionActions, validModel, validPort, type ConnectionAction, type ActionResult } from './native-connection-actions';
+import { createNativeConnectionActions, validGoogleClientId, validModel, validPort, type ConnectionAction, type ActionResult } from './native-connection-actions';
 
 /** Public connection facts only. Secrets and provider error text never cross this interface. */
 export type ConnectionKind = 'api-key' | 'provider-account' | 'local-model' | 'gmail';
@@ -196,11 +196,14 @@ export function createConnectionSettings(options: {
     };
     const failures = ['cancelled', 'expired', 'refused', 'unsupported', 'unavailable', 'connection_changed', 'busy'];
     if (!success[pending.action.kind].includes(result.outcome) && !failures.includes(result.outcome)) return;
+    if ((result.outcome === 'configured' || result.outcome === 'connected') && !result.connection) return;
     if (result.connection && (pending.action.kind === 'disconnect' || pending.action.kind === 'revoke') && result.connection.id !== pending.action.id) return;
     if (result.connection && pending.action.kind === 'gmail' && result.connection.kind !== 'gmailSend') return;
     if (result.connection && pending.action.kind === 'configure') {
       const expected = {api_key:'apiKey', local_server:'localServer', copilot_subscription:'officialCli'} as const;
       if (result.connection.kind !== expected[pending.action.route.kind]) return;
+      if (result.outcome === 'configured' && result.connection.model !== pending.action.route.model) return;
+      if (result.outcome === 'configured' && pending.action.route.kind === 'local_server' && result.connection.endpoint !== `http://127.0.0.1:${pending.action.route.port}`) return;
     }
     if (timer) { clearTimeout(timer); timer = null; }
     nativePending = null; busy = false; checking = false; uncertain = false; actionUnconfirmed = false;
@@ -227,7 +230,8 @@ export function createConnectionSettings(options: {
     message = 'Waiting for the connection service…'; render('feedback'); announce(message);
     timer = setTimeout(() => { if (nativePending !== pending || disposed) return; uncertain = true; actionUnconfirmed = true; message = 'The action is not yet confirmed. Check the same action before making another change.'; render(); announce(message); }, deadline);
     void native.act(requestId, action).then(result => {
-      if (result) void settleNative(pending, result);
+      if (result && nativePending === pending && actionUnconfirmed) { message = 'A result arrived after the wait. Check the same action before making another change.'; render(); announce(message); }
+      else if (result) void settleNative(pending, result);
       else if (nativePending === pending && !disposed) { uncertain = true; actionUnconfirmed = true; message = 'The action could not be confirmed. Check the same action before making another change.'; render(); announce(message); }
     }).catch(() => { if (nativePending === pending && !disposed) { uncertain = true; actionUnconfirmed = true; message = 'The action could not be confirmed. Check the same action before making another change.'; render(); announce(message); } });
   };
@@ -287,7 +291,7 @@ export function createConnectionSettings(options: {
     }
     if (action === 'native-submit' && editor === kind && !modelChecking) {
       if (kind === 'gmail') {
-        if (!/^[A-Za-z0-9._-]{1,256}$/.test(clientId)) { message = 'Enter a valid Google OAuth client ID.'; render('feedback'); announce(message); return; }
+        if (!validGoogleClientId(clientId)) { message = 'Enter a valid Google OAuth client ID ending in .apps.googleusercontent.com.'; render('feedback'); announce(message); return; }
         startNative({kind:'gmail',clientId,useNativeClientSecret});
       } else {
         if (!validModel(model, kind === 'provider-account') || (kind === 'local-model' && (!/^\d+$/.test(port) || !validPort(Number(port))))) { message = 'Check the model identifier and local server port.'; render('feedback'); announce(message); return; }

@@ -52,4 +52,13 @@ describe('native connection action boundary', () => {
     expect(await native.models({kind:'local_server',port:0})).toEqual({outcome:'unavailable',models:[]});
     expect(call).toHaveBeenCalledTimes(2);
   });
+
+  it('refuses invalid Google client IDs before invoking native code', async () => {
+    const call = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>();
+    const native = createNativeConnectionActions(call);
+    for (const clientId of ['abc', 'bad_id.apps.googleusercontent.com', 'x.apps.googleusercontent.com.evil']) {
+      expect(await native.act(requestId, {kind:'gmail',clientId,useNativeClientSecret:false})).toBeNull();
+    }
+    expect(call).not.toHaveBeenCalled();
+  });
 });

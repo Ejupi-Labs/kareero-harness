@@ -225,4 +225,52 @@ describe('connection settings', () => {
     expect(invoke.mock.calls.filter(([name]) => name === 'configure_provider_connection')).toHaveLength(1);
     ui.controller.dispose(); vi.useRealTimers();
   });
+
+  it('rejects invalid Gmail client IDs before invoking a native action', async () => {
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>();
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []), createNativeConnectionActions(invoke))); await tick();
+    ui.click('native-edit','gmail');
+    const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="clientId"]')!;
+    field.value = 'bad_id'; field.dispatchEvent(new Event('input',{bubbles:true}));
+    ui.click('native-submit','gmail');
+    expect(ui.host.textContent).toContain('ending in .apps.googleusercontent.com'); expect(invoke).not.toHaveBeenCalled();
+    ui.controller.dispose();
+  });
+
+  it.each([{model:'other',endpoint:'http://127.0.0.1:11434'}, {model:'expected',endpoint:'http://127.0.0.1:1234'}])('does not settle a configured result for a different model or destination', async ({model,endpoint}) => {
+    vi.useFakeTimers();
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async (_name,args) => ({
+      requestId:(args.input as {requestId:string}).requestId, outcome:'configured', connection:{
+        id:'11111111-1111-4111-8111-111111111111',generation:'22222222-2222-4222-8222-222222222222',kind:'localServer',state:'ready',model,endpoint,credentialPresent:null,accountLabel:null,
+      },
+    }));
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []), createNativeConnectionActions(invoke)),20); await tick();
+    ui.click('native-edit','local-model');
+    const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')!;
+    field.value='expected'; field.dispatchEvent(new Event('input',{bubbles:true})); ui.click('native-submit','local-model');
+    await tick(); await vi.advanceTimersByTimeAsync(21);
+    expect(ui.host.textContent).toContain('not yet confirmed');
+    expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).toBe('true');
+    expect(ui.host.textContent).not.toContain('Connection configured.'); ui.controller.dispose(); vi.useRealTimers();
+  });
+
+  it('requires an explicit correlated check after a late disconnect response', async () => {
+    vi.useFakeTimers(); const pending = deferred<unknown>(); let requestId = '';
+    const entry = {id:'11111111-1111-4111-8111-111111111111',generation:'22222222-2222-4222-8222-222222222222',kind:'apiKey',state:'ready',model:'example',endpoint:null,credentialPresent:true,accountLabel:null};
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name,args) => {
+      if (name === 'disconnect_provider_connection') { requestId = (args.input as {requestId:string}).requestId; return pending.promise; }
+      return Promise.resolve({requestId,state:'settled',result:{requestId,outcome:'disconnected',connection:null}});
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => [entry]),createNativeConnectionActions(invoke)),20); await tick();
+    const disconnect = ui.host.querySelector<HTMLButtonElement>('[data-connection-action="native-disconnect"]')!;
+    disconnect.focus(); disconnect.click(); ui.click('native-confirm','api-key'); await vi.advanceTimersByTimeAsync(21);
+    pending.resolve({requestId,outcome:'disconnected',connection:null}); await tick();
+    expect(ui.host.textContent).toContain('Check the same action');
+    expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).toBe('true');
+    expect(invoke.mock.calls.filter(([name]) => name === 'read_provider_connection_action')).toHaveLength(0);
+    ui.click('native-check'); await tick(); await tick();
+    expect(ui.host.textContent).toContain('Connection disconnected on this device.');
+    expect(invoke.mock.calls.filter(([name]) => name === 'read_provider_connection_action')).toHaveLength(1);
+    ui.controller.dispose(); vi.useRealTimers();
+  });
 });

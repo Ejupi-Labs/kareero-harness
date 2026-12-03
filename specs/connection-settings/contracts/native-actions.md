@@ -27,13 +27,21 @@ validated `ConnectionStatus` or null. Invalid input fails with a fixed
 are rejected. Provider output, credential values and authorization URLs are not
 part of these responses.
 
+A Gmail client ID must use ASCII letters, digits, dot and hyphen, fit within
+256 characters and end in `.apps.googleusercontent.com`; reject invalid input
+before IPC. A successful configuration must return a connection for the
+requested kind and model, and a local-server result must match the requested
+loopback port. A successful Gmail connection must return a Gmail connection.
+
 `read_provider_connection_action({input:{requestId}})` returns
 `{requestId,state,result}` with state `pending`, `settled` or `unknown` and a
 non-null original action result only for `settled`. The native process ledger
 deduplicates request IDs while the process lives. After restart `unknown` is not
 permission to replay the prior action; the user may review the refreshed
-inventory and deliberately start a new action. The renderer never retries a
-write automatically. A fresh status alone does not settle a lost reply.
+inventory and deliberately start a new action. After the UI has declared a
+timeout or lost response, even a later original response requires the person's
+explicit correlated check. The renderer never retries a write automatically. A
+fresh status alone does not settle a lost reply.
 
 Ports are integers from 1 through 65535. Model identifiers use ASCII letters,
 digits, underscore, dot, colon, slash and hyphen, up to 128 characters, and do

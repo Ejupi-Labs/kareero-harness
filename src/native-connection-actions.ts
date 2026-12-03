@@ -21,6 +21,7 @@ const uuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-
 const exact = (value: unknown, keys: string[]): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 export const validPort = (port: number) => Number.isSafeInteger(port) && port > 0 && port <= 65535;
 export const validModel = (model: string, copilot = false) => model.length > 0 && model.length <= 128 && !model.startsWith('-') && !/^sk-[A-Za-z0-9_-]{20,}$/i.test(model) && /^[A-Za-z0-9_.:/-]+$/.test(model) && (!copilot || (!/[:/]/.test(model) && !/^(auto|fusion)$/i.test(model)));
+export const validGoogleClientId = (value: string) => value.length <= 256 && /^[A-Za-z0-9.-]+\.apps\.googleusercontent\.com$/.test(value);
 const outcomes: readonly string[] = ['configured', 'connected', 'disconnected', 'revoked', 'revocation_unconfirmed', 'cancelled', 'expired', 'refused', 'unsupported', 'unavailable', 'connection_changed', 'busy'];
 
 function parseResult(value: unknown, requestId: string): ActionResult | null {
@@ -38,7 +39,7 @@ function actionInput(requestId: string, action: ConnectionAction): {command: str
     return {command: 'configure_provider_connection', input: {requestId, route: r}};
   }
   if (action.kind === 'gmail') {
-    if (!/^[A-Za-z0-9._-]{1,256}$/.test(action.clientId) || typeof action.useNativeClientSecret !== 'boolean') return null;
+    if (!validGoogleClientId(action.clientId) || typeof action.useNativeClientSecret !== 'boolean') return null;
     return {command: 'connect_gmail_account', input: {requestId, clientId: action.clientId, useNativeClientSecret: action.useNativeClientSecret}};
   }
   if (!uuid(action.id) || !uuid(action.generation)) return null;
