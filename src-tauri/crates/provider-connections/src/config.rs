@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -98,6 +98,34 @@ pub struct ProviderStore {
 }
 
 impl ProviderStore {
+    /// Settings uses this read-only entry point: it never creates a database or
+    /// opens the system vault simply because the user viewed the page.
+    pub fn read_snapshot(path: &Path) -> Result<Vec<ConnectionStatus>> {
+        if !path.is_absolute() || path.parent().is_none() {
+            return Err(Failure::InvalidInput);
+        }
+        let metadata = match std::fs::symlink_metadata(path) {
+            Ok(value) => value,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(Failure::Unavailable),
+        };
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err(Failure::Unavailable);
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let db = Connection::open_with_flags(path, flags).map_err(|_| Failure::Unavailable)?;
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(|_| Failure::Unavailable)?;
+        let app_id: i64 = db
+            .pragma_query_value(None, "application_id", |r| r.get(0))
+            .map_err(|_| Failure::Unavailable)?;
+        if (version, app_id) != (1, 1263551566) {
+            return Err(Failure::Unavailable);
+        }
+        Self { db }.list_connections()
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         if !path.is_absolute() || path.parent().is_none_or(|parent| !parent.is_dir()) {
             return Err(Failure::InvalidInput);
@@ -494,5 +522,21 @@ mod tests {
                 .unwrap()
                 .contains("owner@example.org")
         );
+    }
+
+    #[test]
+    fn empty_settings_read_does_not_create_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.sqlite3");
+        assert!(ProviderStore::read_snapshot(&path).unwrap().is_empty());
+        assert!(!path.exists());
+        let mut store = ProviderStore::open(&path).unwrap();
+        let value = connection(ProviderRoute::LocalServer {
+            port: 1234,
+            model: "local".into(),
+        });
+        store.save(&value, None).unwrap();
+        drop(store);
+        assert_eq!(ProviderStore::read_snapshot(&path).unwrap().len(), 1);
     }
 }
