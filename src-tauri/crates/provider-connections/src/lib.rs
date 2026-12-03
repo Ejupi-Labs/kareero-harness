@@ -1,6 +1,7 @@
 //! Native ownership for provider connections and explicitly claimed Gmail attempts.
 //! This crate does not register renderer commands or grant email authority.
 
+pub mod actions;
 pub mod config;
 pub mod copilot;
 pub mod generation;

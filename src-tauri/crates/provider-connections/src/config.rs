@@ -61,9 +61,17 @@ pub struct ProviderConnection {
     pub route: ProviderRoute,
 }
 
-fn valid_model(model: &str) -> bool {
+pub(crate) fn valid_model(model: &str) -> bool {
+    let looks_like_key = model.len() >= 23
+        && model
+            .get(..3)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("sk-"))
+        && model[3..]
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
     !model.is_empty()
         && model.len() <= 128
+        && !looks_like_key
         && !model.starts_with('-')
         && model
             .bytes()
@@ -91,7 +99,8 @@ impl ProviderConnection {
                     || !matches!(name, Some("copilot" | "copilot.exe"))
                     || !valid_model(model)
                     || model.bytes().any(|byte| matches!(byte, b'/' | b':'))
-                    || matches!(model.as_str(), "auto" | "fusion")
+                    || model.eq_ignore_ascii_case("auto")
+                    || model.eq_ignore_ascii_case("fusion")
                 {
                     return Err(Failure::InvalidInput);
                 }
@@ -487,9 +496,13 @@ impl ProviderStore {
                 }
                 ProviderRoute::CopilotSubscription { model, .. } => (
                     "officialCli",
-                    "authorizationRequired",
+                    if crate::copilot::platform_supported() {
+                        "authorizationRequired"
+                    } else {
+                        "unsupported"
+                    },
                     Some(model),
-                    Some("GitHub Copilot via signed-in GitHub CLI".to_owned()),
+                    None,
                     None,
                 ),
                 ProviderRoute::OpenAiApi {
