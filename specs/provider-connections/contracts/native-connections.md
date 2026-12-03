@@ -18,6 +18,21 @@ The contract describes values across the native boundary. Command names and regi
 - The agent session owner performs `review_application`, one-use `approve_application`, durable claim, and duplicate protection. The connector does not expose a generic renderer send command. Its native boundary resolves a configured account, then accepts the same account and revision plus the already claimed immutable attempt, RFC Message-ID, recipient, subject, body and named attachment bytes. Its result is `Sent` with Google's message ID, `NotSent` only with affirmative evidence of failure before possible submission, or `Uncertain`. A successful response proves API acceptance, not recipient delivery.
 - Reconciliation uses the original account and attempt without a send. With the initial send-only scope, no mailbox lookup is authorized and the answer remains `Uncertain`; a later independently consented read capability may provide an authoritative positive match. An empty lookup never proves non-delivery or grants a retry.
 
+## Settings commands
+
+The bundled main window calls these commands with an `{ input }` envelope. Each mutation includes a caller-generated version-four UUID `requestId`. An invalid envelope returns the fixed error `invalid_input`.
+
+| Command | Input fields in addition to `requestId` |
+| --- | --- |
+| `configure_provider_connection` | `route` with `kind: api_key` and `model`, `kind: local_server` with `port` and `model`, or `kind: copilot_subscription` and `model`. The native layer chooses the official subscription runtime. |
+| `connect_gmail_account` | `clientId`, `useNativeClientSecret`. When requested, the native credential dialog acquires the client secret. The system browser handles Google's consent. |
+| `disconnect_provider_connection` | `id`, `generation`, `kind` equal to `provider` or `gmail`. This disables the exact saved connection locally. |
+| `revoke_google_grant` | `id`, `generation` of the Gmail connection. The person separately reviews the effect on the Google project's grant. |
+
+A mutation returns `{ requestId, outcome, connection }`. `connection` is a `ConnectionStatus` or `null`. The outcome is `configured`, `connected`, `disconnected`, `revoked`, `revocation_unconfirmed`, `cancelled`, `expired`, `refused`, `unsupported`, `unavailable`, `connection_changed` or `busy`. After returning to Settings, reload the status reader. If an operation's response is lost, check local state before offering a fresh action. Do not retry a mutation in the background. Disconnection and revocation require the current stored revision. The renderer never receives or provides a credential, runtime pathname, authorization URI, callback output or provider error.
+
+`list_provider_models({ input })` is a separate, explicit discovery operation with `input` equal to `{ kind: local_server, port }` or `{ kind: copilot_subscription }`. It returns `{ outcome, models }` with `outcome` equal to `available`, `refused`, `unsupported` or `unavailable`. Models contain `id`, `label` and `source: reported`. Connection discovery does not generate a message or invoke a model. API-key configuration takes the model identifier entered by the person. The renderer does not invent an available model when discovery is unavailable.
+
 ## Compatibility and failure rules
 
 Unknown fields and enum values are rejected. Unavailable capabilities fail closed; no local plaintext credential fallback or silent switch to another provider is permitted. Connection edits cannot retarget in-flight work, and revocation invalidates unclaimed approvals. UI input remains untrusted: the native owner verifies exact draft, connection, revision and one-use authority again at dispatch.

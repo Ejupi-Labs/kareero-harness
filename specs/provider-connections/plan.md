@@ -9,6 +9,8 @@
 
 For Settings readback, register the catalog reader under a separate read-only permission for the main webview. Verify that generated capabilities grant only the reader through that permission. Exercise the missing and populated catalog cases before wiring the screen.
 
+Bind the versioned Settings action and model discovery commands after implementing the closed native operations. Grant these commands only to the bundled main window. Exercise synthetic success, refusal, cancellation, stale revision, readback after a lost response and absence of secrets at the command boundary. Keep account consent, subscription inference and application delivery as separately authorized operations.
+
 ## Rollback and prerequisites
 
 Disconnection disables the relevant connection before secret deletion. A separately requested Google revocation may remove grants shared by other clients in the same project; disclose this before that action and report a failed or unknown result. Existing goals and local model settings are not migrated or rewritten. A system credential store and a user-managed official provider installation are prerequisites for their respective routes. Google OAuth requires an appropriately configured desktop client; verification requirements and real account behavior are not inferred from synthetic tests.
