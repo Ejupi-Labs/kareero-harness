@@ -3,6 +3,7 @@
 import unittest
 import json
 import tempfile
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -66,6 +67,27 @@ class SecureEntryTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "not native Apple Silicon"):
                     installed.verify_secure_entry(app, stage, verifier)
                 isolated.assert_not_called()
+
+    def test_verifier_timeout_does_not_expose_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            app, verifier = stage / "Kareero.app", stage / "verify.py"
+            helper = app / "Contents/MacOS/kareero-connection-secret"
+            helper.parent.mkdir(parents=True)
+            helper.touch()
+            verifier.touch()
+
+            @contextmanager
+            def isolated(_stage):
+                yield stage / "owned.keychain-db"
+
+            with patch.object(installed, "cmd", return_value=CompletedProcess([], 0, b"arm64\n")), patch.object(
+                    installed, "disposable_keychain", isolated), patch.object(
+                    installed.subprocess, "run", side_effect=subprocess.TimeoutExpired(["private-path"], 120)):
+                with self.assertRaisesRegex(RuntimeError, "verification unavailable") as error:
+                    installed.verify_secure_entry(app, stage, verifier)
+                self.assertNotIn("private-path", str(error.exception))
+                self.assertIsNone(error.exception.__cause__)
 
 
 class InstalledWindowTests(unittest.TestCase):

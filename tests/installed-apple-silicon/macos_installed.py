@@ -83,15 +83,23 @@ def open_and_close(probe, bundle):
 
 def verify_secure_entry(app, stage, verifier):
     helper = app / "Contents/MacOS/kareero-connection-secret"
-    check(helper.is_file() and not helper.is_symlink() and
-          cmd("lipo", "-archs", helper).stdout.strip() == b"arm64", "Installed helper is not native Apple Silicon.")
+    check(helper.is_file() and not helper.is_symlink(), "Installed helper is not native Apple Silicon.")
+    try:
+        architecture = cmd("lipo", "-archs", helper, ok=False)
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeError("Installed helper architecture unavailable.") from None
+    check(architecture.returncode == 0 and architecture.stdout.strip() == b"arm64",
+          "Installed helper is not native Apple Silicon.")
     check(verifier.is_file() and not verifier.is_symlink(), "Installed helper verifier unavailable.")
     profile = stage / "secure-profile"
     profile.mkdir(mode=0o700)
     with disposable_keychain(stage) as keychain:
-        checked = subprocess.run([sys.executable, verifier, "--app", app, "--keychain", keychain,
-                                  "--store", profile / "provider-connections.sqlite3"],
-                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        try:
+            checked = subprocess.run([sys.executable, verifier, "--app", app, "--keychain", keychain,
+                                      "--store", profile / "provider-connections.sqlite3"],
+                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            raise RuntimeError("Installed secure-entry verification unavailable.") from None
         check(checked.returncode == 0, "Installed secure-entry verification unavailable.")
         receipt = json.loads(checked.stdout)
         facts = ("installedHelper", "hiddenInput", "vaultRoundTrip", "removed", "catalogSecretAbsent")
