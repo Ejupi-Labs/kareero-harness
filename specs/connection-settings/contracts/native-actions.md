@@ -17,6 +17,13 @@ owns protected key entry, official runtime selection and OAuth authorization.
   `{input:{kind:'copilot_subscription'}}`, returning a closed result with
   `outcome` (`available`, `refused`, `unsupported`, `unavailable`) and reported
   model `{id,label,source:'reported'}` entries.
+- `get_provider_catalog_state` has no arguments and returns `currentOrAbsent`
+  or `legacyReconnectionRequired`. It is a read-only check.
+- `prepare_provider_legacy_reconnection` takes `{input:{requestId}}`, uses the
+  same action ledger and returns outcome `prepared` with null connection when
+  successful. The person must first review and confirm that older records and
+  vault entries are preserved while old connections are disabled and require
+  new setup. This action neither reuses credentials nor revokes provider access.
 
 A mutation result is `{requestId,outcome,connection}`. Its outcome is one of
 `configured`, `connected`, `disconnected`, `revoked`,
