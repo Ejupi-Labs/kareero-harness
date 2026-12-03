@@ -126,17 +126,15 @@ pub async fn revoke_google_grant<V: Vault>(
 ) -> Result<RevocationOutcome> {
     let account = store.begin_google_revocation(id, generation)?;
     let mut confirmed = false;
-    if let (Ok(secret), Ok(client)) = (vault.get(&account.refresh_token), client()) {
-        if let Ok(token) = std::str::from_utf8(&secret) {
-            if let Ok(response) = client
-                .post("https://oauth2.googleapis.com/revoke")
-                .form(&[("token", token)])
-                .send()
-                .await
-            {
-                confirmed = response.status().is_success();
-            }
-        }
+    if let (Ok(secret), Ok(client)) = (vault.get(&account.refresh_token), client())
+        && let Ok(token) = std::str::from_utf8(&secret)
+        && let Ok(response) = client
+            .post("https://oauth2.googleapis.com/revoke")
+            .form(&[("token", token)])
+            .send()
+            .await
+    {
+        confirmed = response.status().is_success();
     }
     let removed = vault.remove(&account.refresh_token).is_ok();
     if confirmed {

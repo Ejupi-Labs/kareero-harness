@@ -197,10 +197,10 @@ impl ProviderStore {
         if !path.is_absolute() || path.parent().is_none_or(|parent| !parent.is_dir()) {
             return Err(Failure::InvalidInput);
         }
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
-            if !meta.is_file() || meta.file_type().is_symlink() {
-                return Err(Failure::Unavailable);
-            }
+        if let Ok(meta) = std::fs::symlink_metadata(path)
+            && (!meta.is_file() || meta.file_type().is_symlink())
+        {
+            return Err(Failure::Unavailable);
         }
         let db = Connection::open(path).map_err(|_| Failure::Unavailable)?;
         db.busy_timeout(Duration::from_millis(500))
