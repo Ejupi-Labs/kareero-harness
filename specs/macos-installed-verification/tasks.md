@@ -1,5 +1,8 @@
 # Tasks: installed macOS desktop verification
 
+- [ ] Qualify the installed secure-entry helper in a disposable Keychain and private catalog.
+- [ ] Test restoration and failure handling without a live Keychain.
+
 - [x] Commit this specification before the carrier implementation.
 - [x] Reuse the previously reviewed ownership probe and tests.
 - [x] Add a bounded, reusable hosted runner workflow with no uploaded package or local evidence.

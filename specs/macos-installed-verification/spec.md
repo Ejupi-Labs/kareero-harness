@@ -3,6 +3,12 @@
 **Status:** implementation specification
 **Scope:** disposable hosted Apple Silicon verification; no desktop product or Safari changes.
 
+## Installed secure-entry helper
+
+On an isolated hosted Apple Silicon user, qualify the exact later archive's installed, ad-hoc-signed helper as a separate observation during the existing install, upgrade and rollback sequence. With a new disposable default Keychain and new private catalog, the installed helper accepts a synthetic credential through a no-echo terminal, stores it, and disconnects the same connection. An independent Keychain read must match before disconnect and be absent afterward; catalog and terminal bytes must not contain the credential. Restore the user's prior Keychain default and search list on every exit and remove only the owned disposable Keychain.
+
+Use the previously verified packager for the historical baseline, which predates the helper, and the later product's own packager for the candidate. Verify each exact source revision and archive receipt. Report helper and Keychain evidence separately from bundle adoption and rollback. Do not claim Developer ID signing or notarization from an ad-hoc signature.
+
 ## User scenarios and testing
 
 ### Install and open a named candidate (P1)
