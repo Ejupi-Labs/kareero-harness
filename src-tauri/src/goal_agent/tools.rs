@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub(super) const MODEL_SEARCH_MATCH_LIMIT: usize = 8;
+pub(super) const SAVED_SEARCH_LIMIT: usize = 20;
 
 pub(super) fn goal(root: &Path, id: &str) -> Result<crate::goals::Goal> {
     uuid(id)?;
@@ -102,7 +103,7 @@ pub(super) fn search(root: &Path, goal: &str, terms: &str) -> Result<Vec<Vacancy
             .cmp(&a.observed_at)
             .then_with(|| a.id.cmp(&b.id))
     });
-    found.truncate(20);
+    found.truncate(SAVED_SEARCH_LIMIT);
     Ok(found)
 }
 

@@ -274,7 +274,9 @@ impl Model for Connections<'_> {
             .map_err(|_| ModelFailure::Unavailable)?;
         let mut context: serde_json::Value =
             serde_json::from_str(&request.context).map_err(|_| ModelFailure::InvalidOutput)?;
-        let instruction = if request.reply_only {
+        let instruction = if request.reviewed_search {
+            request.system.to_owned()
+        } else if request.reply_only {
             AGENT_FINAL_QUESTION.to_owned()
         } else {
             context
