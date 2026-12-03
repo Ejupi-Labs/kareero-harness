@@ -33,7 +33,7 @@ impl GoalStore {
         }
     }
 
-    fn connection(&self) -> Result<Connection, GoalError> {
+    pub(crate) fn connection(&self) -> Result<Connection, GoalError> {
         let unavailable = || GoalError::code(ErrorCode::StoreUnavailable);
         let opening = OPENING.lock().map_err(|_| unavailable())?;
         #[cfg(unix)]
@@ -59,7 +59,9 @@ impl GoalStore {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
             Err(_) => return Err(unavailable()),
         }
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI;
         let mut db = Connection::open_with_flags(&path, flags).map_err(|_| unavailable())?;
         drop(opening);
         db.busy_timeout(BUSY_TIMEOUT).map_err(|_| unavailable())?;
@@ -346,8 +348,8 @@ impl GoalStore {
                 Err(GoalError::code(ErrorCode::RequestConflict))
             };
         }
-        let created_at = match OffsetDateTime::now_utc().format(TIMESTAMP) {
-            Ok(value) => value,
+        let goal = match insert_new_goal(&transaction, &input) {
+            Ok(goal) => goal,
             Err(_) => {
                 return Err(if transaction.rollback().is_ok() {
                     no_write()
@@ -356,17 +358,6 @@ impl GoalStore {
                 });
             }
         };
-        let inserted = transaction.execute(
-            "INSERT INTO goals(id,title,aim,created_at) VALUES (?1,?2,?3,?4)",
-            params![input.id, input.title, input.aim, created_at],
-        );
-        if inserted.is_err() {
-            return Err(if transaction.rollback().is_ok() {
-                no_write()
-            } else {
-                unknown()
-            });
-        }
         if fail_before_commit() {
             return Err(if transaction.rollback().is_ok() {
                 no_write()
@@ -374,15 +365,27 @@ impl GoalStore {
                 unknown()
             });
         }
-        let goal = Goal {
-            id: input.id,
-            title: input.title,
-            aim: input.aim,
-            created_at,
-        };
         transaction.commit().map_err(|_| unknown())?;
         if lose_ack() { Err(unknown()) } else { Ok(goal) }
     }
+}
+
+pub(crate) fn insert_new_goal(db: &Connection, input: &CreateGoalInput) -> Result<Goal, GoalError> {
+    let no_write = || GoalError::code(ErrorCode::SaveNotWritten);
+    let created_at = OffsetDateTime::now_utc()
+        .format(TIMESTAMP)
+        .map_err(|_| no_write())?;
+    db.execute(
+        "INSERT INTO main.goals(id,title,aim,created_at) VALUES (?1,?2,?3,?4)",
+        params![input.id, input.title, input.aim, created_at],
+    )
+    .map_err(|_| no_write())?;
+    Ok(Goal {
+        id: input.id.clone(),
+        title: input.title.clone(),
+        aim: input.aim.clone(),
+        created_at,
+    })
 }
 
 fn read_goal(row: &rusqlite::Row<'_>) -> rusqlite::Result<Goal> {
@@ -394,7 +397,7 @@ fn read_goal(row: &rusqlite::Row<'_>) -> rusqlite::Result<Goal> {
     })
 }
 
-fn validate_schema(db: &Connection) -> Result<(), GoalError> {
+pub(crate) fn validate_schema(db: &Connection) -> Result<(), GoalError> {
     let unavailable = || GoalError::code(ErrorCode::StoreUnavailable);
     let schema: Option<String> = db
         .query_row(

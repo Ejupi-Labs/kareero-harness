@@ -11,7 +11,7 @@ permissions:
 jobs:
   linux-desktop:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    name: ${{ matrix.scope == 'ordinary-a6' && 'linux-desktop' || format('linux-desktop-{0}', matrix.scope) }}
+    name: ${{ matrix.scope == 'ordinary-display-checks' && 'linux-desktop' || format('linux-desktop-{0}', matrix.scope) }}
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
@@ -21,9 +21,9 @@ jobs:
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       RUSTUP_TOOLCHAIN: 1.96.0
-      KAR13_BUILD_MODE: stock26-product
-      KAR13_SCOPE_MODE: ${{ matrix.scope }}
-      KAR13_SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      KAREERO_DESKTOP_BUILD_MODE: stock26-product
+      KAREERO_DESKTOP_SCOPE_MODE: ${{ matrix.scope }}
+      KAREERO_DESKTOP_SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -47,51 +47,51 @@ jobs:
       - name: Run Linux verification scope
         id: scope
         env:
-          KAR13_ARTIFACT: ${{ steps.build.outputs.artifact }}
-          KAR13_ARTIFACT_SHA: ${{ steps.build.outputs.artifact_sha }}
-          KAR13_ARTIFACT_BYTES: ${{ steps.build.outputs.artifact_bytes }}
-          KAR13_SOURCE: ${{ steps.build.outputs.source }}
-          KAR13_DRIVER: ${{ steps.build.outputs.driver }}
-          KAR13_DRIVER_SHA: ${{ steps.build.outputs.driver_sha }}
-          KAR13_NATIVE_DRIVER_SHA: ${{ steps.build.outputs.native_driver_sha }}
+          KAREERO_DESKTOP_BINARY: ${{ steps.build.outputs.artifact }}
+          KAREERO_DESKTOP_BINARY_SHA256: ${{ steps.build.outputs.artifact_sha }}
+          KAREERO_DESKTOP_BINARY_BYTES: ${{ steps.build.outputs.artifact_bytes }}
+          KAREERO_DESKTOP_SOURCE: ${{ steps.build.outputs.source }}
+          KAREERO_DESKTOP_DRIVER: ${{ steps.build.outputs.driver }}
+          KAREERO_DESKTOP_DRIVER_SHA256: ${{ steps.build.outputs.driver_sha }}
+          KAREERO_WEBKIT_DRIVER_SHA256: ${{ steps.build.outputs.native_driver_sha }}
         run: python3 tests/linux-desktop/supervisor.py
       - name: State scope disposition
         if: always()
         env:
           SCOPE_OUTCOME: ${{ steps.scope.outcome }}
           BUILD_OUTCOME: ${{ steps.build.outcome }}
-          A3_OUTCOME: ${{ steps.scope.outputs.a3 }}
+          COLD_REOPEN_OUTCOME: ${{ steps.scope.outputs.coldReopen }}
         run: |
           python3 - <<'PY'
           import json
           import os
           import sys
 
-          mode = os.environ["KAR13_SCOPE_MODE"]
-          a3 = os.environ["A3_OUTCOME"]
+          mode = os.environ["KAREERO_DESKTOP_SCOPE_MODE"]
+          coldReopen = os.environ["COLD_REOPEN_OUTCOME"]
           if mode != "offline-acceptance":
-              a3 = "NOT_RUN"
-          elif a3 not in ("PASS", "INCOMPLETE", "NOT_RUN"):
-              a3 = "UNMEASURED"
+              coldReopen = "NOT_RUN"
+          elif coldReopen not in ("PASS", "INCOMPLETE", "NOT_RUN"):
+              coldReopen = "UNMEASURED"
           result = {
-              "schema": "linux-desktop-disposition-v3",
+              "schema": "linux-desktop-disposition-v4",
               "imageTransfer": "DISABLED",
               "mode": mode + "-ubuntu-26.04",
               "build": os.environ["BUILD_OUTCOME"],
               "scope": os.environ["SCOPE_OUTCOME"],
-              "a3": a3,
+              "coldReopen": coldReopen,
               "postcommitReplay": "SEPARATE_PREVIOUS_RUN",
               "independentQa": "PENDING",
               "sonar": "SEPARATE",
               "windows": "SEPARATE",
           }
-          if mode in ("ordinary-a6-remainder", "ordinary-a6-narrow-focus", "ordinary-a6-motion", "ordinary-create-observe"):
-              result["a6Early"] = "SEPARATE_PREVIOUS_RUN"
-          if mode in ("ordinary-a6-narrow-focus", "ordinary-a6-motion", "ordinary-create-observe"):
-              result["a6Compact600"] = "SEPARATE_PREVIOUS_RUN"
+          if mode in ("ordinary-remaining-display-checks", "ordinary-narrow-focus", "ordinary-entrance-preferences", "ordinary-create-observe"):
+              result["createDuringEntrance"] = "SEPARATE_PREVIOUS_RUN"
+          if mode in ("ordinary-narrow-focus", "ordinary-entrance-preferences", "ordinary-create-observe"):
+              result["minimumViewportFocus"] = "SEPARATE_PREVIOUS_RUN"
           if mode == "ordinary-create-observe":
-              result["a6WideMotion"] = "SEPARATE_PREVIOUS_RUN"
+              result["wideEntranceMotion"] = "SEPARATE_PREVIOUS_RUN"
           print(json.dumps(result, sort_keys=True))
           passes = result["build"] == result["scope"] == "success"
-          sys.exit(0 if passes and (mode != "offline-acceptance" or a3 == "PASS") else 1)
+          sys.exit(0 if passes and (mode != "offline-acceptance" or coldReopen == "PASS") else 1)
           PY

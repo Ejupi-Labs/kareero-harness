@@ -16,6 +16,17 @@ const response={status:'saved',run};
 const deferred=<T>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>resolve=r);return {promise,resolve};};
 afterEach(()=>vi.useRealTimers());
 
+it('reads the original criteria for each history row and rejects a row without its reviewed title',async()=>{
+  const original={title:'Earlier internship goal',aim:null,location:'Bern'};
+  const row={runId:other,searchId:other,parentRun:null,legacy:true,fenced:false,retryEligible:false,
+    fixtureInput:original,lastStep:'outcome_saved',events:[]};
+  const call=vi.fn().mockResolvedValue({goalId:goal.id,checkpoint:null,attempts:[row]});
+  const adapter=createSearchAdapter(call);
+  expect((await adapter.returnTo(goal.id,{kind:'read'})).attempts[0].fixtureInput).toEqual(original);
+  call.mockResolvedValue({goalId:goal.id,checkpoint:null,attempts:[{...row,fixtureInput:{aim:null,location:'Bern'}}]});
+  await expect(adapter.returnTo(goal.id,{kind:'read'})).rejects.toThrow('Attempt history unavailable');
+});
+
 describe('goal search adapter',()=>{
   it('prepares exact saved goal and open location without dispatch or location filter',async()=>{
     const call=vi.fn().mockResolvedValue({status:'review',reviewId,goalId:goal.id,tool:intent.tool,fixtureInput});
@@ -136,9 +147,11 @@ describe('goal search adapter',()=>{
       call.mockResolvedValueOnce(value);expect(await a.start(intent)).toEqual({status:'unavailable'});
     }
   });
-  it('only treats a direct settled start refusal as not started',async()=>{
+  it('recognizes a settled refusal only for Start or a check for the original intent',async()=>{
     const call=vi.fn().mockResolvedValue({status:'not_started'});const a=createSearchAdapter(call);
     expect(await a.start(intent)).toEqual({status:'not_started'});expect(await a.get(goal.id)).toEqual({status:'unavailable'});
+    expect(await a.get(goal.id,intent.runId,intent)).toEqual({status:'not_started'});
+    expect(await a.historical!(goal.id,intent.runId)).toEqual({status:'unavailable'});
     call.mockRejectedValueOnce({status:'not_started'});expect(await a.start(intent)).toEqual({status:'unavailable'});
   });
   it('bounds read-only status while leaving absent distinct from failure',async()=>{

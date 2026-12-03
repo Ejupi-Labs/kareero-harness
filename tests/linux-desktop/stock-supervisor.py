@@ -624,8 +624,8 @@ def case(name,exe,exe_hash,root,control,library,library_hash,bwrap_path,bwrap_ha
     return row
 
 def main():
-    facts={'schema':'kar13-stock26-product-v1','mode':'ubuntu-26.04-direct-product','outcome':'INCOMPLETE','vendorReference':'SEPARATE',
-           'productPaint':'NOT_MEASURED','productInput':'NOT_MEASURED','appAcceptance':'NOT_EVALUATED','a3':'NOT_RUN','a6':'NOT_RUN',
+    facts={'schema':'ubuntu-desktop-product-v1','mode':'ubuntu-26.04-direct-product','outcome':'INCOMPLETE','vendorReference':'SEPARATE',
+           'productPaint':'NOT_MEASURED','productInput':'NOT_MEASURED','appAcceptance':'NOT_EVALUATED','coldReopen':'NOT_RUN','displayChecks':'NOT_RUN',
            'childCoreLimitRequested':'SOFT_HARD_ZERO','osCrashHandlerOutcome':'NOT_OBSERVED','stage':'INITIAL','cases':[]}
     try:
         facts['stage']='SUPERVISOR_SETUP'
@@ -639,7 +639,7 @@ def main():
         facts['os']='ubuntu-26.04-x86_64'
         for executable in (Path('/usr/bin/bwrap'),Path('/usr/bin/xdg-dbus-proxy')):unprivileged_executable(executable)
         facts['stage']='WORKSPACE_CREATE'
-        root=Path(tempfile.mkdtemp(prefix='kar13-stock-',dir=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)));root.chmod(0o700)
+        root=Path(tempfile.mkdtemp(prefix='kareero-desktop-stock-',dir=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)));root.chmod(0o700)
         env={'PATH':'/usr/bin:/bin','LC_ALL':'C','HOME':str(root)}
         facts['stage']='VENDOR_IDENTITY'
         facts['packages']={name:package_version(name,env) for name in ('libwebkit2gtk-4.1-0','libwebkit2gtk-4.1-dev','bubblewrap','xdg-dbus-proxy','xvfb')}
@@ -657,8 +657,8 @@ def main():
         facts['packageOwnership']='MATCHED';facts['apparmorProfile']=bwrap_profile(env)
         facts['stage']='PRODUCT_BINDING'
         temp=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
-        artifact=Path(os.environ['KAR13_ARTIFACT']);source=Path(os.environ['KAR13_SOURCE'])
-        expected_hash=os.environ['KAR13_ARTIFACT_SHA'];expected_bytes=os.environ['KAR13_ARTIFACT_BYTES']
+        artifact=Path(os.environ['KAREERO_DESKTOP_BINARY']);source=Path(os.environ['KAREERO_DESKTOP_SOURCE'])
+        expected_hash=os.environ['KAREERO_DESKTOP_BINARY_SHA256'];expected_bytes=os.environ['KAREERO_DESKTOP_BINARY_BYTES']
         if expected_hash!='0f724ff930ffd6a65260e8c5a188a51fa72ac6faf2f0379328576309c1401390' or expected_bytes!='13756224':fail('ARTIFACT_BINDING_UNKNOWN')
         if not artifact.is_absolute() or artifact.is_symlink() or not artifact.is_file() or not source.is_absolute() or source.is_symlink() or not source.is_dir():fail('ARTIFACT_BINDING_UNKNOWN')
         artifact=artifact.resolve(strict=True);source=source.resolve(strict=True)

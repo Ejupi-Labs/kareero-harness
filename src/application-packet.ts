@@ -1,0 +1,460 @@
+import { mountApplicationSend } from './application-send';
+import {
+  packetAdapter,
+  isPacketOperation,
+  type PacketApi,
+  type PacketContext,
+  type PacketDraft,
+  type Operation,
+  type Preview,
+  type Saved,
+  type Reviewed,
+} from './local-packets';
+import type { AssessmentScope, EvidenceSource } from './local-assessments';
+
+export function mountApplicationPacket(
+  host: HTMLElement,
+  scope: AssessmentScope,
+  back: () => void,
+  api: PacketApi = packetAdapter(),
+) {
+  const doc = host.ownerDocument;
+  let closeApplication: (() => void) | null = null;
+  const key = 'application-packet-pending.' + scope.goalId + '.' + scope.vacancyId;
+  let alive = true,
+    busy = false,
+    notice = '';
+  let context: PacketContext,
+    draft: PacketDraft,
+    preview: Preview | null = null,
+    saved: Saved | null = null,
+    pending: Operation | null = null;
+  let checkedAbsent = false;
+  try {
+    const prior = JSON.parse(doc.defaultView?.localStorage.getItem(key) ?? 'null');
+    if (isPacketOperation(prior, scope)) pending = prior;
+  } catch {
+    /* Storage may be unavailable in the webview. */
+  }
+  function remember(op: Operation | null) {
+    pending = op;
+    checkedAbsent = false;
+    try {
+      if (op) doc.defaultView?.localStorage.setItem(key, JSON.stringify(op));
+      else doc.defaultView?.localStorage.removeItem(key);
+    } catch {
+      /* Native receipts and history remain available. */
+    }
+  }
+  function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
+    const node = doc.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function button(label: string, run: () => void, primary = false) {
+    const b = el('button', label);
+    b.type = 'button';
+    b.className = primary ? 'button button-primary' : 'button button-secondary';
+    b.disabled = busy;
+    b.onclick = run;
+    return b;
+  }
+  const blank = (ctx: PacketContext): PacketDraft => ({
+    selection: ctx.postings[0].selection,
+    baseVersion: ctx.history[0]?.version ?? 0,
+    name: '',
+    contact: '',
+    narrative: '',
+    narrativeApproved: false,
+    facts: [],
+  });
+  function field(label: string, value: string, set: (v: string) => void, max: number, multi = true) {
+    const l = el('label', label);
+    const input = multi ? el('textarea') : el('input');
+    input.value = value;
+    input.maxLength = max;
+    input.oninput = () => set(input.value);
+    l.append(input);
+    return l;
+  }
+  function tick(label: string, value: boolean, set: (b: boolean) => void) {
+    const l = el('label');
+    l.className = 'vacancy-check';
+    const input = el('input');
+    input.type = 'checkbox';
+    input.checked = value;
+    input.onchange = () => set(input.checked);
+    l.append(input, doc.createTextNode(label));
+    return { l, input };
+  }
+  function source(s: EvidenceSource) {
+    const part = el('section');
+    part.append(
+      el('h3', s.listingTitle),
+      el('p', s.goalTitle + ' · ' + s.provider + ' · observed ' + s.observedAt),
+    );
+    part.append(
+      el(
+        'p',
+        s.source?.sourceUrl ?? s.browserObservation?.payload.source.originalUrl ?? 'Original URL unavailable',
+      ),
+      el('p', 'Recorded availability: ' + (s.source?.availability ?? s.referenceState)),
+    );
+    return part;
+  }
+  function exact(review: Reviewed) {
+    const part = el('section');
+    part.append(source(review.source));
+    const details = el('details');
+    details.append(el('summary', 'Evidence used in this version'));
+    for (const f of review.facts)
+      details.append(el('p', f.contribution + ' — ' + f.source + ' · confirmed ' + f.confirmedAt));
+    part.append(details);
+    for (const [name, paragraphs] of [
+      ['CV', review.documents.cv],
+      ['Cover letter', review.documents.letter],
+    ] as const) {
+      const section = el('section');
+      section.append(el('h3', name));
+      for (const p of paragraphs) section.append(el(p.style === 'body' ? 'p' : 'h4', p.text));
+      part.append(section);
+    }
+    return part;
+  }
+  function correct(d: PacketDraft) {
+    draft = structuredClone(d);
+    const chosen = context.postings.find((p) => p.selection.revision === draft.selection.revision);
+    if (!chosen) {
+      draft.selection = context.postings[0].selection;
+      notice = 'The listing changed. Review the current posting before saving a new version.';
+    }
+    const current = draft.facts.filter((p) =>
+      context.facts.some((f) => f.id === p.id && f.revision === p.revision),
+    );
+    if (current.length !== draft.facts.length) {
+      notice += ' A selected fact changed. Select its current version to use it.';
+      draft.facts = current;
+    }
+    draft.baseVersion = context.history[0]?.version ?? 0;
+    saved = null;
+    preview = null;
+  }
+  function editor(panel: HTMLElement) {
+    if (context.postings.length > 1) {
+      const label = el('label', 'Original posting');
+      const choices = el('select');
+      for (const [i, p] of context.postings.entries()) {
+        const opt = el(
+          'option',
+          p.source.source?.sourceName ?? p.source.source?.sourceUrl ?? 'Posting ' + (i + 1),
+        );
+        opt.value = String(i);
+        opt.selected = p.selection.revision === draft.selection.revision;
+        choices.append(opt);
+      }
+      choices.onchange = () => {
+        draft.selection = context.postings[Number(choices.value)].selection;
+        draw();
+      };
+      label.append(choices);
+      panel.append(label);
+    }
+    const selected = context.postings.find((p) => p.selection.revision === draft.selection.revision);
+    if (selected) panel.append(source(selected.source));
+    const approve = tick('I approve this motivation for the letter', draft.narrativeApproved, (v) => {
+      draft.narrativeApproved = v;
+    });
+    panel.append(
+      field(
+        'Name (optional)',
+        draft.name,
+        (v) => {
+          draft.name = v;
+        },
+        150,
+        false,
+      ),
+      field(
+        'Contact details (optional)',
+        draft.contact,
+        (v) => {
+          draft.contact = v;
+        },
+        600,
+      ),
+      field(
+        'Why are you applying?',
+        draft.narrative,
+        (v) => {
+          draft.narrative = v;
+          draft.narrativeApproved = false;
+          approve.input.checked = false;
+        },
+        2400,
+      ),
+      approve.l,
+      el('h3', 'Confirmed career facts'),
+    );
+    if (!context.facts.length)
+      panel.append(
+        el(
+          'p',
+          'Which project or job supports this application? Add and confirm it in Career profile, then return to this listing.',
+        ),
+      );
+    for (const f of context.facts) {
+      const pick = draft.facts.find((p) => p.id === f.id);
+      const chooser = tick('Include ' + f.contribution, !!pick, (on) => {
+        if (on && !pick)
+          draft.facts.push({
+            id: f.id,
+            revision: f.revision,
+            cv: f.contribution,
+            letter: f.contribution,
+            wordingApproved: false,
+          });
+        else if (!on) draft.facts = draft.facts.filter((p) => p.id !== f.id);
+        draw();
+        panelFocus('fact-' + f.id);
+      });
+      chooser.input.dataset.packetFocus = 'fact-' + f.id;
+      panel.append(chooser.l, el('p', f.source + ' · confirmed ' + f.confirmedAt));
+    }
+    draft.facts.forEach((p, index) => {
+      const f = context.facts.find((f) => f.id === p.id);
+      if (!f) return;
+      const group = el('fieldset');
+      group.append(el('legend', String(index + 1) + '. ' + f.contribution));
+      const approve = tick('I confirm my revised wording matches this fact', p.wordingApproved, (v) => {
+        p.wordingApproved = v;
+      });
+      for (const [k, label] of [
+        ['cv', 'CV wording'],
+        ['letter', 'Cover letter wording'],
+      ] as const) {
+        group.append(
+          field(
+            label,
+            p[k],
+            (v) => {
+              p[k] = v;
+              p.wordingApproved = false;
+              approve.input.checked = false;
+            },
+            2000,
+          ),
+        );
+      }
+      group.append(el('p', 'Leave either field empty to omit this fact from that document.'), approve.l);
+      if (index > 0)
+        group.append(
+          button('Move fact earlier', () => {
+            [draft.facts[index - 1], draft.facts[index]] = [p, draft.facts[index - 1]];
+            draw();
+          }),
+        );
+      panel.append(group);
+    });
+    panel.append(
+      button(
+        'Review CV and cover letter',
+        () =>
+          action(async () => {
+            const result = await api.preview(draft);
+            if (!alive) return;
+            if (result.questions.length) {
+              notice = result.questions.join(' ');
+            } else {
+              preview = result;
+              notice = '';
+            }
+          }),
+        true,
+      ),
+    );
+  }
+  async function action(work: () => Promise<void>) {
+    if (busy || !alive) return;
+    busy = true;
+    host.setAttribute('aria-busy', 'true');
+    for (const b of host.querySelectorAll('button,input,textarea,select'))
+      (b as HTMLButtonElement).disabled = true;
+    try {
+      await work();
+    } catch (e) {
+      if (!alive) return;
+      const code = typeof e === 'object' && e !== null && 'code' in e ? String(e.code) : '';
+      if (['stale_fact', 'stale_evidence', 'packet_conflict', 'packet_review_expired'].includes(code)) {
+        remember(null);
+        preview = null;
+        notice =
+          'The reviewed version can no longer be saved. Check the latest listing and facts, then review again.';
+        try {
+          context = await api.context(scope);
+          if (alive && draft) correct(draft);
+        } catch {
+          notice = 'Current evidence could not be read. Return to this listing and try again.';
+        }
+      } else
+        notice = pending
+          ? 'Kareero could not confirm this save. Check the same save before starting another.'
+          : 'Kareero could not complete this action. You can try again.';
+    } finally {
+      if (alive) {
+        busy = false;
+        host.removeAttribute('aria-busy');
+        draw(true);
+      }
+    }
+  }
+  function accept(value: Saved) {
+    saved = value;
+    preview = null;
+    remember(null);
+    notice = '';
+    const summary = {
+      version: value.version,
+      savedAt: value.savedAt,
+      operationId: value.operation.operationId,
+    };
+    context.history = [summary, ...context.history.filter((v) => v.operationId !== summary.operationId)].sort(
+      (a, b) => b.version - a.version,
+    );
+  }
+  function save(op: Operation) {
+    return action(async () => {
+      remember(op);
+      const done = await api.save(op);
+      if (alive) accept(done);
+    });
+  }
+  function panelFocus(key: string) {
+    [...host.querySelectorAll<HTMLElement>('[data-packet-focus]')]
+      .find((el) => el.dataset.packetFocus === key)
+      ?.focus();
+  }
+  function draw(focus = false) {
+    if (!alive) return;
+    const panel = el('section');
+    panel.className = 'packet-editor';
+    const heading = el('h2', 'Application packet');
+    heading.tabIndex = -1;
+    panel.append(heading);
+    const message = el('p', notice);
+    message.setAttribute('role', 'status');
+    panel.append(message);
+    if (!context) {
+      panel.append(button('Load packet', load));
+    } else if (pending) {
+      panel.append(
+        el('p', 'Checking a specific save keeps the same reviewed contents.'),
+        button(
+          'Check this save',
+          () =>
+            action(async () => {
+              const op = pending!;
+              const done = await api.check(op);
+              if (!alive) return;
+              if (done) accept(done);
+              else {
+                checkedAbsent = true;
+                notice = 'No receipt was found for this save.';
+              }
+            }),
+          true,
+        ),
+      );
+      if (checkedAbsent)
+        panel.append(
+          button('Retry the same save', () => {
+            void save(pending!);
+          }),
+        );
+    } else if (saved) {
+      panel.append(
+        el('h3', 'Version ' + saved.version),
+        el('p', 'Saved ' + saved.savedAt + ' · evidence reviewed ' + saved.reviewed.reviewedAt),
+        exact(saved.reviewed),
+      );
+      panel.append(
+        button(
+          'Export Word documents',
+          () =>
+            action(async () => {
+              const paths = await api.export(scope, saved!.operation.operationId);
+              if (alive)
+                notice = 'Files saved on this device. CV: ' + paths.cv + ' · Cover letter: ' + paths.letter;
+            }),
+          true,
+        ),
+        button('Review application', () => {
+          if (!saved) return;
+          closeApplication = mountApplicationSend(host, {...scope,operationId:saved.operation.operationId}, () => {
+            closeApplication?.();closeApplication=null;draw(true);
+          });
+        }),
+        button('Revise this version', () =>
+          action(async () => {
+            const current = await api.context(scope);
+            if (!alive) return;
+            context = current;
+            notice = '';
+            correct(saved!.reviewed.draft);
+          }),
+        ),
+      );
+    } else if (preview?.operation) {
+      const op = preview.operation;
+      panel.append(
+        el('h3', 'Review both documents'),
+        exact(preview.reviewed),
+        button(
+          'Save reviewed version',
+          () => {
+            void save(op);
+          },
+          true,
+        ),
+        button('Return to editing', () => {
+          preview = null;
+          notice = '';
+          draw(true);
+        }),
+      );
+    } else editor(panel);
+    if (context && !pending && context.history.length) {
+      const history = el('section');
+      history.append(el('h3', 'Saved versions'));
+      for (const item of context.history)
+        history.append(
+          button('Open version ' + item.version + ' · ' + item.savedAt, () =>
+            action(async () => {
+              const value = await api.get(scope, item.operationId);
+              if (alive) accept(value);
+            }),
+          ),
+        );
+      panel.append(history);
+    }
+    panel.append(button('Back to listing', back));
+    host.replaceChildren(panel);
+    if (focus) heading.focus();
+  }
+  function load() {
+    void action(async () => {
+      const current = await api.context(scope);
+      if (!alive) return;
+      context = current;
+      draft = blank(current);
+      notice = '';
+    });
+  }
+  host.textContent = 'Loading packet…';
+  load();
+  return {
+    dispose() {
+      alive = false;
+      closeApplication?.();
+    },
+  };
+}

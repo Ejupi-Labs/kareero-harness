@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { trimUnicodeWhitespace } from './unicode-whitespace';
 import { isGoalId } from './local-goals';
 
 export type FactKind = 'project' | 'employment';
@@ -14,8 +15,6 @@ export type ConfirmationResult = Committed | { outcome: 'failure'; code: Failure
 export type ReadResult<T> = { ok: true; value: T } | { ok: false };
 export type Validation = { ok: true; kind: FactKind; contribution: string; source: string } | { ok: false; field: FactField; message: string };
 type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-const whiteEdges = /^\p{White_Space}+|\p{White_Space}+$/gu;
-const trim = (s: string) => s.replace(whiteEdges, '');
 const object = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const exact = (v: Record<string, unknown>, keys: string[]) => Object.keys(v).length === keys.length && keys.every((key) => Object.hasOwn(v, key));
 function scalar(s: string): boolean {
@@ -28,8 +27,8 @@ function scalar(s: string): boolean {
 }
 export function validateFact(kind: unknown, rawContribution: string, rawSource: string): Validation {
   if (kind !== 'project' && kind !== 'employment') return { ok: false, field: 'kind', message: 'Choose Project or Employment.' };
-  const contribution = trim(rawContribution.replace(/\r\n?/g, '\n'));
-  const source = trim(rawSource);
+  const contribution = trimUnicodeWhitespace(rawContribution.replace(/\r\n?/g, '\n'));
+  const source = trimUnicodeWhitespace(rawSource);
   if (!scalar(contribution) || contribution.includes('\0')) return { ok: false, field: 'contribution', message: 'Use valid text without null characters.' };
   if (!contribution) return { ok: false, field: 'contribution', message: 'Enter what you did.' };
   if ([...contribution].length > 2000) return { ok: false, field: 'contribution', message: 'Use 2,000 characters or fewer.' };

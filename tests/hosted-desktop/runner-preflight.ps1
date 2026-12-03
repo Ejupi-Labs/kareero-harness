@@ -35,12 +35,12 @@ try {
   try { $reader = [IO.BinaryReader]::new($f); if($reader.ReadUInt16() -ne 0x5A4D){throw 'ARTIFACT_NOT_PE'};$f.Position=0x3c;$offset=$reader.ReadInt32();if($offset -lt 64 -or $offset -gt ($f.Length-6)){throw 'ARTIFACT_NOT_PE'};$f.Position=$offset;if($reader.ReadUInt32() -ne 0x4550){throw 'ARTIFACT_NOT_PE'};$machine=$reader.ReadUInt16() } finally {$f.Dispose()}
   $versions = @(); foreach($key in @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}','HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}')) { $v=(Get-ItemProperty -LiteralPath $key -Name pv -ErrorAction SilentlyContinue).pv; if($v -match '^\d+\.\d+\.\d+\.\d+$' -and $v -ne '0.0.0.0'){$versions += $v} }
   $result = [ordered]@{
-    schema='kar13-runner-preflight-v1'; userProof=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($UserNonce + ':' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value))).ToLowerInvariant(); machine=('{0:X4}' -f $machine); artifactSha256=(Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant(); artifactBytes=$item.Length
+    schema='windows-desktop-preflight-v1'; userProof=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($UserNonce + ':' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value))).ToLowerInvariant(); machine=('{0:X4}' -f $machine); artifactSha256=(Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant(); artifactBytes=$item.Length
     osArchitecture=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString(); processArchitecture=[Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
     sessionKnown=$sessionKnown; sameActiveConsole=($sessionKnown -and $console -ne [uint32]::MaxValue -and $session -eq $console)
     inputDesktopOpened=($desktop -ne [IntPtr]::Zero); inputDesktopDefault=($inputName -eq 'Default'); sameThreadDesktop=($null -ne $inputName -and $inputName -eq $threadName)
     runnerElevated=$elevated; runnerIntegrityRid=$integrity; registeredWebViewVersions=@($versions | Sort-Object -Unique)
-    actualAppToken='UNMEASURED'; actualWebViewPath='UNMEASURED'; interactiveInput='UNMEASURED'; supportedOwner='NOT_IMPLEMENTED'; a3='INCOMPLETE'; a6='INCOMPLETE'
+    actualAppToken='UNMEASURED'; actualWebViewPath='UNMEASURED'; interactiveInput='UNMEASURED'; supportedOwner='NOT_IMPLEMENTED'; coldReopen='INCOMPLETE'; displayChecks='INCOMPLETE'
   }
   $result | ConvertTo-Json -Compress
   if($machine -ne 0xAA64){throw 'ARTIFACT_NOT_ARM64'}

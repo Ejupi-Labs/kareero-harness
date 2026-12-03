@@ -426,7 +426,7 @@ async function verifyProxyMode(env){
 }
 export function validateAcceptanceObservation(observation,entries){
   const roles=['driver','app','network','renderer','other'],keys=['processes','routeRestricted','routeNonloopback','sameNet','differentNet','currentUnix','outerUnix','currentInet','outerInet','currentNetlink','outerNetlink','unmatched','peerOwned','peerUnknown'];
-  if(!observation||observation.schema!=='kar13-offline-observer-v1'||!['AVAILABLE','UNAVAILABLE'].includes(observation.peerDiagnostic)||!['NONLOOPBACK_OBSERVED','NONE_OBSERVED','UNKNOWN'].includes(observation.inetExposure)||!observation.roles||Object.keys(observation.roles).sort().join()!==[...roles].sort().join()||!Array.isArray(entries))fail('OFFLINE_CHECK_UNAVAILABLE');
+  if(!observation||observation.schema!=='offline-route-observer-v1'||!['AVAILABLE','UNAVAILABLE'].includes(observation.peerDiagnostic)||!['NONLOOPBACK_OBSERVED','NONE_OBSERVED','UNKNOWN'].includes(observation.inetExposure)||!observation.roles||Object.keys(observation.roles).sort().join()!==[...roles].sort().join()||!Array.isArray(entries))fail('OFFLINE_CHECK_UNAVAILABLE');
   for(const role of roles){
     const c=observation.roles[role],expected=entries.filter(e=>e.role===role).length;
     if(!c||Object.keys(c).sort().join()!==[...keys].sort().join()||keys.some(k=>!Number.isSafeInteger(c[k])||c[k]<0||c[k]>4096)||c.processes!==expected||c.processes!==c.routeRestricted+c.routeNonloopback||c.processes!==c.sameNet+c.differentNet||c.peerOwned+c.peerUnknown!==c.currentUnix+c.outerUnix)fail('OFFLINE_CHECK_UNAVAILABLE');
@@ -508,7 +508,7 @@ async function audit(driverPid,artifact,expectedSha,netId,baseline,auxiliary,wor
   if(mode==='offline-diagnostic'){
     const entries=info.map(p=>({pid:p.pid,start:p.start,role:p.pid===driverPid?'driver':p.pid===apps[0].pid?'app':basename(p.exe)==='WebKitNetworkProcess'?'network':basename(p.exe)==='WebKitWebProcess'?'renderer':'other'}));
     let observation;try{const {stdout}=await exec('/usr/bin/python3',[join(work,'fixture','offline-observer.py'),JSON.stringify(entries),String(driverPid)],{timeout:5000,maxBuffer:16384});observation=JSON.parse(stdout)}catch{fail('OFFLINE_OBSERVER_UNAVAILABLE')}
-    if(observation?.schema!=='kar13-offline-observer-v1')fail('OFFLINE_OBSERVER_UNAVAILABLE');
+    if(observation?.schema!=='offline-route-observer-v1')fail('OFFLINE_OBSERVER_UNAVAILABLE');
     const error=new CapabilityUnavailable('OFFLINE_DIAGNOSTIC_CAPTURED');error.socketObservation=observation;throw error;
   }
   return {app:apps[0],web,driverStart:outer.start,listeners,family:[...info,...auxiliaries]};
@@ -518,7 +518,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
   return async function openOwner({scenario,startupMotion}){
     if(!allowedScenario.test(scenario||''))fail('SCENARIO_INVALID','not-launched');
     if(!['system','reduce'].includes(startupMotion))fail('STARTUP_MOTION_UNAVAILABLE','not-launched');
-    if(startupMotion==='reduce'&&(mode!=='ordinary'||scenario!=='a6-reduced-startup'||!media?.controller))fail('STARTUP_MOTION_UNAVAILABLE','not-launched');
+    if(startupMotion==='reduce'&&(mode!=='ordinary'||scenario!=='reduced-startup'||!media?.controller))fail('STARTUP_MOTION_UNAVAILABLE','not-launched');
     if(active)fail('PRIOR_OWNER_ACTIVE','not-launched');
     if(await hash(artifact)!==artifactSha256)fail('ARTIFACT_CHANGED','not-launched');
     if(await hash(driver)!==driverSha256)fail('DRIVER_CHANGED','not-launched');
@@ -578,7 +578,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
       if(mode==='ordinary')custody=await prepareLibraryCustody();
       await phase('session-request');
       let sampler=null,startupSample=null,startupCandidates=null,created,sessionRequestAt,sessionReturnedAt;
-      if(observeStartup&&mode==='ordinary'&&scenario==='a6-reduced-startup'&&startupMotion==='reduce'){
+      if(observeStartup&&mode==='ordinary'&&scenario==='reduced-startup'&&startupMotion==='reduce'){
         let sampleCount=0;
         const verifyWrapper=async()=>{
           const p=await processInfo(child.pid),inode=(await stat(`/proc/${child.pid}`,{bigint:true})).ino.toString();
@@ -625,7 +625,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
       const initialAuditMs=performance.now()-initialAuditAt;
       const webIdentity=scope.web.map(p=>[p.pid,p.start,p.exe,p.sha256,p.seccomp,p.mnt]).sort((a,b)=>a[0]-b[0]);
       let fastState=null;
-      if(mode==='ordinary'&&['a6-early','a6-inflight'].includes(scenario)){
+      if(mode==='ordinary'&&['create-during-entrance','reduce-during-entrance'].includes(scenario)){
         fastState={app:await executableSnapshot(artifact,false),driver:await executableSnapshot(driver,false),native:await executableSnapshot(await realpath('/usr/bin/WebKitWebDriver'),true),web:new Map()};
         await verifyExecutableSnapshot(fastState.app,scope.app.pid);await verifyExecutableSnapshot(fastState.driver,child.pid);
         for(const p of scope.web){const snapshot=await executableSnapshot(p.exe,true);await verifyExecutableSnapshot(snapshot,p.pid);if(await processStart(p.pid)!==p.start)fail('WEBKIT_IDENTITY_CHANGED');fastState.web.set(p.pid,{start:p.start,exe:p.exe,sha256:p.sha256,snapshot})}
@@ -694,7 +694,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
           return media.controller.set(feature,value);
         },
         async setTextScale(setting){
-          if(mode!=='ordinary'||scenario!=='a6-narrow'||setting!=='gtk-xft-192'||!media?.controller)fail('TEXT_SCALE_UNAVAILABLE');
+          if(mode!=='ordinary'||scenario!=='narrow-keyboard-layout'||setting!=='gtk-xft-192'||!media?.controller)fail('TEXT_SCALE_UNAVAILABLE');
           const geometry=async()=>{const {stdout}=await exec('/usr/bin/xdotool',['getwindowgeometry','--shell',windowId],{timeout:3000,maxBuffer:1024});return {width:Number(stdout.match(/^WIDTH=(\d+)$/m)?.[1]),height:Number(stdout.match(/^HEIGHT=(\d+)$/m)?.[1])}};
           const before=await geometry();if(before.width!==600||before.height!==480)fail('VIEWPORT_UNAVAILABLE');
           settingsDirty=true;const settingReceipt=await media.controller.setTextScale(setting);
@@ -728,7 +728,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
           let observation,control;
           try{
             const first=await exec('/usr/bin/python3',[join(work,'fixture','offline-observer.py'),JSON.stringify(entries),String(child.pid),'--acceptance'],{timeout:7000,maxBuffer:16384});observation=JSON.parse(first.stdout);
-            const second=await exec('/usr/bin/python3',[join(work,'fixture','offline-observer.py'),'--control',process.env.KAR13_TARGET],{timeout:5000,maxBuffer:1024});control=JSON.parse(second.stdout);
+            const second=await exec('/usr/bin/python3',[join(work,'fixture','offline-observer.py'),'--control',process.env.KAREERO_DESKTOP_TARGET],{timeout:5000,maxBuffer:1024});control=JSON.parse(second.stdout);
           }catch{fail('OFFLINE_CHECK_UNAVAILABLE')}
           const after=await binding(false);
           if(!sameBinding(before,after))fail('OFFLINE_BINDING_CHANGED');
@@ -736,7 +736,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
           const exposure=validateAcceptanceObservation(observation,entries);
           if(exposure==='NONLOOPBACK_OBSERVED')fail('EXTERNAL_NETWORK_SOCKET_OBSERVED');
           if(exposure!=='NONE_OBSERVED')fail('INTERNET_SOCKET_UNCLASSIFIED');
-          if(control?.schema!=='kar13-offline-control-v1'||control.loopbackOnly!==true||control.result!=='NO_ROUTE')fail('OFFLINE_CONTROL_UNAVAILABLE');
+          if(control?.schema!=='offline-route-control-v1'||control.loopbackOnly!==true||control.result!=='NO_ROUTE')fail('OFFLINE_CONTROL_UNAVAILABLE');
           return {inside:'NO_ROUTE',routes:'LOOPBACK_IPV4_IPV6',proxy:'NONE_OBSERVED',inet:'NO_NONLOOPBACK_OBSERVED',localIpc:'UNKNOWN',hostIpcRelay:'NOT_MEASURED'};
         },
         async close(){
@@ -806,7 +806,7 @@ export function createOwnerFactory({artifact,driver,work,artifactSha256,driverSh
         }
       };
     }catch(error){
-      // Diagnostic startup recovery is distinct from the normal A3 close gesture.
+      // Diagnostic startup recovery is distinct from the normal coldReopen close gesture.
       // A DELETE response alone never establishes process or stream closure.
       let disposition=await recoverStartup({sessionId,mark:phase,
         deleteSession:async id=>{if(['ordinary','offline-diagnostic','offline-acceptance'].includes(mode))await ownedLoopbackListeners(child.pid,ports[0],ports[1],nativeDriverSha256);return request(ports[0],'DELETE',`/session/${encodeURIComponent(id)}`,undefined,5000)},

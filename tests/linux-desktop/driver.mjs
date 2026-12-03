@@ -8,7 +8,7 @@ export function createDriver({openOwner,inputPolicy='normal'}) {
   if(!['normal','create-review','create-observe'].includes(inputPolicy))fail('INPUT_POLICY_INVALID','not-launched');
   return async function startSession({scenario,startupMotion='system'} = {}) {
     if (typeof scenario !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(scenario)) fail('SCENARIO_INVALID','not-launched');
-    if(['create-review','create-observe'].includes(inputPolicy)&&scenario!=='a6-narrow')fail('SCENARIO_INVALID','not-launched');
+    if(['create-review','create-observe'].includes(inputPolicy)&&scenario!=='narrow-keyboard-layout')fail('SCENARIO_INVALID','not-launched');
     if (!['system','reduce'].includes(startupMotion)) fail('STARTUP_MOTION_UNSUPPORTED','not-launched');
     const startSessionAt=performance.now();
     const owner = await openOwner({scenario,startupMotion});
@@ -74,7 +74,7 @@ export function createDriver({openOwner,inputPolicy='normal'}) {
     }
     async function guarded(fn,options) {
       const fast=options!==undefined;
-      if(fast&&(!options||Object.keys(options).join()!=='guard'||options.guard!=='timed'||!['a6-early','a6-inflight'].includes(scenario)||typeof owner.bindTimed!=='function'||timedInvalid))fail('TIMED_BINDING_UNAVAILABLE');
+      if(fast&&(!options||Object.keys(options).join()!=='guard'||options.guard!=='timed'||!['create-during-entrance','reduce-during-entrance'].includes(scenario)||typeof owner.bindTimed!=='function'||timedInvalid))fail('TIMED_BINDING_UNAVAILABLE');
       if(fast)timedPending=true;
       let before;try{before=await bind(fast)}catch(error){throw guardError(error,'BEFORE_BIND')}
       let value,error;
@@ -133,7 +133,7 @@ export function createDriver({openOwner,inputPolicy='normal'}) {
         }finally{timing.captureMs+=performance.now()-start}
       },
       async startupPaintSample(){
-        if(scenario!=='a6-reduced-startup'||!anchor)fail('STARTUP_SAMPLE_GUARD_FAILED');
+        if(scenario!=='reduced-startup'||!anchor)fail('STARTUP_SAMPLE_GUARD_FAILED');
         let r;try{r=await guarded(async()=>{if(typeof owner.startupPaintSample!=='function')fail('STARTUP_SAMPLE_UNAVAILABLE');const physical=await owner.startupPaintSample();const metrics=await call('POST','/execute/sync',{script:'return {width:window.innerWidth,height:window.innerHeight,dpr:window.devicePixelRatio};',args:[]});return {physical,metrics}})}
         catch(error){if(error?.code==='STARTUP_SAMPLE_UNAVAILABLE'&&['BEFORE_BIND','AFTER_BIND'].includes(error.guardStage))error.code='STARTUP_SAMPLE_GUARD_FAILED';throw error}
         try{
@@ -146,7 +146,7 @@ export function createDriver({openOwner,inputPolicy='normal'}) {
       },
       // These bindings bracket retrieval, not the earlier passive captures.
       async startupPaintCandidates(){
-        if(scenario!=='a6-reduced-startup'||!anchor)fail('STARTUP_SAMPLE_GUARD_FAILED');
+        if(scenario!=='reduced-startup'||!anchor)fail('STARTUP_SAMPLE_GUARD_FAILED');
         let r;try{r=await guarded(async()=>{if(typeof owner.startupPaintCandidates!=='function')fail('STARTUP_SAMPLE_UNAVAILABLE');const observed=await owner.startupPaintCandidates();const metrics=await call('POST','/execute/sync',{script:'return {width:window.innerWidth,height:window.innerHeight,dpr:window.devicePixelRatio};',args:[]});return {observed,metrics}})}
         catch(error){if(error?.code==='STARTUP_SAMPLE_UNAVAILABLE'&&['BEFORE_BIND','AFTER_BIND'].includes(error.guardStage))error.code='STARTUP_SAMPLE_GUARD_FAILED';throw error}
         try{
@@ -170,14 +170,14 @@ export function createDriver({openOwner,inputPolicy='normal'}) {
         if(!Array.isArray(actions)||!actions.length||actions.length>4)fail('INPUT_INVALID');
         if(['create-review','create-observe'].includes(inputPolicy)){
           const source=actions[0],items=source?.actions;
-          if(options!==undefined||createCaptureAttempted||createTabs>=6||actions.length!==1||!source||Object.keys(source).sort().join()!=='actions,id,type'||source.type!=='key'||source.id!=='a6-keyboard'||!Array.isArray(items)||items.length!==2||items[0]?.type!=='keyDown'||items[1]?.type!=='keyUp'||items.some(a=>Object.keys(a).sort().join()!=='type,value'||a.value!=='\uE004'))fail('INPUT_POLICY_INVALID');
+          if(options!==undefined||createCaptureAttempted||createTabs>=6||actions.length!==1||!source||Object.keys(source).sort().join()!=='actions,id,type'||source.type!=='key'||source.id!=='desktop-keyboard'||!Array.isArray(items)||items.length!==2||items[0]?.type!=='keyDown'||items[1]?.type!=='keyUp'||items.some(a=>Object.keys(a).sort().join()!=='type,value'||a.value!=='\uE004'))fail('INPUT_POLICY_INVALID');
           createTabReturned=false;createTabs++;
           const r=await guarded(()=>call('POST','/actions',{actions}));createTabReturned=true;return {bindingBefore:r.before,bindingAfter:r.after};
         }
         const wheel=actions.some(s=>s?.type==='wheel');
         if(wheel){
           const s=actions[0],a=s?.actions?.[0];
-          if(options!==undefined||!['a6-600x480','a6-narrow'].includes(scenario)||actions.length!==1||!s||Object.keys(s).sort().join()!=='actions,id,type'||s.type!=='wheel'||s.id!=='a6-scroll'||!Array.isArray(s.actions)||s.actions.length!==1||!a||Object.keys(a).sort().join()!=='deltaX,deltaY,duration,origin,type,x,y'||a.type!=='scroll'||a.origin!=='viewport'||a.deltaX!==0||a.duration!==0||![a.x,a.y,a.deltaY].every(Number.isSafeInteger)||a.x<0||a.y<0||Math.abs(a.deltaY)<1||Math.abs(a.deltaY)>480)fail('INPUT_INVALID');
+          if(options!==undefined||!['minimum-keyboard-layout','narrow-keyboard-layout'].includes(scenario)||actions.length!==1||!s||Object.keys(s).sort().join()!=='actions,id,type'||s.type!=='wheel'||s.id!=='desktop-wheel'||!Array.isArray(s.actions)||s.actions.length!==1||!a||Object.keys(a).sort().join()!=='deltaX,deltaY,duration,origin,type,x,y'||a.type!=='scroll'||a.origin!=='viewport'||a.deltaX!==0||a.duration!==0||![a.x,a.y,a.deltaY].every(Number.isSafeInteger)||a.x<0||a.y<0||Math.abs(a.deltaY)<1||Math.abs(a.deltaY)>480)fail('INPUT_INVALID');
           const r=await guarded(async()=>{const viewport=await call('POST','/execute/sync',{script:'return {width:window.innerWidth,height:window.innerHeight};',args:[]});if(!Number.isFinite(viewport?.width)||!Number.isFinite(viewport?.height)||a.x>=viewport.width||a.y>=viewport.height)fail('INPUT_INVALID');try{return await call('POST','/actions',{actions})}catch(error){if(error?.protocol?.classification==='HTTP_ERROR'&&['UNSUPPORTED_OPERATION','UNKNOWN_COMMAND'].includes(error.protocol.webdriverError)){const classified=new CapabilityUnavailable(error.protocol.webdriverError);classified.protocol=error.protocol;throw classified}throw error}});
           return {bindingBefore:r.before,bindingAfter:r.after};
         }
@@ -193,7 +193,7 @@ export function createDriver({openOwner,inputPolicy='normal'}) {
       },
       async setMediaBound(feature,value,options) {
         if(typeof owner.setMedia!=='function')fail('MEDIA_UNAVAILABLE');
-        if(options!==undefined&&scenario!=='a6-inflight')fail('TIMED_BINDING_UNAVAILABLE');
+        if(options!==undefined&&scenario!=='reduce-during-entrance')fail('TIMED_BINDING_UNAVAILABLE');
         const r=await guarded(()=>owner.setMedia(feature,value),options);
         if(r.value?.source!=='gtk-xsettings'||!Number.isFinite(r.value.appliedMonotonicMs)||r.value.appliedMonotonicMs<r.before.monotonicMs||r.value.appliedMonotonicMs>r.after.monotonicMs){if(options!==undefined)timedInvalid=true;fail('MEDIA_RECEIPT_INVALID')}
         return {value:r.value,bindingBefore:r.before,bindingAfter:r.after};

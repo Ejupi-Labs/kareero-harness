@@ -1,0 +1,354 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createVacancyAdapter, type ReadRequest, type Vacancy, type VacancyResult } from './vacancy-reads';
+import { mountVacancySearch } from './vacancy-search';
+import { mountApp } from './main';
+
+const goal = '123e4567-e89b-42d3-a456-426614174000';
+const otherGoal = '123e4567-e89b-42d3-a456-426614174001';
+const at = '2026-11-29T13:40:00.123456Z';
+const lead: Vacancy = {
+  jobUrl: null, jobOpenKey: null, countries: [],
+  listingId: 'data-45', title: 'Environmental internship', employer: null, locationClass: 'physical_ch',
+  locationText: 'Basel', employmentType: 'internship', activeInIndex: true,
+  sources: [{ postingId: 'posting-1', sourceId: 'original-32', openKey: 'key-92', sourceName: 'Synthetic careers', sourceKind: 'employer',
+    sourceUrl: 'https://careers.example.org/jobs/45', linkStatus: 'https', availability: 'uncertain',
+    freshness: 'stale', observedOpenAt: at, verifiedOpenAt: null, lastSeenAt: at, publishedAt: null }],
+  matchedLocation: { canton: 'BS', basis: 'observation', sourceId: 'original-32', sourceJobId: 'posting-1', sourceUrl: null, locationText: 'Basel' },
+};
+const brief: ReadRequest = { operation: 'search', goalId: goal, terms: 'environmental', canton: 'BS', location: 'physical_ch', internshipOnly: true };
+const fields = [{ name: 'q', value: 'environmental' }, { name: 'canton', value: 'BS' }, { name: 'contract_type', value: 'internship' },
+  { name: 'location_class', value: 'physical_ch' }, { name: 'limit', value: '5' }];
+const review = { goalId: goal, reviewId: 'review:1', provider: 'Panta', operation: 'search', retry: false, fields };
+const page: VacancyResult = { goalId: goal, readId: 'review:1', status: 'matches', receivedAt: at, leads: [lead],
+  hasMore: true, canReadNext: true, canReadDetail: true, canRetry: false, errorCode: null, retryAfterMs: null,
+  loaded: 1, excluded: 0, unresolved: 0, duplicates: 0, snapshotAt: null, interpretedTerms: ['environmental'], queryChanged: false, localUpdate: null };
+const kept = { goalId: goal, vacancyId: 'saved:1', provider: 'Panta', lead, observedAt: at, lastCheckedAt: at,
+  state: 'observed', previousObservation: null, lastCheckErrorCode: null };
+
+type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
+function localReplies(): Record<string, unknown> {
+  return { list_goal_vacancies: { vacancies: [] }, prepare_vacancy_read: review, dismiss_vacancy_read: true,
+    confirm_vacancy_read: page, keep_goal_vacancy: kept, get_goal_vacancy: kept, open_vacancy_source: true };
+}
+function deferred() {
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise<unknown>(done => { resolve = done; });
+  return { promise, resolve };
+}
+const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+const cleanups: (() => void)[] = [];
+function setup(replies = localReplies(), goalId = goal, root = document.createElement('div')) {
+  const call = vi.fn<Call>(async command => {
+    if (!Object.hasOwn(replies, command)) throw new Error('Unexpected ' + command);
+    return replies[command];
+  });
+  document.body.append(root);
+  const mounted = mountVacancySearch(root, goalId, createVacancyAdapter(call));
+  cleanups.push(mounted.dispose);
+  const button = (label: string) => {
+    const found = Array.from(root.querySelectorAll('button')).find(item => item.textContent === label);
+    if (!found) throw new Error('No button ' + label);
+    return found;
+  };
+  return { root, button, call, replies, dispose: mounted.dispose };
+}
+afterEach(() => {
+  for (const dispose of cleanups.splice(0)) dispose();
+  document.body.replaceChildren();
+});
+type View = ReturnType<typeof setup>;
+function enter(view: View) {
+  view.button('Search Swiss vacancies').click();
+  view.root.querySelector<HTMLInputElement>('[name=terms]')!.value = 'environmental';
+  view.root.querySelector<HTMLSelectElement>('[name=canton]')!.value = 'BS';
+  view.root.querySelector<HTMLSelectElement>('[name=location]')!.value = 'physical_ch';
+  view.root.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked = true;
+  view.root.querySelector('form')!.requestSubmit();
+}
+async function search(view: View) {
+  enter(view);
+  await flush();
+  view.button('Search with Panta').click();
+  await flush();
+}
+const calls = (view: View, name: string) => view.call.mock.calls.filter(([cmd]) => cmd === name);
+
+describe('Swiss vacancy review and local goal references', () => {
+  it('enters from a confirmed saved goal and clears its pending consent on return to Today', async () => {
+    const root = document.createElement('div');
+    document.body.append(root);
+    const heldGoal = { id: goal, title: 'Private saved title', aim: 'Private aim', createdAt: at };
+    const native = vi.fn<Call>(async cmd => localReplies()[cmd]);
+    const { dispose } = mountApp(root, {
+      entrance: false, adapter: {
+        today: async () => ({ ok: true, value: heldGoal }), get: async () => ({ ok: true, value: heldGoal }),
+        listSavedGoals: async () => ({ ok: true, value: { goals: [heldGoal], nextGoalId: null } }),
+        create: async () => { throw new Error('Unexpected save'); },
+      }, vacancyAdapter: createVacancyAdapter(native),
+    });
+    cleanups.push(dispose);
+    await flush();
+    expect(native).not.toHaveBeenCalled();
+    root.querySelector<HTMLButtonElement>('[data-action=open-recent]')!.click(); await flush();
+    expect(root.textContent).toContain(heldGoal.title);
+    const launch = Array.from(root.querySelectorAll('button')).find(b => b.textContent === 'Search Swiss vacancies')!;
+    launch.click();
+    const terms = root.querySelector<HTMLInputElement>('[name=terms]')!;
+    expect(terms.value).toBe('');
+    terms.value = 'environmental'; root.querySelector<HTMLSelectElement>('[name=canton]')!.value = 'BS';
+    root.querySelector<HTMLSelectElement>('[name=location]')!.value = 'physical_ch';
+    root.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked = true;
+    root.querySelector('form')!.requestSubmit(); await flush();
+    expect(root.textContent).toContain('Review your Panta request');
+    root.querySelector<HTMLButtonElement>('[data-action=back-detail]')!.click(); await flush();
+    expect(native.mock.calls.map(([cmd]) => cmd)).toEqual(['list_goal_vacancies','prepare_vacancy_read','dismiss_vacancy_read']);
+    expect(JSON.stringify(native.mock.calls)).not.toContain('Private');
+    expect(root.querySelector('h1')?.textContent).toBe('Today');
+  });
+  it('reviews only manually chosen values and allows local dismissal with no provider read', async () => {
+    const view = setup();
+    await flush();
+    expect(view.call.mock.calls).toEqual([['list_goal_vacancies', { input: { goalId: goal } }]]);
+    enter(view); await flush();
+    expect(calls(view, 'prepare_vacancy_read')).toEqual([['prepare_vacancy_read', { input: brief }]]);
+    for (const value of ['Panta', 'environmental', 'Basel-Stadt (BS)', 'physical_ch', 'internship', '5']) {
+      expect(view.root.textContent).toContain(value);
+    }
+    expect(document.activeElement?.textContent).toBe('Review your Panta request');
+    view.button('Keep working locally').click();
+    await flush();
+    expect(calls(view, 'dismiss_vacancy_read')).toEqual([['dismiss_vacancy_read', { input: { goalId: goal, reviewId: 'review:1' } }]]);
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(0);
+  });
+
+  it('checks evidence, keeps the selected reference, and reopens it locally under the same goal', async () => {
+    const view = setup(); await search(view);
+    expect(calls(view, 'confirm_vacancy_read')[0]).toEqual(['confirm_vacancy_read', { input: { goalId: goal, reviewId: 'review:1' } }]);
+    expect(view.root.textContent).toContain('Synthetic careers');
+    expect(view.root.textContent).toContain('uncertain');
+    expect(view.root.textContent).toContain('Verified openUnknown');
+    expect(view.root.textContent).toContain('original-32');
+    expect(view.root.querySelector('a')).toBeNull();
+    view.button('Save with this goal').click(); await flush();
+    expect(calls(view, 'keep_goal_vacancy')[0][1]).toEqual({ input: { goalId: goal, readId: 'review:1', listingId: 'data-45' } });
+    view.replies.list_goal_vacancies = { vacancies: [kept] };
+    view.button('Back to saved vacancies').click(); await flush();
+    view.button('Open Environmental internship').click(); await flush();
+    expect(calls(view, 'get_goal_vacancy')[0][1]).toEqual({ input: { goalId: goal, vacancyId: 'saved:1' } });
+    expect(view.root.textContent).toContain('Saved evidence from');
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+
+  it('requires a separate grant for one detail and retains the original timestamps on a missing detail', async () => {
+    const view = setup(); await search(view);
+    view.replies.prepare_vacancy_read = { ...review, reviewId: 'review:2', operation: 'detail', fields: [{ name: 'id', value: lead.listingId }] };
+    view.button('Review detail request').click(); await flush();
+    expect(view.root.textContent).toContain('Panta listing ID');
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+    view.replies.confirm_vacancy_read = { ...page, readId: 'review:2', status: 'failed', errorCode: 'missing_detail',
+      leads: [], canReadDetail: false, canReadNext: false, hasMore: false, loaded: null, excluded: null, unresolved: null, duplicates: null };
+    view.button('Read details with Panta').click(); await flush();
+    expect(view.root.textContent).toContain('Its current availability is unknown');
+    expect(view.root.textContent).toContain('Previously received');
+    expect(view.root.textContent).toContain(at);
+    expect(view.root.querySelector('article')?.textContent).toContain(lead.title);
+  });
+
+  it('opens only the selected evidence on explicit action and keeps keyboard focus and copy fallback on handler failure', async () => {
+    const view = setup(); await search(view);
+    view.root.querySelector('details')!.open = true;
+    const open = view.button('Open source listing'); open.focus();
+    expect(calls(view, 'open_vacancy_source')).toHaveLength(0);
+    view.replies.open_vacancy_source = false;
+    open.click(); await flush();
+    expect(calls(view, 'open_vacancy_source')).toEqual([['open_vacancy_source', { input: {
+      goalId: goal, observation: { kind: 'read', readId: 'review:1', listingId: lead.listingId }, sourceKey: 'key-92',
+    } }]]);
+    expect(view.root.textContent).toContain('copy the link instead');
+    expect(document.activeElement).toBe(open);
+    expect(view.button('Copy link')).toBeDefined();
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+    expect(calls(view, 'keep_goal_vacancy')).toHaveLength(0);
+
+    view.replies.list_goal_vacancies = { vacancies: [kept] };
+    view.button('Back to saved vacancies').click(); await flush();
+    view.button('Open Environmental internship').click(); await flush();
+    expect(calls(view, 'open_vacancy_source')).toHaveLength(1);
+    view.root.querySelector('details')!.open = true;
+    view.replies.open_vacancy_source = true;
+    view.button('Open source listing').click(); await flush();
+    expect(calls(view, 'open_vacancy_source').at(-1)?.[1]).toEqual({ input: {
+      goalId: goal, observation: { kind: 'saved', vacancyId: kept.vacancyId }, sourceKey: 'key-92',
+    } });
+    expect(view.root.textContent).toContain('Link sent to your browser');
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+
+  it('withholds unusable original links and renders returned strings as inert text', async () => {
+    const view = setup();
+    view.replies.confirm_vacancy_read = { ...page, leads: [{ ...lead, title: '<img src=x>', sources: [
+      { ...lead.sources[0], sourceUrl: 'https://127.0.0.1/post', linkStatus: 'https' },
+      { ...lead.sources[0], sourceUrl: null, linkStatus: 'missing' },
+    ] }] };
+    await search(view);
+    expect(view.root.textContent).toContain('<img src=x>');
+    expect(view.root.textContent).toContain('Unavailable for opening');
+    expect(view.root.textContent).toContain('Missing');
+    expect(view.root.querySelector('img, a')).toBeNull();
+    expect(view.root.textContent).not.toContain('Open source listing');
+    expect(calls(view, 'open_vacancy_source')).toHaveLength(0);
+  });
+
+  it('deduplicates a next page and requires the original filters and a new positive offset in its preview', async () => {
+    const view = setup(); await search(view);
+    view.replies.prepare_vacancy_read = { ...review, reviewId: 'review:2', operation: 'next_page', fields: [...fields, { name: 'offset', value: '5' }] };
+    view.button('Review next page').click(); await flush();
+    expect(view.root.textContent).toContain('Starting offset5');
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+    view.replies.confirm_vacancy_read = { ...page, readId: 'review:2', duplicates: 1, canReadNext: false, canReadDetail: false, hasMore: false };
+    view.button('Read next page with Panta').click(); await flush();
+    expect(view.root.querySelectorAll('article')).toHaveLength(1);
+    expect(view.root.textContent).toContain('1 duplicates');
+    expect(view.root.textContent).not.toContain('Review next page');
+  });
+
+  it('rejects another read from the same goal after consent', async () => {
+    const view = setup();
+    view.replies.confirm_vacancy_read = { ...page, readId: 'earlier-consent' };
+    await search(view);
+    expect(view.root.textContent).toContain('could not verify');
+    expect(view.root.textContent).not.toContain(lead.title);
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+    expect(calls(view, 'keep_goal_vacancy')).toHaveLength(0);
+  });
+
+  it('leaves silent native reads unconfirmed and never repeats the provider request', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = setup();
+      const delayed = deferred();
+      view.replies.confirm_vacancy_read = delayed.promise;
+      await search(view);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(view.root.textContent).toContain('could not confirm');
+      expect(view.root.textContent).not.toContain('No listings returned');
+      delayed.resolve(page);
+      await flush();
+      expect(view.root.textContent).not.toContain(lead.title);
+      expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('rejects a changed or foreign preview without sending anything', async () => {
+    const view = setup();
+    view.replies.prepare_vacancy_read = { ...review, fields: [...fields, { name: 'profile', value: 'unreviewed data' }] };
+    enter(view); await flush();
+    expect(view.root.textContent).not.toContain('unreviewed data');
+    expect(view.root.textContent).toContain('could not verify');
+    expect(calls(view, 'dismiss_vacancy_read')).toHaveLength(1);
+    view.replies.prepare_vacancy_read = { ...review, goalId: otherGoal };
+    view.root.querySelector('form')!.requestSubmit(); await flush();
+    expect(calls(view, 'dismiss_vacancy_read')).toHaveLength(1);
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(0);
+  });
+
+  it('separates provider holds, preserves a brief, and requires an explicit same-fields retry', async () => {
+    const view = setup();
+    const until = Date.now() - 1;
+    view.replies.confirm_vacancy_read = { ...page, status: 'failed', errorCode: 'rate_limited', retryAfterMs: until,
+      leads: [], hasMore: false, canReadNext: false, canReadDetail: false, canRetry: true, loaded: null, excluded: null, unresolved: null, duplicates: null };
+    await search(view);
+    expect(view.root.textContent).toContain(new Date(until).toISOString());
+    view.replies.prepare_vacancy_read = { ...review, retry: true, reviewId: 'retry:1' };
+    view.button('Review retry').click(); await flush();
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+    expect(calls(view, 'prepare_vacancy_read').at(-1)?.[1]).toEqual({ input: { goalId: goal, fromReadId: 'review:1', operation: 'retry' } });
+    view.button('Edit search').click();
+    expect(view.root.querySelector<HTMLInputElement>('[name=terms]')?.value).toBe('environmental');
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+
+  it('enables a local retry review only when the absolute hold expires without dispatching', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = setup();
+      view.replies.confirm_vacancy_read = { ...page, status: 'failed', errorCode: 'rate_limited',
+        retryAfterMs: Date.now() + 61_000, leads: [], hasMore: false, canReadNext: false, canReadDetail: false,
+        canRetry: true, loaded: null, excluded: null, unresolved: null, duplicates: null };
+      await search(view);
+      const retry = view.button('Review retry');
+      expect(retry.disabled).toBe(true);
+      vi.advanceTimersByTime(60_999); expect(retry.disabled).toBe(true);
+      vi.advanceTimersByTime(1); expect(retry.disabled).toBe(false);
+      expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+      expect(calls(view, 'prepare_vacancy_read')).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('retains the previous dated observation after an unavailable check and distinguishes an unconfirmed local update', async () => {
+    const view = setup();
+    await search(view);
+    view.replies.prepare_vacancy_read = { ...review, operation: 'detail', reviewId: 'detail:1', fields: [{ name: 'id', value: lead.listingId }] };
+    view.button('Review detail request').click(); await flush();
+    view.replies.confirm_vacancy_read = { ...page, status: 'detail', readId: 'detail:1', hasMore: false, canReadNext: false, canReadDetail: false,
+      leads: [{ ...lead, countries: [{ countryCode: 'CH', eligibilityType: 'eligible', evidence: 'Swiss remote residence supported', updatedAt: at }] }],
+      localUpdate: 'unconfirmed', excluded: null, duplicates: null, unresolved: null };
+    view.button('Read details with Panta').click(); await flush();
+    expect(view.root.textContent).toContain('could not confirm the update');
+    expect(view.root.textContent).toContain('Swiss remote residence supported');
+    expect(view.root.textContent).not.toContain('null excluded');
+    const old = '2026-11-28T13:40:00Z';
+    const snapshot = { ...kept, state: 'unavailable', lastCheckErrorCode: 'missing_detail', lastCheckedAt: '2026-12-01T10:00:00Z',
+      previousObservation: { lead: { ...lead, title: 'Environmental field work' }, observedAt: old } };
+    view.replies.list_goal_vacancies = { vacancies: [snapshot] }; view.replies.get_goal_vacancy = snapshot;
+    view.button('Back to saved vacancies').click(); await flush();
+    view.button('Open Environmental internship').click(); await flush();
+    expect(view.root.textContent).toContain(old);
+    expect(view.root.textContent).toContain('Environmental field work');
+    expect(view.root.textContent).toContain('last check was unavailable');
+    expect(view.root.textContent).toContain('Last check2026-12-01T10:00:00Z');
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(2);
+  });
+
+  it.each([
+    ['empty', 'No listings returned', { loaded: 0, excluded: 0, unresolved: 0 }],
+    ['filtered_out', 'did not meet', { loaded: 3, excluded: 3, unresolved: 0 }],
+    ['partial', 'search is incomplete', { loaded: 3, excluded: 1, unresolved: 2 }],
+  ] as const)('shows a distinct %s disposition', async (status, copy, counts) => {
+    const view = setup(); view.replies.confirm_vacancy_read = { ...page, status, ...counts, leads: [], hasMore: false, canReadNext: false, canReadDetail: false };
+    await search(view); expect(view.root.textContent).toContain(copy);
+  });
+
+  it('ignores a late reply after editing a pending request and retains the new local draft', async () => {
+    const view = setup(); const slow = deferred();
+    view.replies.confirm_vacancy_read = slow.promise;
+    enter(view); await flush(); view.button('Search with Panta').click();
+    view.button('Edit search').click(); const input = view.root.querySelector<HTMLInputElement>('[name=terms]')!;
+    input.value = 'service delivery'; input.focus();
+    slow.resolve(page); await flush();
+    expect(input.value).toBe('service delivery');
+    expect(document.activeElement).toBe(input);
+    expect(view.root.textContent).not.toContain(lead.title);
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+
+  it('dismisses the late prepared token for a departed goal without writing into the next goal', async () => {
+    const a = setup(); const slow = deferred();
+    a.replies.prepare_vacancy_read = slow.promise;
+    enter(a); a.dispose();
+    const b = setup(localReplies(), otherGoal, a.root); await flush();
+    slow.resolve(review); await flush();
+    expect(calls(a, 'dismiss_vacancy_read')).toEqual([['dismiss_vacancy_read', { input: { goalId: goal, reviewId: review.reviewId } }]]);
+    expect(b.root.textContent).toContain('No vacancies saved with this goal yet.');
+    expect(calls(b, 'confirm_vacancy_read')).toHaveLength(0);
+  });
+
+  it('rejects another goal’s stored reference and never treats an unreadable shelf as empty', async () => {
+    const view = setup({ ...localReplies(), list_goal_vacancies: { vacancies: [{ ...kept, goalId: otherGoal }] } });
+    await flush();
+    expect(view.root.textContent).toContain('could not check');
+    expect(view.root.textContent).not.toContain(lead.title);
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(0);
+  });
+});

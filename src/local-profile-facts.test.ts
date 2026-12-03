@@ -16,6 +16,15 @@ describe('profile IPC boundary',()=>{
     expect(validateFact('project','\ud800','Report')).toMatchObject({ok:false,field:'contribution'});
     expect(validateFact('project','😀'.repeat(2001),'Report')).toMatchObject({ok:false,field:'contribution'});
   });
+  it('trims Unicode whitespace while preserving byte order marks in confirmed fact fields', () => {
+    const contribution = '\u0085\uFEFF混合\u2003 text\r\nline\r🧪\uFEFF\u3000';
+    expect(validateFact('project', contribution, '\u0085\uFEFF evidence \uFEFF\u2029')).toEqual({
+      ok: true, kind: 'project', contribution: '\uFEFF混合\u2003 text\nline\n🧪\uFEFF', source: '\uFEFF evidence \uFEFF',
+    });
+    expect(validateFact('project', '\u0085\u3000', 'record')).toMatchObject({ ok: false, field: 'contribution' });
+    expect(validateFact('project', 'fact', '\u0085 \u3000')).toMatchObject({ ok: false, field: 'source' });
+  });
+
   it('distinguishes authoritative empty, valid list, malformed rows and unavailable',async()=>{
     const call=vi.fn().mockResolvedValueOnce({facts:[]}).mockResolvedValueOnce({facts:[fact]}).mockResolvedValueOnce({facts:[fact,fact]}).mockRejectedValueOnce({code:'store_unavailable'});
     const a=createProfileAdapter(call); expect(await a.list()).toEqual({ok:true,value:[]}); expect(await a.list()).toEqual({ok:true,value:[fact]}); expect(await a.list()).toEqual({ok:false}); expect(await a.list()).toEqual({ok:false});

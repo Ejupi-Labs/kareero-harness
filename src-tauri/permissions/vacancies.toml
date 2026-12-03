@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "allow-goal-vacancies"
+description = "Review and confirm Swiss vacancy reads, and keep or reopen a goal's chosen leads."
+commands.allow = ["prepare_vacancy_read", "dismiss_vacancy_read", "confirm_vacancy_read", "keep_goal_vacancy", "list_goal_vacancies", "get_goal_vacancy", "open_vacancy_source"]
+
+[[permission]]
+identifier = "allow-local-vacancy-assessments"
+description = "Review, explicitly save, and reopen local assessments of vacancies kept with a saved goal."
+commands.allow = ["list_assessment_postings", "preview_vacancy_assessment", "save_vacancy_assessment", "check_vacancy_assessment", "list_vacancy_assessments"]

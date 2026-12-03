@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-listing-review"
+description = "Read a reviewed browser listing and associate it with an explicitly chosen saved goal."
+commands.allow = ["get_pending_browser_listing", "assign_browser_listing", "get_goal_browser_listings"]

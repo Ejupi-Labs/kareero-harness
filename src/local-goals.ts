@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { trimUnicodeWhitespace } from './unicode-whitespace';
 
 export interface GoalSummary {
   id: string;
@@ -33,13 +34,8 @@ export type SaveResult =
   | { ok: false; code: 'validation'; field: Field }
   | { ok: false; code: 'save_not_written' | 'save_outcome_unknown' | 'request_conflict' };
 
-type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-const whiteEdges = /^\p{White_Space}+|\p{White_Space}+$/gu;
+export type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-
-function trimWhiteSpace(value: string): string {
-  return value.replace(whiteEdges, '');
-}
 
 function isScalarText(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -53,8 +49,8 @@ function isScalarText(value: string): boolean {
 }
 
 export function validateDraft(rawTitle: string, rawAim: string): Validation {
-  const title = trimWhiteSpace(rawTitle);
-  const aim = trimWhiteSpace(rawAim.replace(/\r\n?/g, '\n'));
+  const title = trimUnicodeWhitespace(rawTitle);
+  const aim = trimUnicodeWhitespace(rawAim.replace(/\r\n?/g, '\n'));
   if (!isScalarText(title)) return { ok: false, field: 'title', message: 'Use valid text for the goal title.' };
   if (!title) return { ok: false, field: 'title', message: 'Enter a goal title.' };
   if ([...title].length > 200) return { ok: false, field: 'title', message: 'Use 200 characters or fewer for the goal title.' };
@@ -114,7 +110,7 @@ function readFailure(error: unknown): 'goal_not_found' | 'store_unavailable' {
   return safeError(error) && error.code === 'goal_not_found' ? 'goal_not_found' : 'store_unavailable';
 }
 
-function bounded(call: Promise<unknown>, timeoutMs: number): Promise<unknown> {
+export function waitForNativeResponse(call: Promise<unknown>, timeoutMs: number): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Native response timeout')), timeoutMs);
     call.then(
@@ -128,7 +124,7 @@ export function createGoalAdapter(call: Invoke = invoke, timeoutMs = 10_000) {
   return {
     async today(): Promise<ReadResult<GoalSummary | null>> {
       try {
-        const response = await bounded(call('get_today'), timeoutMs);
+        const response = await waitForNativeResponse(call('get_today'), timeoutMs);
         if (!object(response) || !(response.recentGoal === null || summary(response.recentGoal))) {
           return { ok: false, code: 'store_unavailable' };
         }
@@ -140,7 +136,7 @@ export function createGoalAdapter(call: Invoke = invoke, timeoutMs = 10_000) {
     async get(id: string): Promise<ReadResult<Goal>> {
       if (!isGoalId(id)) return { ok: false, code: 'goal_not_found' };
       try {
-        const response = await bounded(call('get_goal', { input: { id } }), timeoutMs);
+        const response = await waitForNativeResponse(call('get_goal', { input: { id } }), timeoutMs);
         return goal(response) && response.id === id
           ? { ok: true, value: response }
           : { ok: false, code: 'store_unavailable' };
@@ -152,7 +148,7 @@ export function createGoalAdapter(call: Invoke = invoke, timeoutMs = 10_000) {
       if (afterGoalId !== undefined && !isGoalId(afterGoalId)) return { ok: false, code: 'goal_not_found' };
       try {
         const input = afterGoalId === undefined ? {} : { afterGoalId };
-        const response = await bounded(call('list_saved_goals', { input }), timeoutMs);
+        const response = await waitForNativeResponse(call('list_saved_goals', { input }), timeoutMs);
         if (!object(response) || !Array.isArray(response.goals) || response.goals.length > 20 || !response.goals.every(summary)) {
           return { ok: false, code: 'store_unavailable' };
         }
@@ -170,7 +166,7 @@ export function createGoalAdapter(call: Invoke = invoke, timeoutMs = 10_000) {
     },
     async create(input: GoalInput): Promise<SaveResult> {
       try {
-        const response = await bounded(call('create_goal', { input }), timeoutMs);
+        const response = await waitForNativeResponse(call('create_goal', { input }), timeoutMs);
         if (goal(response) && response.id === input.id && response.title === input.title && response.aim === input.aim) {
           return { ok: true, value: response };
         }

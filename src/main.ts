@@ -1,17 +1,31 @@
 import './styles.css';
+import { createApplicationFollowup } from './application-followup';
+import { createApplicationFollowupAdapter, type ApplicationFollowupAdapter } from './local-application-followup';
 import markUrl from './assets/kareero-mark.png';
 import artworkNotice from './assets/NOTICE.md?raw';
 import { mountEntrance } from './entrance';
+import { mountGoalDraftReview } from './goal-draft-review';
+import { createDraftAdapter, type DraftAdapter } from './local-goal-drafts';
 import { createCareerProfile } from './career-profile';
+import { createDirectionComparison } from './compare-directions';
+import type { DirectionAdapter } from './local-directions';
+import { createBrowserInbox, type BrowserInbox } from './browser-listings';
+import { mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
+import { createManualListings, type ManualListings } from './local-manual-listings';
+import { mountGoalManualListings, mountManualListings } from './manual-listings';
 import { createGoalSearch } from './goal-search';
 import type { SearchAdapter } from './local-search';
+import { mountVacancySearch } from './vacancy-search';
+import { mountLocalSearchSchedule } from './local-search-schedule';
+import type { VacancyAdapter } from './vacancy-reads';
 import type { ProfileAdapter } from './local-profile-facts';
 import { createGoalAdapter, newGoalId, validateDraft, type Field, type Goal, type GoalAdapter, type GoalInput, type GoalSummary } from './local-goals';
 
 type TodayRead = 'loading' | 'ready' | 'unavailable';
 type DetailOrigin = 'recent' | 'confirmed' | 'saved' | 'earlier';
 type Detail = { kind: 'detail'; id: string; origin: DetailOrigin; state: 'loading' | 'ready' | 'unavailable' | 'missing'; goal?: Goal };
-type Route = { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | Detail;
+type ListingRoute = { kind: 'inbox'; from: Detail | null } | { kind: 'listings'; from: Detail | null };
+type Route = { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | Detail;
 type Draft = {
   title: string;
   aim: string;
@@ -26,7 +40,19 @@ type Draft = {
   discardPrompt: boolean;
 };
 
-type Options = { adapter?: GoalAdapter; profileAdapter?: ProfileAdapter; searchAdapter?: SearchAdapter; makeId?: () => string; entrance?: boolean };
+type Options = {
+  adapter?: GoalAdapter;
+  profileAdapter?: ProfileAdapter;
+  directionAdapter?: DirectionAdapter;
+  draftAdapter?: DraftAdapter;
+  searchAdapter?: SearchAdapter;
+  vacancyAdapter?: VacancyAdapter;
+  inboxAdapter?: BrowserInbox;
+  manualListingsAdapter?: ManualListings;
+  applicationFollowupAdapter?: ApplicationFollowupAdapter;
+  makeId?: () => string;
+  entrance?: boolean;
+};
 type EarlierGoals = {
   state: 'closed' | 'loading' | 'ready' | 'unavailable';
   goals: GoalSummary[];
@@ -81,8 +107,26 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   const profile = createCareerProfile({ adapter: options.profileAdapter, makeId, onBack: () => goToday('profile'), announce });
   const search = createGoalSearch({ adapter: options.searchAdapter, makeId, announce });
   let profileMounted = false;
+  const directions = createDirectionComparison({
+    api: options.directionAdapter, profile: options.profileAdapter, makeId,
+    today: () => showToday('directions'),
+    careerProfile: () => { epoch++; route = {kind: 'profile'}; render(); },
+  });
+  let directionsMounted = false;
+  const draftRequest = {requestId: null as string | null};
+  let draftReview: ReturnType<typeof mountGoalDraftReview> | null = null;
   let mountedSearchGoal: string | null = null;
   let leavingGoal = false;
+  let vacancies: ReturnType<typeof mountVacancySearch> | null = null;
+  let schedule: ReturnType<typeof mountLocalSearchSchedule> | null = null;
+  const inboxApi = options.inboxAdapter ?? createBrowserInbox();
+  const manualApi = options.manualListingsAdapter ?? createManualListings();
+  let inbox: ReturnType<typeof mountBrowserInbox> | null = null;
+  let manualListings: ReturnType<typeof mountManualListings> | null = null;
+  let goalManualListings: ReturnType<typeof mountGoalManualListings> | null = null;
+  const mountApplications = createApplicationFollowup(options.applicationFollowupAdapter ?? createApplicationFollowupAdapter(), makeId);
+  let applications: { dispose(): void } | null = null;
+  let goalListings: ReturnType<typeof mountGoalBrowserListings> | null = null;
 
   function announce(message: string) {
     live.textContent = message;
@@ -146,7 +190,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         : recent ? '' : confirmed ? '<p class="supporting">No recent goal was returned by the latest check.</p>' : '<p class="supporting">No saved goals yet.</p>';
     const known = recent ? `<article class="saved-goal"><div><p class="eyebrow">${todayRead === 'ready' ? 'Most recent goal' : 'Last confirmed in this session'}</p><h3>${escapeHtml(recent.title)}</h3></div>${button('Open goal', 'open-recent', { secondary: true, focus: 'open-recent' })}</article>` : '';
     const confirmedCard = confirmed && recent?.id !== confirmed.id ? `<article class="saved-goal"><div><p class="eyebrow">Confirmed goal</p><h3>${escapeHtml(confirmed.title)}</h3></div>${button('Open goal', 'open-confirmed', { secondary: true, focus: 'open-confirmed' })}</article>` : '';
-    return `<section class="today-intro"><h1>Today</h1><p>Start with a direction. You can add detail when you are ready.</p><div class="actions">${primary}${button('Career profile', 'open-profile', { secondary: true })}</div>${draftNote}</section><section class="saved-section" aria-labelledby="saved-heading"><h2 id="saved-heading">Saved work</h2>${notice ? `<p class="success">${escapeHtml(notice)}</p>` : ''}${readState}${known}${confirmedCard}${earlierGoalsMarkup()}</section>`;
+    return `<section class="today-intro"><h1>Today</h1><p>Start with a direction. You can add detail when you are ready.</p><div class="actions">${primary}${button('Career profile', 'open-profile', { secondary: true })}${button('Review goal draft', 'open-goal-draft', { secondary: true })}</div>${draftNote}</section><section class="saved-section" aria-labelledby="saved-heading"><h2 id="saved-heading">Saved work</h2>${notice ? `<p class="success">${escapeHtml(notice)}</p>` : ''}${readState}${known}${confirmedCard}${earlierGoalsMarkup()}${button('Compare directions', 'compare-directions', { secondary: true })}${button('Listings', 'listings', { secondary: true })}${button('Browser inbox', 'browser-inbox', { secondary: true })}${button('Applications', 'applications', { secondary: true })}</section>`;
   }
 
   function editorMarkup(): string {
@@ -175,7 +219,18 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       restoreFocus(focus);
       return;
     }
-    if (mountedSearchGoal) { search.unmount(); mountedSearchGoal = null; }
+    if (mountedSearchGoal) {
+      schedule?.dispose();
+      schedule = null;
+      vacancies?.dispose();
+      vacancies = null;
+      goalListings?.dispose();
+      goalListings = null;
+      goalManualListings?.dispose();
+      goalManualListings = null;
+      search.unmount();
+      mountedSearchGoal = null;
+    }
     if (route.kind !== 'today' && earlier.state === 'loading') {
       earlierSequence++;
       earlier.state = earlier.goals.length ? 'ready' : 'closed';
@@ -184,11 +239,44 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     let oldKey = active instanceof HTMLElement && content.contains(active) ? active.dataset.focus ?? null : null;
     const selection: [number | null, number | null] | undefined = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : undefined;
     shell.dataset.route = route.kind;
+    if (directionsMounted && route.kind !== 'directions') { directions.unmount(); directionsMounted = false; }
+    if (inbox && route.kind !== 'inbox') { inbox.dispose(); inbox = null; }
+    if (manualListings && route.kind !== 'listings') { manualListings.dispose(); manualListings = null; }
+    if (applications && route.kind !== 'applications') { applications.dispose(); applications = null; }
+    if (route.kind !== 'goal-draft' && draftReview) {
+      draftReview.dispose();
+      draftReview = null;
+    }
+    if (profileMounted && route.kind !== 'profile') { profile.unmount(); profileMounted = false; }
+    if (route.kind === 'directions') {
+      if (!directionsMounted) { directionsMounted = true; directions.mount(content); }
+      return;
+    }
+    if (route.kind === 'inbox') {
+      if (!inbox) inbox = mountBrowserInbox(content, inboxApi, adapter, leaveListingRoute);
+      return;
+    }
+    if (route.kind === 'listings') {
+      if (!manualListings) manualListings = mountManualListings(content, manualApi, adapter, leaveListingRoute, route.from?.goal ?? null, makeId);
+      return;
+    }
+    if (route.kind === 'applications') {
+      if (!applications) applications = mountApplications(content, () => showToday('applications'));
+      return;
+    }
+    if (route.kind === 'goal-draft') {
+      if (!draftReview) {
+        draftReview = mountGoalDraftReview(
+          content, options.draftAdapter ?? createDraftAdapter(), () => goToday('goal-draft'),
+          id => { void openGoal(id, 'confirmed'); }, draftRequest,
+        );
+      }
+      return;
+    }
     if (route.kind === 'profile') {
       if (!profileMounted) { content.replaceChildren(); profileMounted = true; profile.mount(content); }
       return;
     }
-    if (profileMounted) { profile.unmount(); profileMounted = false; }
     content.innerHTML = route.kind === 'today' ? todayMarkup() : route.kind === 'editor' ? editorMarkup() : detailMarkup(route);
     if (route.kind === 'editor' && draft) {
       const title = content.querySelector<HTMLInputElement>('#goal-title');
@@ -199,6 +287,21 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (oldKey === 'open-confirmed' && confirmed && recent?.id === confirmed.id) oldKey = 'open-recent';
     if (searchGoal) {
       const host = content.querySelector<HTMLElement>('.goal-search-host')!;
+      const listings = doc.createElement('div');
+      host.before(listings);
+      vacancies = mountVacancySearch(listings, searchGoal.id, options.vacancyAdapter);
+      const received = doc.createElement('section');
+      received.className = 'browser-shelf';
+      host.before(received);
+      goalListings = mountGoalBrowserListings(received, searchGoal.id, inboxApi, openInbox);
+      const manual = doc.createElement('section');
+      manual.className = 'browser-shelf';
+      host.before(manual);
+      goalManualListings = mountGoalManualListings(manual, searchGoal.id, manualApi, () => openListingRoute('listings'));
+      const localSchedule = doc.createElement('section');
+      localSchedule.className = 'browser-shelf local-search-schedule';
+      host.before(localSchedule);
+      schedule = mountLocalSearchSchedule(localSchedule, searchGoal);
       mountedSearchGoal = searchGoal.id;
       search.mount(host, searchGoal);
     }
@@ -256,7 +359,31 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (refreshAfterToday) { refreshAfterToday = false; void loadToday(); }
   }
 
-  function goToday(origin: 'editor' | 'detail' | 'profile' | 'nav') {
+  function openInbox() { openListingRoute('inbox'); }
+
+  function openListingRoute(kind: ListingRoute['kind']) {
+    if (leavingGoal || (route.kind !== 'today' && route.kind !== 'detail')) return;
+    const previous = route;
+    function enter() {
+      if (disposed || previous !== route) return;
+      epoch++;
+      refreshAfterToday = false;
+      route = { kind, from: previous.kind === 'detail' ? previous : null };
+      render();
+    }
+    const decision = mountedSearchGoal ? search.beforeLeave() : true;
+    if (decision === true) { enter(); return; }
+    leavingGoal = true;
+    void decision.then(canLeave => { leavingGoal = false; if (canLeave) enter(); }, () => { leavingGoal = false; });
+  }
+
+  function leaveListingRoute() {
+    if (route.kind !== 'inbox' && route.kind !== 'listings') return;
+    if (route.from) void openGoal(route.from.id, route.from.origin);
+    else showToday(route.kind);
+  }
+
+  function goToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav') {
     if (leavingGoal) return;
     const decision = mountedSearchGoal ? search.beforeLeave() : true;
     if (decision === true) { showToday(origin); return; }
@@ -268,7 +395,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }, () => { leavingGoal = false; });
   }
 
-  function showToday(origin: 'editor' | 'detail' | 'profile' | 'nav') {
+  function showToday(origin: 'editor' | 'detail' | 'profile' | 'goal-draft' | 'nav' | 'directions' | 'inbox' | 'listings' | 'applications') {
     const previous = route;
     epoch++;
     refreshAfterToday = false;
@@ -281,7 +408,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       detailFocus = earlier.goals.some(({ id }) => id === previous.id && id !== recent?.id)
         ? earlierGoalFocus(previous.id) : 'toggle-earlier-goals';
     }
-    const focus = origin === 'detail' ? detailFocus : origin === 'profile' ? 'open-profile' : draft ? 'resume' : origin === 'editor' ? 'create' : null;
+    const focus = origin === 'detail' ? detailFocus : origin === 'directions' ? 'compare-directions' : origin === 'inbox' ? 'browser-inbox' : origin === 'listings' || origin === 'applications' ? origin : origin === 'goal-draft' ? 'open-goal-draft' : origin === 'profile' ? 'open-profile' : draft ? 'resume' : origin === 'editor' ? 'create' : null;
     render(focus);
     void loadToday();
   }
@@ -404,6 +531,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const target = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-action]') : null;
     if (!target || !root.contains(target)) return;
     switch (target.dataset.action) {
+      case 'browser-inbox': openInbox(); break;
+      case 'listings': openListingRoute('listings'); break;
+      case 'applications':
+        if (route.kind === 'today') { epoch++; refreshAfterToday = false; route = {kind: 'applications'}; render(); }
+        break;
+      case 'compare-directions': epoch++; refreshAfterToday = false; route = {kind: 'directions'}; render(); break;
       case 'today': if (route.kind !== 'today') goToday('nav'); break;
       case 'open-profile': epoch++; refreshAfterToday = false; route = { kind: 'profile' }; render(); break;
       case 'create': enterEditor(false); break;
@@ -411,6 +544,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       case 'back-editor': goToday('editor'); break;
       case 'back-detail': goToday('detail'); break;
       case 'retry-today': if (todayRead !== 'loading') void loadToday(); break;
+      case 'open-goal-draft': epoch++; route = { kind: 'goal-draft' }; render(); break;
       case 'open-recent': if (recent) void openGoal(recent.id, 'recent'); break;
       case 'open-confirmed': if (confirmed) void openGoal(confirmed.id, 'confirmed'); break;
       case 'open-saved': if (draft?.saved) void openGoal(draft.saved.id, 'saved'); break;
@@ -438,7 +572,28 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   doc.addEventListener('focusin', onFocusIn, true);
   render();
   void loadToday();
-  return { dispose() { disposed = true; epoch++; todaySequence++; search.dispose(); profile.dispose(); stopEntrance(); doc.removeEventListener('focusin', onFocusIn, true); root.removeEventListener('input', onInput); root.removeEventListener('submit', onSubmit); root.removeEventListener('click', onClick); root.replaceChildren(); } };
+  return { dispose() {
+    schedule?.dispose();
+    disposed = true;
+    epoch++;
+    todaySequence++;
+    vacancies?.dispose();
+    goalListings?.dispose();
+    goalManualListings?.dispose();
+    inbox?.dispose();
+    manualListings?.dispose();
+    applications?.dispose();
+    directions.unmount();
+    search.dispose();
+    profile.dispose();
+    draftReview?.dispose();
+    stopEntrance();
+    doc.removeEventListener('focusin', onFocusIn, true);
+    root.removeEventListener('input', onInput);
+    root.removeEventListener('submit', onSubmit);
+    root.removeEventListener('click', onClick);
+    root.replaceChildren();
+  } };
 }
 
 const root = document.querySelector<HTMLElement>('#app');

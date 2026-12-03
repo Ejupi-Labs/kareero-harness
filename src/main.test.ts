@@ -466,6 +466,7 @@ describe('Saved-goal search routing', () => {
     const starting = deferred<unknown>();
     let committed: { status: string; run: Record<string, unknown> } | null = null;
     const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if(command==='return_to_goal_search')return {goalId:args?.goalId,checkpoint:null,attempts:[]};
       const input = args?.input as { goalId?: string; runId?: string } | undefined;
       if (command === 'get_goal_search') return input?.goalId === searchGoal.id && committed ? committed : { status: 'absent' };
       if (command === 'prepare_goal_search') return { status: 'review', reviewId, goalId: searchGoal.id, tool, fixtureInput };
@@ -478,7 +479,7 @@ describe('Saved-goal search routing', () => {
     open();
     await flush();
     await openEarlier();
-    expect(call.mock.calls.map(([command]) => command)).toEqual(['get_goal_search']);
+    expect(call.mock.calls.map(([command]) => command)).toEqual(['get_goal_search','return_to_goal_search']);
     searchAction('open').click();
     searchAction('prepare').click();
     await vi.waitFor(() => expect(searchAction('run').disabled).toBe(false));
@@ -512,7 +513,7 @@ describe('Saved-goal search routing', () => {
     earlier.click();
     await vi.waitFor(() => expect(root.textContent).toContain('Water Quality Data Intern'));
     expect(root.querySelector('.goal-aim')?.textContent).toBe(searchGoal.aim);
-    expect(call).toHaveBeenLastCalledWith('get_goal_search', { input: { goalId: searchGoal.id, runId } });
+    expect(call.mock.calls.filter(([name])=>name==='get_goal_search').at(-1)).toEqual(['get_goal_search', {input:{goalId:searchGoal.id,runId}}]);
     expect(root.querySelectorAll('.goal-search a[href^="#"]')).toHaveLength(2);
     expect(root.textContent).toContain('Location: Unknown');
     expect(root.textContent).toContain('Pay: Unknown');
@@ -522,14 +523,15 @@ describe('Saved-goal search routing', () => {
     await flush();
     await openEarlier();
     await vi.waitFor(() => expect(root.textContent).toContain('Water Quality Data Intern'));
-    expect(call).toHaveBeenLastCalledWith('get_goal_search', { input: { goalId: searchGoal.id } });
+    expect(call.mock.calls.filter(([name])=>name==='get_goal_search').at(-1)).toEqual(['get_goal_search', {input:{goalId:searchGoal.id}}]);
     expect(starts()).toHaveLength(1);
   });
 
   it('retires the exact review before changing the route and blocks its old Run search', async () => {
     const m = configuredGoals();
     const withdrawal = deferred<unknown>();
-    const call = vi.fn(async (command: string) => {
+    const call = vi.fn(async (command: string,args?:Record<string,unknown>) => {
+      if(command==='return_to_goal_search')return {goalId:args?.goalId,checkpoint:null,attempts:[]};
       if (command === 'get_goal_search') return { status: 'absent' };
       if (command === 'prepare_goal_search') return { status: 'review', reviewId, goalId: searchGoal.id, tool, fixtureInput };
       if (command === 'withdraw_goal_search_review') return withdrawal.promise;
@@ -559,6 +561,7 @@ describe('Saved-goal search routing', () => {
       const m = configuredGoals();
       const intent: SearchIntent = { reviewId, runId, goalId: searchGoal.id, tool, fixtureInput };
       const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+        if(command==='return_to_goal_search')return {goalId:args?.goalId,checkpoint:null,attempts:[]};
         const input = args?.input as { goalId?: string; runId?: string } | undefined;
         if (command === 'get_goal_search') return input?.runId === runId ? nativeMatch(intent) : { status: 'absent' };
         if (command === 'prepare_goal_search') return { status: 'review', reviewId, goalId: searchGoal.id, tool, fixtureInput };
@@ -580,7 +583,7 @@ describe('Saved-goal search routing', () => {
       await vi.advanceTimersByTimeAsync(2_000);
       expect(root.textContent).toContain('Water Quality Data Intern');
       expect(root.textContent).not.toContain('Search is in progress');
-      expect(call).toHaveBeenLastCalledWith('get_goal_search', { input: { goalId: searchGoal.id, runId } });
+      expect(call.mock.calls.filter(([name])=>name==='get_goal_search').at(-1)).toEqual(['get_goal_search', {input:{goalId:searchGoal.id,runId}}]);
       expect(call.mock.calls.filter(([command]) => command === 'start_goal_search')).toHaveLength(1);
     } finally { vi.useRealTimers(); }
   });
@@ -592,6 +595,7 @@ describe('Saved-goal search routing', () => {
     const replacementReview = '123e4567-e89b-42d3-a456-426614174004';
     let retirements = 0;
     const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if(command==='return_to_goal_search')return {goalId:args?.goalId,checkpoint:null,attempts:[]};
       const input = args?.input as { goalId?: string; preparationId?: string; reviewId?: string } | undefined;
       if (command === 'get_goal_search') return { status: 'absent' };
       if (command === 'prepare_goal_search') {

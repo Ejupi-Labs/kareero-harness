@@ -2,6 +2,8 @@ use crate::{
     goal_search_types::{SearchOutcome, SearchRun, StartInput, TOOL},
     goals::validate_id,
 };
+#[path = "search_return_store.rs"]
+pub(crate) mod returning;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{
     fs::{self, OpenOptions},
@@ -57,6 +59,7 @@ const TIMEOUT: Duration = Duration::from_millis(500);
 #[derive(Clone)]
 pub struct SearchStore {
     directory: PathBuf,
+    required_identity: Option<StoreIdentity>,
 }
 pub(crate) type StoreIdentity = crate::store_file::Witness;
 
@@ -119,7 +122,12 @@ impl SearchStore {
     pub fn new(path: impl AsRef<Path>) -> Self {
         Self {
             directory: path.as_ref().to_owned(),
+            required_identity: None,
         }
+    }
+    pub fn bound_to(mut self, identity: Option<StoreIdentity>) -> Self {
+        self.required_identity = identity;
+        self
     }
     /// Only admission may use this narrow retry after a first creation was
     /// interrupted before SQLite initialized the owner-bound empty file.
@@ -185,9 +193,25 @@ impl SearchStore {
         Ok(valid && clean()?)
     }
     fn open(&self, write: bool) -> Result<Option<BoundDb>, StoreError> {
+        self.open_inner(write, write, None)
+    }
+    fn open_inner(
+        &self,
+        write: bool,
+        initialize: bool,
+        expected: Option<StoreIdentity>,
+    ) -> Result<Option<BoundDb>, StoreError> {
+        if expected.is_some()
+            && self.required_identity.is_some()
+            && expected != self.required_identity
+        {
+            return Err(StoreError::Unavailable);
+        }
+        let expected = expected.or(self.required_identity);
+        let initialize = initialize && expected.is_none();
         let opening = OPENING.lock().map_err(|_| StoreError::Unavailable)?;
         let path = self.directory.join("goal-search.sqlite3");
-        if write {
+        if initialize {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::DirBuilderExt;
@@ -220,7 +244,7 @@ impl SearchStore {
         if !crate::store_file::directory_exists(&self.directory)
             .map_err(|_| StoreError::Unavailable)?
         {
-            return if write {
+            return if write || expected.is_some() {
                 Err(StoreError::Unavailable)
             } else {
                 Ok(None)
@@ -228,7 +252,7 @@ impl SearchStore {
         }
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound && !write => {
-                return if verified_absent(&path)? {
+                return if expected.is_none() && verified_absent(&path)? {
                     Ok(None)
                 } else {
                     Err(StoreError::Unavailable)
@@ -249,6 +273,9 @@ impl SearchStore {
         let binding =
             crate::store_file::StoreFile::bind(&self.directory, "goal-search.sqlite3", true)
                 .map_err(|_| StoreError::Unavailable)?;
+        if expected.is_some_and(|identity| binding.witness().ok() != Some(identity)) {
+            return Err(StoreError::Unavailable);
+        }
         #[cfg(windows)]
         binding
             .rollback_header(write)
@@ -301,7 +328,7 @@ impl SearchStore {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(|_| StoreError::Unavailable)?;
-        if version == 0 && write {
+        if version == 0 && initialize {
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|_| StoreError::Unavailable)?;
@@ -330,13 +357,26 @@ impl SearchStore {
                     .map_err(|_| StoreError::Unavailable)?;
                 tx.pragma_update(None, "user_version", 1)
                     .map_err(|_| StoreError::Unavailable)?;
-            } else if current != 1 {
+            } else if current != 1 && current != 2 {
                 return Err(StoreError::Unavailable);
             }
             tx.commit().map_err(|_| StoreError::Unavailable)?;
-        } else if version != 1 {
+        } else if version != 1 && version != 2 {
             return Err(StoreError::Unavailable);
         }
+        let inspection = db
+            .unchecked_transaction()
+            .map_err(StoreError::from_sqlite)?;
+        Self::validate_schema(&inspection)?;
+        inspection.commit().map_err(StoreError::from_sqlite)?;
+        binding.recheck().map_err(|_| StoreError::Unavailable)?;
+        Ok(Some(BoundDb { db, binding }))
+    }
+
+    fn validate_schema(db: &Connection) -> Result<i64, StoreError> {
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(StoreError::from_sqlite)?;
         let mut statement = db
             .prepare("SELECT type,name,sql FROM sqlite_schema ORDER BY name")
             .map_err(|_| StoreError::Unavailable)?;
@@ -345,7 +385,7 @@ impl SearchStore {
             .map_err(|_| StoreError::Unavailable)?
             .collect::<Result<_, _>>()
             .map_err(|_| StoreError::Unavailable)?;
-        let expected = vec![
+        let mut expected = vec![
             (
                 "table".to_owned(),
                 "search_runs".to_owned(),
@@ -372,44 +412,90 @@ impl SearchStore {
                 Some("CREATE TABLE sqlite_sequence(name,seq)".to_owned()),
             ),
         ];
+        if version == 2 {
+            for (name, sql) in returning::TABLES {
+                expected.push(("table".into(), name.to_string(), Some(sql.to_string())));
+            }
+            expected.sort_by(|a, b| a.1.cmp(&b.1));
+        } else if version != 1 {
+            return Err(StoreError::Unavailable);
+        }
         if objects != expected {
             return Err(StoreError::Unavailable);
         }
-        drop(statement);
-        binding.recheck().map_err(|_| StoreError::Unavailable)?;
-        Ok(Some(BoundDb { db, binding }))
+        Ok(version)
     }
+    #[cfg(test)]
     pub fn authorize(&self, input: &StartInput) -> Result<(), StoreError> {
-        let mut db = self.open(true)?.ok_or(StoreError::Unavailable)?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| StoreError::Unavailable)?;
-        let request = serde_json::to_string(input).map_err(|_| StoreError::Unavailable)?;
-        tx.execute("INSERT INTO search_runs(run_id,goal_id,review_id,request,authorized_at,phase) VALUES (?1,?2,?3,?4,?5,'authorized')",params![input.run_id,input.goal_id,input.review_id,request,now()?]).map_err(|_| StoreError::Unavailable)?;
-        tx.commit().map_err(|_| StoreError::Unavailable)?;
-        db.recheck()
+        self.authorize_tracked(input).0
     }
-    pub fn claim(&self, input: &StartInput) -> Result<bool, StoreError> {
-        let mut db = self.open(true)?.ok_or(StoreError::Unavailable)?;
+    #[cfg(test)]
+    pub(crate) fn authorize_tracked(
+        &self,
+        input: &StartInput,
+    ) -> (Result<(), StoreError>, Option<StoreIdentity>) {
+        let mut db = match self.open(true) {
+            Ok(Some(db)) => db,
+            Ok(None) => return (Err(StoreError::Unavailable), None),
+            Err(e) => return (Err(e), None),
+        };
+        let identity = match db.binding.witness() {
+            Ok(value) => value,
+            Err(_) => return (Err(StoreError::Unavailable), None),
+        };
+        let result = (|| {
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| StoreError::Unavailable)?;
+            let request = serde_json::to_string(input).map_err(|_| StoreError::Unavailable)?;
+            tx.execute("INSERT INTO search_runs(run_id,goal_id,review_id,request,authorized_at,phase) VALUES (?1,?2,?3,?4,?5,'authorized')",params![input.run_id,input.goal_id,input.review_id,request,now()?]).map_err(|_| StoreError::Unavailable)?;
+            tx.commit().map_err(|_| StoreError::Unavailable)?;
+            db.recheck()
+        })();
+        (result, Some(identity))
+    }
+    pub(crate) fn claim_bound(
+        &self,
+        input: &StartInput,
+        expected: StoreIdentity,
+    ) -> Result<bool, StoreError> {
+        let mut db = self
+            .open_inner(true, false, Some(expected))?
+            .ok_or(StoreError::Unavailable)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| StoreError::Unavailable)?;
+        if !returning::live_for_dispatch(&tx, &input.run_id)? {
+            return Ok(false);
+        }
         let request = serde_json::to_string(input).map_err(|_| StoreError::Unavailable)?;
         let changed=tx.execute("UPDATE search_runs SET phase='dispatch_claimed' WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='authorized'",params![input.run_id,input.goal_id,input.review_id,request]).map_err(|_|StoreError::Unavailable)?;
+        if changed == 1 {
+            returning::tracked_event(&tx, &input.run_id, "dispatch_claimed")?;
+        }
         tx.commit().map_err(|_| StoreError::Unavailable)?;
         db.recheck()?;
         Ok(changed == 1)
     }
-    pub fn enter(&self, input: &StartInput) -> Result<bool, StoreError> {
-        let mut db = self.open(true)?.ok_or(StoreError::Unavailable)?;
+    pub(crate) fn enter_bound(
+        &self,
+        input: &StartInput,
+        expected: StoreIdentity,
+    ) -> Result<Option<StoreIdentity>, StoreError> {
+        let mut db = self
+            .open_inner(true, false, Some(expected))?
+            .ok_or(StoreError::Unavailable)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| StoreError::Unavailable)?;
+        if !returning::live_for_dispatch(&tx, &input.run_id)? {
+            return Ok(None);
+        }
         let request = serde_json::to_string(input).map_err(|_| StoreError::Unavailable)?;
         let authorized:Option<String>=tx.query_row("SELECT authorized_at FROM search_runs WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NULL",params![input.run_id,input.goal_id,input.review_id,request],|r|r.get(0)).optional().map_err(|_|StoreError::Unavailable)?;
         let Some(authorized) = authorized else {
             tx.rollback().map_err(|_| StoreError::Unavailable)?;
-            return Ok(false);
+            return Ok(None);
         };
         let entered = now()?;
         if !authorized.ends_with('Z')
@@ -419,10 +505,34 @@ impl SearchStore {
             return Err(StoreError::Unavailable);
         }
         let changed=tx.execute("UPDATE search_runs SET entered_at=?5 WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NULL",params![input.run_id,input.goal_id,input.review_id,request,entered]).map_err(|_|StoreError::Unavailable)?;
+        if changed == 1 {
+            returning::tracked_event(&tx, &input.run_id, "connector_entered")?;
+        }
         tx.commit().map_err(|_| StoreError::Unavailable)?;
         db.recheck()?;
-        Ok(changed == 1)
+        let identity = db.binding.witness().map_err(|_| StoreError::Unavailable)?;
+        if identity != expected {
+            return Err(StoreError::Unavailable);
+        }
+        Ok((changed == 1).then_some(identity))
     }
+    #[cfg(test)]
+    pub fn claim(&self, input: &StartInput) -> Result<bool, StoreError> {
+        let identity = self
+            .find_bound(&input.goal_id, Some(&input.run_id))?
+            .ok_or(StoreError::Unavailable)?
+            .1;
+        self.claim_bound(input, identity)
+    }
+    #[cfg(test)]
+    pub fn enter(&self, input: &StartInput) -> Result<bool, StoreError> {
+        let identity = self
+            .find_bound(&input.goal_id, Some(&input.run_id))?
+            .ok_or(StoreError::Unavailable)?
+            .1;
+        Ok(self.enter_bound(input, identity)?.is_some())
+    }
+    #[cfg(test)]
     pub fn save(
         &self,
         input: &StartInput,
@@ -430,10 +540,23 @@ impl SearchStore {
         outcome: &SearchOutcome,
         expected_store: StoreIdentity,
     ) -> Result<(), StoreError> {
+        self.finish(input, expected, outcome, expected_store, None)
+    }
+
+    pub fn finish(
+        &self,
+        input: &StartInput,
+        expected: &SearchRun,
+        outcome: &SearchOutcome,
+        expected_store: StoreIdentity,
+        generation: Option<&str>,
+    ) -> Result<(), StoreError> {
         if !valid_outcome(outcome, &input.fixture_input) {
             return Err(StoreError::Unavailable);
         }
-        let mut db = self.open(true)?.ok_or(StoreError::Unavailable)?;
+        let mut db = self
+            .open_inner(true, false, Some(expected_store))?
+            .ok_or(StoreError::Unavailable)?;
         if db.binding.witness().map_err(|_| StoreError::Unavailable)? != expected_store {
             return Err(StoreError::Unavailable);
         }
@@ -442,6 +565,43 @@ impl SearchStore {
             .map_err(|_| StoreError::Unavailable)?;
         let request = serde_json::to_string(input).map_err(|_| StoreError::Unavailable)?;
         let json = serde_json::to_string(outcome).map_err(|_| StoreError::Unavailable)?;
+        let tracked = if returning::version(&tx)? == 2 {
+            tx.query_row(
+                "SELECT generation,fenced FROM attempt_owners WHERE run_id=?1",
+                [&input.run_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        if tracked.as_ref().map(|(token, _)| token.as_str()) != generation
+            || tracked.as_ref().is_some_and(|(_, fenced)| *fenced)
+        {
+            return Err(StoreError::Unavailable);
+        }
+        if tracked.is_some() {
+            let saved: Option<String>=tx.query_row("SELECT outcome FROM search_runs WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='outcome_saved' AND authorized_at=?5 AND entered_at=?6",params![input.run_id,input.goal_id,input.review_id,request,expected.authorized_at,expected.connector_entered_at],|r|r.get(0)).optional()?;
+            if let Some(first) = saved {
+                if expected.run_id != input.run_id
+                    || expected.goal_id != input.goal_id
+                    || expected.review_id != input.review_id
+                    || expected.tool != input.tool
+                    || expected.fixture_input != input.fixture_input
+                    || expected.phase != "dispatch_claimed"
+                    || !valid_observation(expected, outcome)
+                {
+                    return Err(StoreError::Unavailable);
+                }
+                if first == json {
+                    return Ok(());
+                }
+                returning::event(&tx, &input.run_id, "conflicting_response")?;
+                tx.commit()?;
+                db.recheck()?;
+                return Err(StoreError::Unavailable);
+            }
+        }
         let bound:Option<(String,String)>=tx.query_row("SELECT authorized_at,entered_at FROM search_runs WHERE run_id=?1 AND goal_id=?2 AND review_id=?3 AND request=?4 AND phase='dispatch_claimed' AND entered_at IS NOT NULL AND outcome IS NULL",params![input.run_id,input.goal_id,input.review_id,request],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|StoreError::Unavailable)?;
         let (authorized, entered) = bound.ok_or(StoreError::Unavailable)?;
         if expected.run_id != input.run_id
@@ -460,9 +620,16 @@ impl SearchStore {
         if changed != 1 {
             return Err(StoreError::Unavailable);
         }
+        if tracked.is_some() {
+            returning::event(&tx, &input.run_id, "outcome_saved")?;
+            if let Some(item) = &outcome.observation {
+                tx.execute("INSERT INTO search_opportunities(search_id,source_ref,first_run) SELECT search_id,?2,run_id FROM attempt_owners WHERE run_id=?1 ON CONFLICT(search_id,source_ref) DO NOTHING",params![input.run_id,item.fixture_ref])?;
+            }
+        }
         tx.commit().map_err(|_| StoreError::Unavailable)?;
         db.recheck()
     }
+    #[cfg(test)]
     pub fn find(&self, goal: &str, run: Option<&str>) -> Result<Option<SearchRun>, StoreError> {
         Ok(self.find_bound(goal, run)?.map(|(value, _)| value))
     }
@@ -479,116 +646,129 @@ impl SearchStore {
         let Some(db) = self.open(false)? else {
             return Ok(None);
         };
+        let witness = db.binding.witness().map_err(|_| StoreError::Unavailable)?;
+        let run = Self::stored_run(&db, goal, run)?;
+        db.recheck()?;
+        Ok(run.map(|value| (value, witness)))
+    }
+
+    fn stored_run(
+        db: &Connection,
+        goal: &str,
+        run: Option<&str>,
+    ) -> Result<Option<SearchRun>, StoreError> {
         let raw: Option<StoredRow> = if let Some(run) = run {
             db.query_row("SELECT run_id,goal_id,review_id,request,authorized_at,phase,entered_at,outcome FROM search_runs WHERE goal_id=?1 AND run_id=?2",params![goal,run],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(StoreError::from_sqlite)?
         } else {
             db.query_row("SELECT run_id,goal_id,review_id,request,authorized_at,phase,entered_at,outcome FROM search_runs WHERE goal_id=?1 ORDER BY sequence DESC LIMIT 1",[goal],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(|_| StoreError::Unavailable)?
         };
-        let witness = db.binding.witness().map_err(|_| StoreError::Unavailable)?;
-        let result = raw
-            .map(
-                |(
-                    stored_run,
-                    stored_goal,
-                    stored_review,
-                    request,
+        raw.map(
+            |(
+                stored_run,
+                stored_goal,
+                stored_review,
+                request,
+                authorized_at,
+                phase,
+                connector_entered_at,
+                outcome,
+            )| {
+                let request: StartInput =
+                    serde_json::from_str(&request).map_err(|_| StoreError::Unavailable)?;
+                if stored_run != request.run_id
+                    || stored_goal != request.goal_id
+                    || stored_review != request.review_id
+                    || validate_id(&request.run_id).is_err()
+                    || validate_id(&request.review_id).is_err()
+                    || validate_id(&request.goal_id).is_err()
+                    || request.goal_id != goal
+                    || run.is_some_and(|id| id != request.run_id)
+                    || request.tool != TOOL
+                    || !authorized_at.ends_with('Z')
+                    || OffsetDateTime::parse(&authorized_at, &Rfc3339).is_err()
+                    || connector_entered_at.as_ref().is_some_and(|s| {
+                        !s.ends_with('Z') || OffsetDateTime::parse(s, &Rfc3339).is_err()
+                    })
+                {
+                    return Err(StoreError::Unavailable);
+                }
+                let normalized = crate::goals::normalize_input(crate::goals::CreateGoalInput {
+                    id: request.goal_id.clone(),
+                    title: request.fixture_input.title.clone(),
+                    aim: request.fixture_input.aim.clone(),
+                })
+                .map_err(|_| StoreError::Unavailable)?;
+                if normalized.title != request.fixture_input.title
+                    || normalized.aim != request.fixture_input.aim
+                    || request
+                        .fixture_input
+                        .location
+                        .as_ref()
+                        .is_some_and(|location| {
+                            location.trim() != location
+                                || location.is_empty()
+                                || location.chars().count() > 120
+                                || location
+                                    .chars()
+                                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                        })
+                {
+                    return Err(StoreError::Unavailable);
+                }
+                let outcome: Option<SearchOutcome> = outcome
+                    .map(|s| serde_json::from_str(&s).map_err(|_| StoreError::Unavailable))
+                    .transpose()?;
+                let coherent = match phase.as_str() {
+                    "authorized" => connector_entered_at.is_none() && outcome.is_none(),
+                    "dispatch_claimed" => outcome.is_none(),
+                    "outcome_saved" => connector_entered_at.is_some() && outcome.is_some(),
+                    _ => false,
+                };
+                let authorization_time = OffsetDateTime::parse(&authorized_at, &Rfc3339)
+                    .map_err(|_| StoreError::Unavailable)?;
+                let entry_time = connector_entered_at
+                    .as_ref()
+                    .map(|s| {
+                        OffsetDateTime::parse(s, &Rfc3339).map_err(|_| StoreError::Unavailable)
+                    })
+                    .transpose()?;
+                let ordered = entry_time.is_none_or(|entry| {
+                    entry >= authorization_time
+                        && outcome.as_ref().is_none_or(|o| {
+                            OffsetDateTime::parse(&o.completed_at, &Rfc3339)
+                                .is_ok_and(|completed| completed >= entry)
+                        })
+                });
+                if !coherent
+                    || !ordered
+                    || outcome
+                        .as_ref()
+                        .is_some_and(|o| !valid_outcome(o, &request.fixture_input))
+                {
+                    return Err(StoreError::Unavailable);
+                }
+                Ok(SearchRun {
+                    run_id: request.run_id,
+                    goal_id: request.goal_id,
+                    review_id: request.review_id,
+                    tool: request.tool,
+                    fixture_input: request.fixture_input,
                     authorized_at,
                     phase,
                     connector_entered_at,
                     outcome,
-                )| {
-                    let request: StartInput =
-                        serde_json::from_str(&request).map_err(|_| StoreError::Unavailable)?;
-                    if stored_run != request.run_id
-                        || stored_goal != request.goal_id
-                        || stored_review != request.review_id
-                        || validate_id(&request.run_id).is_err()
-                        || validate_id(&request.review_id).is_err()
-                        || validate_id(&request.goal_id).is_err()
-                        || request.goal_id != goal
-                        || run.is_some_and(|id| id != request.run_id)
-                        || request.tool != TOOL
-                        || !authorized_at.ends_with('Z')
-                        || OffsetDateTime::parse(&authorized_at, &Rfc3339).is_err()
-                        || connector_entered_at.as_ref().is_some_and(|s| {
-                            !s.ends_with('Z') || OffsetDateTime::parse(s, &Rfc3339).is_err()
-                        })
-                    {
-                        return Err(StoreError::Unavailable);
-                    }
-                    let normalized = crate::goals::normalize_input(crate::goals::CreateGoalInput {
-                        id: request.goal_id.clone(),
-                        title: request.fixture_input.title.clone(),
-                        aim: request.fixture_input.aim.clone(),
-                    })
-                    .map_err(|_| StoreError::Unavailable)?;
-                    if normalized.title != request.fixture_input.title
-                        || normalized.aim != request.fixture_input.aim
-                        || request
-                            .fixture_input
-                            .location
-                            .as_ref()
-                            .is_some_and(|location| {
-                                location.trim() != location
-                                    || location.is_empty()
-                                    || location.chars().count() > 120
-                                    || location.chars().any(|c| {
-                                        c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
-                                    })
-                            })
-                    {
-                        return Err(StoreError::Unavailable);
-                    }
-                    let outcome: Option<SearchOutcome> = outcome
-                        .map(|s| serde_json::from_str(&s).map_err(|_| StoreError::Unavailable))
-                        .transpose()?;
-                    let coherent = match phase.as_str() {
-                        "authorized" => connector_entered_at.is_none() && outcome.is_none(),
-                        "dispatch_claimed" => outcome.is_none(),
-                        "outcome_saved" => connector_entered_at.is_some() && outcome.is_some(),
-                        _ => false,
-                    };
-                    let authorization_time = OffsetDateTime::parse(&authorized_at, &Rfc3339)
-                        .map_err(|_| StoreError::Unavailable)?;
-                    let entry_time = connector_entered_at
-                        .as_ref()
-                        .map(|s| {
-                            OffsetDateTime::parse(s, &Rfc3339).map_err(|_| StoreError::Unavailable)
-                        })
-                        .transpose()?;
-                    let ordered = entry_time.is_none_or(|entry| {
-                        entry >= authorization_time
-                            && outcome.as_ref().is_none_or(|o| {
-                                OffsetDateTime::parse(&o.completed_at, &Rfc3339)
-                                    .is_ok_and(|completed| completed >= entry)
-                            })
-                    });
-                    if !coherent
-                        || !ordered
-                        || outcome
-                            .as_ref()
-                            .is_some_and(|o| !valid_outcome(o, &request.fixture_input))
-                    {
-                        return Err(StoreError::Unavailable);
-                    }
-                    Ok(SearchRun {
-                        run_id: request.run_id,
-                        goal_id: request.goal_id,
-                        review_id: request.review_id,
-                        tool: request.tool,
-                        fixture_input: request.fixture_input,
-                        authorized_at,
-                        phase,
-                        connector_entered_at,
-                        outcome,
-                    })
-                },
-            )
-            .transpose()?;
-        db.recheck()?;
-        Ok(result.map(|value| (value, witness)))
+                })
+            },
+        )
+        .transpose()
     }
     pub fn find_run(&self, id: &str) -> Result<Option<SearchRun>, StoreError> {
+        Ok(self.find_run_bound(id)?.map(|(value, _)| value))
+    }
+    pub(crate) fn find_run_bound(
+        &self,
+        id: &str,
+    ) -> Result<Option<(SearchRun, StoreIdentity)>, StoreError> {
         let Some(db) = self.open(false)? else {
             return Ok(None);
         };
@@ -600,13 +780,36 @@ impl SearchStore {
             )
             .optional()
             .map_err(|_| StoreError::Unavailable)?;
-        db.recheck()?;
+        let identity = db.binding.witness().map_err(|_| StoreError::Unavailable)?;
         drop(db);
         match goal {
-            Some(goal) => self.find(&goal, Some(id)),
+            Some(goal) => match self.find_bound(&goal, Some(id))? {
+                Some((run, bound)) if bound == identity => Ok(Some((run, bound))),
+                _ => Err(StoreError::Unavailable),
+            },
             None => Ok(None),
         }
     }
+    /// With the original writer gone, jointly exclude both ways of finding this attempt.
+    pub(crate) fn admission_absent(
+        &self,
+        input: &StartInput,
+        expected: StoreIdentity,
+    ) -> Result<bool, StoreError> {
+        let mut db = self
+            .open_inner(true, false, Some(expected))?
+            .ok_or(StoreError::Unavailable)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let absent = tx.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM search_runs WHERE run_id=?1 OR review_id=?2)",
+            params![input.run_id, input.review_id],
+            |row| row.get::<_, bool>(0),
+        )?;
+        tx.commit()?;
+        db.recheck()?;
+        Ok(absent)
+    }
+
     pub fn by_review(&self, id: &str) -> Result<Option<String>, StoreError> {
         let Some(db) = self.open(false)? else {
             return Ok(None);
@@ -675,7 +878,7 @@ fn valid_outcome(o: &SearchOutcome, input: &crate::goal_search_types::FixtureInp
 mod tests {
     use super::*;
     use crate::goal_search_types::FixtureInput;
-    fn request() -> StartInput {
+    pub(super) fn request() -> StartInput {
         StartInput {
             goal_id: "11111111-1111-4111-8111-111111111111".into(),
             review_id: "22222222-2222-4222-8222-222222222222".into(),
@@ -952,6 +1155,74 @@ mod tests {
                 .outcome
                 .is_none()
         );
+    }
+    #[test]
+    fn save_never_creates_or_initializes_a_missing_or_empty_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SearchStore::new(temp.path());
+        let input = request();
+        store.authorize(&input).unwrap();
+        assert!(store.claim(&input).unwrap());
+        assert!(store.enter(&input).unwrap());
+        let (pinned, identity) = store
+            .find_bound(&input.goal_id, Some(&input.run_id))
+            .unwrap()
+            .unwrap();
+        let path = temp.path().join("goal-search.sqlite3");
+        fs::rename(&path, temp.path().join("original.sqlite3")).unwrap();
+        let outcome = SearchOutcome {
+            kind: "empty".into(),
+            completed_at: now().unwrap(),
+            result_count: Some(0),
+            observation: None,
+        };
+        assert!(store.save(&input, &pinned, &outcome, identity).is_err());
+        assert!(!path.exists());
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        drop(options.open(&path).unwrap());
+        assert!(store.save(&input, &pinned, &outcome, identity).is_err());
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        assert!(!temp.path().join("goal-search.sqlite3-journal").exists());
+        assert!(!temp.path().join("goal-search.sqlite3-wal").exists());
+        assert!(!temp.path().join("goal-search.sqlite3-shm").exists());
+    }
+    #[test]
+    fn authorization_identity_gates_claim_and_entry_after_replacement() {
+        for entered in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let store = SearchStore::new(temp.path());
+            let input = request();
+            let (result, identity) = store.authorize_tracked(&input);
+            result.unwrap();
+            let identity = identity.unwrap();
+            if entered {
+                assert!(store.claim_bound(&input, identity).unwrap());
+            }
+            let path = temp.path().join("goal-search.sqlite3");
+            let copy = temp.path().join("copy.sqlite3");
+            fs::copy(&path, &copy).unwrap();
+            fs::rename(&path, temp.path().join("original.sqlite3")).unwrap();
+            fs::rename(copy, &path).unwrap();
+            if entered {
+                assert!(store.enter_bound(&input, identity).is_err());
+            } else {
+                assert!(store.claim_bound(&input, identity).is_err());
+            }
+            assert!(
+                store
+                    .find_run(&input.run_id)
+                    .unwrap()
+                    .unwrap()
+                    .connector_entered_at
+                    .is_none()
+            );
+        }
     }
     #[test]
     fn wal_and_hardlinked_ledgers_are_rejected_without_side_effects() {

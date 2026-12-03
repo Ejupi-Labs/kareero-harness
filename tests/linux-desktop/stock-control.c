@@ -39,7 +39,7 @@ static gboolean ready(gpointer unused) {
   GdkWindow *native = gtk_widget_get_window(window);
   if (native && gdk_window_is_viewable(native) && gtk_widget_get_mapped(GTK_WIDGET(view)) &&
       gtk_widget_get_scale_factor(GTK_WIDGET(view)) == 1 &&
-      !g_strcmp0(webkit_web_view_get_title(view), "KAR13 Stock Control"))
+      !g_strcmp0(webkit_web_view_get_title(view), "Kareero WebKit display control"))
     marker("CONTROL_RENDER_READY\n");
   else
     marker("CONTROL_RENDER_UNAVAILABLE\n");
@@ -55,13 +55,13 @@ static void load_changed(WebKitWebView *webview, WebKitLoadEvent event, gpointer
 }
 
 int main(int argc, char **argv) {
-  const char *fd_text = getenv("KAR13_EVENT_FD");
+  const char *fd_text = getenv("KAREERO_DESKTOP_EVENT_FD");
   char *end = NULL;
   long parsed = fd_text ? strtol(fd_text, &end, 10) : -1;
   if (!fd_text || !end || *end || parsed < 3 || parsed > 1048576) return 4;
   event_fd = (int)parsed;
   if (fcntl(event_fd, F_SETFD, FD_CLOEXEC) < 0) return 4;
-  unsetenv("KAR13_EVENT_FD");
+  unsetenv("KAREERO_DESKTOP_EVENT_FD");
   g_log_set_writer_func(writer, NULL, NULL);
   if (!gtk_init_check(&argc, &argv)) { marker("CONTROL_GTK_UNAVAILABLE\n"); return 2; }
   WebKitWebContext *context = webkit_web_context_new();
@@ -69,14 +69,14 @@ int main(int argc, char **argv) {
   if (!webkit_web_context_get_sandbox_enabled(context)) { marker("CONTROL_SANDBOX_UNAVAILABLE\n"); return 3; }
   marker("CONTROL_SANDBOX_ENABLED\n");
   window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-  gtk_window_set_title(GTK_WINDOW(window), "KAR13 Stock Control");
+  gtk_window_set_title(GTK_WINDOW(window), "Kareero WebKit display control");
   gtk_window_set_default_size(GTK_WINDOW(window), 640, 480);
   view = WEBKIT_WEB_VIEW(webkit_web_view_new_with_context(context));
   g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
   g_signal_connect(view, "load-changed", G_CALLBACK(load_changed), NULL);
   gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));
   gtk_widget_show_all(window);
-  webkit_web_view_load_html(view, "<!doctype html><html><head><title>KAR13 Stock Control</title></head><body style='margin:0;background:#f5f5f5'><div style='position:absolute;left:40px;top:40px;width:180px;height:120px;background:rgb(17,43,91)'></div><p style='position:absolute;left:240px;top:40px;color:#111'>KAR13 stock control</p></body></html>", NULL);
+  webkit_web_view_load_html(view, "<!doctype html><html><head><title>Kareero WebKit display control</title></head><body style='margin:0;background:#f5f5f5'><div style='position:absolute;left:40px;top:40px;width:180px;height:120px;background:rgb(17,43,91)'></div><p style='position:absolute;left:240px;top:40px;color:#111'>Kareero WebKit display control</p></body></html>", NULL);
   gtk_main();
   g_object_unref(context);
   return 0;

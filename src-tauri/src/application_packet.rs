@@ -1,0 +1,368 @@
+use crate::{
+    assessment_store::{self, PostingChoice},
+    goals::validate_id,
+    packet_store::PacketStore,
+    profile_fact_store::ProfileFactStore,
+    profile_facts::ProfileFact,
+    vacancies::{GetInput, VacancyError, stamp},
+    vacancy_assessment::{EvidenceSource, Selection},
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashSet, VecDeque},
+    path::Path,
+    sync::Mutex,
+};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FactWording {
+    pub id: String,
+    pub revision: String,
+    pub cv: String,
+    pub letter: String,
+    pub wording_approved: bool,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PacketDraft {
+    pub selection: Selection,
+    pub base_version: u32,
+    pub name: String,
+    pub contact: String,
+    pub narrative: String,
+    pub narrative_approved: bool,
+    pub facts: Vec<FactWording>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PacketOperation {
+    pub goal_id: String,
+    pub vacancy_id: String,
+    pub operation_id: String,
+    pub digest: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VersionId {
+    pub goal_id: String,
+    pub vacancy_id: String,
+    pub operation_id: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ParagraphStyle {
+    Title,
+    Heading,
+    Body,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Paragraph {
+    pub style: ParagraphStyle,
+    pub text: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Documents {
+    pub cv: Vec<Paragraph>,
+    pub letter: Vec<Paragraph>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewedPacket {
+    pub draft: PacketDraft,
+    pub source: EvidenceSource,
+    pub facts: Vec<ProfileFact>,
+    pub reviewed_at: String,
+    pub documents: Documents,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PacketVersion {
+    pub operation: PacketOperation,
+    pub version: u32,
+    pub saved_at: String,
+    pub reviewed: ReviewedPacket,
+}
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionSummary {
+    pub version: u32,
+    pub saved_at: String,
+    pub operation_id: String,
+}
+#[derive(Serialize)]
+pub struct PacketContext {
+    pub postings: Vec<PostingChoice>,
+    pub facts: Vec<ProfileFact>,
+    pub history: Vec<VersionSummary>,
+}
+#[derive(Debug, Serialize)]
+pub struct PacketPreview {
+    pub questions: Vec<String>,
+    pub reviewed: ReviewedPacket,
+    pub operation: Option<PacketOperation>,
+}
+#[derive(Default)]
+pub struct PacketReviews(Mutex<VecDeque<(PacketOperation, ReviewedPacket)>>);
+
+fn error(code: &'static str) -> VacancyError {
+    VacancyError::new(code)
+}
+fn scope(goal: &str, vacancy: &str) -> GetInput {
+    GetInput {
+        goal_id: goal.into(),
+        vacancy_id: vacancy.into(),
+    }
+}
+pub fn context(dir: &Path, input: GetInput) -> Result<PacketContext, VacancyError> {
+    let postings = assessment_store::choices(dir, scope(&input.goal_id, &input.vacancy_id))?;
+    let history = PacketStore::new(dir).history(&input.goal_id, &input.vacancy_id)?;
+    let facts = ProfileFactStore::new(dir)
+        .list()
+        .map_err(|_| VacancyError::store())?;
+    Ok(PacketContext {
+        postings,
+        facts,
+        history,
+    })
+}
+fn current_source(dir: &Path, s: &Selection) -> Result<EvidenceSource, VacancyError> {
+    assessment_store::choices(dir, scope(&s.goal_id, &s.vacancy_id))?
+        .into_iter()
+        .find(|p| p.selection == *s)
+        .map(|p| p.source)
+        .ok_or(error("stale_evidence"))
+}
+fn confirmed_facts(dir: &Path, draft: &PacketDraft) -> Result<Vec<ProfileFact>, VacancyError> {
+    if draft.facts.len() > 32 {
+        return Err(error("invalid_packet"));
+    }
+    let profile = ProfileFactStore::new(dir)
+        .list()
+        .map_err(|_| VacancyError::store())?;
+    let mut ids = HashSet::new();
+    draft
+        .facts
+        .iter()
+        .map(|pick| {
+            if !ids.insert(&pick.id) {
+                return Err(error("invalid_packet"));
+            }
+            profile
+                .iter()
+                .find(|f| f.id == pick.id && f.revision == pick.revision)
+                .cloned()
+                .ok_or(error("stale_fact"))
+        })
+        .collect()
+}
+fn valid_text(value: &str, limit: usize, lines: bool) -> bool {
+    value.chars().count() <= limit
+        && value.chars().all(|c| {
+            let cp = c as u32;
+            (c == '\n' && lines || !c.is_control())
+                && cp & 0xFFFF != 0xFFFE
+                && cp & 0xFFFF != 0xFFFF
+        })
+}
+fn paragraph(list: &mut Vec<Paragraph>, style: ParagraphStyle, text: &str) {
+    for line in text.lines().map(str::trim).filter(|v| !v.is_empty()) {
+        list.push(Paragraph {
+            style: style.clone(),
+            text: line.into(),
+        });
+    }
+}
+fn review_text(
+    d: &PacketDraft,
+    source: &EvidenceSource,
+    facts: &[ProfileFact],
+) -> Result<(Documents, Vec<String>), VacancyError> {
+    use ParagraphStyle::*;
+    if !valid_text(&source.listing_title, 2000, false)
+        || !valid_text(&d.name, 150, false)
+        || !valid_text(&d.contact, 600, true)
+        || !valid_text(&d.narrative, 2400, true)
+    {
+        return Err(error("invalid_packet"));
+    }
+    let mut cv = Vec::new();
+    let mut letter = Vec::new();
+    let mut questions = Vec::new();
+    let name = d.name.trim();
+    paragraph(
+        &mut cv,
+        Title,
+        if name.is_empty() {
+            "Curriculum vitae"
+        } else {
+            name
+        },
+    );
+    paragraph(&mut cv, Body, &d.contact);
+    paragraph(&mut cv, Heading, &source.listing_title);
+    paragraph(
+        &mut letter,
+        Title,
+        &format!("Application for {}", source.listing_title),
+    );
+    paragraph(&mut letter, Body, "Dear hiring team,");
+    if d.narrative.trim().is_empty() {
+        questions.push(format!("What draws you to {}?", source.listing_title));
+    } else if !d.narrative_approved {
+        questions.push("Does this motivation express what you want the employer to read?".into());
+    } else {
+        paragraph(&mut letter, Body, &d.narrative);
+    }
+    let mut cv_count = 0;
+    let mut letter_count = 0;
+    for (pick, fact) in d.facts.iter().zip(facts) {
+        if !valid_text(&pick.cv, 2000, true) || !valid_text(&pick.letter, 2000, true) {
+            return Err(error("invalid_packet"));
+        }
+        let cv_text = pick.cv.trim();
+        let letter_text = pick.letter.trim();
+        if cv_text.is_empty() && letter_text.is_empty() {
+            questions.push("Where should this selected contribution appear?".into());
+            continue;
+        }
+        if [cv_text, letter_text]
+            .into_iter()
+            .any(|v| !v.is_empty() && v != fact.contribution.trim())
+            && !pick.wording_approved
+        {
+            questions.push(format!(
+                "Does the revised wording accurately reflect the confirmed {} with source “{}”?",
+                fact.kind, fact.source
+            ));
+            continue;
+        }
+        if !cv_text.is_empty() {
+            paragraph(
+                &mut cv,
+                Heading,
+                if fact.kind == "employment" {
+                    "Employment"
+                } else {
+                    "Project"
+                },
+            );
+            paragraph(&mut cv, Body, cv_text);
+            cv_count += 1;
+        }
+        if !letter_text.is_empty() {
+            paragraph(&mut letter, Body, letter_text);
+            letter_count += 1;
+        }
+    }
+    if cv_count == 0 {
+        questions.push(
+            "Which confirmed project or job supports the experience you want in your CV?".into(),
+        );
+    }
+    if letter_count == 0 {
+        questions
+            .push("Which confirmed contribution would you like to mention in your letter?".into());
+    }
+    paragraph(
+        &mut letter,
+        Body,
+        "Thank you for considering my application.",
+    );
+    if !name.is_empty() {
+        paragraph(&mut letter, Body, name);
+    }
+    paragraph(&mut letter, Body, &d.contact);
+    Ok((Documents { cv, letter }, questions))
+}
+pub fn evidence_digest<T: Serialize>(v: &T) -> Result<String, VacancyError> {
+    let bytes = serde_json::to_vec(v).map_err(|_| VacancyError::store())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+impl PacketReviews {
+    pub fn preview(&self, dir: &Path, draft: PacketDraft) -> Result<PacketPreview, VacancyError> {
+        let source = current_source(dir, &draft.selection)?;
+        let facts = confirmed_facts(dir, &draft)?;
+        let (documents, questions) = review_text(&draft, &source, &facts)?;
+        let reviewed = ReviewedPacket {
+            draft,
+            source,
+            facts,
+            documents,
+            reviewed_at: stamp(OffsetDateTime::now_utc())?,
+        };
+        let operation = if questions.is_empty() {
+            let op = PacketOperation {
+                goal_id: reviewed.source.goal_id.clone(),
+                vacancy_id: reviewed.source.vacancy_id.clone(),
+                operation_id: Uuid::new_v4().to_string(),
+                digest: evidence_digest(&reviewed)?,
+            };
+            let mut queue = self.0.lock().map_err(|_| VacancyError::store())?;
+            if queue.len() == 16 {
+                queue.pop_front();
+            }
+            queue.push_back((op.clone(), reviewed.clone()));
+            Some(op)
+        } else {
+            None
+        };
+        Ok(PacketPreview {
+            questions,
+            reviewed,
+            operation,
+        })
+    }
+    pub fn save(&self, dir: &Path, op: PacketOperation) -> Result<PacketVersion, VacancyError> {
+        self.save_checked(dir, op, || {})
+    }
+    pub(crate) fn save_checked(
+        &self,
+        dir: &Path,
+        op: PacketOperation,
+        after_check: impl FnOnce(),
+    ) -> Result<PacketVersion, VacancyError> {
+        if let Some(done) = check(dir, &op)? {
+            return Ok(done);
+        }
+        let reviewed = self
+            .0
+            .lock()
+            .map_err(|_| VacancyError::store())?
+            .iter()
+            .find(|(pending, _)| pending == &op)
+            .map(|(_, r)| r.clone())
+            .ok_or(error("packet_review_expired"))?;
+        if current_source(dir, &reviewed.draft.selection)? != reviewed.source {
+            return Err(error("stale_evidence"));
+        }
+        if confirmed_facts(dir, &reviewed.draft)? != reviewed.facts {
+            return Err(error("stale_fact"));
+        }
+        // A later profile/source commit cannot alter the frozen review used for this version.
+        after_check();
+        PacketStore::new(dir).save(op, reviewed)
+    }
+}
+pub fn get(dir: &Path, id: &VersionId) -> Result<Option<PacketVersion>, VacancyError> {
+    validate_id(&id.operation_id).map_err(|_| error("invalid_packet"))?;
+    assessment_store::choices(dir, scope(&id.goal_id, &id.vacancy_id))?;
+    PacketStore::new(dir).get(id)
+}
+pub fn check(dir: &Path, op: &PacketOperation) -> Result<Option<PacketVersion>, VacancyError> {
+    let prior = get(
+        dir,
+        &VersionId {
+            goal_id: op.goal_id.clone(),
+            vacancy_id: op.vacancy_id.clone(),
+            operation_id: op.operation_id.clone(),
+        },
+    )?;
+    if prior.as_ref().is_some_and(|p| p.operation != *op) {
+        return Err(error("packet_conflict"));
+    }
+    Ok(prior)
+}

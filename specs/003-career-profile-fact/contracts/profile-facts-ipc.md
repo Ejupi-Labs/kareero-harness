@@ -1,8 +1,7 @@
 # Native career profile facts
 
-Draft for joint KAR-22 review · 1 December 2026
 
-This contract covers the local Rust and Tauri interface for a project or employment fact at desktop baseline `f4d3c51f708a3d3e06d8ad1e12f5b0c1f497a9ff`. It follows the [feature spec](../spec.md) and [existing local persistence conventions](../../001-local-career-goal/data-model.md).
+This contract covers the local Rust and Tauri interface for a project or employment fact. It uses the same persistence conventions as the [goal data model](../../001-local-career-goal/data-model.md).
 
 ## Saved fact and confirmation
 
