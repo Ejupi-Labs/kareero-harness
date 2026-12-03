@@ -8,7 +8,13 @@ Kareero is a Tauri desktop app for managing a career search. Start on **Today**,
 - Review the inputs for a saved-goal search and reopen its results. **Search with Panta** makes a network request. Saved vacancies can be reopened offline. You can also enter a listing manually and link it to a goal.
 - If you already run a compatible single-model llama.cpp server on this computer, connect it to review role suggestions drawn from the goal text.
 - Compare a vacancy with a goal using **Match**, **Gap** and **Unknown**. Prepare application materials and keep a local follow-up record.
-- With the Linux browser receiver configured, open **Review browser inbox** on Today. For a received listing, choose **Review later** to leave it pending, or **Choose a goal** and **Link to selected goal** to file it. The browser companion's Read, Preview and Send controls target its supported synthetic Odoo listing. End-to-end delivery from a stock browser remains unconfirmed. [Browser companion and supported page](https://github.com/Ejupi-Labs/kareero-browser-extension#kareero-listing-preview)
+- With the Linux browser receiver configured, use **Send to Kareero** in the paired browser companion after reviewing the listing. In the desktop app, open **Today** → **Saved work** → **Browser inbox**. Choose **Review later** to leave the listing pending, or **Choose a goal** and **Link to selected goal** to file it.
+
+## Verified browser delivery
+
+Chrome 158 and Firefox 161 on Linux ARM64 each delivered the supported synthetic Odoo listing to Kareero. In each check, one send produced one listing. The Windows ARM64 desktop app showed one card for that delivery in **Browser inbox**. After quitting and reopening Kareero, the inbox still showed the same single card.
+
+Safari verification covers only the unsigned Apple Silicon build of the containing app and Web Extension. [Browser companion and supported page](https://github.com/Ejupi-Labs/kareero-browser-extension#kareero-listing-preview)
 
 ## Run from source
 
