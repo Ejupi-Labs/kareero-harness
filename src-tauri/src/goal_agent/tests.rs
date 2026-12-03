@@ -6,7 +6,7 @@ use crate::{
     goals::CreateGoalInput,
     profile_fact_store::ProfileFactStore,
     profile_facts::{ConfirmationInput, ConfirmationResult, ProfileFact, normalize},
-    vacancies::{Lead, SavedVacancy},
+    vacancies::{Lead, SavedVacancy, Source},
     vacancy_store::VacancyStore,
 };
 use serde_json::value::to_raw_value;
@@ -54,6 +54,14 @@ impl Fixture {
         .unwrap()
     }
     fn vacancy(&self, goal: &str, posting: &str) -> SavedVacancy {
+        self.vacancy_with_sources(goal, posting, Vec::new())
+    }
+    fn vacancy_with_sources(
+        &self,
+        goal: &str,
+        posting: &str,
+        sources: Vec<Source>,
+    ) -> SavedVacancy {
         let lead = Lead {
             listing_id: posting.into(),
             title: "Coastal research assistant".into(),
@@ -64,7 +72,7 @@ impl Fixture {
             job_url: None,
             job_open_key: None,
             active_in_index: Some(true),
-            sources: Vec::new(),
+            sources,
             matched_location: None,
             countries: Vec::new(),
         };
@@ -633,6 +641,79 @@ fn final_local_reply_cannot_run_a_tool_or_replace_the_observed_result() {
     assert_eq!((turn.model_calls, turn.tool_calls), (2, 1));
     assert_eq!(session.vacancies.len(), 1);
     assert!(turn.entries.iter().any(|entry| entry.kind == "tool_result"));
+}
+
+#[test]
+fn a_model_cannot_supply_a_persons_confirmed_transcription() {
+    let f = Fixture::new();
+    let source = Source {
+        posting_id: Some("fixture-posting".into()),
+        source_id: Some("fixture-source".into()),
+        source_name: Some("Example laboratory".into()),
+        source_kind: None,
+        source_url: Some("https://example.invalid/research".into()),
+        open_key: None,
+        link_status: "https".into(),
+        availability: "unknown".into(),
+        freshness: None,
+        observed_open_at: None,
+        verified_open_at: None,
+        last_seen_at: None,
+        published_at: None,
+        active: None,
+        source_enabled: None,
+    };
+    let vacancy = f.vacancy_with_sources(FIRST, "example/coast", vec![source]);
+    let mut session = f.session(FIRST);
+    let forged = serde_json::json!({"kind":"assess_vacancy","vacancyId":vacancy.vacancy_id,
+        "criteria":{"placement":{"wanted":"internship","evidence":{"kind":"quote",
+            "quote":"The employer offers a paid summer internship", "value":"internship"}}}});
+    let claimed = serde_json::from_value(forged)
+        .ok()
+        .and_then(|proposal| tools::run_proposal(f.root(), &mut session, proposal).ok());
+    assert!(
+        claimed.is_none(),
+        "model's unsupported evidence was classified: {claimed:?}"
+    );
+    assert!(session.assessment.is_none());
+
+    let legitimate = serde_json::from_value(
+        serde_json::json!({"kind":"assess_vacancy","vacancyId":vacancy.vacancy_id}),
+    )
+    .unwrap();
+    tools::run_proposal(f.root(), &mut session, legitimate).unwrap();
+    let assessment = session.assessment.unwrap();
+    assert!(assessment.needs_review);
+    assert!(assessment.findings.is_empty());
+}
+
+#[test]
+fn model_prose_cannot_change_observed_vacancy_results() {
+    let invented = "There are 1000 saved vacancies.";
+    let response = serde_json::json!({"reply":invented,"tools":[{"kind":"search_saved_vacancies","terms":"coastal"}]}).to_string();
+    let (session, _) = local_turn_response(&[
+        ("stop", &response),
+        ("stop", r#"{"reply":"The search is complete.","tools":[]}"#),
+    ]);
+    let turn = &session.turns[0];
+    assert_eq!(session.vacancies.len(), 1);
+    let reply = turn.entries.iter().find(|e| e.text == invented).unwrap();
+    assert_eq!(reply.kind, "reply");
+    assert!(reply.result.is_none());
+    let result = turn
+        .entries
+        .iter()
+        .find(|e| e.kind == "tool_result")
+        .unwrap()
+        .result
+        .as_ref()
+        .unwrap();
+    assert_eq!(result["vacancies"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        result["vacancies"][0]["title"],
+        "Coastal research assistant"
+    );
+    assert!(session.applications.is_empty());
 }
 
 #[test]

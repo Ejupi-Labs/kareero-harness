@@ -349,16 +349,9 @@ pub(super) fn posting_identity(source: &EvidenceSource) -> Result<String> {
     deny_unknown_fields
 )]
 pub(super) enum Proposal {
-    SearchSavedVacancies {
-        terms: String,
-    },
-    AssessVacancy {
-        vacancy_id: String,
-        criteria: Option<Box<Criteria>>,
-    },
-    PrepareMaterials {
-        vacancy_id: String,
-    },
+    SearchSavedVacancies { terms: String },
+    AssessVacancy { vacancy_id: String },
+    PrepareMaterials { vacancy_id: String },
 }
 
 pub(super) fn run_proposal(
@@ -372,11 +365,8 @@ pub(super) fn run_proposal(
             session.vacancies = vacancies;
             serde_json::json!({"kind":"search_saved_vacancies","vacancies":session.vacancies.iter().take(MODEL_SEARCH_MATCH_LIMIT).collect::<Vec<_>>()})
         }
-        Proposal::AssessVacancy {
-            vacancy_id,
-            criteria,
-        } => {
-            assess(root, session, &vacancy_id, criteria.as_deref())?;
+        Proposal::AssessVacancy { vacancy_id } => {
+            assess(root, session, &vacancy_id, None)?;
             serde_json::json!({"kind":"assess_vacancy","assessment":session.assessment})
         }
         Proposal::PrepareMaterials { vacancy_id } => {

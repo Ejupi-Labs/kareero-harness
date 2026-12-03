@@ -283,8 +283,7 @@ fn goal_agent_reply_schema() -> Value {
                 {"type": "object", "additionalProperties": false, "required": ["kind", "terms"],
                     "properties": {"kind": {"const": "search_saved_vacancies"}, "terms": {"type": "string", "maxLength": 150}}},
                 {"type": "object", "additionalProperties": false, "required": ["kind", "vacancyId"],
-                    "properties": {"kind": {"const": "assess_vacancy"}, "vacancyId": {"type": "string", "maxLength": 160},
-                        "criteria": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": true}]}}},
+                    "properties": {"kind": {"const": "assess_vacancy"}, "vacancyId": {"type": "string", "maxLength": 160}}},
                 {"type": "object", "additionalProperties": false, "required": ["kind", "vacancyId"],
                     "properties": {"kind": {"const": "prepare_materials"}, "vacancyId": {"type": "string", "maxLength": 160}}}
             ]}}
