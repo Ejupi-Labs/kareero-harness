@@ -1038,6 +1038,15 @@ fn configured_choices_return_exact_generations_and_keep_vault_references_native(
         },
     };
     store.save(&model, None).unwrap();
+    let copilot = ProviderConnection {
+        id: uuid::Uuid::new_v4(),
+        generation: uuid::Uuid::new_v4(),
+        route: ProviderRoute::CopilotSubscription {
+            executable: f.root().join("copilot.exe"),
+            model: "synthetic-subscription-model".into(),
+        },
+    };
+    store.save(&copilot, None).unwrap();
     let native_secret = SecretRef::fresh();
     let account = GmailAccount {
         id: uuid::Uuid::new_v4(),
@@ -1050,24 +1059,39 @@ fn configured_choices_return_exact_generations_and_keep_vault_references_native(
     };
     store.save_gmail(&account, None).unwrap();
     let value = serde_json::to_value(Connections::new(f.root(), FIRST).choices().unwrap()).unwrap();
+    let choice = |model: &ProviderConnection| {
+        value["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == model.id.to_string())
+            .unwrap()
+    };
+    assert_eq!(choice(&model)["generation"], model.generation.to_string());
+    assert_eq!(choice(&model)["destination"], "127.0.0.1:8019");
     assert_eq!(
-        value["models"][0]["generation"],
-        model.generation.to_string()
+        choice(&copilot)["generation"],
+        copilot.generation.to_string()
     );
-    assert_eq!(value["models"][0]["destination"], "127.0.0.1:8019");
+    assert_eq!(
+        choice(&copilot)["destination"],
+        "GitHub Copilot at github.com"
+    );
+    assert_eq!(choice(&copilot)["local"], false);
     assert_eq!(
         value["accounts"][0]["generation"],
         account.generation.to_string()
     );
     assert!(!value.to_string().contains(&native_secret.id()));
     assert!(!value.to_string().contains(&account.google_subject));
+    assert!(!value.to_string().contains("copilot.exe"));
 
     drop(store);
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch("DROP TABLE used_generations; PRAGMA user_version=1;")
         .unwrap();
-    assert_eq!(ProviderStore::read_snapshot(&path).unwrap().len(), 2);
+    assert_eq!(ProviderStore::read_snapshot(&path).unwrap().len(), 3);
     assert_eq!(
         serde_json::to_value(Connections::new(f.root(), FIRST).choices().unwrap()).unwrap(),
         serde_json::json!({"models":[],"accounts":[]})
