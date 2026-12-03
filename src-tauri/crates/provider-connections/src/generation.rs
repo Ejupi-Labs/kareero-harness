@@ -162,7 +162,9 @@ fn matches_model(route: &ProviderRoute, requested: &str, returned: &str) -> bool
         || (matches!(route, ProviderRoute::OpenAiApi { .. })
             && matches!(
                 (requested, returned),
-                ("gpt-4.1", "gpt-4.1-2025-04-14") | ("gpt-4.1-mini", "gpt-4.1-mini-2025-04-14")
+                ("gpt-4.1", "gpt-4.1-2025-04-14")
+                    | ("gpt-4.1-mini", "gpt-4.1-mini-2025-04-14")
+                    | ("gpt-5.4-mini", "gpt-5.4-mini-2026-03-17")
             ))
 }
 
@@ -466,6 +468,16 @@ mod tests {
         assert!(matches_model(&api, "gpt-4.1", "gpt-4.1"));
         assert!(matches_model(
             &api,
+            "gpt-5.4-mini",
+            "gpt-5.4-mini-2026-03-17"
+        ));
+        assert!(!matches_model(
+            &api,
+            "gpt-5.4-mini",
+            "gpt-5.4-mini-2026-03-18"
+        ));
+        assert!(matches_model(
+            &api,
             "gpt-4.1-mini",
             "gpt-4.1-mini-2025-04-14"
         ));
@@ -541,6 +553,11 @@ mod tests {
     ) -> Result<ModelOutput> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let requested_model = if returned_model == "gpt-5.4-mini-2026-03-17" {
+            "gpt-5.4-mini"
+        } else {
+            "gpt-4.1"
+        };
         let response = if status == 200 {
             let message = if content == "FIXTURE_REFUSAL" {
                 json!({"role":"assistant","refusal":"synthetic refusal"})
@@ -595,7 +612,7 @@ mod tests {
                 data.extend_from_slice(&buf[..n]);
             }
             let request: Value = serde_json::from_slice(&data[end..end + length]).unwrap();
-            assert_eq!(request["model"], "gpt-4.1");
+            assert_eq!(request["model"], requested_model);
             assert_eq!(request["max_completion_tokens"], 1024);
             assert!(request.get("max_tokens").is_none());
             assert_eq!(request["store"], false);
@@ -637,7 +654,7 @@ mod tests {
             id: Uuid::new_v4(),
             generation: Uuid::new_v4(),
             route: ProviderRoute::OpenAiApi {
-                model: "gpt-4.1".into(),
+                model: requested_model.into(),
                 credential_ref: secret.id(),
             },
         };
@@ -677,6 +694,15 @@ mod tests {
     async fn openai_wire_uses_synthetic_vault_strict_schemas_and_closed_errors() {
         let ordinary = controlled_api_round(false, 200, r#"{"reply":"Ready","proposals":[{"kind":"search_saved_vacancies","terms":"fixture"}]}"#, "gpt-4.1-2025-04-14").await.unwrap();
         assert_eq!(ordinary.proposals.len(), 1);
+        let current = controlled_api_round(
+            false,
+            200,
+            r#"{"reply":"Ready","proposals":[]}"#,
+            "gpt-5.4-mini-2026-03-17",
+        )
+        .await
+        .unwrap();
+        assert_eq!(current.reply, "Ready");
         let excessive = json!({"reply":"Ready","proposals": vec![json!({"kind":"search_saved_vacancies","terms":"fixture"}); 7]}).to_string();
         assert_eq!(
             controlled_api_round(false, 200, &excessive, "gpt-4.1").await,
