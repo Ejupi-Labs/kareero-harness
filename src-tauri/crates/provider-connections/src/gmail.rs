@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     Failure, Result,
-    config::ProviderStore,
+    config::{ConnectionStatus, ProviderStore},
     vault::{SecretRef, Vault},
 };
 
@@ -47,6 +47,20 @@ pub struct GmailAccount {
 }
 
 impl GmailAccount {
+    /// Only this projection may cross into the settings renderer.
+    pub fn public_status(&self) -> ConnectionStatus {
+        ConnectionStatus {
+            id: self.id,
+            generation: self.generation,
+            kind: "gmailSend",
+            state: "unavailable",
+            model: None,
+            endpoint: None,
+            credential_present: None,
+            account_label: Some(self.label.clone()),
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         if self.id.get_version_num() != 4
             || self.generation.get_version_num() != 4
@@ -112,17 +126,15 @@ pub async fn revoke_google_grant<V: Vault>(
 ) -> Result<RevocationOutcome> {
     let account = store.begin_google_revocation(id, generation)?;
     let mut confirmed = false;
-    if let (Ok(secret), Ok(client)) = (vault.get(&account.refresh_token), client()) {
-        if let Ok(token) = std::str::from_utf8(&secret) {
-            if let Ok(response) = client
-                .post("https://oauth2.googleapis.com/revoke")
-                .form(&[("token", token)])
-                .send()
-                .await
-            {
-                confirmed = response.status().is_success();
-            }
-        }
+    if let (Ok(secret), Ok(client)) = (vault.get(&account.refresh_token), client())
+        && let Ok(token) = std::str::from_utf8(&secret)
+        && let Ok(response) = client
+            .post("https://oauth2.googleapis.com/revoke")
+            .form(&[("token", token)])
+            .send()
+            .await
+    {
+        confirmed = response.status().is_success();
     }
     let removed = vault.remove(&account.refresh_token).is_ok();
     if confirmed {

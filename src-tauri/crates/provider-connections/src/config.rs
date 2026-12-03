@@ -1,4 +1,5 @@
 use std::{
+    io::Read,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -10,7 +11,7 @@ use uuid::Uuid;
 use crate::{
     Failure, Result,
     gmail::GmailAccount,
-    vault::{SecretRef, Vault},
+    vault::{SecretPurpose, SecretRef, Vault, prompt_secret},
 };
 
 /// Safe renderer projection. Credential references and Google subjects remain native.
@@ -98,6 +99,45 @@ pub struct ProviderStore {
 }
 
 impl ProviderStore {
+    /// Called only by a user-initiated native settings command. The secret is
+    /// acquired in an OS dialog and never crosses the renderer boundary.
+    pub fn configure_openai<V: Vault>(
+        &mut self,
+        model: String,
+        vault: &V,
+    ) -> Result<ConnectionStatus> {
+        let candidate = ProviderConnection {
+            id: Uuid::new_v4(),
+            generation: Uuid::new_v4(),
+            route: ProviderRoute::OpenAiApi {
+                model,
+                credential_ref: SecretRef::fresh().id(),
+            },
+        };
+        candidate.validate()?;
+        let reference = prompt_secret(vault, SecretPurpose::OpenAiApiKey)?;
+        let mut connection = candidate;
+        if let ProviderRoute::OpenAiApi { credential_ref, .. } = &mut connection.route {
+            *credential_ref = reference.id();
+        }
+        if let Err(error) = self.save(&connection, None) {
+            vault.remove(&reference)?;
+            return Err(error);
+        }
+        let ProviderRoute::OpenAiApi { model, .. } = connection.route else {
+            unreachable!()
+        };
+        Ok(ConnectionStatus {
+            id: connection.id,
+            generation: connection.generation,
+            kind: "apiKey",
+            state: "unavailable",
+            model: Some(model),
+            endpoint: None,
+            credential_present: None,
+            account_label: None,
+        })
+    }
     /// Settings uses this read-only entry point: it never creates a database or
     /// opens the system vault simply because the user viewed the page.
     pub fn read_snapshot(path: &Path) -> Result<Vec<ConnectionStatus>> {
@@ -112,8 +152,35 @@ impl ProviderStore {
         if !metadata.is_file() || metadata.file_type().is_symlink() {
             return Err(Failure::Unavailable);
         }
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        // This catalog uses SQLite's default rollback journal. Refuse WAL and
+        // its auxiliary files rather than creating or updating shared memory
+        // while Settings is opened. Recheck the journal mode after opening.
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            match std::fs::symlink_metadata(&sidecar) {
+                Ok(_) => return Err(Failure::Unavailable),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(_) => return Err(Failure::Unavailable),
+            }
+        }
+        let mut header = [0u8; 20];
+        std::fs::File::open(path)
+            .and_then(|mut file| file.read_exact(&mut header))
+            .map_err(|_| Failure::Unavailable)?;
+        if &header[..16] != b"SQLite format 3\0" || header[18] != 1 || header[19] != 1 {
+            return Err(Failure::Unavailable);
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let db = Connection::open_with_flags(path, flags).map_err(|_| Failure::Unavailable)?;
+        let mode: String = db
+            .pragma_query_value(None, "journal_mode", |r| r.get(0))
+            .map_err(|_| Failure::Unavailable)?;
+        if mode != "delete" {
+            return Err(Failure::Unavailable);
+        }
         let version: i64 = db
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(|_| Failure::Unavailable)?;
@@ -130,10 +197,10 @@ impl ProviderStore {
         if !path.is_absolute() || path.parent().is_none_or(|parent| !parent.is_dir()) {
             return Err(Failure::InvalidInput);
         }
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
-            if !meta.is_file() || meta.file_type().is_symlink() {
-                return Err(Failure::Unavailable);
-            }
+        if let Ok(meta) = std::fs::symlink_metadata(path)
+            && (!meta.is_file() || meta.file_type().is_symlink())
+        {
+            return Err(Failure::Unavailable);
         }
         let db = Connection::open(path).map_err(|_| Failure::Unavailable)?;
         db.busy_timeout(Duration::from_millis(500))
@@ -538,5 +605,28 @@ mod tests {
         store.save(&value, None).unwrap();
         drop(store);
         assert_eq!(ProviderStore::read_snapshot(&path).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn settings_refuses_real_wal_without_changing_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.sqlite3");
+        let store = ProviderStore::open(&path).unwrap();
+        store.db.pragma_update(None, "journal_mode", "WAL").unwrap();
+        store
+            .db
+            .execute("CREATE TABLE synthetic_witness (id INTEGER)", [])
+            .unwrap();
+        let names = || {
+            let mut items: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            items.sort();
+            items
+        };
+        let before = names();
+        assert!(ProviderStore::read_snapshot(&path).is_err());
+        assert_eq!(names(), before);
     }
 }

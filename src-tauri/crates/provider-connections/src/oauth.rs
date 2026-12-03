@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     Failure, Result,
+    config::ProviderStore,
     gmail::{self, GmailAccount},
     vault::{SecretRef, Vault},
 };
@@ -253,6 +254,21 @@ impl PendingAuthorization {
         };
         account.validate()?;
         vault.put(&account.refresh_token, refresh.as_bytes())?;
+        Ok(account)
+    }
+
+    /// Commits only a verified native account. If the catalog refuses it, the
+    /// newly acquired refresh token is removed rather than silently orphaned.
+    pub async fn finish_and_save<V: Vault>(
+        self,
+        vault: &V,
+        store: &mut ProviderStore,
+    ) -> Result<GmailAccount> {
+        let account = self.finish(vault).await?;
+        if let Err(error) = store.save_gmail(&account, None) {
+            vault.remove(&account.refresh_token)?;
+            return Err(error);
+        }
         Ok(account)
     }
 }

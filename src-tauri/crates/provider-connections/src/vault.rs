@@ -96,6 +96,97 @@ impl Vault for SystemVault {
     }
 }
 
+/// Native-only purposes. The renderer never receives the entered value.
+#[derive(Clone, Copy)]
+pub enum SecretPurpose {
+    OpenAiApiKey,
+    GoogleClientSecret,
+}
+
+/// Native-only secret entry. On unsupported platforms callers must report it.
+#[cfg(windows)]
+pub fn prompt_secret<V: Vault>(vault: &V, purpose: SecretPurpose) -> Result<SecretRef> {
+    use windows_sys::Win32::Security::Credentials::{
+        CREDUI_FLAGS_ALWAYS_SHOW_UI, CREDUI_FLAGS_DO_NOT_PERSIST,
+        CREDUI_FLAGS_EXCLUDE_CERTIFICATES, CREDUI_FLAGS_GENERIC_CREDENTIALS,
+        CREDUI_FLAGS_KEEP_USERNAME, CREDUI_INFOW, CredUIPromptForCredentialsW,
+    };
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(Some(0)).collect()
+    }
+    let (target_text, caption_text, message_text) = match purpose {
+        SecretPurpose::OpenAiApiKey => (
+            "Kareero OpenAI API key",
+            "Kareero: connect OpenAI",
+            "Enter your OpenAI API key in the password field. Kareero stores it in Windows Credential Manager.",
+        ),
+        SecretPurpose::GoogleClientSecret => (
+            "Kareero Google OAuth client secret",
+            "Kareero: configure Gmail",
+            "Enter your Google OAuth desktop client secret in the password field. Kareero stores it in Windows Credential Manager.",
+        ),
+    };
+    let target = wide(target_text);
+    let caption = wide(caption_text);
+    let message = wide(message_text);
+    let mut username = [0u16; 257];
+    for (slot, unit) in username.iter_mut().zip("Secret".encode_utf16()) {
+        *slot = unit;
+    }
+    let mut password = Zeroizing::new([0u16; 257]);
+    let mut save = 0;
+    let info = CREDUI_INFOW {
+        cbSize: std::mem::size_of::<CREDUI_INFOW>() as u32,
+        hwndParent: std::ptr::null_mut(),
+        pszMessageText: message.as_ptr(),
+        pszCaptionText: caption.as_ptr(),
+        hbmBanner: std::ptr::null_mut(),
+    };
+    // SAFETY: all pointers refer to NUL-terminated inputs or writable buffers
+    // of the declared length for the duration of this synchronous OS call.
+    let status = unsafe {
+        CredUIPromptForCredentialsW(
+            &info,
+            target.as_ptr(),
+            std::ptr::null(),
+            0,
+            username.as_mut_ptr(),
+            username.len() as u32,
+            password.as_mut_ptr(),
+            password.len() as u32,
+            &mut save,
+            CREDUI_FLAGS_GENERIC_CREDENTIALS
+                | CREDUI_FLAGS_DO_NOT_PERSIST
+                | CREDUI_FLAGS_ALWAYS_SHOW_UI
+                | CREDUI_FLAGS_EXCLUDE_CERTIFICATES
+                | CREDUI_FLAGS_KEEP_USERNAME,
+        )
+    };
+    if status == 1223 {
+        return Err(Failure::Cancelled);
+    }
+    if status != 0 {
+        return Err(Failure::Unavailable);
+    }
+    let len = password
+        .iter()
+        .position(|unit| *unit == 0)
+        .ok_or(Failure::InvalidInput)?;
+    let key =
+        Zeroizing::new(String::from_utf16(&password[..len]).map_err(|_| Failure::InvalidInput)?);
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(Failure::InvalidInput);
+    }
+    let reference = SecretRef::fresh();
+    vault.put(&reference, key.as_bytes())?;
+    Ok(reference)
+}
+
+#[cfg(not(windows))]
+pub fn prompt_secret<V: Vault>(_: &V, _: SecretPurpose) -> Result<SecretRef> {
+    Err(Failure::Unsupported)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
