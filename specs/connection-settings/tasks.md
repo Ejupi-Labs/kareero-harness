@@ -1,0 +1,9 @@
+# Tasks
+
+- [x] Record and commit the feature specification before UI implementation.
+- [ ] Coordinate the native interface, its supported provider types and secret-safe entry flow.
+- [ ] Implement a dedicated accessible connection-settings controller, with explicit pending and confirmation states.
+- [ ] Render verified AI and Gmail capability, status and permission information without credentials.
+- [ ] Cover action correlation, unavailable paths, revocation, keyboard and secret boundaries in synthetic tests.
+- [ ] Run appropriate source checks and provide the shell owner with the integration export and exact limitations.
+- [ ] Request independent review and open a reviewable GitHub pull request containing no personal information.
