@@ -17,6 +17,7 @@ export function mountApplicationPacket(
   scope: AssessmentScope,
   back: () => void,
   api: PacketApi = packetAdapter(),
+  useInSession?: (item: Saved) => void,
 ) {
   const doc = host.ownerDocument;
   let closeApplication: (() => void) | null = null;
@@ -387,7 +388,9 @@ export function mountApplicationPacket(
             }),
           true,
         ),
-        button('Review application', () => {
+        useInSession ? button('Use this version in agent session', () => {
+          if (saved && isPacketOperation(saved.operation, scope)) useInSession(saved);
+        }) : button('Review application', () => {
           if (!saved) return;
           closeApplication = mountApplicationSend(host, {...scope,operationId:saved.operation.operationId}, () => {
             closeApplication?.();closeApplication=null;draw(true);
