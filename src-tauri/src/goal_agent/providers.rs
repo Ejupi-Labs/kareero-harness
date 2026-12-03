@@ -251,6 +251,10 @@ impl Mail for Connections<'_> {
 }
 
 impl Model for Connections<'_> {
+    fn supports_final_reply(&self, generation: &str) -> bool {
+        generation.starts_with("local:")
+    }
+
     fn check(&self, goal: &str, id: &str, generation: &str) -> Result<()> {
         if goal != self.goal {
             return Err(AgentError::new("model_changed"));

@@ -78,6 +78,7 @@ fn snapshot(mut session: Session, root: &Path, live: &LiveOperations) -> Session
             turn.status = TurnStatus::Interrupted;
         }
         turn.completed_tools.clear();
+        turn.finish_without_tools = false;
     }
     for batch in &mut session.batches {
         if batch.status == BatchStatus::Running && !live.contains(&batch.id) {
@@ -385,6 +386,7 @@ impl Model for LocalModelAdapter<'_> {
                 request.system,
                 &request.context,
                 request.max_output_tokens,
+                request.reply_only,
             )
             .await
             .map_err(|code| {
@@ -394,7 +396,7 @@ impl Model for LocalModelAdapter<'_> {
                     ModelFailure::InvalidOutput
                 }
             })?;
-        serde_json::from_str(&reply).map_err(|_| ModelFailure::InvalidOutput)
+        turns::decode_local_reply(&reply, request.reply_only)
     }
 }
 

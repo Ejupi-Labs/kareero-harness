@@ -361,6 +361,8 @@ pub(crate) struct Turn {
     pub(super) model_binding: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) completed_tools: Vec<ToolCompletion>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) finish_without_tools: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]

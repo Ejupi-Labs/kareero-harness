@@ -550,10 +550,7 @@ fn local_turn_requires_the_structured_wire_contract_and_refuses_duplicate_tool_f
             "stop",
             r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"wrong","terms":"coastal"},{"kind":"search_saved_vacancies","terms":"coastal"},{"kind":"search_saved_vacancies","terms":"coastal"}]}"#,
         ),
-        (
-            "stop",
-            r#"{"reply":"I found one saved vacancy.","tools":[]}"#,
-        ),
+        ("stop", r#"{"reply":"I found one saved vacancy."}"#),
     ]);
     let turn = &session.turns[0];
     assert_eq!(turn.status, TurnStatus::Complete);
@@ -580,8 +577,16 @@ fn local_turn_requires_the_structured_wire_contract_and_refuses_duplicate_tool_f
     );
     let model_input = wire[1]["messages"][1]["content"].as_str().unwrap();
     assert!(model_input.contains("Coastal research assistant"));
-    assert!(model_input.contains("tool_not_allowed"));
-    assert!(model_input.contains("tool_already_completed"));
+    assert!(model_input.contains("\"matchCount\":1"));
+    assert_eq!(
+        wire[1]["response_format"]["json_schema"]["name"],
+        "goal_agent_final_reply"
+    );
+    assert!(
+        wire[1]["response_format"]["json_schema"]["schema"]["properties"]
+            .get("tools")
+            .is_none()
+    );
 }
 
 #[test]
@@ -609,6 +614,60 @@ fn local_turn_persists_invalid_output_without_provider_text_or_a_tool() {
                 .contains("SYNTHETIC_UNEXPECTED_OUTPUT")
         );
     }
+}
+
+#[test]
+fn final_local_reply_cannot_run_a_tool_or_replace_the_observed_result() {
+    let (session, _) = local_turn_response(&[
+        (
+            "stop",
+            r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"coastal"},{"kind":"search_saved_vacancies","terms":"coastal"}]}"#,
+        ),
+        (
+            "stop",
+            r#"{"reply":"I found one saved vacancy.","tools":[{"kind":"search_saved_vacancies","terms":"different"}]}"#,
+        ),
+    ]);
+    let turn = &session.turns[0];
+    assert_eq!(turn.status, TurnStatus::ModelOutputInvalid);
+    assert_eq!((turn.model_calls, turn.tool_calls), (2, 1));
+    assert_eq!(session.vacancies.len(), 1);
+    assert!(turn.entries.iter().any(|entry| entry.kind == "tool_result"));
+}
+
+#[test]
+fn the_last_model_round_is_reserved_for_a_reply() {
+    let (session, wire) = local_turn_response(&[
+        (
+            "stop",
+            r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"coastal"}]}"#,
+        ),
+        (
+            "stop",
+            r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"research"}]}"#,
+        ),
+        (
+            "stop",
+            r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"assistant"}]}"#,
+        ),
+        ("stop", r#"{"reply":"I found one saved vacancy."}"#),
+    ]);
+    let turn = &session.turns[0];
+    assert_eq!(turn.status, TurnStatus::Complete);
+    assert_eq!((turn.model_calls, turn.tool_calls), (4, 3));
+    assert!(
+        wire[..3]
+            .iter()
+            .all(|request| request["response_format"]["json_schema"]["name"] == "goal_agent_reply")
+    );
+    assert_eq!(
+        wire[3]["response_format"]["json_schema"]["name"],
+        "goal_agent_final_reply"
+    );
+    assert_eq!(
+        turn.entries.last().unwrap().text,
+        "I found one saved vacancy."
+    );
 }
 
 #[test]
@@ -679,12 +738,13 @@ fn a_turn_reports_allowed_and_refused_tools_and_resumes_after_disconnect() {
     assert!(calls[1].context.contains("tool_not_allowed"));
     assert!(!calls[1].context.contains("somebody@example.invalid"));
     assert_eq!(calls[2].max_output_tokens, 1024);
-    assert!(calls[3].context.contains("tool_already_completed"));
+    assert!(calls[3].reply_only);
+    assert!(calls[3].context.contains("Coastal research assistant"));
     assert!(f.session(SECOND).turns.is_empty());
 }
 
 #[test]
-fn repeated_tools_reuse_saved_work_without_resetting_the_model_budget() {
+fn repeated_tools_reuse_saved_work_and_offer_no_more_tool_admission() {
     let f = Fixture::new();
     let make = |generation: &str| RunTurnInput {
         goal_id: FIRST.into(),
@@ -700,7 +760,7 @@ fn repeated_tools_reuse_saved_work_without_resetting_the_model_budget() {
     };
     let model = FakeModel {
         replies: Mutex::new(
-            (0..4)
+            (0..3)
                 .map(|_| {
                     Ok(ModelReply {
                         reply: "One more local check.".into(),
@@ -736,8 +796,8 @@ fn repeated_tools_reuse_saved_work_without_resetting_the_model_budget() {
         .await
         .unwrap();
         let turn = &session.turns[0];
-        assert_eq!(turn.status, TurnStatus::BudgetExhausted);
-        assert_eq!((turn.model_calls, turn.tool_calls), (4, 1));
+        assert_eq!(turn.status, TurnStatus::ModelOutputInvalid);
+        assert_eq!((turn.model_calls, turn.tool_calls), (3, 1));
         assert_eq!(turn.completed_tools.len(), 1);
         assert_eq!(
             turn.entries
@@ -754,7 +814,7 @@ fn repeated_tools_reuse_saved_work_without_resetting_the_model_budget() {
                     .as_ref()
                     .is_some_and(|v| v["code"] == "tool_already_completed"))
                 .count(),
-            3
+            1
         );
         let render = snapshot(f.session(FIRST), f.root(), &LiveOperations::default());
         assert!(
@@ -777,7 +837,9 @@ fn repeated_tools_reuse_saved_work_without_resetting_the_model_budget() {
             "turn_not_resumable"
         );
     });
-    assert_eq!(model.calls.lock().unwrap().len(), 4);
+    let calls = model.calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[2].reply_only);
 }
 
 #[test]

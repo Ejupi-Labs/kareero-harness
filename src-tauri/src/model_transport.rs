@@ -157,14 +157,29 @@ impl ModelServer {
         system: &str,
         context: &str,
         max_tokens: u16,
+        reply_only: bool,
     ) -> Result<String> {
+        let (name, schema, user_input) = if reply_only {
+            (
+                "goal_agent_final_reply",
+                json!({"type":"object","additionalProperties":false,"required":["reply"],
+                    "properties":{"reply":{"type":"string","pattern":r"^[^.!?。！？\r\n]{1,160}[.!?。！？]$"}}}),
+                format!("{context}\nWhat did the work find for the user?"),
+            )
+        } else {
+            (
+                "goal_agent_reply",
+                goal_agent_reply_schema(),
+                context.to_owned(),
+            )
+        };
         let payload = json!({
             "model": model.name, "temperature": 0, "max_tokens": max_tokens,
             "stream": false, "response_format": {
                 "type": "json_schema",
-                "json_schema": {"name": "goal_agent_reply", "strict": true, "schema": goal_agent_reply_schema()}
+                "json_schema": {"name": name, "strict": true, "schema": schema}
             },
-            "messages": [{"role":"system", "content":system}, {"role":"user", "content":context}]
+            "messages": [{"role":"system", "content":system}, {"role":"user", "content":user_input}]
         });
         let response = self
             .request(

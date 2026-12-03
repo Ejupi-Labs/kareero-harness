@@ -14,6 +14,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+pub(super) const MODEL_SEARCH_MATCH_LIMIT: usize = 8;
+
 pub(super) fn goal(root: &Path, id: &str) -> Result<crate::goals::Goal> {
     uuid(id)?;
     GoalStore::new(root)
@@ -368,7 +370,7 @@ pub(super) fn run_proposal(
         Proposal::SearchSavedVacancies { terms } => {
             let vacancies = search(root, &session.goal_id, &terms)?;
             session.vacancies = vacancies;
-            serde_json::json!({"kind":"search_saved_vacancies","vacancies":session.vacancies.iter().take(8).collect::<Vec<_>>()})
+            serde_json::json!({"kind":"search_saved_vacancies","vacancies":session.vacancies.iter().take(MODEL_SEARCH_MATCH_LIMIT).collect::<Vec<_>>()})
         }
         Proposal::AssessVacancy {
             vacancy_id,
