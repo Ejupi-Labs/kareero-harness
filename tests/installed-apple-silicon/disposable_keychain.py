@@ -9,8 +9,11 @@ import uuid
 
 
 def security(*args):
-    result = subprocess.run(["security", *map(str, args)], stdin=subprocess.DEVNULL,
-                            capture_output=True, timeout=30)
+    try:
+        result = subprocess.run(["security", *map(str, args)], stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeError("Keychain operation unavailable") from None
     if result.returncode:
         raise RuntimeError("Keychain operation unavailable")
     return result.stdout.decode("utf-8", errors="strict")

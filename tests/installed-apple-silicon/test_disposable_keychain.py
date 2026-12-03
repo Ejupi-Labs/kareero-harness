@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import shlex
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -42,6 +43,13 @@ class SecurityFixture:
 
 
 class DisposableKeychainTests(unittest.TestCase):
+    def test_timeout_does_not_expose_command_arguments(self):
+        with patch.object(fixture.subprocess, "run", side_effect=subprocess.TimeoutExpired(["secret"], 30)):
+            with self.assertRaisesRegex(RuntimeError, "Keychain operation unavailable") as error:
+                fixture.security("create-keychain", "-p", "secret")
+            self.assertNotIn("secret", str(error.exception))
+            self.assertIsNone(error.exception.__cause__)
+
     def test_isolates_then_restores_and_removes_owned_keychain(self):
         fake = SecurityFixture()
         with tempfile.TemporaryDirectory() as directory, patch.object(fixture, "security", fake):
