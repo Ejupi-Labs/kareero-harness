@@ -144,7 +144,7 @@ pub(super) fn assess(
     root: &Path,
     session: &mut Session,
     vacancy: &str,
-    criteria: Option<Criteria>,
+    criteria: Option<&Criteria>,
 ) -> Result<()> {
     let choices = assessment_store::choices(root, scope(&session.goal_id, vacancy)?)
         .map_err(vacancy_error)?;
@@ -171,7 +171,7 @@ pub(super) fn assess(
     };
     if let (Some(criteria), Some(choice)) = (criteria, source) {
         assessment.findings =
-            vacancy_assessment::compare(&choice.source, &criteria).map_err(vacancy_error)?;
+            vacancy_assessment::compare(&choice.source, criteria).map_err(vacancy_error)?;
     } else if let Some(previous) = previous {
         assessment.needs_review = false;
         assessment.findings = previous.preview.findings;
@@ -352,7 +352,7 @@ pub(super) enum Proposal {
     },
     AssessVacancy {
         vacancy_id: String,
-        criteria: Option<Criteria>,
+        criteria: Option<Box<Criteria>>,
     },
     PrepareMaterials {
         vacancy_id: String,
@@ -374,7 +374,7 @@ pub(super) fn run_proposal(
             vacancy_id,
             criteria,
         } => {
-            assess(root, session, &vacancy_id, criteria)?;
+            assess(root, session, &vacancy_id, criteria.as_deref())?;
             serde_json::json!({"kind":"assess_vacancy","assessment":session.assessment})
         }
         Proposal::PrepareMaterials { vacancy_id } => {

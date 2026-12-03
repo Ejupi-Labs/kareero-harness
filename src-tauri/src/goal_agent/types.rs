@@ -157,7 +157,7 @@ pub(crate) enum UpdateAction {
     },
     AssessVacancy {
         vacancy_id: String,
-        criteria: Option<Criteria>,
+        criteria: Option<Box<Criteria>>,
     },
     PrepareMaterials {
         vacancy_id: String,

@@ -246,7 +246,7 @@ fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> 
                 vacancy_id,
                 criteria,
             } => {
-                tools::assess(root, session, vacancy_id, criteria.clone())?;
+                tools::assess(root, session, vacancy_id, criteria.as_deref())?;
                 (
                     "vacancy_assessed",
                     "The assessment uses current vacancy evidence.",
