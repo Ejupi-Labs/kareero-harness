@@ -1,0 +1,19 @@
+# OpenAI API request verification
+
+## Behavior
+
+The saved OpenAI API-key connection sends each explicitly authorized agent round to the fixed OpenAI Chat Completions endpoint. Both ordinary and final rounds request strict structured output; a final round cannot propose actions. The native parser still enforces the application limits and rejects malformed, refused, incomplete, or unexpected output.
+
+## Acceptance criteria
+
+- The production endpoint remains `https://api.openai.com/v1/chat/completions`; neither renderer input nor an environment variable can replace it. The selected key is loaded through the vault and sent only as a sensitive Bearer header.
+- Requests use the documented `max_completion_tokens` limit. Both rounds use `json_schema` with `strict: true`, required fields and closed objects. The API schema uses the documented JSON Schema subset; native validation retains the existing text, proposal and output limits.
+- A test-only controlled HTTP transport receives a request built by the production path after positively checking its original fixed HTTPS destination. It may redirect that request only to an owned loopback listener. No endpoint override is compiled into, or exposed by, the production interface.
+- With a synthetic vault key and synthetic payloads, tests cover the outgoing method, path, sensitive authorization header, ordinary and final schemas, token bound, successful parsing, malformed output, refusal, HTTP 401 and server error. Test failures and logs must not print secret bytes. No external API request or personal credential is used.
+- Local-server and Copilot behavior, including their established schemas and token limits, remains unchanged. A passing controlled transport test does not demonstrate an authenticated paid OpenAI call or provider entitlement.
+
+## Plan
+
+1. Compare the existing request and response path with the official [Chat Completions reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) and [Structured Outputs guide](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=chat).
+2. Isolate a private transport seam and build API-specific request formatting using the documented subset. Preserve the fixed production destination and native validation.
+3. Exercise positive and negative wire cases offline with a synthetic vault and loopback listener, then run focused Rust tests and lint. Keep packaging and terminal-helper distribution in their separately owned work.
