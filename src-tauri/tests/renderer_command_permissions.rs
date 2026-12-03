@@ -114,3 +114,13 @@ fn agent_renderer_receives_only_the_typed_session_and_mandate_commands() {
     );
     assert!(allowed.is_subset(&registered_main_commands()));
 }
+
+#[test]
+fn provider_status_permission_exposes_only_the_local_catalog_reader() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-provider-connection-status";
+    assert!(permission_ids(&capabilities).contains(permission));
+    let allowed: BTreeSet<_> = allow(&manifests, permission).collect();
+    assert_eq!(allowed, BTreeSet::from(["list_provider_connections"]));
+    assert!(allowed.is_subset(&registered_main_commands()));
+}

@@ -5,6 +5,7 @@ use super::{
     turns::{Model, ModelFailure, ModelReply, ModelRequest},
     types::{AgentError, Result, uuid},
 };
+use crate::provider_connection_commands::CATALOG;
 use provider_connections::{
     Failure,
     config::{ProviderConnection, ProviderStore},
@@ -15,8 +16,6 @@ use provider_connections::{
 use serde::Serialize;
 use std::path::Path;
 use uuid::Uuid;
-
-pub(crate) const CATALOG: &str = "provider-connections.sqlite3";
 
 #[derive(Serialize)]
 pub(crate) struct Choices {

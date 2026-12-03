@@ -31,6 +31,7 @@ mod packet_store;
 mod portal_checkpoint;
 pub mod profile_fact_store;
 pub mod profile_facts;
+mod provider_connection_commands;
 mod schedule_commands;
 mod search_schedule;
 mod search_schedule_store;
@@ -272,6 +273,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            provider_connection_commands::list_provider_connections,
             goal_agent::get_goal_agent_session,
             goal_agent::get_goal_agent_choices,
             goal_agent::update_goal_agent_session,

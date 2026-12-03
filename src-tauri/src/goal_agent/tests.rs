@@ -871,7 +871,7 @@ fn configured_choices_return_exact_generations_and_keep_vault_references_native(
         serde_json::to_value(Connections::new(f.root(), FIRST).choices().unwrap()).unwrap(),
         serde_json::json!({"models":[],"accounts":[]})
     );
-    let path = f.root().join(providers::CATALOG);
+    let path = f.root().join(crate::provider_connection_commands::CATALOG);
     assert!(!path.exists());
     let mut store = ProviderStore::open(&path).unwrap();
     let model = ProviderConnection {
