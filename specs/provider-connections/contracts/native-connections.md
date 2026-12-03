@@ -10,7 +10,7 @@ The contract describes values across the native boundary. Command names and regi
 
 ## Native operations
 
-- `listConnections() -> ConnectionStatus[]` reads local configuration and credential presence only.
+- `listConnections() -> ConnectionStatus[]` reads local configuration only. It does not open the vault, contact providers, or write on settings open. Credential presence may be unknown until an explicit test.
 - `configureProvider(input) -> ConnectionStatus` validates the route and model and binds a separately acquired native vault credential reference. Secrets do not cross the renderer boundary. A protected native entry operation, if supported by the platform, writes directly to the system vault; otherwise the operation reports unavailable. Destination and credential are bound together. Connection tests are explicit.
 - `disconnectConnection(id) -> ConnectionStatus` disables the connection and removes its owned secret. CLI sign-in and its credentials remain under the user's control. Google revocation is a separate explicit action, because Google documents that it can revoke all scopes granted to the same project. Its result distinguishes confirmed and unconfirmed remote revocation.
 - `generate(turn) -> GenerationResult` accepts an instruction, bounded explicitly selected session context, connection ID and revision. It returns only a bounded typed proposal or a closed failure, not direct tool authority. Messages and model response belong to the agent session; the settings interface never receives credentials. Results are `completed`, `refused`, `cancelled`, `timeout` or `unavailable`.
@@ -21,3 +21,7 @@ The contract describes values across the native boundary. Command names and regi
 ## Compatibility and failure rules
 
 Unknown fields and enum values are rejected. Unavailable capabilities fail closed; no local plaintext credential fallback or silent switch to another provider is permitted. Connection edits cannot retarget in-flight work, and revocation invalidates unclaimed approvals. UI input remains untrusted: the native owner verifies exact draft, connection, revision and one-use authority again at dispatch.
+
+## Subscription adapter candidate
+
+GitHub Copilot's official SDK documents an `empty` client mode that excludes ambient operating-system tools, skills and plugins unless explicitly enabled. A Copilot adapter must use that mode, register no tools, use a user-selected official runtime and verify its version and actual authentication method. It must not infer the effective billing route from the selected label. Environment tokens or BYOK credentials must not silently override the account. Per-call output limits, cancellation, bounded structured output and native session ownership remain mandatory; if the official SDK cannot enforce them for the chosen account/model, the route stays unavailable. No personal account or paid inference is needed for synthetic protocol tests. The evidence and limits are [GitHub's multi-tenancy guide](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/multi-tenancy) and [authentication guide](https://docs.github.com/en/copilot/how-tos/copilot-sdk/auth/authenticate).
