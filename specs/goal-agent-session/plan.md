@@ -11,5 +11,6 @@ Reuse vacancy discovery, assessment evidence, the reviewed packet and confirmed 
 1. Version the specification and command contracts. Align the renderer and native connector interfaces before registering commands.
 2. Build the per-goal store, native read model, revision checks and replay handling. Exercise reload, cross-goal isolation and concurrent mutation.
 3. Implement local search, assessment and packet progress. Bind external research to its reviewed request and receipts. Revalidate posting, packet and confirmed fact revisions at the send boundary.
-4. Implement exact review and mandate, durable dispatch claim, cross-session duplicate detection and reconciliation. Integrate the connector with synthetic mail verification and explicit follow-up.
-5. Bind the commands to the bundled main renderer, integrate the normal UI and connector paths, and verify combined acceptance on an identifiable build. Review the outgoing history and payloads before opening the pull request.
+4. Implement exact review and mandate, durable dispatch claim, cross-session duplicate detection and reconciliation. Integrate the connector with synthetic mail verification and explicit follow-up. Add single-gesture execution and its bounded expiring batch to the same claim path.
+5. Add persistent conversational turns with bounded typed tool proposals and results, a native dispatch allowlist, stop/resume and connection-bound model calls. Test synthetic provider failures, refusal and checkpoint recovery.
+6. Bind the commands to the bundled main renderer, integrate the normal UI and connector paths, and verify combined acceptance on an identifiable build. Review the outgoing history and payloads before opening the pull request.

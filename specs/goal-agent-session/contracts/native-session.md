@@ -2,7 +2,7 @@
 
 ## Renderer boundary
 
-Commands take an `input` object. Properties use camel case. Native enum values use snake case. Mutations use `{ goalId, requestId, expectedRevision, ... }`. IDs are native validated UUIDs. The initial revision is `0`. Mutation responses contain the current session snapshot. A repeated request ID with equal input returns the current snapshot before checking a stale expected revision. A request ID changed to carry another action or different input is rejected. Rendering code ignores responses for a goal that is no longer active.
+Commands take an `input` object. Properties use camel case. Native enum values use snake case. Mutations use `{ goalId, requestId, expectedRevision, ... }`. Goal, request, packet operation, application, mandate, batch and turn IDs are native validated UUIDs. Existing vacancy and connector identifiers retain their original format. The initial revision is `0`. Mutation responses contain the current session snapshot. A repeated request ID with equal input returns the current snapshot before checking a stale expected revision. A request ID changed to carry another action or different input is rejected. Rendering code ignores responses for a goal that is no longer active.
 
 | Command | Input beyond the common fields | Meaning |
 | --- | --- | --- |
@@ -10,13 +10,17 @@ Commands take an `input` object. Properties use camel case. Native enum values u
 | `update_goal_agent_session` | `action` from the table below | Change local session state, run a local tool or record a decision. |
 | `send_goal_agent_application` | `applicationId`, `mandateId` | Claim and send the reviewed application through the selected connected account. |
 | `reconcile_goal_agent_application` | `applicationId` | Check the original uncertain attempt through the same connected account. |
+| `authorize_and_send_goal_agent_applications` | `applications: [{ applicationId, reviewDigest }]`, `expiresAt` | Approve the exact bounded list and begin dispatch in the same gesture. |
+| `stop_goal_agent_application_batch` | `batchId` | Prevent new item claims. A claimed item can still settle or remain uncertain. |
+| `run_goal_agent_turn` | `modelId`, `instruction`, `contextScope: { includeSessionNote, includeSelectedVacancy }` | Start a conversational turn with the selected model and the reviewed scope. The scope always includes the saved goal and the instruction. |
+| `control_goal_agent_turn` | `turnId`, `action` equal to `stop` or `resume` | Stop at the next checkpoint or explicitly resume a stopped, disconnected or interrupted turn. |
 
 | Update action `kind` | Fields | Meaning |
 | --- | --- | --- |
 | `save_context` | `note` | Save the per-goal session note. |
 | `search_saved_vacancies` | `terms` | Search saved vacancies for this goal. Terms can be empty to show recent saved vacancies. |
 | `record_vacancy_search` | `vacancyId` | Join a saved vacancy from the existing provider review flow to the goal session. A bare external result or unapproved connector request cannot be adopted. |
-| `assess_vacancy` | `vacancyId` | Read the saved vacancy and existing goal assessment choices, and return source-bound findings or indicate that review is needed. |
+| `assess_vacancy` | `vacancyId`, optional `criteria` in the existing assessment format | Return source-bound findings for the criteria, reuse a current saved assessment, or indicate that review is needed. |
 | `prepare_materials` | `vacancyId` | Start the existing native packet flow and show its confirmed evidence references. |
 | `use_reviewed_packet` | `vacancyId`, `packetOperationId` | Bind an exactly saved native packet version to the session. |
 | `review_application` | `accountId`, `recipient`, `subject`, `body` | Prepare a review using the selected saved packet. Account display information comes from the connection, and the recipient is entered or confirmed by the person. |
@@ -24,7 +28,15 @@ Commands take an `input` object. Properties use camel case. Native enum values u
 | `revoke_application` | `applicationId`, `mandateId` | Revoke authority before dispatch is claimed. |
 | `save_followup` | `applicationId`, `note`, `reminderOn` | Update a confirmed application's local follow-up. Use `null` to clear the reminder. |
 
-The snapshot contains `goalId`, `revision`, `context`, `plan`, `events`, `vacancies`, `assessment`, `packet`, and `applications`. Context contains the `note` and `selectedVacancyId`. Each plan step contains `id`, `label`, `status` and `detail`. Step IDs are `search`, `assessment`, `materials`, `mandate`, `delivery`, and `followup`. Step statuses are `ready`, `pending`, `complete` and `blocked`. Empty assessment and packet values are `null`. Events contain `id`, `kind`, `detail`, and `createdAt` in UTC, and carry no raw provider errors. Applications include `id`, `status`, `reviewDigest`, `review`, `mandateId`, `receipt`, and `followup`. Delivery states are `review`, `approved`, `revoked`, `sending`, `sent`, `not_sent`, and `uncertain`. On reload an unfinished delivery claim must be treated as potentially dispatched. Errors use a bounded `code` value and may include the current `revision` for a stale request.
+The snapshot contains `goalId`, `revision`, `context`, `plan`, `events`, `vacancies`, `assessment`, `packet`, `applications`, `batches`, and `turns`. Context contains the `note` and `selectedVacancyId`. Each plan step contains `id`, `label`, `status` and `detail`. Step IDs are `search`, `assessment`, `materials`, `mandate`, `delivery`, and `followup`. Step statuses are `ready`, `pending`, `complete` and `blocked`. Empty assessment and packet values are `null`. Events contain `id`, `kind`, `detail`, and `createdAt` in UTC, and carry no raw provider errors. Applications include `id`, `status`, `reviewDigest`, `review`, `mandateId`, `receipt`, and `followup`. Delivery states are `review`, `approved`, `revoked`, `sending`, `sent`, `not_sent`, and `uncertain`. On reload an unfinished delivery claim must be treated as potentially dispatched. A batch includes `id`, `applicationIds`, `expiresAt` and `status` from `running`, `completed`, `stopped`, `expired`, `interrupted` and `uncertain`. Errors use a bounded `code` value and may include the current `revision` for a stale request.
+
+## Conversational turn
+
+A turn snapshot includes `id`, `goalId`, `modelId`, `instruction`, `contextScope`, `status`, `modelCalls`, `toolCalls`, and `entries`. Status is `running`, `complete`, `stopped`, `disconnected`, `interrupted`, `budget_exhausted` or `model_unavailable`. Entries contain `id`, `kind`, `text` and `createdAt`, and a scoped tool result when applicable. Manual tools remain available if a model is unselected or unavailable.
+
+The native model adapter receives an immutable, size-bounded transcript projection and a fixed tool catalogue. It can return a bounded reply and typed proposals for `search_saved_vacancies`, `assess_vacancy`, or `prepare_materials`. Each proposal is validated against the current goal, saved source ownership and remaining budget. The native runtime reports tool outcomes into the transcript and sends the results to the same model for a subsequent bounded call. Empty or malformed proposals, excessive output and unavailable connection return fixed refusal or state. Unknown actions are refused and still count against the budget. The closed tool catalogue contains no mail, authority, arbitrary file, URL, shell or connector operation. Tool results, vacancies and mail are serialized as data, never appended as instructions.
+
+At most four model calls and six tool proposals are admitted during a turn. Native limits are 2,000 instruction characters, 32 KiB of input per model round, 8 KiB model response, 4 KiB per tool result, and a requested ceiling of 1,024 model output tokens per call. Main-command timeouts and interruption count an already admitted model call even when no response is received. Persist the admitted call and each completed local tool before continuing. On stop, drop late model output and preserve completed work. Resume starts from the last saved result on the same selected connection, with the original scope and remaining budget. A resumed item cannot repeat a dispatch attempted by another process or a completed tool.
 
 ## Connector boundary
 
