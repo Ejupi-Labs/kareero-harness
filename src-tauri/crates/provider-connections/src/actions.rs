@@ -572,6 +572,78 @@ pub async fn configure(
     .await
 }
 
+/// Terminal-only API-key setup. The secret is read without echo from the
+/// controlling terminal and never included in the operation fingerprint.
+pub async fn configure_openai_from_terminal(
+    path: PathBuf,
+    input: ConfigureInput,
+) -> Result<ConnectionAction, &'static str> {
+    use crate::vault::{SecretRef, Vault};
+    use zeroize::Zeroizing;
+    uuid(&input.request_id)?;
+    let ConfigureRoute::ApiKey { model } = &input.route else {
+        return Err("invalid_input");
+    };
+    let model = model.clone();
+    let reference = SecretRef::fresh();
+    let value = ProviderConnection {
+        id: Uuid::new_v4(),
+        generation: Uuid::new_v4(),
+        route: ProviderRoute::OpenAiApi {
+            model,
+            credential_ref: reference.id(),
+        },
+    };
+    value.validate().map_err(|_| "invalid_input")?;
+    let request_id = input.request_id.clone();
+    let marker = path.clone();
+    execute(
+        &marker,
+        input,
+        request_id,
+        "configure_openai_terminal",
+        move || async move {
+            let task = tokio::task::spawn_blocking(move || -> crate::Result<ConnectionStatus> {
+                let key = Zeroizing::new(
+                    rpassword::prompt_password("OpenAI API key (input hidden): ")
+                        .map_err(|_| Failure::Unavailable)?,
+                );
+                if key.is_empty() || key.len() > 4096 || !key.bytes().all(|b| b.is_ascii_graphic())
+                {
+                    return Err(Failure::InvalidInput);
+                }
+                let mut store = store(&path)?;
+                let vault = SystemVault::default();
+                vault.put(&reference, key.as_bytes())?;
+                if let Err(error) = store.save(&value, None) {
+                    vault.remove(&reference)?;
+                    return Err(error);
+                }
+                let ProviderRoute::OpenAiApi { model, .. } = value.route else {
+                    unreachable!()
+                };
+                Ok(ConnectionStatus {
+                    id: value.id,
+                    generation: value.generation,
+                    kind: "apiKey",
+                    state: "unavailable",
+                    model: Some(model),
+                    endpoint: None,
+                    credential_present: None,
+                    account_label: None,
+                })
+            })
+            .await;
+            match task {
+                Ok(Ok(status)) => ("configured", Some(status)),
+                Ok(Err(error)) => (fail(error), None),
+                Err(_) => panic!("native settings worker failed"),
+            }
+        },
+    )
+    .await
+}
+
 pub async fn connect_gmail(
     path: PathBuf,
     input: ConnectGmailInput,
@@ -889,6 +961,18 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(other.outcome, "busy");
+        let terminal = configure_openai_from_terminal(
+            path.clone(),
+            ConfigureInput {
+                request_id: Uuid::new_v4().to_string(),
+                route: ConfigureRoute::ApiKey {
+                    model: "fixture".into(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(terminal.outcome, "busy"); // no terminal prompt or vault access
         task.abort();
         release.notify_one();
         tokio::time::timeout(Duration::from_secs(2), async {
