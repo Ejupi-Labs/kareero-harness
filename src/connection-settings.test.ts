@@ -1,0 +1,500 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createConnectionSettings, createNativeConnectionSettingsService, createReadOnlyConnectionSettingsService, type ConnectionInfo, type ConnectionSettingsService, type ConnectionSnapshot } from './connection-settings';
+import { createConnectionStatusReader } from './local-connection-status';
+import { createNativeConnectionActions } from './native-connection-actions';
+
+const tick = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return {promise, resolve}; };
+const info = (kind: ConnectionInfo['kind'], changes: Partial<ConnectionInfo> = {}): ConnectionInfo => ({
+  kind, status: 'not-connected', canConnect: true, canDisconnect: false, requestedScopes: [], grantedScopes: [], ...changes,
+});
+const withCatalog = (call: NonNullable<Parameters<typeof createNativeConnectionActions>[0]>) => createNativeConnectionActions((name,args) => name === 'get_provider_catalog_state' ? Promise.resolve('currentOrAbsent') : call(name,args));
+const nativeFor = (call: NonNullable<Parameters<typeof createNativeConnectionActions>[0]>) => withCatalog((name,args) => {
+  if ((name === 'read_provider_connection_action' && (args!.input as {requestId:string|null}).requestId === null) || name === 'acknowledge_provider_connection_action') return Promise.resolve({requestId:null,state:'none',result:null});
+  return call(name,args);
+});
+const initial = (): ConnectionSnapshot => ({version: 1, entries: [], connections: [
+  info('api-key'), info('provider-account', {status: 'unavailable', canConnect: false}), info('local-model'),
+  info('gmail', {requestedScopes: ['metadata', 'read']}),
+]});
+function setup(service: ConnectionSettingsService, deadlineMs = 20) {
+  const host = document.createElement('main'); document.body.append(host);
+  const onBack = vi.fn(), announce = vi.fn();
+  const controller = createConnectionSettings({service, onBack, announce, deadlineMs});
+  controller.mount(host);
+  const element = (action: string, kind?: string) => host.querySelector<HTMLButtonElement>(`[data-connection-action="${action}"]${kind ? `[data-kind="${kind}"]` : ''}`);
+  const click = (action: string, kind?: string) => { const target = element(action, kind); expect(target).not.toBeNull(); target!.focus(); target!.click(); };
+  return {host, onBack, announce, controller, element, click};
+}
+afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear(); });
+
+describe('connection settings', () => {
+  it('opens read-only, presents verified availability and Gmail scopes, and goes back', async () => {
+    const service = {read: vi.fn(async () => initial()), act: vi.fn<ConnectionSettingsService['act']>()};
+    const ui = setup(service); await tick();
+    expect(service.read).toHaveBeenCalledTimes(1); expect(service.act).not.toHaveBeenCalled();
+    expect(ui.host.querySelector('h1')?.textContent).toBe('AI and Gmail connections');
+    expect(ui.host.textContent).toContain('Requested permissions: Read email metadata, Read email');
+    expect(ui.host.textContent).toContain('Unavailable');
+    expect(ui.element('connect', 'provider-account')).toBeNull();
+    expect(ui.element('connect', 'api-key')?.getAttribute('aria-label')).toBe('Connect AI API key');
+    expect(ui.element('connect', 'gmail')?.getAttribute('aria-label')).toBe('Connect Gmail');
+    ui.click('back'); expect(ui.onBack).toHaveBeenCalledOnce(); ui.controller.dispose();
+  });
+
+  it('presents each native entry without implying connectivity or enabling unavailable actions', async () => {
+    const entries = [
+      {id:'11111111-1111-4111-8111-111111111111', generation:'22222222-2222-4222-8222-222222222222', kind:'localServer', state:'ready', model:'example-model', endpoint:'http://127.0.0.1:1234', credentialPresent:null, accountLabel:null},
+      {id:'33333333-3333-4333-8333-333333333333', generation:'22222222-2222-4222-8222-222222222222', kind:'gmailSend', state:'revocationUnconfirmed', model:null, endpoint:null, credentialPresent:null, accountLabel:'person@example.invalid'},
+    ];
+    const list = vi.fn(async () => entries);
+    const service = createReadOnlyConnectionSettingsService(createConnectionStatusReader(list));
+    const ui = setup(service); await tick();
+    expect(list).toHaveBeenCalledOnce(); expect(ui.host.textContent).toContain('example-model');
+    expect(ui.host.textContent).toContain('Configured. Availability not checked');
+    expect(ui.host.textContent).toContain('person@example.invalid'); expect(ui.host.textContent).toContain('Revocation not confirmed');
+    expect(ui.host.textContent).toContain('Granted permissions are not available in the saved connection status.');
+    expect(ui.element('connect', 'gmail')).toBeNull(); expect(ui.element('ask-disconnect', 'gmail')).toBeNull();
+    expect(ui.host.textContent).not.toContain(entries[0].id); ui.controller.dispose();
+  });
+
+  it('runs one explicit native connect without accepting or storing a key in the webview', async () => {
+    const result = deferred<'completed'>(); let reads = 0;
+    const service = {read: vi.fn(async () => { const state = initial(); if (++reads > 1) state.connections[0] = info('api-key', {status: 'connected', canConnect: false, canDisconnect: true}); return state; }), act: vi.fn(() => result.promise)};
+    const ui = setup(service); await tick(); ui.click('connect', 'api-key');
+    expect(service.act).toHaveBeenCalledExactlyOnceWith({kind: 'api-key', operation: 'connect'});
+    ui.element('connect', 'api-key')?.click(); expect(service.act).toHaveBeenCalledTimes(1);
+    expect(ui.host.querySelector('input, textarea')).toBeNull();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('feedback');
+    result.resolve('completed'); await tick();
+    expect(ui.host.textContent).toContain('Connected'); expect(ui.element('ask-disconnect', 'api-key')).not.toBeNull();
+    expect(localStorage.length).toBe(0); expect(sessionStorage.length).toBe(0); ui.controller.dispose();
+  });
+
+  it('requires a separate disconnect confirmation and supports cancel', async () => {
+    const state = initial(); state.connections[3] = info('gmail', {status:'connected', canConnect:false, canDisconnect:true, grantedScopes:['metadata']});
+    const service = {read: vi.fn(async () => state), act: vi.fn<ConnectionSettingsService['act']>(async () => 'cancelled')};
+    const ui = setup(service); await tick();
+    expect(ui.host.textContent).toContain('Granted permissions: Read email metadata');
+    ui.click('ask-disconnect', 'gmail'); expect(service.act).not.toHaveBeenCalled();
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('disconnect-gmail');
+    ui.click('cancel', 'gmail'); expect(service.act).not.toHaveBeenCalled();
+    ui.click('ask-disconnect', 'gmail'); ui.click('disconnect', 'gmail'); await tick();
+    expect(service.act).toHaveBeenCalledExactlyOnceWith({kind:'gmail', operation:'disconnect'});
+    expect(ui.host.textContent).toContain('No change was confirmed.'); ui.controller.dispose();
+  });
+
+  it('does not render unrecognized native data or raw exception text', async () => {
+    const secret = 'SYNTHETIC_SECRET_MUST_NOT_APPEAR';
+    const service = {read: vi.fn(async () => ({...initial(), token: secret} as unknown as ConnectionSnapshot)), act: vi.fn<ConnectionSettingsService['act']>()};
+    const ui = setup(service); await tick();
+    expect(ui.host.textContent).toContain('Connection status is unavailable'); expect(ui.host.innerHTML).not.toContain(secret);
+    expect(ui.element('connect', 'api-key')).toBeNull();
+    service.read.mockRejectedValueOnce(new Error(secret)); ui.click('refresh'); await tick();
+    expect(ui.host.innerHTML).not.toContain(secret); expect(ui.announce.mock.calls.flat().join(' ')).not.toContain(secret);
+    ui.controller.dispose();
+  });
+
+  it('can recover a failed read without treating it as an outstanding write', async () => {
+    let reads = 0;
+    const service = {read: vi.fn(async () => { if (++reads === 1) throw new Error('unavailable'); return initial(); }), act: vi.fn<ConnectionSettingsService['act']>()};
+    const ui = setup(service); await tick(); expect(ui.host.textContent).toContain('Connection status is unavailable');
+    ui.click('refresh'); await tick(); expect(ui.element('connect', 'api-key')?.hasAttribute('aria-disabled')).toBe(false); ui.controller.dispose();
+  });
+
+  it('refuses Gmail connection if the requested permissions are missing or unknown', async () => {
+    for (const scopes of [[], ['unexpected-scope']]) {
+      const state = initial(); state.connections[3].requestedScopes = scopes as ConnectionInfo['requestedScopes'];
+      const service = {read: vi.fn(async () => state), act: vi.fn<ConnectionSettingsService['act']>()};
+      const ui = setup(service); await tick();
+      expect(ui.host.textContent).toContain('Connection status is unavailable');
+      expect(ui.element('connect', 'gmail')).toBeNull(); expect(service.act).not.toHaveBeenCalled(); ui.controller.dispose();
+    }
+  });
+
+  it('does not treat an ordinary status refresh as settlement of an uncertain action', async () => {
+    const service = {read: vi.fn(async () => initial()), act: vi.fn<ConnectionSettingsService['act']>(async () => 'unconfirmed')};
+    const ui = setup(service); await tick(); ui.click('connect', 'local-model'); await tick();
+    expect(ui.host.textContent).toContain('could not be confirmed'); expect(ui.element('connect', 'local-model')?.getAttribute('aria-disabled')).toBe('true');
+    ui.element('connect', 'local-model')?.click(); expect(service.act).toHaveBeenCalledTimes(1);
+    ui.click('refresh'); await tick(); expect(ui.element('connect', 'local-model')?.getAttribute('aria-disabled')).toBe('true');
+    expect(ui.host.textContent).toContain('The previous action remains unconfirmed.'); ui.controller.dispose();
+  });
+
+  it('allows a read during a delayed action without unlocking it or accepting an older read afterward', async () => {
+    vi.useFakeTimers();
+    const pending = deferred<'completed'>(), oldRead = deferred<ConnectionSnapshot>(); let reads = 0;
+    const connected = initial(); connected.connections[0] = info('api-key', {status:'connected', canConnect:false, canDisconnect:true});
+    const service = {read: vi.fn(() => ++reads === 1 ? Promise.resolve(initial()) : reads === 2 ? oldRead.promise : Promise.resolve(connected)), act: vi.fn(() => pending.promise)};
+    const ui = setup(service, 20); await tick(); ui.click('connect', 'api-key'); await vi.advanceTimersByTimeAsync(21);
+    ui.click('refresh'); await tick(); expect(service.read).toHaveBeenCalledTimes(2);
+    ui.element('connect', 'api-key')?.click(); expect(service.act).toHaveBeenCalledTimes(1);
+    pending.resolve('completed'); await tick(); expect(service.read).toHaveBeenCalledTimes(3);
+    oldRead.resolve(initial()); await tick();
+    expect(ui.element('ask-disconnect', 'api-key')).not.toBeNull(); expect(ui.element('connect', 'api-key')).toBeNull();
+    ui.controller.dispose(); vi.useRealTimers();
+  });
+
+  it('ignores a stale status response across unmount and remount', async () => {
+    const old = deferred<ConnectionSnapshot>(); let reads = 0;
+    const newer = initial(); newer.connections[2] = info('local-model', {status:'connected', canConnect:false, canDisconnect:true});
+    const service = {read: vi.fn(() => ++reads === 1 ? old.promise : Promise.resolve(newer)), act: vi.fn<ConnectionSettingsService['act']>()};
+    const ui = setup(service); ui.controller.unmount(); ui.controller.mount(ui.host); await tick();
+    old.resolve(initial()); await tick();
+    expect(ui.element('ask-disconnect', 'local-model')).not.toBeNull(); expect(ui.element('connect', 'local-model')).toBeNull(); ui.controller.dispose();
+  });
+
+  it('keeps an in-flight action fenced across navigation and requires a fresh check', async () => {
+    const pending = deferred<'completed'>();
+    const service = {read: vi.fn(async () => initial()), act: vi.fn(() => pending.promise)};
+    const ui = setup(service); await tick(); ui.click('connect', 'api-key'); ui.controller.unmount(); ui.controller.mount(ui.host);
+    ui.element('connect', 'api-key')?.click(); expect(service.act).toHaveBeenCalledTimes(1);
+    pending.resolve('completed'); await tick();
+    expect(ui.host.textContent).toContain('Refresh status before making another change.');
+    expect(ui.element('connect', 'api-key')?.getAttribute('aria-disabled')).toBe('true');
+    ui.click('refresh'); await tick(); expect(ui.element('connect', 'api-key')?.hasAttribute('aria-disabled')).toBe(false); ui.controller.dispose();
+  });
+
+  it('discloses Gmail scopes and keeps local disconnect distinct from explicit Google revocation', async () => {
+    const entry = {id:'11111111-1111-4111-8111-111111111111', generation:'22222222-2222-4222-8222-222222222222', kind:'gmailSend', state:'ready', model:null, endpoint:null, credentialPresent:true, accountLabel:'person@example.invalid'};
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async (_command, args) => ({requestId:(args!.input as {requestId:string}).requestId, outcome:'cancelled', connection:null}));
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => [entry]), nativeFor(invoke))); await tick(); await tick();
+    ui.click('native-edit','gmail');
+    expect(ui.host.textContent).toContain('permission to send Gmail');
+    expect(ui.host.querySelector('input[type="password"]')).toBeNull();
+    ui.click('native-cancel','gmail'); expect(invoke).not.toHaveBeenCalled();
+    const disconnect = ui.host.querySelector<HTMLButtonElement>('[data-connection-action="native-disconnect"]')!;
+    disconnect.focus(); disconnect.click();
+    expect(ui.host.textContent).toContain('does not revoke access at the provider');
+    ui.click('native-keep','gmail'); expect(invoke).not.toHaveBeenCalled();
+    const revoke = ui.host.querySelector<HTMLButtonElement>('[data-connection-action="native-revoke"]')!;
+    revoke.focus(); revoke.click();
+    expect(ui.host.textContent).toContain('other clients of the same OAuth project');
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('native-confirm-gmail');
+    ui.click('native-confirm','gmail'); await tick();
+    expect(invoke).toHaveBeenCalledOnce(); expect(invoke.mock.calls[0][0]).toBe('revoke_google_grant');
+    expect(invoke.mock.calls[0][1]!.input).toMatchObject({id:entry.id,generation:entry.generation});
+    ui.controller.dispose();
+  });
+
+  it('keeps a timed-out native action fenced until its exact check settles', async () => {
+    vi.useFakeTimers();
+    const pending = deferred<unknown>(); let requestId = '';
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((command, args) => {
+      if (command === 'configure_provider_connection') { requestId = (args!.input as {requestId:string}).requestId; return pending.promise; }
+      if (command === 'read_provider_connection_action') return Promise.resolve({requestId, state:'settled', result:{requestId, outcome:'cancelled', connection:null}});
+      throw new Error('unexpected');
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []), nativeFor(invoke)),20); await tick(); await tick();
+    ui.click('native-edit','api-key');
+    const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')!;
+    field.value = 'synthetic-model'; field.dispatchEvent(new Event('input',{bubbles:true}));
+    ui.click('native-submit','api-key'); await vi.advanceTimersByTimeAsync(21);
+    expect(ui.host.textContent).toContain('not yet confirmed');
+    ui.element('native-edit','gmail')?.click(); expect(invoke).toHaveBeenCalledTimes(1);
+    ui.click('refresh'); await tick(); expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).toBe('true');
+    ui.click('native-check'); await tick(); await tick();
+    expect(invoke.mock.calls.filter(([name]) => name === 'configure_provider_connection')).toHaveLength(1);
+    expect(ui.host.textContent).toContain('No change was confirmed.');
+    pending.resolve({requestId, outcome:'configured', connection:null}); await tick();
+    expect(ui.host.textContent).not.toContain('Connection configured.');
+    ui.controller.dispose(); vi.useRealTimers();
+  });
+
+  it('uses a reported local model only after explicit choice and dispatches a single configure', async () => {
+    const pending = deferred<unknown>();
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((command) => command === 'list_provider_models'
+      ? Promise.resolve({outcome:'available',models:[{id:'sample-model',label:'Sample model',source:'reported'}]}) : pending.promise);
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []), nativeFor(invoke))); await tick(); await tick();
+    ui.click('native-edit','local-model'); ui.click('native-models','local-model'); await tick(); await tick();
+    const model = ui.host.querySelector<HTMLButtonElement>('[data-connection-action="native-use-model"]')!;
+    expect(model.textContent).toContain('Sample model'); model.focus(); model.click();
+    expect(ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')?.value).toBe('sample-model');
+    ui.click('native-submit','local-model'); ui.element('native-submit','local-model')?.click();
+    expect(invoke.mock.calls.filter(([name]) => name === 'configure_provider_connection')).toHaveLength(1);
+    expect(invoke.mock.calls[1][1]!.input).toMatchObject({route:{kind:'local_server',port:11434,model:'sample-model'}});
+    ui.controller.dispose();
+  });
+
+  it('keeps unknown and mismatched native checks blocked after leaving and returning', async () => {
+    vi.useFakeTimers(); const pending = deferred<unknown>();
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name) => name === 'configure_provider_connection'
+      ? pending.promise : Promise.resolve({requestId:'11111111-1111-4111-8111-111111111111',state:'settled',result:null}));
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []), nativeFor(invoke)),20); await tick(); await tick();
+    ui.click('native-edit','api-key'); const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')!;
+    field.value = 'synthetic-model'; field.dispatchEvent(new Event('input',{bubbles:true})); ui.click('native-submit','api-key');
+    ui.controller.unmount(); ui.controller.mount(ui.host); await vi.advanceTimersByTimeAsync(21);
+    ui.click('native-check'); await tick(); await tick();
+    expect(ui.host.textContent).toContain('remains unconfirmed');
+    expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).toBe('true');
+    expect(invoke.mock.calls.filter(([name]) => name === 'configure_provider_connection')).toHaveLength(1);
+    ui.controller.dispose(); vi.useRealTimers();
+  });
+
+  it('rejects invalid Gmail client IDs before invoking a native action', async () => {
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>();
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []), nativeFor(invoke))); await tick(); await tick();
+    ui.click('native-edit','gmail');
+    const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="clientId"]')!;
+    field.value = 'bad_id'; field.dispatchEvent(new Event('input',{bubbles:true}));
+    ui.click('native-submit','gmail');
+    expect(ui.host.textContent).toContain('ending in .apps.googleusercontent.com'); expect(invoke).not.toHaveBeenCalled();
+    const invalid = ui.host.querySelector<HTMLInputElement>('[data-connection-field="clientId"]')!;
+    expect(invalid.getAttribute('aria-invalid')).toBe('true'); expect(invalid.getAttribute('aria-describedby')).toBe('connection-client-error');
+    expect(document.activeElement).toBe(invalid);
+    ui.controller.dispose();
+  });
+
+  it.each([{model:'other',endpoint:'http://127.0.0.1:11434'}, {model:'expected',endpoint:'http://127.0.0.1:1234'}])('does not settle a configured result for a different model or destination', async ({model,endpoint}) => {
+    vi.useFakeTimers();
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async (_name,args) => ({
+      requestId:(args!.input as {requestId:string}).requestId, outcome:'configured', connection:{
+        id:'11111111-1111-4111-8111-111111111111',generation:'22222222-2222-4222-8222-222222222222',kind:'localServer',state:'ready',model,endpoint,credentialPresent:null,accountLabel:null,
+      },
+    }));
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []), nativeFor(invoke)),20); await tick(); await tick();
+    ui.click('native-edit','local-model');
+    const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')!;
+    field.value='expected'; field.dispatchEvent(new Event('input',{bubbles:true})); ui.click('native-submit','local-model');
+    await tick(); await vi.advanceTimersByTimeAsync(21);
+    expect(ui.host.textContent).toContain('not yet confirmed');
+    expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).toBe('true');
+    expect(ui.host.textContent).not.toContain('Connection configured.'); ui.controller.dispose(); vi.useRealTimers();
+  });
+
+  it('requires an explicit correlated check after a late disconnect response', async () => {
+    vi.useFakeTimers(); const pending = deferred<unknown>(); let requestId = '';
+    const entry = {id:'11111111-1111-4111-8111-111111111111',generation:'22222222-2222-4222-8222-222222222222',kind:'apiKey',state:'ready',model:'example',endpoint:null,credentialPresent:true,accountLabel:null};
+    let rows = [entry];
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name,args) => {
+      if (name === 'disconnect_provider_connection') { requestId = (args!.input as {requestId:string}).requestId; return pending.promise; }
+      return Promise.resolve({requestId,state:'settled',result:{requestId,outcome:'disconnected',connection:null}});
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => rows),nativeFor(invoke)),20); await tick(); await tick();
+    const disconnect = ui.host.querySelector<HTMLButtonElement>('[data-connection-action="native-disconnect"]')!;
+    disconnect.focus(); disconnect.click(); ui.click('native-confirm','api-key'); await vi.advanceTimersByTimeAsync(21);
+    pending.resolve({requestId,outcome:'disconnected',connection:null}); await tick();
+    expect(ui.host.textContent).toContain('Check the same action');
+    expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).toBe('true');
+    expect(invoke.mock.calls.filter(([name]) => name === 'read_provider_connection_action')).toHaveLength(0);
+    rows = []; ui.click('native-check'); await tick(); await tick();
+    expect(ui.host.textContent).toContain('Connection disconnected on this device.');
+    expect(invoke.mock.calls.filter(([name]) => name === 'read_provider_connection_action')).toHaveLength(1);
+    ui.controller.dispose(); vi.useRealTimers();
+  });
+
+  it('keeps the same check available after a settled result mismatches the requested action', async () => {
+    vi.useFakeTimers(); const pending = deferred<unknown>(); let requestId = '';
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name,args) => {
+      if (name === 'configure_provider_connection') { requestId = (args!.input as {requestId:string}).requestId; return pending.promise; }
+      return Promise.resolve({requestId,state:'settled',result:{requestId,outcome:'connected',connection:{
+        id:'11111111-1111-4111-8111-111111111111',generation:'22222222-2222-4222-8222-222222222222',kind:'gmailSend',state:'ready',model:null,endpoint:null,credentialPresent:true,accountLabel:'person@example.invalid',
+      }}});
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []),nativeFor(invoke)),20); await tick(); await tick();
+    ui.click('native-edit','api-key'); const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')!;
+    field.value='example'; field.dispatchEvent(new Event('input',{bubbles:true})); ui.click('native-submit','api-key');
+    await vi.advanceTimersByTimeAsync(21); ui.click('native-check'); await tick(); await tick();
+    expect(ui.host.textContent).toContain('did not match the request');
+    expect(ui.element('native-check')?.getAttribute('aria-disabled')).not.toBe('true');
+    expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).toBe('true');
+    ui.click('native-check'); await tick(); await tick();
+    expect(invoke.mock.calls.filter(([name]) => name === 'read_provider_connection_action')).toHaveLength(2);
+    expect(invoke.mock.calls.filter(([name]) => name === 'configure_provider_connection')).toHaveLength(1);
+    ui.controller.dispose(); vi.useRealTimers();
+  });
+
+  it('adopts the real marker after another window prevents admission, without acknowledging the wrong ID', async () => {
+    const other = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; let reads = 0;
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async (name,args) => {
+      const requestId = (args!.input as {requestId:string|null}).requestId;
+      if (name === 'read_provider_connection_action' && requestId === null) return ++reads === 1 ? {requestId:null,state:'none',result:null} : {requestId:other,state:'unknown',result:null};
+      if (name === 'configure_provider_connection') return {requestId,outcome:'busy',connection:null};
+      if (name === 'acknowledge_provider_connection_action') return {requestId:null,state:'none',result:null};
+      throw new Error('unexpected');
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []),withCatalog(invoke))); await tick(); await tick();
+    ui.click('native-edit','api-key'); const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')!;
+    field.value='example'; field.dispatchEvent(new Event('input',{bubbles:true})); ui.click('native-submit','api-key'); await tick(); await tick();
+    expect(ui.host.textContent).toContain('previous connection action needs review');
+    expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).toBe('true');
+    expect(invoke.mock.calls.filter(([name]) => name === 'acknowledge_provider_connection_action')).toHaveLength(0);
+    ui.click('native-ack'); await tick(); await tick();
+    const acknowledgements = invoke.mock.calls.filter(([name]) => name === 'acknowledge_provider_connection_action');
+    expect(acknowledgements).toHaveLength(1); expect(acknowledgements[0][1]!.input).toEqual({requestId:other});
+    expect(invoke.mock.calls.filter(([name]) => name === 'configure_provider_connection')).toHaveLength(1);
+    ui.controller.dispose();
+  });
+
+  it('keeps a displayed settled outcome visible after its automatic exact acknowledgement', async () => {
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async (name,args) => {
+      const requestId = (args!.input as {requestId:string|null}).requestId;
+      if (name === 'read_provider_connection_action' || name === 'acknowledge_provider_connection_action') return {requestId:null,state:'none',result:null};
+      return {requestId,outcome:'cancelled',connection:null};
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []),withCatalog(invoke))); await tick(); await tick();
+    ui.click('native-edit','api-key'); const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')!;
+    field.value='example'; field.dispatchEvent(new Event('input',{bubbles:true})); ui.click('native-submit','api-key'); await tick(); await tick(); await tick();
+    expect(ui.host.textContent).toContain('No change was confirmed.');
+    const action = invoke.mock.calls.find(([name]) => name === 'configure_provider_connection')!;
+    const ack = invoke.mock.calls.find(([name]) => name === 'acknowledge_provider_connection_action')!;
+    expect(ack[1]!.input).toEqual({requestId:(action[1]!.input as {requestId:string}).requestId});
+    expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).not.toBe('true');
+    ui.controller.unmount(); ui.controller.mount(ui.host); await tick(); await tick();
+    expect(invoke.mock.calls.filter(([name,args]) => name === 'read_provider_connection_action' && (args!.input as {requestId:string|null}).requestId === null)).toHaveLength(2);
+    ui.controller.dispose();
+  });
+
+  it('requires a fresh inventory and explicit acknowledgement of a cold unknown marker', async () => {
+    const previous = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; let reads = 0;
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async name => name === 'read_provider_connection_action'
+      ? {requestId:previous,state:'unknown',result:null} : {requestId:null,state:'none',result:null});
+    const reader = createConnectionStatusReader(async () => { if (++reads === 1) throw new Error('unavailable'); return []; });
+    const ui = setup(createNativeConnectionSettingsService(reader,withCatalog(invoke))); await tick(); await tick();
+    expect(ui.element('native-edit','gmail')).toBeNull();
+    expect(ui.element('native-ack')).toBeNull();
+    ui.click('refresh'); await tick(); await tick();
+    expect(ui.element('native-ack')).not.toBeNull();
+    expect(invoke.mock.calls.filter(([name]) => name === 'acknowledge_provider_connection_action')).toHaveLength(0);
+    ui.click('native-ack'); await tick(); await tick();
+    expect(invoke.mock.calls.find(([name]) => name === 'acknowledge_provider_connection_action')?.[1]!.input).toEqual({requestId:previous});
+    expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).not.toBe('true');
+    expect(invoke.mock.calls.filter(([name]) => name === 'configure_provider_connection')).toHaveLength(0);
+    ui.controller.dispose();
+  });
+
+  it('does not inspect inventory or enable changes while the initial marker read is pending', async () => {
+    const marker = deferred<unknown>(); const list = vi.fn(async () => []);
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(() => marker.promise);
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(list),withCatalog(invoke))); await tick();
+    expect(list).not.toHaveBeenCalled(); expect(ui.element('refresh')?.getAttribute('aria-disabled')).toBe('true');
+    ui.element('refresh')?.click(); expect(list).not.toHaveBeenCalled();
+    marker.resolve({requestId:null,state:'none',result:null}); await tick(); await tick();
+    expect(list).toHaveBeenCalledOnce(); expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).not.toBe('true');
+    ui.controller.dispose();
+  });
+
+  it('keeps changes fenced when acknowledging a recovered marker is unavailable', async () => {
+    const previous = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async name => name === 'read_provider_connection_action'
+      ? {requestId:previous,state:'unknown',result:null} : {requestId:previous,state:'unknown',result:null});
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []),withCatalog(invoke))); await tick(); await tick();
+    ui.click('native-ack'); await tick(); await tick();
+    expect(ui.host.textContent).toContain('review could not be confirmed');
+    expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).toBe('true');
+    expect(invoke.mock.calls.filter(([name]) => name === 'acknowledge_provider_connection_action')).toHaveLength(1);
+    expect(invoke.mock.calls.filter(([name]) => name === 'configure_provider_connection')).toHaveLength(0);
+    ui.controller.dispose();
+  });
+
+  it('requires explicit review of unconfirmed Google revocation and preserves that result', async () => {
+    const entry = {id:'11111111-1111-4111-8111-111111111111',generation:'22222222-2222-4222-8222-222222222222',kind:'gmailSend',state:'ready',model:null,endpoint:null,credentialPresent:true,accountLabel:'person@example.invalid'};
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async (name,args) => {
+      if (name === 'read_provider_connection_action' || name === 'acknowledge_provider_connection_action') return {requestId:null,state:'none',result:null};
+      return {requestId:(args!.input as {requestId:string}).requestId,outcome:'revocation_unconfirmed',connection:null};
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => [entry]),withCatalog(invoke))); await tick(); await tick();
+    const revoke = ui.host.querySelector<HTMLButtonElement>('[data-connection-action="native-revoke"]')!; revoke.focus(); revoke.click();
+    ui.click('native-confirm','gmail'); await tick(); await tick();
+    expect(ui.host.textContent).toContain('Google revocation could not be confirmed.');
+    expect(invoke.mock.calls.filter(([name]) => name === 'acknowledge_provider_connection_action')).toHaveLength(0);
+    ui.click('native-ack'); await tick();
+    expect(ui.host.textContent).toContain('Google revocation could not be confirmed.');
+    expect(invoke.mock.calls.filter(([name]) => name === 'acknowledge_provider_connection_action')).toHaveLength(1);
+    ui.controller.dispose();
+  });
+
+  it('recovers the other marker after an explicitly checked late busy response', async () => {
+    vi.useFakeTimers(); const pending = deferred<unknown>(); const other='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; let requestId='', latest=0;
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name,args) => {
+      const id=(args!.input as {requestId:string|null}).requestId;
+      if (name === 'configure_provider_connection') { requestId=id!; return pending.promise; }
+      if (name === 'read_provider_connection_action' && id === null) return Promise.resolve(++latest === 1 ? {requestId:null,state:'none',result:null} : {requestId:other,state:'unknown',result:null});
+      if (name === 'read_provider_connection_action') return Promise.resolve({requestId:id,state:'unknown',result:null});
+      if (name === 'acknowledge_provider_connection_action') return Promise.resolve({requestId:null,state:'none',result:null});
+      throw new Error('unexpected');
+    });
+    const ui=setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []),withCatalog(invoke)),20); await tick(); await tick();
+    ui.click('native-edit','api-key'); const field=ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')!;
+    field.value='example'; field.dispatchEvent(new Event('input',{bubbles:true})); ui.click('native-submit','api-key');
+    await vi.advanceTimersByTimeAsync(21); pending.resolve({requestId,outcome:'busy',connection:null}); await tick();
+    expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).toBe('true');
+    ui.click('native-check'); await tick(); await tick(); await tick();
+    expect(ui.host.textContent).toContain('previous connection action needs review');
+    expect(invoke.mock.calls.filter(([name]) => name === 'acknowledge_provider_connection_action')).toHaveLength(0);
+    ui.click('native-ack'); await tick();
+    expect(invoke.mock.calls.find(([name]) => name === 'acknowledge_provider_connection_action')?.[1]!.input).toEqual({requestId:other});
+    expect(invoke.mock.calls.filter(([name]) => name === 'configure_provider_connection')).toHaveLength(1);
+    ui.controller.dispose(); vi.useRealTimers();
+  });
+
+  it('does not acknowledge a successful configuration while the fresh inventory disagrees', async () => {
+    const entry = {id:'11111111-1111-4111-8111-111111111111',generation:'22222222-2222-4222-8222-222222222222',kind:'apiKey',state:'ready',model:'example',endpoint:null,credentialPresent:true,accountLabel:null};
+    let rows: unknown[] = [];
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async (name,args) => {
+      if (name === 'read_provider_connection_action' || name === 'acknowledge_provider_connection_action') return {requestId:null,state:'none',result:null};
+      return {requestId:(args!.input as {requestId:string}).requestId,outcome:'configured',connection:entry};
+    });
+    const ui=setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => rows),withCatalog(invoke))); await tick(); await tick();
+    ui.click('native-edit','api-key'); const field=ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')!;
+    field.value='example'; field.dispatchEvent(new Event('input',{bubbles:true})); ui.click('native-submit','api-key'); await tick(); await tick();
+    expect(ui.host.textContent).toContain('Current connection status does not match');
+    expect(ui.element('native-ack')).toBeNull();
+    expect(invoke.mock.calls.filter(([name]) => name === 'acknowledge_provider_connection_action')).toHaveLength(0);
+    rows=[entry]; ui.click('refresh'); await tick(); await tick();
+    expect(ui.element('native-ack')).not.toBeNull();
+    ui.click('native-ack'); await tick();
+    expect(invoke.mock.calls.filter(([name]) => name === 'acknowledge_provider_connection_action')).toHaveLength(1);
+    ui.controller.dispose();
+  });
+
+  it('requires explicit legacy preparation, then verifies the updated catalog before acknowledgement', async () => {
+    let legacy = true; const old = {id:'11111111-1111-4111-8111-111111111111',generation:'22222222-2222-4222-8222-222222222222',kind:'localServer',state:'unavailable',model:'old-model',endpoint:'http://127.0.0.1:11434',credentialPresent:null,accountLabel:null};
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async (name,args) => {
+      if (name === 'get_provider_catalog_state') return legacy ? 'legacyReconnectionRequired' : 'currentOrAbsent';
+      if (name === 'read_provider_connection_action' || name === 'acknowledge_provider_connection_action') return {requestId:null,state:'none',result:null};
+      if (name === 'prepare_provider_legacy_reconnection') { legacy = false; return {requestId:(args!.input as {requestId:string}).requestId,outcome:'prepared',connection:null}; }
+      throw new Error('unexpected');
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => legacy ? [old] : []),createNativeConnectionActions(invoke))); await tick(); await tick();
+    expect(ui.host.textContent).toContain('old connection records and vault entries will be kept');
+    expect(ui.host.textContent).toContain('old-model'); expect(ui.element('native-edit','local-model')).toBeNull();
+    expect(ui.host.querySelector('[data-connection-action="native-disconnect"]')).toBeNull();
+    ui.click('legacy-review'); expect(invoke.mock.calls.filter(([name]) => name === 'prepare_provider_legacy_reconnection')).toHaveLength(0);
+    ui.click('legacy-cancel'); expect(invoke.mock.calls.filter(([name]) => name === 'prepare_provider_legacy_reconnection')).toHaveLength(0);
+    ui.click('legacy-review'); ui.click('legacy-confirm'); await tick(); await tick(); await tick();
+    expect(ui.host.textContent).toContain('Older connections were disabled.');
+    expect(invoke.mock.calls.filter(([name]) => name === 'prepare_provider_legacy_reconnection')).toHaveLength(1);
+    expect(invoke.mock.calls.filter(([name]) => name === 'acknowledge_provider_connection_action')).toHaveLength(1);
+    expect(ui.element('native-edit','local-model')).not.toBeNull(); ui.controller.dispose();
+  });
+
+  it('withholds legacy preparation and acknowledgement when the inventory cannot be read', async () => {
+    const prior='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async name => name === 'get_provider_catalog_state' ? 'legacyReconnectionRequired' : {requestId:prior,state:'unknown',result:null});
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => { throw new Error('unavailable'); }),createNativeConnectionActions(invoke))); await tick(); await tick();
+    expect(ui.host.textContent).toContain('Older connection status is unavailable');
+    expect(ui.element('native-ack')).toBeNull(); expect(ui.element('legacy-review')?.getAttribute('aria-disabled')).toBe('true');
+    expect(invoke.mock.calls.filter(([name]) => name === 'prepare_provider_legacy_reconnection' || name === 'acknowledge_provider_connection_action')).toHaveLength(0);
+    ui.controller.dispose();
+  });
+
+  it('requires review of a readable legacy inventory before acknowledging a cold unknown marker', async () => {
+    const prior='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const old = {id:'11111111-1111-4111-8111-111111111111',generation:'22222222-2222-4222-8222-222222222222',kind:'localServer',state:'unavailable',model:'old-model',endpoint:'http://127.0.0.1:11434',credentialPresent:null,accountLabel:null};
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async name => {
+      if (name === 'get_provider_catalog_state') return 'legacyReconnectionRequired';
+      if (name === 'acknowledge_provider_connection_action') return {requestId:null,state:'none',result:null};
+      return {requestId:prior,state:'unknown',result:null};
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => [old]),createNativeConnectionActions(invoke))); await tick(); await tick();
+    expect(ui.host.textContent).toContain('old-model'); expect(ui.element('legacy-review')?.getAttribute('aria-disabled')).toBe('true');
+    expect(ui.element('native-ack')).not.toBeNull();
+    expect(invoke.mock.calls.filter(([name]) => name === 'acknowledge_provider_connection_action')).toHaveLength(0);
+    ui.click('native-ack'); await tick();
+    expect(ui.element('legacy-review')?.getAttribute('aria-disabled')).not.toBe('true');
+    expect(invoke.mock.calls.filter(([name]) => name === 'prepare_provider_legacy_reconnection')).toHaveLength(0);
+    ui.controller.dispose();
+  });
+});
