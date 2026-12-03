@@ -1,0 +1,86 @@
+name: Installed macOS candidate
+
+on:
+  push:
+    branches: [verify/macos-integrated-run]
+
+permissions:
+  contents: read
+
+jobs:
+  install-and-recover:
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.run_attempt == 1
+    runs-on: macos-26
+    timeout-minutes: 100
+    env:
+      EARLIER_REVISION: 5d12b0439c704991ef7956d3885c5d006e4016b6
+      # Replaced only after the integrated candidate is frozen and reviewed.
+      LATER_REVISION: UNSET_FINAL_CANDIDATE
+      RUSTUP_TOOLCHAIN: 1.96.0
+      CARGO_BUILD_JOBS: '2'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the disposable console session
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$LATER_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(id -u)" != 0
+          sw_vers
+          uname -m
+          python3 -m unittest discover -s tests/installed-apple-silicon -p 'test_*.py'
+          test "$(stat -f %u /dev/console)" = "$(id -u)"
+          for path in "$HOME/Applications/Kareero.app" "$HOME/Library/Application Support/com.ejupilabs.kareero"; do
+            test ! -e "$path" && test ! -L "$path" || exit 1
+          done
+          swiftc tests/installed-apple-silicon/installed_window.swift -o "$RUNNER_TEMP/installed-window-check"
+          "$RUNNER_TEMP/installed-window-check" ready "$HOME/Applications/Kareero.app"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Prepare the locked toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Build exact bundles and exercise installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EARLIER_REVISION" =~ ^[0-9a-f]{40}$ && "$LATER_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          git cat-file -e "$EARLIER_REVISION^{commit}"
+          git merge-base --is-ancestor "$LATER_REVISION" "$GITHUB_SHA"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/kareero-cargo"
+          build_bundle() {
+            local revision=$1
+            local folder=$2
+            git worktree add --detach "$RUNNER_TEMP/$folder-source" "$revision"
+            python3 tools/distribution/package_unix.py \
+              --product "$RUNNER_TEMP/$folder-source" --output "$RUNNER_TEMP/$folder-package" \
+              | tee "$RUNNER_TEMP/$folder-build.log"
+            tail -n 1 "$RUNNER_TEMP/$folder-build.log" > "$RUNNER_TEMP/$folder-receipt.json"
+          }
+          build_bundle "$EARLIER_REVISION" earlier
+          build_bundle "$LATER_REVISION" later
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]).resolve()
+          command = [sys.executable, "tests/installed-apple-silicon/macos_installed.py"]
+          for stage in ("earlier", "later"):
+              receipt = json.loads((root / f"{stage}-receipt.json").read_text())
+              archive = Path(receipt["package"]).resolve(strict=True)
+              if (receipt["product"] != os.environ[f"{stage.upper()}_REVISION"]
+                      or archive.parent != root / f"{stage}-package"
+                      or archive.suffix != ".zip" or archive.stat().st_size != receipt["bytes"]):
+                  raise ValueError(f"{stage} package does not match the builder receipt")
+              command.extend([f"--{stage}", str(archive), f"--{stage}-sha256", receipt["sha256"]])
+          subprocess.run(command, check=True)
+          PY
+          test ! -e "$HOME/Applications/Kareero.app" && test ! -L "$HOME/Applications/Kareero.app"
+          "$RUNNER_TEMP/installed-window-check" ready "$HOME/Applications/Kareero.app"
+          printf '%s\n' 'Owned installed app absent and native session ready after handback.'
