@@ -28,7 +28,8 @@ const EXPECTED_RUNTIME_VERSION: &str = "1.0.120";
 pub fn platform_supported() -> bool {
     cfg!(any(
         all(target_os = "windows", target_arch = "aarch64"),
-        all(target_os = "linux", target_arch = "aarch64")
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "linux", target_arch = "x86_64")
     ))
 }
 
@@ -450,6 +451,16 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn linux_x64_runtime_is_enabled_and_pinned() {
+        assert!(platform_supported());
+        assert_eq!(
+            release_binary_hash().unwrap(),
+            "83447c1ef980211b2c0033ca02c52fb7fb50447694c47fc97d6d728ec9f93a61"
+        );
+    }
 
     #[cfg(windows)]
     #[tokio::test]

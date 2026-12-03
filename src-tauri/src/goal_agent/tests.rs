@@ -1417,6 +1417,8 @@ fn configured_choices_return_exact_generations_and_keep_vault_references_native(
         .into_iter()
         .find(|row| row.id == copilot.id)
         .unwrap();
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    assert!(provider_connections::copilot::platform_supported());
     if provider_connections::copilot::platform_supported() {
         let selected = choice(&copilot).unwrap();
         assert_eq!(subscription.state, "authorizationRequired");
