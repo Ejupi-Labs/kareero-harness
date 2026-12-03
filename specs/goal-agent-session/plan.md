@@ -1,0 +1,15 @@
+# Goal agent session implementation
+
+## Native runtime
+
+Add a local SQLite store with a versioned schema and atomic request, session and attempt records. Bind to the existing goal ID and retain external references to the original goal, vacancy, assessment and packet stores. Use native typed steps, explicit review and outcome states, and a durable claim before a connector is invoked. Derive the plan from persisted evidence, decisions and receipts. Perform local storage work off the renderer event loop. Guard concurrent mutations with transactions and compare the expected revision inside the write.
+
+Reuse vacancy discovery, assessment evidence, the reviewed packet and confirmed profile facts. Keep transport credential handling in the connector implementation. Pass values to a connector only after their approved operation has been joined to the current session and exact account. Represent outcomes with closed statuses. Record no credentials, token content or raw transport error in the session.
+
+## Ordered work
+
+1. Version the specification and command contracts. Align the renderer and native connector interfaces before registering commands.
+2. Build the per-goal store, native read model, revision checks and replay handling. Exercise reload, cross-goal isolation and concurrent mutation.
+3. Implement local search, assessment and packet progress. Bind external research to its reviewed request and receipts. Revalidate posting, packet and confirmed fact revisions at the send boundary.
+4. Implement exact review and mandate, durable dispatch claim, cross-session duplicate detection and reconciliation. Integrate the connector with synthetic mail verification and explicit follow-up.
+5. Bind the commands to the bundled main renderer, integrate the normal UI and connector paths, and verify combined acceptance on an identifiable build. Review the outgoing history and payloads before opening the pull request.
