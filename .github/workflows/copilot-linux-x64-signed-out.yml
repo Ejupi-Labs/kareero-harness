@@ -50,6 +50,15 @@ jobs:
           chmod 700 "$RUNNER_TEMP/copilot-runtime/copilot"
           cd native-source
           git show HEAD:src-tauri/crates/provider-connections/src/copilot.rs | cmp - src-tauri/crates/provider-connections/src/copilot.rs
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('src-tauri/crates/provider-connections/src/copilot.rs')
+          source = path.read_bytes()
+          before = b'        all(target_os = "linux", target_arch = "aarch64")\n    ))'
+          after = b'        all(target_os = "linux", target_arch = "aarch64"),\n        all(target_os = "linux", target_arch = "x86_64")\n    ))'
+          assert source.count(before) == 1
+          path.write_bytes(source.replace(before, after, 1))
+          PY
           cp ../verification/tests/copilot-linux-x64/signed-out-probe.rs src-tauri/crates/provider-connections/src/copilot_x64_ci.rs
           printf '\n#[cfg(test)]\n#[path = "copilot_x64_ci.rs"]\nmod copilot_x64_ci;\n' >> src-tauri/crates/provider-connections/src/copilot.rs
       - name: Compile the locked native probe

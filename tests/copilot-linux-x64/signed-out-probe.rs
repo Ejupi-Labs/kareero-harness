@@ -6,6 +6,8 @@ async fn official_linux_x64_runtime_is_signed_out_and_refused() {
     assert_eq!(std::env::consts::OS, "linux");
     assert_eq!(std::env::consts::ARCH, "x86_64");
     let executable = std::env::var_os("KAREERO_CI_COPILOT").unwrap();
+    assert!(platform_supported());
+    assert!(verify_official_binary(Path::new(&executable)).is_ok());
     let base = tempfile::tempdir().unwrap();
     let start = tokio::time::timeout(
         Duration::from_secs(30),
@@ -28,12 +30,23 @@ async fn official_linux_x64_runtime_is_signed_out_and_refused() {
     assert!(!auth.unwrap().is_authenticated, "profile was not signed out");
     assert!(matches!(verify_client(&guard.client).await, Err(Failure::Refused)));
     guard.stop().await;
+    let mut exited = false;
     for _ in 0..50 {
         if !Path::new(&format!("/proc/{pid}")).exists() {
-            println!("SIGNED_OUT_REFUSED; RUNTIME=1.0.120; PROTOCOL=4; MODEL_TURNS=0; CHILD_EXITED");
-            return;
+            exited = true;
+            break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("owned runtime did not exit");
+    assert!(exited, "owned runtime did not exit");
+    let connection = ProviderConnection {
+        id: uuid::Uuid::new_v4(),
+        generation: uuid::Uuid::new_v4(),
+        route: ProviderRoute::CopilotSubscription {
+            executable: PathBuf::from(executable),
+            model: "synthetic-model".to_owned(),
+        },
+    };
+    assert!(matches!(verify(&connection).await, Err(Failure::Refused)));
+    println!("SIGNED_OUT_REFUSED; VERIFIED_ENTRY_REFUSED; RUNTIME=1.0.120; PROTOCOL=4; MODEL_TURNS=0; CHILD_EXITED");
 }
