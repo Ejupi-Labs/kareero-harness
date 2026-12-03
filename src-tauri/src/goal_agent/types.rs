@@ -71,14 +71,14 @@ pub(super) struct Request<'a> {
 }
 
 macro_rules! mutation {
-    ($name:ident { $($field:ident : $kind:ty),+ $(,)? }) => {
+    ($name:ident { $($(#[$attr:meta])* $field:ident : $kind:ty),+ $(,)? }) => {
         #[derive(Deserialize, Serialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         pub(crate) struct $name {
             pub goal_id: String,
             pub request_id: String,
             pub expected_revision: u64,
-            $(pub $field: $kind),+
+            $($(#[$attr])* pub $field: $kind),+
         }
         impl $name {
             pub(super) fn request(&self) -> Request<'_> {
@@ -110,7 +110,9 @@ mutation!(RunTurnInput {
     model_id: String,
     connection_generation: String,
     instruction: String,
-    context_scope: ContextScope
+    context_scope: ContextScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved_vacancy_search: Option<SavedVacancySearch>
 });
 mutation!(ControlTurnInput {
     turn_id: String,
@@ -129,6 +131,12 @@ pub(crate) struct BatchItem {
 pub(crate) struct ContextScope {
     pub include_session_note: bool,
     pub include_selected_vacancy: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SavedVacancySearch {
+    pub terms: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -333,6 +341,7 @@ pub(crate) enum TurnStatus {
     BudgetExhausted,
     ModelUnavailable,
     ModelOutputInvalid,
+    ToolUnavailable,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -353,6 +362,8 @@ pub(crate) struct Turn {
     pub model_id: String,
     pub instruction: String,
     pub context_scope: ContextScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_vacancy_search: Option<SavedVacancySearch>,
     pub status: TurnStatus,
     pub model_calls: u8,
     pub tool_calls: u8,

@@ -502,11 +502,19 @@ impl Model for FakeModel {
 }
 
 fn local_turn_response(contents: &[(&str, &str)]) -> (Session, Vec<serde_json::Value>) {
+    let f = Fixture::new();
+    f.vacancy(FIRST, "example/coast");
+    local_turn_response_in(&f, contents, None)
+}
+
+fn local_turn_response_in(
+    f: &Fixture,
+    contents: &[(&str, &str)],
+    saved_vacancy_search: Option<SavedVacancySearch>,
+) -> (Session, Vec<serde_json::Value>) {
     use crate::model_proposal_tests::{metadata, serve};
     use serde_json::json;
 
-    let f = Fixture::new();
-    f.vacancy(FIRST, "example/coast");
     let mut replies = metadata("selected");
     for (finish, content) in contents {
         replies.extend(metadata("selected"));
@@ -534,7 +542,7 @@ fn local_turn_response(contents: &[(&str, &str)]) -> (Session, Vec<serde_json::V
             RunTurnInput {
                 goal_id: FIRST.into(),
                 request_id: new_id(),
-                expected_revision: 0,
+                expected_revision: f.session(FIRST).revision,
                 model_id,
                 connection_generation: generation,
                 instruction: "Find the saved coastal vacancy.".into(),
@@ -542,6 +550,7 @@ fn local_turn_response(contents: &[(&str, &str)]) -> (Session, Vec<serde_json::V
                     include_session_note: false,
                     include_selected_vacancy: false,
                 },
+                saved_vacancy_search,
             },
         )
         .await
@@ -549,6 +558,194 @@ fn local_turn_response(contents: &[(&str, &str)]) -> (Session, Vec<serde_json::V
     });
     assert_eq!(f.session(FIRST).turns[0].id, session.turns[0].id);
     (session, server.join().unwrap())
+}
+
+#[test]
+fn reviewed_search_records_real_matches_before_reply_only_generation() {
+    let f = Fixture::new();
+    let expected = f.vacancy(FIRST, "example/coast");
+    let unrelated = f.vacancy(SECOND, "example/other-goal");
+    f.fact(
+        None,
+        "Private synthetic fact absent from the model request.",
+    );
+    let (session, wire) = local_turn_response_in(
+        &f,
+        &[(
+            "stop",
+            r#"{"reply":"One saved vacancy: Coastal research assistant."}"#,
+        )],
+        Some(SavedVacancySearch {
+            terms: "coastal".into(),
+        }),
+    );
+    let turn = &session.turns[0];
+    assert_eq!(turn.status, TurnStatus::Complete);
+    assert_eq!((turn.model_calls, turn.tool_calls), (1, 1));
+    assert_eq!(session.vacancies.len(), 1);
+    assert_eq!(session.vacancies[0].id, expected.vacancy_id);
+    assert_eq!(f.session(SECOND).revision, 0);
+    assert_eq!(turn.entries[1].kind, "tool_result");
+    assert_eq!(turn.entries[2].kind, "reply");
+    let result = turn.entries[1].result.as_ref().unwrap();
+    assert_eq!(result["terms"], "coastal");
+    assert_eq!(result["matchCount"], 1);
+    assert_eq!(result["matchesMayBeLimited"], false);
+    assert_eq!(result["vacancies"][0]["id"], expected.vacancy_id);
+    assert_eq!(wire.len(), 1);
+    assert_eq!(
+        wire[0]["response_format"]["json_schema"]["name"],
+        "goal_agent_final_reply"
+    );
+    let question = format!("\n{}", crate::model_transport::AGENT_FINAL_QUESTION);
+    let data = wire[0]["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .strip_suffix(&question)
+        .unwrap();
+    let data: serde_json::Value = serde_json::from_str(data).unwrap();
+    assert_eq!(&data["results"][0], result);
+    assert!(data.get("context").is_none());
+    assert!(!data.to_string().contains(&unrelated.vacancy_id));
+    assert!(!data.to_string().contains("Private synthetic fact"));
+    assert_eq!(
+        f.session(FIRST).turns[0].entries[1].result.as_ref(),
+        Some(result)
+    );
+}
+
+#[test]
+fn reviewed_search_keeps_an_empty_result_even_when_model_output_is_refused() {
+    let f = Fixture::new();
+    f.vacancy(FIRST, "example/coast");
+    let (session, _) = local_turn_response_in(
+        &f,
+        &[("stop", r#"{"reply":"I found 1000 vacancies.","tools":[]}"#)],
+        Some(SavedVacancySearch {
+            terms: "no match".into(),
+        }),
+    );
+    let turn = &session.turns[0];
+    assert_eq!(turn.status, TurnStatus::ModelOutputInvalid);
+    assert_eq!((turn.model_calls, turn.tool_calls), (1, 1));
+    assert_eq!(turn.entries[1].result.as_ref().unwrap()["matchCount"], 0);
+    assert!(session.vacancies.is_empty());
+    assert!(turn.entries.iter().all(|entry| entry.kind != "reply"));
+}
+
+#[test]
+fn refused_reviewed_search_persists_without_a_model_call_or_replay() {
+    let f = Fixture::new();
+    let vacant_store = f.root().join("goal-vacancies.sqlite3");
+    std::fs::write(&vacant_store, b"invalid synthetic vacancy database").unwrap();
+    let input = serde_json::json!({
+        "goalId": FIRST, "requestId": new_id(), "expectedRevision": 0,
+        "modelId": "synthetic-model", "connectionGeneration": "original-generation",
+        "instruction": "Find saved vacancies.",
+        "contextScope": {"includeSessionNote":false,"includeSelectedVacancy":false},
+        "savedVacancySearch": {"terms":"coastal"},
+    });
+    let model = FakeModel {
+        replies: Mutex::default(),
+        calls: Mutex::default(),
+    };
+    let live = LiveOperations::default();
+    tauri::async_runtime::block_on(async {
+        let run = |value| {
+            turns::run(
+                f.root(),
+                &live,
+                &model,
+                serde_json::from_value(value).unwrap(),
+            )
+        };
+        let failed = run(input.clone()).await.unwrap();
+        let turn = &failed.turns[0];
+        assert_eq!(turn.status, TurnStatus::ToolUnavailable);
+        assert_eq!((turn.model_calls, turn.tool_calls), (0, 1));
+        assert_eq!(turn.entries[1].kind, "tool_refused");
+        std::fs::remove_file(vacant_store).unwrap();
+        f.vacancy(FIRST, "example/coast");
+        let replay = run(input.clone()).await.unwrap();
+        assert_eq!(replay.revision, failed.revision);
+        assert!(replay.vacancies.is_empty());
+        let mut changed = input;
+        changed["savedVacancySearch"]["terms"] = serde_json::json!("");
+        assert_eq!(run(changed).await.unwrap_err().code, "request_conflict");
+    });
+    assert!(model.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn reviewed_search_resume_uses_the_recorded_result_after_the_source_changes() {
+    let f = Fixture::new();
+    let vacancy = f.vacancy(FIRST, "example/coast");
+    let input = RunTurnInput {
+        goal_id: FIRST.into(),
+        request_id: new_id(),
+        expected_revision: 0,
+        model_id: "synthetic-model".into(),
+        connection_generation: "original-generation".into(),
+        instruction: "Show the saved coastal vacancy.".into(),
+        context_scope: ContextScope {
+            include_session_note: false,
+            include_selected_vacancy: false,
+        },
+        saved_vacancy_search: Some(SavedVacancySearch {
+            terms: "coastal".into(),
+        }),
+    };
+    let model = FakeModel {
+        replies: Mutex::new(VecDeque::from([
+            Err(ModelFailure::Disconnected),
+            Ok(ModelReply {
+                reply: "One saved vacancy: Coastal research assistant.".into(),
+                tools: Vec::new(),
+            }),
+        ])),
+        calls: Mutex::default(),
+    };
+    let live = LiveOperations::default();
+    tauri::async_runtime::block_on(async {
+        let session = turns::run(f.root(), &live, &model, input).await.unwrap();
+        let turn = &session.turns[0];
+        assert_eq!(turn.status, TurnStatus::Disconnected);
+        assert_eq!(turn.tool_calls, 1);
+        assert_eq!(
+            turn.entries[1].result.as_ref().unwrap()["vacancies"][0]["id"],
+            vacancy.vacancy_id
+        );
+        std::fs::write(
+            f.root().join("goal-vacancies.sqlite3"),
+            b"invalid synthetic vacancy database",
+        )
+        .unwrap();
+        let resumed = turns::control(
+            f.root(),
+            &live,
+            &model,
+            ControlTurnInput {
+                goal_id: FIRST.into(),
+                request_id: new_id(),
+                expected_revision: session.revision,
+                turn_id: turn.id.clone(),
+                action: TurnAction::Resume,
+            },
+        )
+        .await
+        .unwrap();
+        let resumed = &resumed.turns[0];
+        assert_eq!(resumed.status, TurnStatus::Complete);
+        assert_eq!((resumed.model_calls, resumed.tool_calls), (2, 1));
+        assert_eq!(resumed.entries[1].result, turn.entries[1].result);
+    });
+    let calls = model.calls.lock().unwrap();
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.reply_only && call.reviewed_search)
+    );
+    assert_eq!(calls[0].context, calls[1].context);
 }
 
 #[test]
@@ -789,6 +986,7 @@ fn a_turn_reports_allowed_and_refused_tools_and_resumes_after_disconnect() {
             include_session_note: false,
             include_selected_vacancy: false,
         },
+        saved_vacancy_search: None,
     };
     tauri::async_runtime::block_on(async {
         let started = turns::run(f.root(), &LiveOperations::default(), &model, request)
@@ -838,6 +1036,7 @@ fn repeated_tools_reuse_saved_work_and_offer_no_more_tool_admission() {
             include_session_note: true,
             include_selected_vacancy: false,
         },
+        saved_vacancy_search: None,
     };
     let model = FakeModel {
         replies: Mutex::new(
@@ -1116,6 +1315,7 @@ fn stop_discards_a_late_model_reply_and_resume_spends_the_remaining_budget() {
             include_session_note: false,
             include_selected_vacancy: false,
         },
+        saved_vacancy_search: None,
     };
     tauri::async_runtime::block_on(async {
         let mut active = Box::pin(turns::run(f.root(), &live, &model, input));
@@ -1311,6 +1511,7 @@ fn selecting_a_then_b_then_a_cannot_reactivate_an_old_start_or_resume_consent() 
             include_session_note: false,
             include_selected_vacancy: false,
         },
+        saved_vacancy_search: None,
     };
     let live = LiveOperations::default();
     tauri::async_runtime::block_on(async {
