@@ -22,7 +22,7 @@ jobs:
       - name: Check out exact native source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: 11879e7ac969fe716d8d0cbe375d94bf54c38ff4
+          ref: ${{ github.sha }}
           path: native-source
           persist-credentials: false
       - name: Prepare official runtime and exact test source
@@ -30,7 +30,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = x86_64
-          test "$(git -C native-source rev-parse HEAD)" = 11879e7ac969fe716d8d0cbe375d94bf54c38ff4
+          test "$(git -C native-source rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C verification rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir -m 700 "$RUNNER_TEMP/copilot-empty-home" "$RUNNER_TEMP/copilot-runtime"
           curl --fail --silent --show-error --location --retry 2 --output "$RUNNER_TEMP/copilot-runtime/archive.tar.gz" \
             https://github.com/github/copilot-cli/releases/download/v1.0.120/copilot-linux-x64.tar.gz
@@ -50,15 +51,6 @@ jobs:
           chmod 700 "$RUNNER_TEMP/copilot-runtime/copilot"
           cd native-source
           git show HEAD:src-tauri/crates/provider-connections/src/copilot.rs | cmp - src-tauri/crates/provider-connections/src/copilot.rs
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path('src-tauri/crates/provider-connections/src/copilot.rs')
-          source = path.read_bytes()
-          before = b'        all(target_os = "linux", target_arch = "aarch64")\n    ))'
-          after = b'        all(target_os = "linux", target_arch = "aarch64"),\n        all(target_os = "linux", target_arch = "x86_64")\n    ))'
-          assert source.count(before) == 1
-          path.write_bytes(source.replace(before, after, 1))
-          PY
           cp ../verification/tests/copilot-linux-x64/signed-out-probe.rs src-tauri/crates/provider-connections/src/copilot_x64_ci.rs
           printf '\n#[cfg(test)]\n#[path = "copilot_x64_ci.rs"]\nmod copilot_x64_ci;\n' >> src-tauri/crates/provider-connections/src/copilot.rs
       - name: Compile the locked native probe
