@@ -13,6 +13,18 @@ HISTORICAL = '598da66e77dbbe92140251b88df38160d74e9e1d'
 CHECK_PATHS = ('.github/workflows/linux-desktop.yml', 'tests/linux-desktop/historical-launch.py')
 
 
+def historical_inputs(workflow, command, environ):
+    """Translate the current inputs to the environment expected by the pinned verifier."""
+    namespaces = re.findall(r'^ +([A-Z][A-Z0-9_]*)_BUILD_MODE: stock26-product$', workflow, re.M)
+    if len(namespaces) != 1:
+        raise ValueError('HISTORICAL_INPUT_CONTRACT_UNAVAILABLE')
+    suffixes = ('BUILD_MODE', 'SCOPE_MODE')
+    if command == 'supervisor':
+        suffixes += ('ARTIFACT', 'ARTIFACT_SHA', 'ARTIFACT_BYTES', 'SOURCE', 'DRIVER',
+                     'DRIVER_SHA', 'NATIVE_DRIVER_SHA')
+    return {f'{namespaces[0]}_{suffix}': environ[f'KAREERO_DESKTOP_{suffix}'] for suffix in suffixes}
+
+
 def verify_checkouts(baseline, historical, candidate, event, reviewed, expected=HISTORICAL):
     require, git = baseline.require, baseline.git
     require(re.fullmatch('[0-9a-f]{40}', event) is not None
@@ -60,6 +72,8 @@ def main():
         raise ValueError('HISTORICAL_CHECKOUT_UNAVAILABLE')
     sys.path.insert(0, str(historical / 'tests/linux-desktop'))
     import baseline
+    workflow = baseline.git(historical, 'show', f'{HISTORICAL}:{CHECK_PATHS[0]}').decode('utf-8')
+    os.environ.update(historical_inputs(workflow, sys.argv[1], os.environ))
     event = os.environ.get('GITHUB_SHA', '')
     reviewed = os.environ.get('KAREERO_DESKTOP_SOURCE_REVISION', '')
     baseline.guard_verification = lambda repo: verify_checkouts(baseline, repo, candidate, event, reviewed)

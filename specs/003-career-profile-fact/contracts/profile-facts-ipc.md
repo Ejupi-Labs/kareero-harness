@@ -20,7 +20,7 @@ The editor, review candidate and proposed revision stay in memory. A provided te
 
 ## Owned storage
 
-Use a separate `career-profile.sqlite3` in the same Tauri app-local-data directory and OS profile as the existing `com.ejupilabs.kareero` app. Reuse bundled rusqlite and the existing owner permissions, bounded busy handling, checked schema and durable transaction conventions. The [v1 goal store](../../../src-tauri/src/goal_store.rs) validates its exact one-object schema. The separate file gives KAR-22 an additive path and preserves goal rows and latest-goal selection for both the current app and a return to the older build.
+Use a separate `career-profile.sqlite3` in the same Tauri app-local-data directory and OS profile as the existing `com.ejupilabs.kareero` app. Reuse bundled rusqlite and the existing owner permissions, bounded busy handling, checked schema and durable transaction conventions. The [v1 goal store](../../../src-tauri/src/goal_store.rs) validates its exact one-object schema. Keeping profile facts in a separate file preserves saved goals and the latest-goal selection, including when a user returns to an older build.
 
 Verified absence reads as empty without creating a database. A present file must satisfy integrity checks and the exact supported profile schema or the existing strict pristine-file criteria for authorized first initialization. Unknown versions, unknown schemas, malformed rows, corruption and inaccessible paths report storage unavailable, with the files preserved. Initialize profile schema version 1 only as part of a valid deliberate confirmation in a bounded immediate transaction. Normal SQLite journal recovery may restore the last committed state.
 

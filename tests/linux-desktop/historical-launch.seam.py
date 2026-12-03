@@ -29,6 +29,18 @@ def commit(root, message):
 
 
 class CheckoutProvenanceTests(unittest.TestCase):
+    def test_build_and_supervisor_use_the_pinned_verifier_environment(self):
+        workflow = '      SNAPSHOT_BUILD_MODE: stock26-product\n'
+        inputs = ('BUILD_MODE', 'SCOPE_MODE', 'ARTIFACT', 'ARTIFACT_SHA', 'ARTIFACT_BYTES',
+                  'SOURCE', 'DRIVER', 'DRIVER_SHA', 'NATIVE_DRIVER_SHA')
+        env = {f'KAREERO_DESKTOP_{name}': name for name in inputs}
+        for command, expected in [('build', inputs[:2]), ('supervisor', inputs)]:
+            self.assertEqual(launcher.historical_inputs(workflow, command, env),
+                             {f'SNAPSHOT_{name}': name for name in expected})
+        for invalid in ['', workflow * 2]:
+            with self.assertRaises(ValueError):
+                launcher.historical_inputs(invalid, 'build', env)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
