@@ -1,0 +1,456 @@
+use crate::vacancy_assessment::{Criteria, Finding};
+use serde::{Deserialize, Serialize};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use uuid::Uuid;
+
+pub(super) type Result<T> = std::result::Result<T, AgentError>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct AgentError {
+    pub code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+}
+impl AgentError {
+    pub(super) fn new(code: &'static str) -> Self {
+        Self {
+            code,
+            revision: None,
+        }
+    }
+    pub(super) fn stale(revision: u64) -> Self {
+        Self {
+            code: "stale_revision",
+            revision: Some(revision),
+        }
+    }
+}
+
+pub(super) fn unavailable() -> AgentError {
+    AgentError::new("store_unavailable")
+}
+
+impl From<rusqlite::Error> for AgentError {
+    fn from(_: rusqlite::Error) -> Self {
+        unavailable()
+    }
+}
+
+pub(super) fn now() -> Result<String> {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .map_err(|_| unavailable())
+}
+
+pub(super) fn new_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
+pub(super) fn uuid(id: &str) -> Result<()> {
+    crate::goals::validate_id(id).map_err(|_| AgentError::new("validation"))
+}
+
+pub(super) fn text(input: &str, max: usize, empty: bool, multiline: bool) -> Result<String> {
+    let value = input.trim();
+    if (!empty && value.is_empty())
+        || value.chars().count() > max
+        || value
+            .chars()
+            .any(|c| c.is_control() && !(multiline && matches!(c, '\n' | '\t')))
+    {
+        return Err(AgentError::new("validation"));
+    }
+    Ok(value.to_owned())
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Request<'a> {
+    pub goal: &'a str,
+    pub id: &'a str,
+    pub revision: u64,
+}
+
+macro_rules! mutation {
+    ($name:ident { $($(#[$attr:meta])* $field:ident : $kind:ty),+ $(,)? }) => {
+        #[derive(Deserialize, Serialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        pub(crate) struct $name {
+            pub goal_id: String,
+            pub request_id: String,
+            pub expected_revision: u64,
+            $($(#[$attr])* pub $field: $kind),+
+        }
+        impl $name {
+            pub(super) fn request(&self) -> Request<'_> {
+                Request { goal: &self.goal_id, id: &self.request_id, revision: self.expected_revision }
+            }
+        }
+    };
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReadInput {
+    pub goal_id: String,
+}
+
+mutation!(UpdateInput {
+    action: UpdateAction
+});
+mutation!(SendInput {
+    application_id: String,
+    mandate_id: String
+});
+mutation!(ReconcileInput {
+    application_id: String
+});
+mutation!(BatchInput { applications: Vec<BatchItem>, expires_at: String });
+mutation!(StopBatchInput { batch_id: String });
+mutation!(RunTurnInput {
+    model_id: String,
+    connection_generation: String,
+    instruction: String,
+    context_scope: ContextScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved_vacancy_search: Option<SavedVacancySearch>
+});
+mutation!(ControlTurnInput {
+    turn_id: String,
+    action: TurnAction
+});
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BatchItem {
+    pub application_id: String,
+    pub review_digest: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ContextScope {
+    pub include_session_note: bool,
+    pub include_selected_vacancy: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SavedVacancySearch {
+    pub terms: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TurnAction {
+    Stop,
+    Resume,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum UpdateAction {
+    SaveContext {
+        note: String,
+    },
+    SearchSavedVacancies {
+        terms: String,
+    },
+    RecordVacancySearch {
+        vacancy_id: String,
+    },
+    AssessVacancy {
+        vacancy_id: String,
+        criteria: Option<Box<Criteria>>,
+    },
+    PrepareMaterials {
+        vacancy_id: String,
+    },
+    UseReviewedPacket {
+        vacancy_id: String,
+        packet_operation_id: String,
+    },
+    ReviewApplication {
+        account_id: String,
+        account_generation: String,
+        recipient: String,
+        subject: String,
+        body: String,
+    },
+    ApproveApplication {
+        application_id: String,
+        review_digest: String,
+    },
+    RevokeApplication {
+        application_id: String,
+        mandate_id: String,
+    },
+    SaveFollowup {
+        application_id: String,
+        note: String,
+        reminder_on: Option<String>,
+    },
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Context {
+    pub note: String,
+    pub selected_vacancy_id: Option<String>,
+    #[serde(default)]
+    pub selected_vacancy: Option<Vacancy>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Vacancy {
+    pub id: String,
+    pub title: String,
+    pub employer: Option<String>,
+    pub provider: String,
+    pub observed_at: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Assessment {
+    pub vacancy_id: String,
+    pub source_revision: Option<String>,
+    pub needs_review: bool,
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FactReference {
+    pub id: String,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Packet {
+    pub vacancy_id: String,
+    pub operation_id: Option<String>,
+    pub version: Option<u32>,
+    pub facts: Vec<FactReference>,
+    pub draft: Option<crate::application_packet::PacketDraft>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Attachment {
+    pub name: String,
+    pub sha256: String,
+    pub bytes: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ApplicationReview {
+    pub account_id: String,
+    pub account_label: String,
+    pub account_generation: String,
+    pub sender_key: String,
+    pub recipient: String,
+    pub subject: String,
+    pub body: String,
+    pub vacancy_id: String,
+    pub vacancy_title: String,
+    pub posting_identity: String,
+    pub packet_operation_id: String,
+    pub packet_version: u32,
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DeliveryStatus {
+    Review,
+    Approved,
+    Revoked,
+    Sending,
+    Sent,
+    NotSent,
+    Uncertain,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeliveryReceipt {
+    pub attempt_id: String,
+    pub provider_ref: String,
+    pub settled_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Followup {
+    pub note: String,
+    pub reminder_on: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Application {
+    pub id: String,
+    pub status: DeliveryStatus,
+    pub review_digest: String,
+    pub review: ApplicationReview,
+    pub mandate_id: Option<String>,
+    pub receipt: Option<DeliveryReceipt>,
+    pub followup: Option<Followup>,
+    pub(super) attempt_id: Option<String>,
+    pub(super) approved_until: Option<String>,
+    pub(super) batch_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BatchStatus {
+    Running,
+    Completed,
+    Stopped,
+    Expired,
+    Interrupted,
+    Uncertain,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Batch {
+    pub id: String,
+    pub application_ids: Vec<String>,
+    pub expires_at: String,
+    pub status: BatchStatus,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TurnStatus {
+    Running,
+    Complete,
+    Stopped,
+    Disconnected,
+    Interrupted,
+    BudgetExhausted,
+    ModelUnavailable,
+    ModelOutputInvalid,
+    ToolUnavailable,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TurnEntry {
+    pub id: String,
+    pub kind: String,
+    pub text: String,
+    pub created_at: String,
+    pub result: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Turn {
+    pub id: String,
+    pub goal_id: String,
+    pub model_id: String,
+    pub instruction: String,
+    pub context_scope: ContextScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_vacancy_search: Option<SavedVacancySearch>,
+    pub status: TurnStatus,
+    pub model_calls: u8,
+    pub tool_calls: u8,
+    pub entries: Vec<TurnEntry>,
+    pub(super) context_data: serde_json::Value,
+    pub(super) model_binding: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) completed_tools: Vec<ToolCompletion>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) finish_without_tools: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct ToolCompletion {
+    pub proposal: [u8; 32],
+    pub work: [u8; 32],
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Event {
+    pub id: String,
+    pub kind: String,
+    pub detail: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Step {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub status: &'static str,
+    pub detail: &'static str,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Session {
+    pub goal_id: String,
+    pub revision: u64,
+    pub context: Context,
+    #[serde(skip_deserializing)]
+    pub plan: Vec<Step>,
+    pub events: Vec<Event>,
+    pub vacancies: Vec<Vacancy>,
+    pub assessment: Option<Assessment>,
+    pub packet: Option<Packet>,
+    pub applications: Vec<Application>,
+    pub batches: Vec<Batch>,
+    pub turns: Vec<Turn>,
+}
+
+impl Session {
+    pub(super) fn empty(goal: &str) -> Self {
+        Self {
+            goal_id: goal.into(),
+            revision: 0,
+            context: Context::default(),
+            plan: Vec::new(),
+            events: Vec::new(),
+            vacancies: Vec::new(),
+            assessment: None,
+            packet: None,
+            applications: Vec::new(),
+            batches: Vec::new(),
+            turns: Vec::new(),
+        }
+    }
+
+    pub(super) fn event(&mut self, kind: &str, detail: &str) -> Result<()> {
+        if self.events.len() >= 64 {
+            self.events.remove(0);
+        }
+        self.events.push(Event {
+            id: new_id(),
+            kind: kind.into(),
+            detail: detail.into(),
+            created_at: now()?,
+        });
+        Ok(())
+    }
+
+    pub(super) fn application(&mut self, id: &str) -> Result<&mut Application> {
+        uuid(id)?;
+        self.applications
+            .iter_mut()
+            .find(|app| app.id == id)
+            .ok_or(AgentError::new("application_not_found"))
+    }
+}

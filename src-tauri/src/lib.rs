@@ -7,6 +7,7 @@ mod assessment_store;
 mod controlled_portal;
 mod direction_comparison;
 mod draft_commands;
+mod goal_agent;
 pub mod goal_draft_store;
 pub mod goal_drafts;
 pub mod goal_search;
@@ -30,6 +31,8 @@ mod packet_store;
 mod portal_checkpoint;
 pub mod profile_fact_store;
 pub mod profile_facts;
+mod provider_connection_actions;
+mod provider_connection_commands;
 mod schedule_commands;
 mod search_schedule;
 mod search_schedule_store;
@@ -241,6 +244,7 @@ async fn get_goal_search(
 
 pub fn run() {
     tauri::Builder::default()
+        .manage(goal_agent::LiveOperations::default())
         .manage(model_proposals::ModelReviews::default())
         .manage(vacancy_commands::VacancyCommands::default())
         .manage(application_commands::Reviews::default())
@@ -270,6 +274,25 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            provider_connection_commands::list_provider_connections,
+            provider_connection_commands::get_provider_catalog_state,
+            provider_connection_actions::configure_provider_connection,
+            provider_connection_actions::connect_gmail_account,
+            provider_connection_actions::disconnect_provider_connection,
+            provider_connection_actions::revoke_google_grant,
+            provider_connection_actions::prepare_provider_legacy_reconnection,
+            provider_connection_actions::read_provider_connection_action,
+            provider_connection_actions::acknowledge_provider_connection_action,
+            provider_connection_actions::list_provider_models,
+            goal_agent::get_goal_agent_session,
+            goal_agent::get_goal_agent_choices,
+            goal_agent::update_goal_agent_session,
+            goal_agent::run_goal_agent_turn,
+            goal_agent::control_goal_agent_turn,
+            goal_agent::send_goal_agent_application,
+            goal_agent::reconcile_goal_agent_application,
+            goal_agent::authorize_and_send_goal_agent_applications,
+            goal_agent::stop_goal_agent_application_batch,
             schedule_commands::get_local_search_schedule,
             schedule_commands::prepare_local_search_grant,
             schedule_commands::dismiss_local_search_grant,

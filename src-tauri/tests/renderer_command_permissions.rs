@@ -91,3 +91,61 @@ fn schedule_renderer_calls_match_the_bundled_schedule_permission() {
     }
     assert!(!granted.contains("core:event:allow-emit"));
 }
+
+#[test]
+fn agent_renderer_receives_only_the_typed_session_and_mandate_commands() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-goal-agent-session";
+    assert!(permission_ids(&capabilities).contains(permission));
+    let allowed: BTreeSet<_> = allow(&manifests, permission).collect();
+    assert_eq!(
+        allowed,
+        BTreeSet::from([
+            "get_goal_agent_session",
+            "get_goal_agent_choices",
+            "update_goal_agent_session",
+            "run_goal_agent_turn",
+            "control_goal_agent_turn",
+            "send_goal_agent_application",
+            "reconcile_goal_agent_application",
+            "authorize_and_send_goal_agent_applications",
+            "stop_goal_agent_application_batch",
+        ])
+    );
+    assert!(allowed.is_subset(&registered_main_commands()));
+}
+
+#[test]
+fn provider_status_permission_exposes_only_local_catalog_reads() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-provider-connection-status";
+    assert!(permission_ids(&capabilities).contains(permission));
+    let allowed: BTreeSet<_> = allow(&manifests, permission).collect();
+    assert_eq!(
+        allowed,
+        BTreeSet::from(["list_provider_connections", "get_provider_catalog_state"])
+    );
+    assert!(allowed.is_subset(&registered_main_commands()));
+}
+
+#[test]
+fn provider_action_permission_only_exposes_typed_settings_operations() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-provider-connection-actions";
+    assert!(permission_ids(&capabilities).contains(permission));
+    let allowed: BTreeSet<_> = allow(&manifests, permission).collect();
+    assert_eq!(
+        allowed,
+        BTreeSet::from([
+            "configure_provider_connection",
+            "connect_gmail_account",
+            "disconnect_provider_connection",
+            "revoke_google_grant",
+            "prepare_provider_legacy_reconnection",
+            "read_provider_connection_action",
+            "acknowledge_provider_connection_action",
+            "list_provider_models",
+        ])
+    );
+    assert!(allowed.is_subset(&registered_main_commands()));
+}
