@@ -74,14 +74,21 @@ impl ModelOutput {
             return Err(Failure::UnusableOutput);
         }
         let output: Self = serde_json::from_str(value).map_err(|_| Failure::UnusableOutput)?;
-        if !bounded_text(&output.reply, MAX_OUTPUT, false) || output.proposals.len() > 6 {
+        if !bounded_text(&output.reply, MAX_OUTPUT, false)
+            || output.reply.chars().count() > 384
+            || output.proposals.len() > 6
+        {
             return Err(Failure::UnusableOutput);
         }
         for proposal in &output.proposals {
             let valid = match proposal {
-                Proposal::SearchSavedVacancies { terms } => bounded_text(terms, 512, true),
+                Proposal::SearchSavedVacancies { terms } => {
+                    bounded_text(terms, 512, true) && terms.chars().count() <= 150
+                }
                 Proposal::AssessVacancy { vacancy_id }
-                | Proposal::PrepareMaterials { vacancy_id } => bounded_text(vacancy_id, 256, false),
+                | Proposal::PrepareMaterials { vacancy_id } => {
+                    bounded_text(vacancy_id, 256, false) && vacancy_id.chars().count() <= 160
+                }
             };
             if !valid {
                 return Err(Failure::UnusableOutput);
@@ -89,6 +96,16 @@ impl ModelOutput {
         }
         Ok(output)
     }
+}
+
+pub(crate) fn model_output_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["reply","proposals"],"properties":{
+        "reply":{"type":"string","maxLength":384}, "proposals":{"type":"array","maxItems":6,"items":{"anyOf":[
+            {"type":"object","additionalProperties":false,"required":["kind","terms"],"properties":{"kind":{"type":"string","const":"search_saved_vacancies"},"terms":{"type":"string","maxLength":150}}},
+            {"type":"object","additionalProperties":false,"required":["kind","vacancyId"],"properties":{"kind":{"type":"string","const":"assess_vacancy"},"vacancyId":{"type":"string","maxLength":160}}},
+            {"type":"object","additionalProperties":false,"required":["kind","vacancyId"],"properties":{"kind":{"type":"string","const":"prepare_materials"},"vacancyId":{"type":"string","maxLength":160}}}
+        ]}}
+    }})
 }
 
 fn client() -> Result<Client> {
@@ -129,6 +146,53 @@ async fn bounded_response(mut response: reqwest::Response) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Explicit, read-only catalog request to the selected loopback port. The
+/// result contains no raw server response, credentials, or filesystem paths.
+pub async fn list_local_models(port: u16) -> Result<Vec<crate::copilot::ReportedModel>> {
+    if port == 0 {
+        return Err(Failure::InvalidInput);
+    }
+    let response = client()?
+        .get(format!("http://127.0.0.1:{port}/v1/models"))
+        .send()
+        .await
+        .map_err(|_| Failure::Unavailable)?;
+    let bytes = bounded_response(response).await?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::Unavailable)?;
+    let rows = value["data"]
+        .as_array()
+        .filter(|rows| rows.len() <= 512)
+        .ok_or(Failure::Unavailable)?;
+    let mut result = Vec::new();
+    for row in rows {
+        let Some(id) = row["id"].as_str() else {
+            return Err(Failure::Unavailable);
+        };
+        if !crate::config::valid_model(id) {
+            continue;
+        }
+        let label = row["name"].as_str().unwrap_or(id);
+        if label.trim().is_empty() || label.len() > 128 || label.chars().any(char::is_control) {
+            continue;
+        }
+        if result
+            .iter()
+            .any(|entry: &crate::copilot::ReportedModel| entry.id == id)
+        {
+            return Err(Failure::Unavailable);
+        }
+        result.push(crate::copilot::ReportedModel {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            source: "reported",
+        });
+        if result.len() > 128 {
+            return Err(Failure::Unavailable);
+        }
+    }
+    Ok(result)
+}
+
 /// Dispatches one bounded model round. The session owner verifies the connection
 /// generation and records its call budget before invoking this function.
 pub async fn generate<V: Vault>(
@@ -162,10 +226,15 @@ pub async fn generate<V: Vault>(
             return Err(Failure::Unsupported);
         }
     };
+    let response_format = if matches!(&connection.route, ProviderRoute::LocalServer { .. }) {
+        json!({"type":"json_schema","json_schema":{"name":"goal_agent_reply","strict":true,"schema":model_output_schema()}})
+    } else {
+        json!({"type":"json_object"})
+    };
     let body = json!({
         "model": model, "stream": false, "max_tokens": 1024,
         "messages": [{"role":"system","content":INSTRUCTION},{"role":"user","content":input}],
-        "response_format": {"type":"json_object"}
+        "response_format": response_format
     });
     let mut request = client()?.post(url).json(&body);
     if let Some(secret) = credential {
@@ -243,6 +312,11 @@ mod tests {
             .is_err()
         );
         assert!(ModelOutput::parse(r#"{"reply":"Ready","proposals":[],"extra":true}"#).is_err());
+        assert!(
+            ModelOutput::parse(&json!({"reply":"x".repeat(385),"proposals":[]}).to_string())
+                .is_err()
+        );
+        assert!(ModelOutput::parse(&json!({"reply":"Ready","proposals":[{"kind":"search_saved_vacancies","terms":"x".repeat(151)}]}).to_string()).is_err());
     }
 
     #[tokio::test]
@@ -285,6 +359,11 @@ mod tests {
             let request: Value = serde_json::from_slice(&data[end..end + length]).unwrap();
             assert_eq!(request["model"], "fixture-model");
             assert_eq!(request["max_tokens"], 1024);
+            assert_eq!(request["response_format"]["type"], "json_schema");
+            assert_eq!(
+                request["response_format"]["json_schema"]["schema"],
+                model_output_schema()
+            );
             let reply = json!({"model":"fixture-model","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"reply\":\"Ready\",\"proposals\":[]}"}}]}).to_string();
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}", reply.len(), reply).unwrap();
         });
@@ -304,5 +383,44 @@ mod tests {
         assert_eq!(output.reply, "Ready");
         assert!(output.proposals.is_empty());
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn local_server_rejecting_schema_is_not_retried_with_a_weaker_format() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut data = [0u8; 8192];
+            let _ = stream.read(&mut data).unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            listener.set_nonblocking(true).unwrap();
+            listener
+        });
+        let connection = ProviderConnection {
+            id: Uuid::new_v4(),
+            generation: Uuid::new_v4(),
+            route: ProviderRoute::LocalServer {
+                port,
+                model: "fixture-model".into(),
+            },
+        };
+        let turn = ModelTurn {
+            instruction: "Synthetic".into(),
+            context: json!({}),
+        };
+        assert_eq!(
+            generate(&connection, &turn, &NoVault).await,
+            Err(Failure::Unavailable)
+        );
+        let listener = server.join().unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 }

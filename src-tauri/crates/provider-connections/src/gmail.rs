@@ -192,6 +192,7 @@ pub(crate) async fn bounded(mut response: reqwest::Response) -> Result<Value> {
 pub(crate) fn valid_client_id(value: &str) -> bool {
     value.len() <= 256
         && value.ends_with(".apps.googleusercontent.com")
+        && value.len() > ".apps.googleusercontent.com".len()
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
