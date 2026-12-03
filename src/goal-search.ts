@@ -39,6 +39,7 @@ export function createGoalSearch(options: Options) {
   let fenceTarget: { reviewId:string } | { goalId:string; preparationId:string } | null = null;
   let retirement: Promise<boolean> | null = null, invalidating = false, unknownReview = false;
   let requestSerial = 0, readSerial = 0, focusVersion = 0, restoringFocus = false;
+  let renderedMarkup: string | null = null;
 
   function freshId(factory: () => string): string {
     const id = factory();
@@ -178,7 +179,11 @@ export function createGoalSearch(options: Options) {
       : unknownReview ? 'The previous review could not be cleared. Try clearing it before changing this search.' : message;
     const retry = returnUnconfirmed && view!=='summary' ? button('Check saved search','check',true,reading) : unknownReview && (review || preparation || fenceTarget)
       ? button('Try clearing review','retry-retirement',true,clearing) : '';
-    host.innerHTML = `<section class="goal-search" aria-label="Goal search">${body}${pending ? `<div class="feedback"><p>${escape(pending)}</p>${retry}</div>` : ''}</section>`;
+    const markup = `<section class="goal-search" aria-label="Goal search">${body}${pending ? `<div class="feedback"><p>${escape(pending)}</p>${retry}</div>` : ''}</section>`;
+    if (renderedMarkup !== markup || !host.firstElementChild) {
+      host.innerHTML = markup;
+      renderedMarkup = markup;
+    }
     const text = host.querySelector<HTMLTextAreaElement>('#search-brief'); if (text) text.value = brief;
     const loc = host.querySelector<HTMLInputElement>('#search-location'); if (loc) loc.value = location;
     const key = focus ?? previous;
@@ -398,7 +403,7 @@ export function createGoalSearch(options: Options) {
   return {
     mount(element: HTMLElement, savedGoal: Goal) {
       if (disposed || host) return;
-      host = element; goal = savedGoal; generation++; view = 'summary'; brief = ''; location = ''; locationError = ''; message = '';
+      host = element; goal = savedGoal; generation++; view = 'summary'; brief = ''; location = ''; locationError = ''; message = ''; renderedMarkup = null;
       const previous=runs.get(savedGoal.id);if(previous)detached.delete(previous.intent.runId);
       saved=null;selectedHistory=null;historicalResult=undefined;loadingReturn=false;returnUnconfirmed=false;
       element.addEventListener('input', onInput); element.addEventListener('click', onClick); element.ownerDocument.addEventListener('focusin',focusChanged,true); render(); void check();

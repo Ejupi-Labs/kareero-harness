@@ -86,6 +86,30 @@ it('stops waiting on the original goal heading while keeping a late result avail
   controller!.dispose();const cold=mount(setup.adapter);await flush();
   expect(cold.host.textContent).toContain('Stop waiting was saved for this attempt');expect(cold.host.textContent).toContain('0 opportunities');
 });
+it('keeps the focused Stop waiting control usable across an unchanged pending refresh',async()=>{
+  vi.useFakeTimers();const setup=fixture();const app=mount(setup.adapter);await flush();
+  await app.click('open');await app.click('prepare');await app.click('run');await flush();
+  const history=app.host.querySelector<HTMLDetailsElement>('details')!;
+  history.open=true;
+  const stop=app.control('stop');stop.focus();expect(document.activeElement).toBe(stop);
+  await vi.advanceTimersByTimeAsync(500);await flush();
+  expect(stop.isConnected).toBe(true);
+  expect(document.activeElement).toBe(stop);
+  expect(history.open).toBe(true);
+  stop.click();await flush();
+  expect(setup.adapter.returnTo).toHaveBeenCalledWith(goal.id,{kind:'stopWaiting',runId});
+  expect(setup.adapter.start).toHaveBeenCalledTimes(1);
+});
+it('retires the prior Stop control when the same attempt has completed',async()=>{
+  vi.useFakeTimers();const setup=fixture();const app=mount(setup.adapter);await flush();
+  await app.click('open');await app.click('prepare');await app.click('run');await flush();
+  const stop=app.control('stop');setup.finish();await vi.advanceTimersByTimeAsync(500);await flush();
+  expect(stop.isConnected).toBe(false);
+  expect(app.host.querySelector('[data-search-action="stop"]')).toBeNull();
+  stop.click();await flush();
+  expect(setup.adapter.returnTo).not.toHaveBeenCalledWith(goal.id,{kind:'stopWaiting',runId});
+  expect(app.host.textContent).toContain('0 opportunities');
+});
 it('keeps focus and exact check available after a never-settling stop and a rejected repeated save',async()=>{
   vi.useFakeTimers(); const setup=fixture(); const app=mount(setup.adapter);await flush();
   await app.click('open');await app.click('prepare');await app.click('run');
