@@ -291,7 +291,18 @@ async fn verify_client(client: &Client) -> Result<VerifiedAuthentication> {
     })
 }
 
+#[cfg(test)]
 async fn run(client: &Client, model: &str, input: &str, instruction: &str) -> Result<ModelOutput> {
+    run_with_mode(client, model, input, instruction, false).await
+}
+
+async fn run_with_mode(
+    client: &Client,
+    model: &str,
+    input: &str,
+    instruction: &str,
+    reply_only: bool,
+) -> Result<ModelOutput> {
     verify_client(client).await?;
     let settings = CreateSessionOptions::default()
         .with_model(model)
@@ -335,7 +346,11 @@ async fn run(client: &Client, model: &str, input: &str, instruction: &str) -> Re
         {
             return Err(Failure::Unavailable);
         }
-        let schema = crate::generation::model_output_schema();
+        let schema = if reply_only {
+            crate::generation::reply_schema()
+        } else {
+            crate::generation::model_output_schema()
+        };
         let options = MessageOptions::new(input)
             .with_response_schema(schema)
             .with_max_tool_turns(1)
@@ -357,11 +372,14 @@ async fn run(client: &Client, model: &str, input: &str, instruction: &str) -> Re
         {
             return Err(Failure::UnusableOutput);
         }
-        ModelOutput::parse(
-            event.data["content"]
-                .as_str()
-                .ok_or(Failure::UnusableOutput)?,
-        )
+        let content = event.data["content"]
+            .as_str()
+            .ok_or(Failure::UnusableOutput)?;
+        if reply_only {
+            ModelOutput::parse_reply(content)
+        } else {
+            ModelOutput::parse(content)
+        }
     }
     .await;
     if result.is_err() {
@@ -402,6 +420,7 @@ pub(crate) async fn generate(
     model: &str,
     input: &str,
     instruction: &str,
+    reply_only: bool,
 ) -> Result<ModelOutput> {
     verify_official_binary(executable)?;
     let base = tempfile::Builder::new()
@@ -418,7 +437,7 @@ pub(crate) async fn generate(
     let mut guard = ClientGuard::new(client);
     let result = tokio::time::timeout(
         Duration::from_secs(80),
-        run(&guard.client, model, input, instruction),
+        run_with_mode(&guard.client, model, input, instruction, reply_only),
     )
     .await
     .unwrap_or(Err(Failure::Timeout));
