@@ -6,7 +6,7 @@ description = "A local career goal app"
 edition = "2024"
 
 [workspace]
-members = ["crates/listing-inbox", "crates/controlled-portal", "crates/windows-distribution"]
+members = ["crates/listing-inbox", "crates/controlled-portal", "crates/windows-distribution", "crates/provider-connections"]
 exclude = ["crates/panta-source"]
 default-members = ["."]
 resolver = "3"

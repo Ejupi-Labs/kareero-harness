@@ -1,0 +1,298 @@
+use std::{net::Ipv4Addr, time::Duration};
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use reqwest::header;
+use sha2::{Digest, Sha256};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    time::{Instant, timeout_at},
+};
+use url::Url;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::{
+    Failure, Result,
+    gmail::{self, GmailAccount},
+    vault::{SecretRef, Vault},
+};
+
+const AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+const TOKEN: &str = "https://oauth2.googleapis.com/token";
+const USERINFO: &str = "https://openidconnect.googleapis.com/v1/userinfo";
+const GMAIL_SEND: &str = "https://www.googleapis.com/auth/gmail.send";
+const LIFETIME: Duration = Duration::from_secs(120);
+
+/// Kept only in native memory; never serialize a verifier, state or callback code.
+pub struct PendingAuthorization {
+    listener: TcpListener,
+    redirect: String,
+    client_id: String,
+    client_secret: Option<SecretRef>,
+    verifier: Zeroizing<String>,
+    state: Zeroizing<String>,
+    deadline: Instant,
+}
+
+fn random_token() -> Zeroizing<String> {
+    let mut bytes = Zeroizing::new(Vec::with_capacity(32));
+    bytes.extend_from_slice(Uuid::new_v4().as_bytes());
+    bytes.extend_from_slice(Uuid::new_v4().as_bytes());
+    Zeroizing::new(URL_SAFE_NO_PAD.encode(&*bytes))
+}
+
+impl PendingAuthorization {
+    /// Opens Google's consent page in the user's system browser. The returned
+    /// pending owner remains native; the renderer never gets the callback code.
+    pub async fn begin(client_id: String, client_secret: Option<SecretRef>) -> Result<Self> {
+        let (pending, url) = Self::prepare(client_id, client_secret).await?;
+        webbrowser::open(url.as_str()).map_err(|_| Failure::Unavailable)?;
+        Ok(pending)
+    }
+
+    async fn prepare(client_id: String, client_secret: Option<SecretRef>) -> Result<(Self, Url)> {
+        if !gmail::valid_client_id(&client_id) {
+            return Err(Failure::InvalidInput);
+        }
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|_| Failure::Unavailable)?;
+        let port = listener
+            .local_addr()
+            .map_err(|_| Failure::Unavailable)?
+            .port();
+        let redirect = format!("http://127.0.0.1:{port}/oauth/callback");
+        let verifier = random_token();
+        let state = random_token();
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let mut url = Url::parse(AUTHORIZE).map_err(|_| Failure::Unavailable)?;
+        url.query_pairs_mut()
+            .append_pair("client_id", &client_id)
+            .append_pair("redirect_uri", &redirect)
+            .append_pair("response_type", "code")
+            .append_pair("scope", &format!("openid email {GMAIL_SEND}"))
+            .append_pair("access_type", "offline")
+            .append_pair("prompt", "consent")
+            .append_pair("code_challenge", &challenge)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("state", &state);
+        let pending = Self {
+            listener,
+            redirect,
+            client_id,
+            client_secret,
+            verifier,
+            state,
+            deadline: Instant::now() + LIFETIME,
+        };
+        Ok((pending, url))
+    }
+
+    async fn callback(&self) -> Result<Zeroizing<String>> {
+        for _ in 0..10 {
+            let (mut stream, peer) = timeout_at(self.deadline, self.listener.accept())
+                .await
+                .map_err(|_| Failure::Timeout)?
+                .map_err(|_| Failure::Unavailable)?;
+            if !peer.ip().is_loopback() {
+                continue;
+            }
+            let mut buf = [0u8; 8192];
+            let mut n = 0;
+            while n < buf.len() && !buf[..n].windows(4).any(|window| window == b"\r\n\r\n") {
+                let count = timeout_at(self.deadline, stream.read(&mut buf[n..]))
+                    .await
+                    .map_err(|_| Failure::Timeout)?
+                    .map_err(|_| Failure::Unavailable)?;
+                if count == 0 {
+                    break;
+                }
+                n += count;
+            }
+            if !buf[..n].windows(4).any(|window| window == b"\r\n\r\n") {
+                continue;
+            }
+            let request = std::str::from_utf8(&buf[..n]).unwrap_or("");
+            let first = request.lines().next().unwrap_or("");
+            let mut parts = first.split_whitespace();
+            let valid_method = parts.next() == Some("GET");
+            let target = parts.next().unwrap_or("");
+            let valid_version =
+                matches!(parts.next(), Some("HTTP/1.1" | "HTTP/1.0")) && parts.next().is_none();
+            let parsed = Url::parse(&format!("http://127.0.0.1{target}"));
+            let mut state = None;
+            let mut code = None;
+            let mut denied = false;
+            let mut invalid = !valid_method || !valid_version;
+            if let Ok(url) = parsed {
+                if url.path() != "/oauth/callback" {
+                    invalid = true;
+                }
+                for (key, value) in url.query_pairs() {
+                    match key.as_ref() {
+                        "state" if state.is_none() => state = Some(value.into_owned()),
+                        "code" if code.is_none() => code = Some(Zeroizing::new(value.into_owned())),
+                        "error" if !denied => denied = true,
+                        "state" | "code" | "error" => invalid = true,
+                        _ => (),
+                    }
+                }
+            } else {
+                invalid = true;
+            }
+            if state.as_deref() != Some(self.state.as_str()) || (denied && code.is_some()) {
+                invalid = true;
+            }
+            if invalid || (!denied && code.is_none()) {
+                continue;
+            }
+            let response = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: 47\r\n\r\nReturn to Kareero. You may close this window.\r\n";
+            let _ = timeout_at(self.deadline, stream.write_all(response)).await;
+            if denied {
+                return Err(Failure::Refused);
+            }
+            let code = code.ok_or(Failure::Unavailable)?;
+            if code.is_empty() || code.len() > 4096 || code.chars().any(char::is_control) {
+                return Err(Failure::Unavailable);
+            }
+            return Ok(code);
+        }
+        Err(Failure::Unavailable)
+    }
+
+    /// Completes consent, verifies the Google identity over TLS, and stores the
+    /// refresh token in the system vault. No send or mailbox read occurs here.
+    pub async fn finish<V: Vault>(self, vault: &V) -> Result<GmailAccount> {
+        let code = self.callback().await?;
+        let secret = match &self.client_secret {
+            Some(id) => Some(vault.get(id)?),
+            None => None,
+        };
+        let secret = secret
+            .as_deref()
+            .map(|bytes| std::str::from_utf8(bytes.as_slice()))
+            .transpose()
+            .map_err(|_| Failure::VaultUnavailable)?;
+        let mut form = vec![
+            ("client_id", self.client_id.as_str()),
+            ("code", code.as_str()),
+            ("code_verifier", self.verifier.as_str()),
+            ("redirect_uri", self.redirect.as_str()),
+            ("grant_type", "authorization_code"),
+        ];
+        if let Some(value) = secret {
+            form.push(("client_secret", value));
+        }
+        let client = gmail::client()?;
+        let token = gmail::bounded(
+            client
+                .post(TOKEN)
+                .form(&form)
+                .send()
+                .await
+                .map_err(|_| Failure::Unavailable)?,
+        )
+        .await?;
+        let scopes = token["scope"].as_str().ok_or(Failure::Unavailable)?;
+        if !["openid", GMAIL_SEND]
+            .iter()
+            .all(|scope| scopes.split_whitespace().any(|s| s == *scope))
+            || !scopes
+                .split_whitespace()
+                .any(|s| s == "email" || s == "https://www.googleapis.com/auth/userinfo.email")
+        {
+            return Err(Failure::Refused);
+        }
+        let access = Zeroizing::new(
+            token["access_token"]
+                .as_str()
+                .filter(|v| gmail::valid_header(v, 8192))
+                .ok_or(Failure::Unavailable)?
+                .to_owned(),
+        );
+        let refresh = Zeroizing::new(
+            token["refresh_token"]
+                .as_str()
+                .filter(|v| gmail::valid_header(v, 8192))
+                .ok_or(Failure::Unavailable)?
+                .to_owned(),
+        );
+        let mut auth = header::HeaderValue::from_str(&format!("Bearer {}", &*access))
+            .map_err(|_| Failure::Unavailable)?;
+        auth.set_sensitive(true);
+        let identity = gmail::bounded(
+            client
+                .get(USERINFO)
+                .header(header::AUTHORIZATION, auth)
+                .send()
+                .await
+                .map_err(|_| Failure::Unavailable)?,
+        )
+        .await?;
+        let subject = identity["sub"]
+            .as_str()
+            .filter(|v| gmail::valid_header(v, 256))
+            .ok_or(Failure::Unavailable)?;
+        let email = identity["email"]
+            .as_str()
+            .filter(|v| gmail::valid_header(v, 254))
+            .ok_or(Failure::Unavailable)?;
+        if identity["email_verified"].as_bool() != Some(true) {
+            return Err(Failure::Refused);
+        }
+        let reference = SecretRef::fresh();
+        let account = GmailAccount {
+            id: Uuid::new_v4(),
+            generation: Uuid::new_v4(),
+            google_subject: subject.to_owned(),
+            label: email.to_owned(),
+            client_id: self.client_id,
+            client_secret: self.client_secret,
+            refresh_token: reference,
+        };
+        account.validate()?;
+        vault.put(&account.refresh_token, refresh.as_bytes())?;
+        Ok(account)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{io::AsyncWriteExt, net::TcpStream};
+
+    #[test]
+    fn verifier_has_pkce_length_and_entropy_source() {
+        let first = random_token();
+        let second = random_token();
+        assert_eq!(first.len(), 43);
+        assert_ne!(*first, *second);
+    }
+
+    #[tokio::test]
+    async fn callback_requires_the_matching_unique_state_on_loopback() {
+        let (pending, _) =
+            PendingAuthorization::prepare("synthetic.apps.googleusercontent.com".into(), None)
+                .await
+                .unwrap();
+        let address = pending.listener.local_addr().unwrap();
+        let state = pending.state.to_string();
+        let server = tokio::spawn(async move { pending.callback().await });
+        for query in [
+            "state=wrong&code=ignored".to_owned(),
+            format!("state={state}&state={state}&code=ignored"),
+            format!("state={state}&code=synthetic-code"),
+        ] {
+            let mut socket = TcpStream::connect(address).await.unwrap();
+            socket
+                .write_all(
+                    format!("GET /oauth/callback?{query} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(server.await.unwrap().unwrap().as_str(), "synthetic-code");
+    }
+}
