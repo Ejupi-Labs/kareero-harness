@@ -1,0 +1,83 @@
+import { invoke } from '@tauri-apps/api/core';
+import { parseConnectionStatuses, type NativeConnectionStatus } from './local-connection-status';
+
+export type ProviderRoute = {kind: 'api_key'; model: string} |
+  {kind: 'local_server'; port: number; model: string} |
+  {kind: 'copilot_subscription'; model: string};
+export type ConnectionAction =
+  | {kind: 'configure'; route: ProviderRoute}
+  | {kind: 'gmail'; clientId: string; useNativeClientSecret: boolean}
+  | {kind: 'disconnect'; id: string; generation: string; connectionKind: 'provider' | 'gmail'}
+  | {kind: 'revoke'; id: string; generation: string};
+export type ActionOutcome = 'configured' | 'connected' | 'disconnected' | 'revoked' | 'revocation_unconfirmed' |
+  'cancelled' | 'expired' | 'refused' | 'unsupported' | 'unavailable' | 'connection_changed' | 'busy';
+export type ActionResult = {requestId: string; outcome: ActionOutcome; connection: NativeConnectionStatus | null};
+export type ActionRead = {state: 'pending' | 'unknown'; result: null} | {state: 'settled'; result: ActionResult};
+export type ReportedModel = {id: string; label: string; source: 'reported'};
+export type ModelRead = {outcome: 'available' | 'refused' | 'unsupported' | 'unavailable'; models: ReportedModel[]};
+type Invoke = (command: string, args: {input: object}) => Promise<unknown>;
+
+const uuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+const exact = (value: unknown, keys: string[]): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+export const validPort = (port: number) => Number.isSafeInteger(port) && port > 0 && port <= 65535;
+export const validModel = (model: string, copilot = false) => model.length > 0 && model.length <= 128 && !model.startsWith('-') && !/^sk-[A-Za-z0-9_-]{20,}$/i.test(model) && /^[A-Za-z0-9_.:/-]+$/.test(model) && (!copilot || (!/[:/]/.test(model) && !/^(auto|fusion)$/i.test(model)));
+const outcomes: readonly string[] = ['configured', 'connected', 'disconnected', 'revoked', 'revocation_unconfirmed', 'cancelled', 'expired', 'refused', 'unsupported', 'unavailable', 'connection_changed', 'busy'];
+
+function parseResult(value: unknown, requestId: string): ActionResult | null {
+  if (!exact(value, ['requestId', 'outcome', 'connection']) || value.requestId !== requestId || typeof value.outcome !== 'string' || !outcomes.includes(value.outcome)) return null;
+  const entries = value.connection === null ? null : parseConnectionStatuses([value.connection]);
+  if (value.connection !== null && (!entries || entries.length !== 1)) return null;
+  return {requestId, outcome: value.outcome as ActionOutcome, connection: entries?.[0] ?? null};
+}
+
+function actionInput(requestId: string, action: ConnectionAction): {command: string; input: object} | null {
+  if (!uuid(requestId)) return null;
+  if (action.kind === 'configure') {
+    const r = action.route;
+    if (!validModel(r.model, r.kind === 'copilot_subscription') || (r.kind === 'local_server' && !validPort(r.port))) return null;
+    return {command: 'configure_provider_connection', input: {requestId, route: r}};
+  }
+  if (action.kind === 'gmail') {
+    if (!/^[A-Za-z0-9._-]{1,256}$/.test(action.clientId) || typeof action.useNativeClientSecret !== 'boolean') return null;
+    return {command: 'connect_gmail_account', input: {requestId, clientId: action.clientId, useNativeClientSecret: action.useNativeClientSecret}};
+  }
+  if (!uuid(action.id) || !uuid(action.generation)) return null;
+  return action.kind === 'disconnect'
+    ? {command: 'disconnect_provider_connection', input: {requestId, id: action.id, generation: action.generation, kind: action.connectionKind}}
+    : {command: 'revoke_google_grant', input: {requestId, id: action.id, generation: action.generation}};
+}
+
+export function createNativeConnectionActions(call: Invoke = (command, args) => invoke(command, args)) {
+  return {
+    async act(requestId: string, action: ConnectionAction): Promise<ActionResult | null> {
+      const request = actionInput(requestId, action);
+      if (!request) return null;
+      try { return parseResult(await call(request.command, {input: request.input}), requestId); } catch { return null; }
+    },
+    async check(requestId: string): Promise<ActionRead> {
+      if (!uuid(requestId)) return {state: 'unknown', result: null};
+      try {
+        const answer = await call('read_provider_connection_action', {input: {requestId}});
+        if (!exact(answer, ['requestId', 'state', 'result']) || answer.requestId !== requestId) return {state: 'unknown', result: null};
+        if ((answer.state === 'pending' || answer.state === 'unknown') && answer.result === null) return {state: answer.state, result: null};
+        const result = answer.state === 'settled' ? parseResult(answer.result, requestId) : null;
+        return result ? {state: 'settled', result} : {state: 'unknown', result: null};
+      } catch { return {state: 'unknown', result: null}; }
+    },
+    async models(route: {kind: 'local_server'; port: number} | {kind: 'copilot_subscription'}): Promise<ModelRead> {
+      const unavailable: ModelRead = {outcome: 'unavailable', models: []};
+      if (route.kind === 'local_server' && !validPort(route.port)) return unavailable;
+      try {
+        const answer = await call('list_provider_models', {input: route});
+        if (!exact(answer, ['outcome', 'models']) || typeof answer.outcome !== 'string' || !['available', 'refused', 'unsupported', 'unavailable'].includes(answer.outcome) || !Array.isArray(answer.models) || answer.models.length > 128) return unavailable;
+        const seen = new Set<string>(); const models: ReportedModel[] = [];
+        for (const model of answer.models) {
+          if (!exact(model, ['id', 'label', 'source']) || typeof model.id !== 'string' || !validModel(model.id, route.kind === 'copilot_subscription') || typeof model.label !== 'string' || !model.label.length || model.label.length > 128 || /[\u0000-\u001f\u007f-\u009f]/.test(model.label) || model.source !== 'reported' || seen.has(model.id)) return unavailable;
+          seen.add(model.id); models.push({id: model.id, label: model.label, source: 'reported'});
+        }
+        if (answer.outcome !== 'available' && models.length) return unavailable;
+        return {outcome: answer.outcome as ModelRead['outcome'], models};
+      } catch { return unavailable; }
+    },
+  };
+}

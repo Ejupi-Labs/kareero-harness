@@ -1,0 +1,55 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createNativeConnectionActions, validModel, validPort } from './native-connection-actions';
+
+const requestId = '11111111-1111-4111-8111-111111111111';
+const id = '22222222-2222-4222-8222-222222222222';
+const generation = '33333333-3333-4333-8333-333333333333';
+
+describe('native connection action boundary', () => {
+  it('sends exact non-secret native inputs and rejects an uncorrelated result', async () => {
+    const call = vi.fn(async () => ({requestId, outcome: 'configured', connection: null}));
+    const native = createNativeConnectionActions(call);
+    expect(await native.act(requestId, {kind: 'configure', route: {kind: 'local_server', port: 11434, model: 'example'}})).toEqual({requestId, outcome: 'configured', connection: null});
+    expect(call).toHaveBeenCalledExactlyOnceWith('configure_provider_connection', {input: {requestId, route: {kind: 'local_server', port: 11434, model: 'example'}}});
+    call.mockResolvedValueOnce({requestId: id, outcome: 'configured', connection: null});
+    expect(await native.act(requestId, {kind: 'configure', route: {kind: 'api_key', model: 'example'}})).toBeNull();
+  });
+
+  it('keeps Gmail disconnect and Google revocation separate and bound to the generation', async () => {
+    const call = vi.fn(async () => ({requestId, outcome: 'disconnected', connection: null}));
+    const native = createNativeConnectionActions(call);
+    await native.act(requestId, {kind: 'disconnect', id, generation, connectionKind: 'gmail'});
+    expect(call).toHaveBeenLastCalledWith('disconnect_provider_connection', {input: {requestId, id, generation, kind: 'gmail'}});
+    await native.act(requestId, {kind: 'revoke', id, generation});
+    expect(call).toHaveBeenLastCalledWith('revoke_google_grant', {input: {requestId, id, generation}});
+  });
+
+  it('fails closed on malformed outcomes, unknown fields and errors', async () => {
+    const call = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async () => ({requestId, outcome: 'configured', connection: null, extra: 'secret'}));
+    const native = createNativeConnectionActions(call);
+    expect(await native.act(requestId, {kind:'configure', route:{kind:'api_key', model:'example'}})).toBeNull();
+    call.mockRejectedValueOnce(new Error('private data'));
+    expect(await native.act(requestId, {kind:'gmail', clientId:'example.apps.googleusercontent.com', useNativeClientSecret:true})).toBeNull();
+  });
+
+  it('only accepts a matching authoritative settled check and never repeats the action', async () => {
+    const call = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async () => ({requestId, state:'settled', result:{requestId, outcome:'cancelled', connection:null}}));
+    const native = createNativeConnectionActions(call);
+    expect(await native.check(requestId)).toEqual({state:'settled', result:{requestId, outcome:'cancelled', connection:null}});
+    call.mockResolvedValueOnce({requestId, state:'settled', result:{requestId:id, outcome:'configured', connection:null}});
+    expect(await native.check(requestId)).toEqual({state:'unknown', result:null});
+    expect(call.mock.calls.every(([command]) => command === 'read_provider_connection_action')).toBe(true);
+  });
+
+  it('validates bounded ports, model identifiers and reported lists', async () => {
+    expect([validPort(0), validPort(65536), validPort(11434)]).toEqual([false,false,true]);
+    expect([validModel('auto', true), validModel('vendor/model', true), validModel('vendor/model')]).toEqual([false,false,true]);
+    const call = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async () => ({outcome:'available', models:[{id:'example',label:'Example',source:'reported'}]}));
+    const native = createNativeConnectionActions(call);
+    expect((await native.models({kind:'local_server',port:11434})).models).toHaveLength(1);
+    call.mockResolvedValueOnce({outcome:'available',models:[{id:'example',label:'Bad\nlabel',source:'reported'}]});
+    expect(await native.models({kind:'local_server',port:11434})).toEqual({outcome:'unavailable',models:[]});
+    expect(await native.models({kind:'local_server',port:0})).toEqual({outcome:'unavailable',models:[]});
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+});
