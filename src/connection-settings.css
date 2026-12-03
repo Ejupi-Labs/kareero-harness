@@ -4,3 +4,5 @@
 .connection-card .supporting { margin-top: .5rem; }
 .connection-status { margin-top: 1rem; }
 .connection-card p + p { margin-top: .5rem; }
+.connection-entries { display: grid; gap: .75rem; margin-top: 1rem; }
+.connection-entry { border-left: 3px solid var(--border); padding-left: .75rem; min-width: 0; }

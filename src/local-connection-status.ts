@@ -28,7 +28,7 @@ function loopback(value: unknown): value is string {
   const found = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(value);
   return !!found && Number(found[1]) <= 65535;
 }
-function parse(value: unknown): NativeConnectionStatus[] | null {
+export function parseConnectionStatuses(value: unknown): NativeConnectionStatus[] | null {
   if (!Array.isArray(value) || value.length > 64) return null;
   const seen = new Set<string>(), result: NativeConnectionStatus[] = [];
   for (const row of value) {
@@ -57,7 +57,7 @@ export function createConnectionStatusReader(listConnections: () => Promise<unkn
       try {
         const deadline = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), timeoutMs); });
         const value = await Promise.race([Promise.resolve().then(listConnections), deadline]);
-        const connections = parse(value);
+        const connections = parseConnectionStatuses(value);
         return connections ? {ok: true, connections} : {ok: false, reason: 'unavailable'};
       } catch {
         return {ok: false, reason: 'unavailable'};

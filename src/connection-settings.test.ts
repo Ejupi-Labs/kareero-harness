@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createConnectionSettings, type ConnectionInfo, type ConnectionSettingsService, type ConnectionSnapshot } from './connection-settings';
+import { createConnectionSettings, createReadOnlyConnectionSettingsService, type ConnectionInfo, type ConnectionSettingsService, type ConnectionSnapshot } from './connection-settings';
+import { createConnectionStatusReader } from './local-connection-status';
 
 const tick = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return {promise, resolve}; };
 const info = (kind: ConnectionInfo['kind'], changes: Partial<ConnectionInfo> = {}): ConnectionInfo => ({
   kind, status: 'not-connected', canConnect: true, canDisconnect: false, requestedScopes: [], grantedScopes: [], ...changes,
 });
-const initial = (): ConnectionSnapshot => ({version: 1, connections: [
+const initial = (): ConnectionSnapshot => ({version: 1, entries: [], connections: [
   info('api-key'), info('provider-account', {status: 'unavailable', canConnect: false}), info('local-model'),
   info('gmail', {requestedScopes: ['metadata', 'read']}),
 ]});
@@ -34,6 +35,21 @@ describe('connection settings', () => {
     expect(ui.element('connect', 'api-key')?.getAttribute('aria-label')).toBe('Connect AI API key');
     expect(ui.element('connect', 'gmail')?.getAttribute('aria-label')).toBe('Connect Gmail');
     ui.click('back'); expect(ui.onBack).toHaveBeenCalledOnce(); ui.controller.dispose();
+  });
+
+  it('presents each native entry without implying connectivity or enabling unavailable actions', async () => {
+    const entries = [
+      {id:'11111111-1111-4111-8111-111111111111', generation:'22222222-2222-4222-8222-222222222222', kind:'localServer', state:'ready', model:'example-model', endpoint:'http://127.0.0.1:1234', credentialPresent:null, accountLabel:null},
+      {id:'33333333-3333-4333-8333-333333333333', generation:'22222222-2222-4222-8222-222222222222', kind:'gmailSend', state:'revocationUnconfirmed', model:null, endpoint:null, credentialPresent:null, accountLabel:'person@example.invalid'},
+    ];
+    const list = vi.fn(async () => entries);
+    const service = createReadOnlyConnectionSettingsService(createConnectionStatusReader(list));
+    const ui = setup(service); await tick();
+    expect(list).toHaveBeenCalledOnce(); expect(ui.host.textContent).toContain('example-model');
+    expect(ui.host.textContent).toContain('Configured. Availability not checked');
+    expect(ui.host.textContent).toContain('person@example.invalid'); expect(ui.host.textContent).toContain('Revocation not confirmed');
+    expect(ui.element('connect', 'gmail')).toBeNull(); expect(ui.element('ask-disconnect', 'gmail')).toBeNull();
+    expect(ui.host.textContent).not.toContain(entries[0].id); ui.controller.dispose();
   });
 
   it('runs one explicit native connect without accepting or storing a key in the webview', async () => {

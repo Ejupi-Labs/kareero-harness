@@ -1,4 +1,5 @@
 import './connection-settings.css';
+import { connectionStateLabel, parseConnectionStatuses, type NativeConnectionRead, type NativeConnectionStatus } from './local-connection-status';
 
 /** Public connection facts only. Secrets and provider error text never cross this interface. */
 export type ConnectionKind = 'api-key' | 'provider-account' | 'local-model' | 'gmail';
@@ -13,7 +14,7 @@ export interface ConnectionInfo {
   requestedScopes: GmailScope[];
   grantedScopes: GmailScope[];
 }
-export interface ConnectionSnapshot { version: 1; connections: ConnectionInfo[] }
+export interface ConnectionSnapshot { version: 1; connections: ConnectionInfo[]; entries: NativeConnectionStatus[] }
 export type ConnectionResult = 'completed' | 'cancelled' | 'unavailable' | 'unconfirmed';
 export interface ConnectionSettingsService {
   /** Read public state only. It must not start a sign-in or connection. */
@@ -36,8 +37,28 @@ const scopeText: Record<GmailScope, string> = {
   read: 'Read email', metadata: 'Read email metadata', compose: 'Create drafts', send: 'Send email', modify: 'Modify email',
 };
 const statusText: Record<ConnectionStatus, string> = {
-  connected: 'Connected', 'not-connected': 'Not connected', unknown: 'Status not confirmed', unavailable: 'Unavailable',
+  connected: 'Connected', 'not-connected': 'Not connected', unknown: 'Not confirmed', unavailable: 'Unavailable',
 };
+const nativeKinds: Record<ConnectionKind, NativeConnectionStatus['kind']> = {
+  'api-key': 'apiKey', 'provider-account': 'officialCli', 'local-model': 'localServer', gmail: 'gmailSend',
+};
+const escape = (value: string) => value.replace(/[&<>"']/g, char => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[char]!));
+
+/** Supplies a screen without mutation capabilities until native commands are registered. */
+export function createReadOnlyConnectionSettingsService(reader: {read(): Promise<NativeConnectionRead>}): ConnectionSettingsService {
+  return {
+    async read() {
+      const result = await reader.read();
+      const entries = result.ok ? parseConnectionStatuses(result.connections) : null;
+      if (!entries) throw new Error('Connection status unavailable');
+      return {version: 1, entries, connections: kinds.map(kind => ({kind,
+        status: entries.some(row => row.kind === nativeKinds[kind]) ? 'unknown' as const : 'not-connected' as const,
+        canConnect: false, canDisconnect: false, requestedScopes: [], grantedScopes: [],
+      }))};
+    },
+    async act() { return 'unavailable'; },
+  };
+}
 
 function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value) &&
@@ -48,7 +69,9 @@ function scopeList(value: unknown): value is GmailScope[] {
     value.every(scope => typeof scope === 'string' && Object.hasOwn(scopeText, scope)) && new Set(value).size === value.length;
 }
 function snapshot(value: unknown): ConnectionSnapshot | null {
-  if (!exact(value, ['version', 'connections']) || value.version !== 1 || !Array.isArray(value.connections) || value.connections.length !== kinds.length) return null;
+  if (!exact(value, ['version', 'connections', 'entries']) || value.version !== 1 || !Array.isArray(value.connections) || value.connections.length !== kinds.length) return null;
+  const entries = parseConnectionStatuses(value.entries);
+  if (!entries) return null;
   const found = new Set<ConnectionKind>();
   for (const item of value.connections) {
     if (!exact(item, ['kind', 'status', 'canConnect', 'canDisconnect', 'requestedScopes', 'grantedScopes']) ||
@@ -62,7 +85,7 @@ function snapshot(value: unknown): ConnectionSnapshot | null {
     if (item.kind === 'gmail' && item.canConnect && item.requestedScopes.length === 0) return null;
     found.add(item.kind as ConnectionKind);
   }
-  return {version: 1, connections: value.connections.map(item => ({
+  return {version: 1, entries, connections: value.connections.map(item => ({
     kind: item.kind, status: item.status, canConnect: item.canConnect, canDisconnect: item.canDisconnect,
     requestedScopes: [...item.requestedScopes], grantedScopes: [...item.grantedScopes],
   })) as ConnectionInfo[]};
@@ -94,10 +117,12 @@ export function createConnectionSettings(options: {
       const scopes = (label: string, values: GmailScope[]) => values.length
         ? `<p><strong>${label}:</strong> ${values.map(value => scopeText[value]).join(', ')}</p>` : '';
       const gmail = kind === 'gmail' && item ? scopes('Requested permissions', item.requestedScopes) + scopes('Granted permissions', item.grantedScopes) : '';
+      const entries = data?.entries.filter(entry => entry.kind === nativeKinds[kind]) ?? [];
+      const configured = entries.length ? `<div class="connection-entries"><h3>Configured connections</h3>${entries.map(entry => `<article class="connection-entry"><p><strong>${escape(entry.accountLabel ?? entry.model ?? names[kind])}</strong></p><p>${connectionStateLabel(entry.state)}</p>${entry.endpoint ? `<p>Destination: ${escape(entry.endpoint)}</p>` : ''}</article>`).join('')}</div>` : '';
       const primary = item?.canConnect ? button(status === 'connected' ? 'Change connection' : 'Connect', 'connect', kind, controlsBlocked) : '';
       const remove = item?.canDisconnect ? button('Disconnect', 'ask-disconnect', kind, controlsBlocked) : '';
       const confirm = confirmation === kind ? `<div class="feedback" role="group" aria-label="Confirm disconnection"><p>Disconnect ${names[kind]}? Provider-side revocation is confirmed only when reported by the connection service.</p><div class="actions form-actions">${button('Confirm disconnect', 'disconnect', kind, controlsBlocked)}${button('Keep connection', 'cancel', kind, controlsBlocked)}</div></div>` : '';
-      return `<section class="connection-card" aria-labelledby="connection-${kind}"><h2 id="connection-${kind}">${names[kind]}</h2><p class="supporting">${descriptions[kind]}</p><p class="connection-status"><strong>${uncertain ? 'Last confirmed status' : 'Status'}:</strong> ${statusText[status]}</p>${gmail}<div class="actions form-actions">${primary}${remove}</div>${confirm}</section>`;
+      return `<section class="connection-card" aria-labelledby="connection-${kind}"><h2 id="connection-${kind}">${names[kind]}</h2><p class="supporting">${descriptions[kind]}</p><p class="connection-status"><strong>${uncertain ? 'Last confirmed status' : 'Status'}:</strong> ${statusText[status]}</p>${gmail}${configured}${!item?.canConnect && !item?.canDisconnect ? '<p class="supporting">Changes are unavailable here right now.</p>' : ''}${primary || remove ? `<div class="actions form-actions">${primary}${remove}</div>` : ''}${confirm}</section>`;
     }).join('');
     host.innerHTML = `<section class="connection-settings" aria-labelledby="connection-settings-heading"><h1 id="connection-settings-heading" tabindex="-1" data-focus="heading">AI and Gmail connections</h1><p class="intro">Manage the services you choose to connect. Opening this page does not connect or send anything.</p><div class="actions form-actions">${button('Back to Settings', 'back')}${button(loading ? 'Checking connections…' : 'Refresh status', 'refresh', undefined, loading || (busy && !uncertain))}</div>${message ? `<div class="feedback" tabindex="-1" data-focus="feedback"><p>${message}</p></div>` : ''}<div class="connection-list">${rows}</div></section>`;
     if (targetFocus && owned) host.querySelector<HTMLElement>(`[data-focus="${targetFocus}"]`)?.focus();

@@ -23,6 +23,14 @@ describe('read-only connection status adapter', () => {
     expect(list).toHaveBeenCalledOnce();
   });
 
+  it('keeps API-key and provider-account routes separate without exposing credentials', async () => {
+    const api = {...local(), kind:'apiKey', state:'unavailable', endpoint:null};
+    const cli = {...local(), id:'44444444-4444-4444-8444-444444444444', kind:'officialCli', state:'unsupported', endpoint:null};
+    const result = await createConnectionStatusReader(async () => [api, cli]).read();
+    expect(result).toEqual({ok:true, connections:[api, cli]});
+    expect(result.ok && result.connections.map(row => row.credentialPresent)).toEqual([null, null]);
+  });
+
   it('rejects duplicate identity, malformed revisions, unknown fields and unsafe destinations', async () => {
     const invalid = [
       [local(), local()], [{...local(), generation:'bad'}], [{...local(), extra:'unexpected'}],
