@@ -17,6 +17,8 @@
 .agent-plan { padding-left: 1.45rem; }
 .agent-plan li + li { margin-top: .75rem; }
 .agent-plan p, .agent-state { color: var(--muted); }
+.agent-plan a { color: var(--action); text-underline-offset: .15em; }
+.agent-plan a:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .agent-verbatim, .agent-facts dd { white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-facts { display: grid; grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr); gap: .3rem .85rem; }
 .agent-facts dt { font-weight: 650; }

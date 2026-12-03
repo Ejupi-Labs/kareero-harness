@@ -1,16 +1,16 @@
 import { invoke } from '@tauri-apps/api/core';
 import { isGoalId } from './local-goals';
 
-export type LocalRoleModel = { port: number; name: string; identity: string };
+type Model = { port: number; name: string; identity: string };
 type Field = 'title' | 'aim';
 type Evidence = { field: Field; text: string };
-type Review = { goalId: string; reviewId: string; model: LocalRoleModel; fields: Evidence[] };
+type Review = { goalId: string; reviewId: string; model: Model; fields: Evidence[] };
 type Phrase = { field: Field; quote: string };
 type Proposal = { goalId: string; reviewId: string; terms: string; phrases: Phrase[] };
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const field = (v: unknown): v is Field => v === 'title' || v === 'aim';
-export const isLocalRoleModel = (v: unknown): v is LocalRoleModel =>
+const model = (v: unknown): v is Model =>
   obj(v) &&
   typeof v.port === 'number' &&
   Number.isInteger(v.port) &&
@@ -21,13 +21,13 @@ export const isLocalRoleModel = (v: unknown): v is LocalRoleModel =>
   v.name.length <= 256 &&
   typeof v.identity === 'string' &&
   /^[a-f0-9]{64}$/u.test(v.identity);
-const sameModel = (a: LocalRoleModel, b: LocalRoleModel) => a.name === b.name && a.port === b.port && a.identity === b.identity;
-function validReview(v: unknown, goalId: string, selection: LocalRoleModel, includeAim: boolean): v is Review {
+const sameModel = (a: Model, b: Model) => a.name === b.name && a.port === b.port && a.identity === b.identity;
+function validReview(v: unknown, goalId: string, selection: Model, includeAim: boolean): v is Review {
   if (
     !obj(v) ||
     v.goalId !== goalId ||
     !isGoalId(v.reviewId) ||
-    !isLocalRoleModel(v.model) ||
+    !model(v.model) ||
     !sameModel(v.model, selection) ||
     !Array.isArray(v.fields) ||
     v.fields.length < 1 ||
@@ -116,7 +116,7 @@ export function mountRoleProposals(
   host.append(group);
   let live = true,
     version = 0,
-    selected: LocalRoleModel | null = null,
+    selected: Model | null = null,
     review: Review | null = null,
     includeAim = false,
     tracksTerms = false;
@@ -192,7 +192,7 @@ export function mountRoleProposals(
       try {
         const found = await call('inspect_goal_model', { goalId, port: n });
         if (!active(token)) return;
-        if (!isLocalRoleModel(found) || found.port !== n) throw 'incompatible_model';
+        if (!model(found) || found.port !== n) throw 'incompatible_model';
         const choose = button('Use this model for this goal', async () => {
           const key = ++version;
           choose.disabled = true;
@@ -341,7 +341,7 @@ export function mountRoleProposals(
     try {
       const saved = await call('get_goal_model', { goalId });
       if (!active(token)) return;
-      if (saved !== null && !isLocalRoleModel(saved)) throw 'store_unavailable';
+      if (saved !== null && !model(saved)) throw 'store_unavailable';
       selected = saved;
       showSetup();
     } catch (e) {

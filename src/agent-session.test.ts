@@ -361,3 +361,95 @@ describe('agent review through the existing Panta flow', () => {
     expect(view.root.textContent).toContain(at);
   });
 });
+
+describe('agent connection and interrupted-operation contracts', () => {
+  it('reads only the native non-secret choices wire and rejects ambiguous generations', async () => {
+    const { createAgentChoices } = await import('./local-agent-session');
+    const choices = { models: [model], accounts: [account] };
+    const call = vi.fn<Call>().mockResolvedValueOnce(choices).mockResolvedValueOnce({ ...choices, models: [model, { ...model, id: 'another' }] });
+    const read = createAgentChoices(call);
+    await expect(read(goalId)).resolves.toEqual(choices);
+    expect(call.mock.calls[0]).toEqual(['get_goal_agent_choices', { input: { goalId } }]);
+    await expect(read(goalId)).rejects.toThrow('Ambiguous agent connections');
+  });
+
+  it('stops the original turn while its start reply is pending and ignores the older late reply', async () => {
+    vi.useFakeTimers();
+    const pending = deferred();
+    const running: AgentTurn = {
+      id: requestId, goalId, modelId: model.id, instruction: 'Find a job',
+      contextScope: { includeSessionNote: false, includeSelectedVacancy: false },
+      status: 'running', modelCalls: 1, toolCalls: 0,
+      entries: [{ id: 'instruction', kind: 'instruction', text: 'Find a job', createdAt: at }],
+    };
+    let saved = empty();
+    const native = vi.fn<Call>(async name => {
+      if (name === 'get_goal_agent_session') return saved;
+      if (name === 'run_goal_agent_turn') {
+        saved = { ...saved, revision: 1, turns: [running] };
+        return pending.promise;
+      }
+      return saved = { ...saved, revision: 2, turns: [{ ...running, status: 'stopped' }] };
+    });
+    const view = setup(native);
+    await view.open();
+    const selection = view.root.querySelector<HTMLSelectElement>('#agent-model')!;
+    selection.value = model.generation;
+    selection.dispatchEvent(new Event('change'));
+    edit(view.root, 'agent-instruction', 'Find a job');
+    view.button('Review model request').click();
+    view.button('Ask the agent').click();
+    await vi.advanceTimersByTimeAsync(1000);
+    view.button('Stop turn').click();
+    await flush();
+    expect(native.mock.calls.some(([name, args]) => name === 'control_goal_agent_turn' &&
+      JSON.stringify(args) === JSON.stringify({ input: { goalId, requestId, expectedRevision: 1, turnId: requestId, action: 'stop' } }))).toBe(true);
+    pending.resolve({ ...saved, revision: 1, turns: [running] });
+    await flush();
+    expect(view.root.textContent).toContain('Stopped');
+    expect(view.root.textContent).not.toContain('Stop turn');
+    expect(native.mock.calls.filter(([name]) => name === 'run_goal_agent_turn')).toHaveLength(1);
+  });
+
+  it('keeps the selected vacancy and packet visible after an empty search', async () => {
+    const original = withApplication('review', 1);
+    const native = vi.fn<Call>(async name => name === 'get_goal_agent_session'
+      ? original : { ...original, revision: 2, vacancies: [] });
+    const view = setup(native);
+    await view.open();
+    edit(view.root, 'agent-saved-terms', 'unrelated role');
+    view.button('Search saved vacancies').click();
+    await flush();
+    expect(view.root.textContent).toContain('There are no saved matches');
+    expect(view.root.textContent).toContain('Selected for this session');
+    expect(view.root.textContent).toContain('Selected reviewed version 1 for ' + vacancy.title);
+    expect(view.button('Open application packet')).toBeTruthy();
+  });
+
+  it('keeps new typing and retries only the same local update after a separate check', async () => {
+    let calls = 0;
+    const native = vi.fn<Call>(async name => {
+      if (name === 'get_goal_agent_session') return empty();
+      if (++calls === 1) throw new Error('Missing local write acknowledgement');
+      return { ...empty(), revision: 1, context: { ...empty().context, note: 'Original instruction' } };
+    });
+    const view = setup(native);
+    await view.open();
+    edit(view.root, 'agent-instruction', 'Original instruction');
+    view.button('Save instruction').click();
+    await flush();
+    edit(view.root, 'agent-instruction', 'New typing');
+    const retry = view.button('Retry the same local action');
+    expect(retry.getAttribute('aria-disabled')).toBe('true');
+    retry.click();
+    expect(calls).toBe(1);
+    view.button('Check session').click();
+    await flush();
+    view.button('Retry the same local action').click();
+    await flush();
+    const mutations = native.mock.calls.filter(([name]) => name === 'update_goal_agent_session');
+    expect(mutations).toHaveLength(2);
+    expect(mutations[0]).toEqual(mutations[1]);
+    expect(view.root.querySelector<HTMLTextAreaElement>('#agent-instruction')?.value).toBe('New typing');
+  });
+});

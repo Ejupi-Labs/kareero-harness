@@ -1,6 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { Finding } from './local-assessments';
-import { isLocalRoleModel } from './role-proposals';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 
 export type AgentVacancy = { id: string; title: string; employer: string | null; provider: string; observedAt: string };
@@ -173,23 +172,29 @@ export type AgentAccountChoice = { id: string; label: string; generation: string
 export type AgentChoices = { models: AgentModelChoice[]; accounts: AgentAccountChoice[] };
 export type ReadAgentChoices = (goalId: string) => Promise<AgentChoices>;
 
-export function createLocalAgentChoices(call: Invoke = invoke): ReadAgentChoices {
+function modelChoice(v: unknown): v is AgentModelChoice {
+  return object(v) && key(v.id) && key(v.generation) && key(v.label) && key(v.destination) && typeof v.local === 'boolean';
+}
+
+function accountChoice(v: unknown): v is AgentAccountChoice {
+  return object(v) && key(v.id) && key(v.generation) && key(v.label);
+}
+
+export function createAgentChoices(call: Invoke = invoke): ReadAgentChoices {
   return async goalId => {
-    const saved = await waitForNativeResponse(call('get_goal_model', { goalId }), 10_000);
-    if (saved === null) return { models: [], accounts: [] };
-    if (!isLocalRoleModel(saved)) throw new Error('Invalid local model selection');
-    return {
-      models: [{
-        id: saved.identity,
-        generation: 'local:' + saved.port + ':' + saved.identity,
-        label: saved.name,
-        destination: '127.0.0.1:' + saved.port,
-        local: true,
-      }],
-      accounts: [],
-    };
+    const reply = await waitForNativeResponse(call('get_goal_agent_choices', { input: { goalId } }), 10_000);
+    if (!object(reply) || !every(reply.models, modelChoice) || !every(reply.accounts, accountChoice)) {
+      throw new Error('Invalid agent connections');
+    }
+    const { models, accounts } = reply;
+    if (new Set(models.map(model => model.generation)).size !== models.length ||
+      new Set(accounts.map(account => account.generation)).size !== accounts.length) {
+      throw new Error('Ambiguous agent connections');
+    }
+    return { models, accounts };
   };
 }
+
 export function agentToolOutcome(entry: AgentTurn['entries'][number]): string | null {
   const value = entry.result;
   if (!object(value)) return null;

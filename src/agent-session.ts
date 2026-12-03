@@ -30,6 +30,14 @@ type ModelReview = {
 type Request = { requestId: string; expectedRevision: number; mutation: AgentMutation };
 
 const planState = { ready: 'Ready', pending: 'Pending', complete: 'Complete', blocked: 'Blocked' };
+const planLinks = {
+  search: ['agent-opportunities', 'Go to opportunities'],
+  assessment: ['agent-opportunities', 'Go to assessment'],
+  materials: ['agent-materials', 'Go to materials'],
+  mandate: ['agent-applications', 'Go to application review'],
+  delivery: ['agent-applications', 'Go to delivery'],
+  followup: ['agent-applications', 'Go to follow-up'],
+} as const;
 const turnState: Record<AgentTurn['status'], string> = {
   running: 'Running', complete: 'Complete', stopped: 'Stopped', disconnected: 'Disconnected',
   interrupted: 'Interrupted', budget_exhausted: 'Budget reached', model_unavailable: 'Model unavailable',
@@ -100,6 +108,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const result = el('section', undefined, 'agent-section');
     const headline = el('h2', title);
     headline.id = id;
+    headline.tabIndex = -1;
     result.setAttribute('aria-labelledby', id);
     result.append(headline);
     return result;
@@ -211,7 +220,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
 
   function apply(next: AgentSnapshot) {
     if (next.goalId !== goal.id || (snapshot && next.revision < snapshot.revision)) return false;
-    const changed = !snapshot || next.revision > snapshot.revision;
+    const previous = snapshot;
+    const changed = !previous || next.revision > previous.revision ||
+      next.turns.some(item => previous.turns.find(turn => turn.id === item.id)?.status !== item.status) ||
+      next.applications.some(item => previous.applications.find(app => app.id === item.id)?.status !== item.status);
     snapshot = next;
     current = true;
     if (!changed) return false;
@@ -322,6 +334,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
   async function perform(request: Request) {
     const { mutation } = request;
+    const initiating = doc.activeElement instanceof HTMLElement ? doc.activeElement.dataset.agentFocus : undefined;
     const model = mutation.command === 'run_goal_agent_turn' ||
       (mutation.command === 'control_goal_agent_turn' && mutation.action === 'resume');
     const sending = mutation.command === 'send_goal_agent_application' ? mutation.applicationId : null;
@@ -367,7 +380,15 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       }
       setStatus(failure[code]);
     }
+    const active = doc.activeElement;
+    const stillOwnsFocus = initiating && active instanceof HTMLElement && active.dataset.agentFocus === initiating;
     draw();
+    if (result.ok && stillOwnsFocus && doc.activeElement === check && mutation.command === 'update_goal_agent_session') {
+      const action = mutation.action;
+      if (action.kind === 'approve_application') focusKey('send-' + action.applicationId);
+      else if (action.kind === 'revoke_application') focusKey('revoked-' + action.applicationId);
+      else if (action.kind === 'record_vacancy_search') focusKey('check-assessment');
+    }
     scheduleRead();
   }
 
@@ -579,7 +600,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     for (const item of state.applications) {
       const reviewed = item.review;
       const record = el('article', undefined, 'agent-record');
-      record.append(el('h3', reviewed.vacancyTitle), el('p',
+      const applicationHeading = el('h3', reviewed.vacancyTitle);
+      applicationHeading.tabIndex = -1;
+      applicationHeading.dataset.agentFocus = 'revoked-' + item.id;
+      record.append(applicationHeading, el('p',
         fenced(item.id) && item.status === 'approved' ? 'Submission unconfirmed. Check the saved session before continuing.' :
           deliveryState[item.status], 'agent-state'), facts([
         ['Gmail account', reviewed.accountLabel], ['Recipient', reviewed.recipient], ['Subject', reviewed.subject],
@@ -650,6 +674,15 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       for (const step of state.plan) {
         const item = el('li');
         item.append(el('strong', step.label), el('span', ' · ' + planState[step.status], 'agent-state'), el('p', step.detail));
+        const [target, label] = planLinks[step.id];
+        const link = el('a', label);
+        link.href = '#' + target;
+        link.dataset.agentFocus = 'plan-' + step.id;
+        link.addEventListener('click', event => {
+          event.preventDefault();
+          doc.getElementById(target)?.focus();
+        });
+        item.append(link);
         list.append(item);
       }
       if (state.plan.length) plan.append(list);

@@ -1,6 +1,6 @@
 import './styles.css';
 import { mountAgentSession, type AgentView } from './agent-session';
-import { createAgentAdapter, createLocalAgentChoices, type AgentAction, type AgentAdapter, type ReadAgentChoices } from './local-agent-session';
+import { createAgentAdapter, createAgentChoices, type AgentAction, type AgentAdapter, type ReadAgentChoices } from './local-agent-session';
 import { mountApplicationPacket } from './application-packet';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import { createApplicationFollowup } from './application-followup';
@@ -90,7 +90,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   const adapter = options.adapter ?? createGoalAdapter();
   const makeId = options.makeId ?? newGoalId;
   const agentAdapter = options.agentAdapter ?? createAgentAdapter();
-  const readAgentChoices = options.readAgentChoices ?? createLocalAgentChoices();
+  const readAgentChoices = options.readAgentChoices ?? createAgentChoices();
   const doc = root.ownerDocument;
   let route: Route = { kind: 'today' };
   let epoch = 0;
