@@ -191,19 +191,20 @@ export function createConnectionSettings(options: {
   };
   const settleNative = async (pending: NonNullable<typeof nativePending>, result: ActionResult) => {
     if (disposed || nativePending !== pending || result.requestId !== pending.requestId) return;
+    const mismatch = () => { checking = false; uncertain = true; actionUnconfirmed = true; message = 'The action result did not match the request. Check the same action again.'; render(); announce(message); };
     const success: Record<ConnectionAction['kind'], readonly string[]> = {
       configure: ['configured'], gmail: ['connected'], disconnect: ['disconnected'], revoke: ['revoked', 'revocation_unconfirmed'],
     };
     const failures = ['cancelled', 'expired', 'refused', 'unsupported', 'unavailable', 'connection_changed', 'busy'];
-    if (!success[pending.action.kind].includes(result.outcome) && !failures.includes(result.outcome)) return;
-    if ((result.outcome === 'configured' || result.outcome === 'connected') && !result.connection) return;
-    if (result.connection && (pending.action.kind === 'disconnect' || pending.action.kind === 'revoke') && result.connection.id !== pending.action.id) return;
-    if (result.connection && pending.action.kind === 'gmail' && result.connection.kind !== 'gmailSend') return;
+    if (!success[pending.action.kind].includes(result.outcome) && !failures.includes(result.outcome)) { mismatch(); return; }
+    if ((result.outcome === 'configured' || result.outcome === 'connected') && !result.connection) { mismatch(); return; }
+    if (result.connection && (pending.action.kind === 'disconnect' || pending.action.kind === 'revoke') && result.connection.id !== pending.action.id) { mismatch(); return; }
+    if (result.connection && pending.action.kind === 'gmail' && result.connection.kind !== 'gmailSend') { mismatch(); return; }
     if (result.connection && pending.action.kind === 'configure') {
       const expected = {api_key:'apiKey', local_server:'localServer', copilot_subscription:'officialCli'} as const;
-      if (result.connection.kind !== expected[pending.action.route.kind]) return;
-      if (result.outcome === 'configured' && result.connection.model !== pending.action.route.model) return;
-      if (result.outcome === 'configured' && pending.action.route.kind === 'local_server' && result.connection.endpoint !== `http://127.0.0.1:${pending.action.route.port}`) return;
+      if (result.connection.kind !== expected[pending.action.route.kind]) { mismatch(); return; }
+      if (result.outcome === 'configured' && result.connection.model !== pending.action.route.model) { mismatch(); return; }
+      if (result.outcome === 'configured' && pending.action.route.kind === 'local_server' && result.connection.endpoint !== `http://127.0.0.1:${pending.action.route.port}`) { mismatch(); return; }
     }
     if (timer) { clearTimeout(timer); timer = null; }
     nativePending = null; busy = false; checking = false; uncertain = false; actionUnconfirmed = false;

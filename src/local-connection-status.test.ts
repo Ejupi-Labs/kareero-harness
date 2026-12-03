@@ -36,6 +36,12 @@ describe('read-only connection status adapter', () => {
     expect(result.ok && result.connections.map(row => row.credentialPresent)).toEqual([null, null]);
   });
 
+  it('accepts the official Copilot public projection without an executable destination', async () => {
+    const cli = {id:'44444444-4444-4444-8444-444444444444',generation:'55555555-5555-4555-8555-555555555555',kind:'officialCli',state:'authorizationRequired',model:'synthetic-subscription-model',endpoint:null,credentialPresent:null,accountLabel:null};
+    expect(await createConnectionStatusReader(async () => [local(), gmail(), cli]).read()).toEqual({ok:true,connections:[local(),gmail(),cli]});
+    expect(await createConnectionStatusReader(async () => [{...cli,endpoint:'GitHub Copilot at github.com'}]).read()).toEqual({ok:false,reason:'unavailable'});
+  });
+
   it('rejects duplicate identity, malformed revisions, unknown fields and unsafe destinations', async () => {
     const invalid = [
       [local(), local()], [{...local(), generation:'bad'}], [{...local(), extra:'unexpected'}],

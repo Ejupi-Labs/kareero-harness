@@ -273,4 +273,25 @@ describe('connection settings', () => {
     expect(invoke.mock.calls.filter(([name]) => name === 'read_provider_connection_action')).toHaveLength(1);
     ui.controller.dispose(); vi.useRealTimers();
   });
+
+  it('keeps the same check available after a settled result mismatches the requested action', async () => {
+    vi.useFakeTimers(); const pending = deferred<unknown>(); let requestId = '';
+    const invoke = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>((name,args) => {
+      if (name === 'configure_provider_connection') { requestId = (args.input as {requestId:string}).requestId; return pending.promise; }
+      return Promise.resolve({requestId,state:'settled',result:{requestId,outcome:'connected',connection:{
+        id:'11111111-1111-4111-8111-111111111111',generation:'22222222-2222-4222-8222-222222222222',kind:'gmailSend',state:'ready',model:null,endpoint:null,credentialPresent:true,accountLabel:'person@example.invalid',
+      }}});
+    });
+    const ui = setup(createNativeConnectionSettingsService(createConnectionStatusReader(async () => []),createNativeConnectionActions(invoke)),20); await tick();
+    ui.click('native-edit','api-key'); const field = ui.host.querySelector<HTMLInputElement>('[data-connection-field="model"]')!;
+    field.value='example'; field.dispatchEvent(new Event('input',{bubbles:true})); ui.click('native-submit','api-key');
+    await vi.advanceTimersByTimeAsync(21); ui.click('native-check'); await tick(); await tick();
+    expect(ui.host.textContent).toContain('did not match the request');
+    expect(ui.element('native-check')?.getAttribute('aria-disabled')).not.toBe('true');
+    expect(ui.element('native-edit','gmail')?.getAttribute('aria-disabled')).toBe('true');
+    ui.click('native-check'); await tick(); await tick();
+    expect(invoke.mock.calls.filter(([name]) => name === 'read_provider_connection_action')).toHaveLength(2);
+    expect(invoke.mock.calls.filter(([name]) => name === 'configure_provider_connection')).toHaveLength(1);
+    ui.controller.dispose(); vi.useRealTimers();
+  });
 });
