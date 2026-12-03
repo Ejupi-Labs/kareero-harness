@@ -1208,19 +1208,25 @@ fn configured_choices_return_exact_generations_and_keep_vault_references_native(
             .unwrap()
             .iter()
             .find(|row| row["id"] == model.id.to_string())
-            .unwrap()
     };
-    assert_eq!(choice(&model)["generation"], model.generation.to_string());
-    assert_eq!(choice(&model)["destination"], "127.0.0.1:8019");
-    assert_eq!(
-        choice(&copilot)["generation"],
-        copilot.generation.to_string()
-    );
-    assert_eq!(
-        choice(&copilot)["destination"],
-        "GitHub Copilot at github.com"
-    );
-    assert_eq!(choice(&copilot)["local"], false);
+    let local = choice(&model).unwrap();
+    assert_eq!(local["generation"], model.generation.to_string());
+    assert_eq!(local["destination"], "127.0.0.1:8019");
+    let subscription = ProviderStore::read_snapshot(&path)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == copilot.id)
+        .unwrap();
+    if provider_connections::copilot::platform_supported() {
+        let selected = choice(&copilot).unwrap();
+        assert_eq!(subscription.state, "authorizationRequired");
+        assert_eq!(selected["generation"], copilot.generation.to_string());
+        assert_eq!(selected["destination"], "GitHub Copilot at github.com");
+        assert_eq!(selected["local"], false);
+    } else {
+        assert_eq!(subscription.state, "unsupported");
+        assert!(choice(&copilot).is_none());
+    }
     assert_eq!(
         value["accounts"][0]["generation"],
         account.generation.to_string()
