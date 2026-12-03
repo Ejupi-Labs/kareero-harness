@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -53,8 +54,10 @@ class DisposableKeychainTests(unittest.TestCase):
     def test_isolates_then_restores_and_removes_owned_keychain(self):
         fake = SecurityFixture()
         with tempfile.TemporaryDirectory() as directory, patch.object(fixture, "security", fake):
+            stage = Path(directory) / "stage"
+            stage.mkdir()
             original = (fake.default, fake.search[:])
-            with fixture.disposable_keychain(directory) as target:
+            with fixture.disposable_keychain(stage) as target:
                 self.assertEqual((fake.default, fake.search), (str(target), [str(target)]))
                 self.assertTrue(target.is_file())
             self.assertEqual((fake.default, fake.search), original)
@@ -63,9 +66,11 @@ class DisposableKeychainTests(unittest.TestCase):
     def test_restores_after_exercise_failure(self):
         fake = SecurityFixture()
         with tempfile.TemporaryDirectory() as directory, patch.object(fixture, "security", fake):
+            stage = Path(directory) / "stage"
+            stage.mkdir()
             original = (fake.default, fake.search[:])
             with self.assertRaisesRegex(ValueError, "exercise"):
-                with fixture.disposable_keychain(directory) as target:
+                with fixture.disposable_keychain(stage) as target:
                     raise ValueError("exercise")
             self.assertEqual((fake.default, fake.search), original)
             self.assertFalse(target.exists())
@@ -73,19 +78,24 @@ class DisposableKeychainTests(unittest.TestCase):
     def test_restoration_failure_attempts_default_and_withholds_cleanup(self):
         fake = SecurityFixture()
         with tempfile.TemporaryDirectory() as directory, patch.object(fixture, "security", fake):
+            stage = Path(directory) / "stage"
+            stage.mkdir()
             original_default = fake.default
             with self.assertRaisesRegex(RuntimeError, "restoration unavailable"):
-                with fixture.disposable_keychain(directory) as target:
+                with fixture.disposable_keychain(stage) as target:
                     fake.fail_list_restore = True
             self.assertEqual(fake.default, original_default)
+            shutil.rmtree(stage)
             self.assertTrue(target.exists())
 
     def test_ambiguous_prior_state_prevents_mutation(self):
         fake = SecurityFixture()
         fake.search = [fake.default, fake.default]
         with tempfile.TemporaryDirectory() as directory, patch.object(fixture, "security", fake):
+            stage = Path(directory) / "stage"
+            stage.mkdir()
             with self.assertRaisesRegex(RuntimeError, "state unavailable"):
-                with fixture.disposable_keychain(directory):
+                with fixture.disposable_keychain(stage):
                     self.fail("unexpected entry")
             self.assertNotIn("create-keychain", fake.calls)
 

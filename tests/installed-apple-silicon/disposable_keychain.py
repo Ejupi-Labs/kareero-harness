@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import tempfile
 import uuid
 
 
@@ -38,10 +39,11 @@ def state():
 def disposable_keychain(stage):
     """Restore the prior default/search list even when the exercise fails."""
     stage = Path(stage).resolve(strict=True)
-    target = stage / "secure-entry.keychain-db"
-    if not stage.is_dir() or os.path.lexists(target):
+    if not stage.is_dir():
         raise RuntimeError("Keychain destination unavailable")
     previous_default, previous_search = state()
+    directory = Path(tempfile.mkdtemp(prefix=".kareero-keychain-", dir=stage.parent))
+    target = directory / "secure-entry.keychain-db"
     password = uuid.uuid4().hex + uuid.uuid4().hex
     identity = None
     attempted = False
@@ -79,3 +81,8 @@ def disposable_keychain(stage):
                 security("delete-keychain", target)
                 if os.path.lexists(target):
                     raise RuntimeError("Keychain cleanup unavailable")
+            if identity is not None or not os.path.lexists(target):
+                try:
+                    directory.rmdir()
+                except OSError:
+                    raise RuntimeError("Keychain cleanup unavailable") from None
