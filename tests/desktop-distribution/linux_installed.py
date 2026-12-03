@@ -211,7 +211,8 @@ def verify(earlier, later, window):
                   and answer["commitReceiptId"] == sent["commitReceiptId"], "The same listing receipt was not retained.")
         receiver()
         registration = snapshot(manifest)
-        if not (root / "older" / SECRET_HELPER).exists() and (root / "newer" / SECRET_HELPER).exists():
+        across_formats = not (root / "older" / SECRET_HELPER).exists() and (root / "newer" / SECRET_HELPER).exists()
+        if across_formats:
             collision = home / ".local/bin" / SECRET_HELPER
             collision.write_bytes(b"foreign program")
             collision.chmod(0o755)
@@ -227,6 +228,29 @@ def verify(earlier, later, window):
         command(["desktop-file-validate", next_["menu"]], env)
         graphics = optional_window(env) if window else {"menuLaunch": "not requested"}
         receiver()
+        if across_formats:
+            retained_manager = Path(next_["cli"]).resolve().parent / "linux_install.py"
+            check(retained_manager.is_relative_to(home) and retained_manager.parent.name == new,
+                  "Recovery target is outside the disposable release.")
+            older = json.loads(command(["kareero-distribution", "rollback"], env))
+            verify_helper("older")
+            check(older["revision"] == old and older["previous"]["revision"] == new, "Clean rollback lost the retained release.")
+            command(["kareero-distribution", "rollback"], env, ok=False)
+            # Use a fresh extraction of the verified newer archive as the recovery entry point.
+            check(unpack(later, root / "recovery") == new, "Recovery archive revision changed.")
+            recovery = [root / "recovery/linux_install.py", "rollback"]
+            original = retained_manager.read_bytes()
+            witness = home / "retained-manager-executed"
+            retained_manager.write_bytes(b'#!/bin/sh\n: > "$HOME/retained-manager-executed"\nexit 1\n')
+            command(recovery, env, ok=False)
+            check(not witness.exists() and status()["revision"] == old and snapshot(db) == baseline,
+                  "Recovery ran a changed manager or changed the active release.")
+            retained_manager.write_bytes(original)
+            restored = json.loads(command(recovery, env))
+            verify_helper("newer")
+            check(restored["revision"] == status()["revision"] == new and snapshot(db) == baseline and
+                  registration == snapshot(manifest), "Recovery lost the newer release or user data.")
+            receiver()
         # Corrupt only the uniquely owned NEW executable, never data or any user's real installation.
         cli = Path(next_["cli"]).resolve(strict=True)
         check(cli.is_relative_to(home) and cli.parent.name == new, "Not an owned disposable release.")
@@ -246,6 +270,7 @@ def verify(earlier, later, window):
                 "syntheticGoal": first["goalId"], "draftDatabaseIdentityAndBytesRetained": True,
                 "desktopMenuAndCliDiscovery": True, "registeredOriginAndFramedReceiver": True,
                 "credentialHelperDiscoveryAndRollback": (root / "newer" / SECRET_HELPER).is_file(),
+                "retainedReleaseRestoredFromVerifiedArchive": across_formats,
                 "actualChromeHandshake": "not measured", "corruptProgramDetectedAndRecovered": True,
                 "installedWindow": graphics}
 

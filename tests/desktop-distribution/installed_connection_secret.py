@@ -84,7 +84,26 @@ def lookup(reference, keychain):
     return run(["security", "find-generic-password", "-s", SERVICE, "-a", reference, "-w", keychain])
 
 
-def verify(helper, store, keychain):
+def switch_with_stored_credential(helper, store, reference, secret, recovery_installer):
+    status = run(["kareero-distribution", "status"])
+    assert status.returncode == 0
+    installed = json.loads(status.stdout)
+    assert installed["previous"] and installed["previous"]["revision"] != installed["revision"]
+    data = store.read_bytes()
+    binary = Path(helper).read_bytes()
+    older = run(["kareero-distribution", "rollback"])
+    assert older.returncode == 0 and json.loads(older.stdout)["revision"] == installed["previous"]["revision"]
+    assert shutil.which(HELPER) is None and store.read_bytes() == data
+    found = lookup(reference, None)
+    assert found.returncode == 0 and found.stdout.strip() == secret
+    restored = run([recovery_installer, "rollback"])
+    assert restored.returncode == 0 and json.loads(restored.stdout)["revision"] == installed["revision"]
+    assert shutil.which(HELPER) == helper and Path(helper).read_bytes() == binary and store.read_bytes() == data
+    found = lookup(reference, None)
+    assert found.returncode == 0 and found.stdout.strip() == secret
+
+
+def verify(helper, store, keychain, recovery_installer):
     assert os.getuid() == os.geteuid() != 0 and not store.exists() and store.parent.is_dir()
     secret = ("synthetic-private-fixture-" + uuid.uuid4().hex).encode()
     result = hidden_entry([helper, "add-openai", "--store", store, "--model", "synthetic-model"], secret)
@@ -101,6 +120,8 @@ def verify(helper, store, keychain):
         reference = json.loads(config)["route"]["credential_ref"]
         found = lookup(reference, keychain)
         assert found.returncode == 0 and found.stdout.strip() == secret, "Vault entry did not match"
+        if recovery_installer:
+            switch_with_stored_credential(helper, store, reference, secret, recovery_installer)
     finally:
         removed = run(args)
         assert secret not in removed.stdout + removed.stderr
@@ -113,8 +134,11 @@ def verify(helper, store, keychain):
         assert secret not in leaf.read_bytes(), "Credential appeared in connection storage"
     status = run([helper, "status", "--store", store])
     assert status.returncode == 0 and json.loads(status.stdout)["state"] == "none"
-    print(json.dumps({"system": sys.platform, "installedHelper": True, "hiddenInput": True,
-                      "vaultRoundTrip": True, "removed": True, "catalogSecretAbsent": True}))
+    result = {"system": sys.platform, "installedHelper": True, "hiddenInput": True,
+              "vaultRoundTrip": True, "removed": True, "catalogSecretAbsent": True}
+    if recovery_installer:
+        result["credentialRetainedAcrossProgramSwitches"] = True
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":
@@ -122,13 +146,14 @@ if __name__ == "__main__":
     parser.add_argument("--store", type=Path, required=True, help="New catalog in the disposable profile")
     parser.add_argument("--app", type=Path, help="Installed macOS app path")
     parser.add_argument("--keychain", type=Path, help="Disposable macOS default keychain")
+    parser.add_argument("--recovery-installer", type=Path, help="Installer from a verified newer Linux archive")
     args = parser.parse_args()
     if sys.platform == "linux" and args.app is None and args.keychain is None:
         assert os.environ.get("DBUS_SESSION_BUS_ADDRESS") and os.environ.get("XDG_DATA_HOME")
         helper = shutil.which(HELPER)
         assert helper and Path(helper) == Path.home() / ".local/bin" / HELPER
         keychain = None
-    elif sys.platform == "darwin" and args.app and args.keychain:
+    elif sys.platform == "darwin" and args.app and args.keychain and args.recovery_installer is None:
         app = args.app.resolve(strict=True)
         helper = app / "Contents/MacOS" / HELPER
         keychain = args.keychain.resolve(strict=True)
@@ -136,4 +161,5 @@ if __name__ == "__main__":
         assert Path(run(["security", "default-keychain"]).stdout.decode().strip().strip('"')).resolve() == keychain
     else:
         parser.error("Use an isolated Linux Secret Service or supply the installed app and disposable default Keychain.")
-    verify(helper, args.store.resolve(), keychain)
+    recovery = args.recovery_installer.resolve(strict=True) if args.recovery_installer else None
+    verify(helper, args.store.resolve(), keychain, recovery)

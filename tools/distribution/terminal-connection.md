@@ -29,3 +29,5 @@ To remove the local connection and its stored key, use its ID and current genera
 ```
 
 After an interrupted operation, use `"$helper" status --store "$store"`. Inspect the current connections before acknowledging an unresolved request with `"$helper" acknowledge --store "$store" --request-id REQUEST_ID`. Start another change only after reviewing the outcome.
+
+On Linux, if you roll back to an older Kareero without the terminal helper, verify the newer archive against its published SHA-256 again. Extract a fresh copy and run `./linux_install.py rollback` from the extracted directory to select the retained release with the helper. Your catalog and existing credential stay with your profile across both switches.
