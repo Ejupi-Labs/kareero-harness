@@ -1,0 +1,406 @@
+use super::*;
+use crate::{
+    application_packet as packet, packet_export,
+    profile_fact_store::ProfileFactStore,
+    profile_facts::{ConfirmationInput, ConfirmationResult, ProfileFact, normalize},
+};
+use packet::{FactWording, PacketDraft, PacketReviews, VersionId};
+use std::fs;
+use uuid::Uuid;
+
+fn fact(f: &Fixture, old: Option<&ProfileFact>, contribution: &str) -> ProfileFact {
+    let input = normalize(ConfirmationInput {
+        request_id: Uuid::new_v4().to_string(),
+        fact_id: old.map(|f| f.id.clone()),
+        expected_revision: old.map(|f| f.revision.clone()),
+        kind: "project".into(),
+        contribution: contribution.into(),
+        source: "Private field notebook, page 17".into(),
+    })
+    .unwrap();
+    match ProfileFactStore::new(f.dir.path()).confirm(input).unwrap() {
+        ConfirmationResult::Committed { current_fact, .. } => current_fact,
+        _ => panic!("expected confirmation"),
+    }
+}
+fn input(f: &Fixture, scope: GetInput) -> PacketDraft {
+    let chosen = packet::context(f.dir.path(), scope)
+        .unwrap()
+        .postings
+        .remove(0);
+    PacketDraft{selection:chosen.selection,base_version:0,name:"Alex Marin".into(),contact:"alex@example.invalid".into(),narrative:"I would like to bring my fieldwork experience to the water quality team and learn how your team interprets seasonal changes.".into(),narrative_approved:true,facts:vec![]}
+}
+fn wording(f: &ProfileFact) -> FactWording {
+    FactWording {
+        id: f.id.clone(),
+        revision: f.revision.clone(),
+        cv: f.contribution.clone(),
+        letter: f.contribution.clone(),
+        wording_approved: false,
+    }
+}
+fn scope(v: &SavedVacancy) -> GetInput {
+    GetInput {
+        goal_id: v.goal_id.clone(),
+        vacancy_id: v.vacancy_id.clone(),
+    }
+}
+fn id(v: &packet::PacketVersion) -> VersionId {
+    VersionId {
+        goal_id: v.operation.goal_id.clone(),
+        vacancy_id: v.operation.vacancy_id.clone(),
+        operation_id: v.operation.operation_id.clone(),
+    }
+}
+fn sample(f: &Fixture) -> (SavedVacancy, PacketDraft, ProfileFact) {
+    let vacancy = f.keep(&f.search(FIRST));
+    let fact = fact(
+        f,
+        None,
+        "I analysed water samples from three local streams and documented the seasonal differences.",
+    );
+    let mut d = input(f, scope(&vacancy));
+    d.facts.push(wording(&fact));
+    (vacancy, d, fact)
+}
+#[test]
+fn missing_evidence_and_unapproved_changes_ask_questions_without_writing() {
+    let f = Fixture::new();
+    let dir = f.dir.path();
+    let v = f.keep(&f.search(FIRST));
+    let mut d = input(&f, scope(&v));
+    d.narrative.clear();
+    let r = PacketReviews::default();
+    let p = r.preview(dir, d.clone()).unwrap();
+    assert_eq!(p.questions.len(), 3);
+    assert!(p.operation.is_none());
+    let confirmed = fact(&f, None, "Compared soil and water samples.");
+    let mut pick = wording(&confirmed);
+    pick.letter = "Wrote a comparison of the samples.".into();
+    d.facts.push(pick);
+    d.narrative = "I want to work on water quality.".into();
+    let p = r.preview(dir, d.clone()).unwrap();
+    assert!(p.questions.iter().any(|q| q.contains("revised wording")));
+    assert!(p.operation.is_none());
+    assert!(!dir.join("application-packets.sqlite3").exists());
+    assert!(!dir.join("application-exports").exists());
+}
+#[test]
+fn immutable_versions_replay_on_cold_return_and_export_the_selected_review() {
+    let f = Fixture::new();
+    let dir = f.dir.path();
+    let (v, mut d, _) = sample(&f);
+    let r = PacketReviews::default();
+    let a = r.preview(dir, d.clone()).unwrap().operation.unwrap();
+    let b = r.preview(dir, d.clone()).unwrap().operation.unwrap();
+    let first = r.save(dir, a.clone()).unwrap();
+    assert_eq!(r.save(dir, b).unwrap_err().code, "packet_conflict");
+    let cold = PacketReviews::default();
+    assert_eq!(cold.save(dir, a.clone()).unwrap(), first);
+    assert_eq!(packet::check(dir, &a).unwrap(), Some(first.clone()));
+    let mut wrong = id(&first);
+    wrong.goal_id = SECOND.into();
+    assert!(packet_export::version_documents(dir, &wrong).is_err());
+    d.base_version = 1;
+    d.narrative = "My edited motivation for the second version.".into();
+    let p = r.preview(dir, d).unwrap();
+    let second = r.save(dir, p.operation.unwrap()).unwrap();
+    assert_eq!(second.version, 2);
+    let ctx = packet::context(dir, scope(&v)).unwrap();
+    assert_eq!(
+        ctx.history.iter().map(|h| h.version).collect::<Vec<_>>(),
+        [2, 1]
+    );
+    let bytes = packet_export::version_documents(dir, &id(&first)).unwrap();
+    assert_eq!(bytes.version, first);
+    assert!(!dir.join("application-exports").exists());
+    let exported = packet_export::export(dir, &id(&first)).unwrap();
+    let copy = packet_export::export(dir, &id(&first)).unwrap();
+    assert_ne!(exported.cv, copy.cv);
+    assert_eq!(fs::read(&exported.cv).unwrap(), bytes.cv);
+    assert_eq!(fs::read(&exported.letter).unwrap(), bytes.letter);
+    assert_ne!(
+        bytes.letter,
+        packet_export::version_documents(dir, &id(&second))
+            .unwrap()
+            .letter
+    );
+    assert!(
+        zip::ZipArchive::new(std::io::Cursor::new(bytes.cv))
+            .unwrap()
+            .by_name("word/document.xml")
+            .is_ok()
+    );
+}
+#[test]
+fn a_fact_edit_before_save_requires_review_and_one_after_validation_preserves_the_original() {
+    let f = Fixture::new();
+    let dir = f.dir.path();
+    let (_, mut d, original) = sample(&f);
+    let r = PacketReviews::default();
+    let stale = r.preview(dir, d.clone()).unwrap().operation.unwrap();
+    let changed = fact(
+        &f,
+        Some(&original),
+        "Revised and documented every water sample.",
+    );
+    assert_eq!(r.save(dir, stale).unwrap_err().code, "stale_fact");
+    assert!(!dir.join("application-packets.sqlite3").exists());
+    d.facts = vec![wording(&changed)];
+    let op = r.preview(dir, d).unwrap().operation.unwrap();
+    let version = r
+        .save_checked(dir, op, || {
+            fact(&f, Some(&changed), "Archived the corrected dataset.");
+        })
+        .unwrap();
+    assert_eq!(version.reviewed.facts, [changed]);
+    assert!(
+        version
+            .reviewed
+            .documents
+            .cv
+            .iter()
+            .any(|p| p.text.contains("Revised and documented"))
+    );
+}
+#[test]
+fn consent_attaches_to_the_observed_posting_and_stale_or_unassigned_sources_are_rejected() {
+    let f = Fixture::new();
+    let dir = f.dir.path();
+    let read = f.search(FIRST);
+    let v = f.keep(&read);
+    let r = PacketReviews::default();
+    let mut d = input(&f, scope(&v));
+    d.facts
+        .push(wording(&fact(&f, None, "Reviewed water samples.")));
+    let op = r.preview(dir, d).unwrap().operation.unwrap();
+    f.detail(&read, 200, detail("Changed water research role", true));
+    assert_eq!(r.save(dir, op).unwrap_err().code, "stale_evidence");
+    let browser =
+        super::assessment_tests::sent_browser_listing(&f, Some("Field research on water quality."));
+    let scope = || super::assessment_tests::browser_scope(FIRST, &browser);
+    assert!(packet::context(dir, scope()).is_err());
+    super::assessment_tests::attach(&f, &browser);
+    let mut d = input(&f, scope());
+    d.facts
+        .push(wording(&fact(&f, None, "Mapped three stream basins.")));
+    let p = r.preview(dir, d).unwrap();
+    assert_eq!(
+        p.reviewed.source.browser_observation.as_ref(),
+        Some(&browser)
+    );
+    assert!(r.save(dir, p.operation.unwrap()).is_ok());
+}
+#[test]
+fn a_new_posting_committed_after_its_recheck_keeps_the_reviewed_evidence_in_the_packet() {
+    let f = Fixture::new();
+    let dir = f.dir.path();
+    let read = f.search(FIRST);
+    let kept = f.keep(&read);
+    let reviews = PacketReviews::default();
+    let mut draft = input(&f, scope(&kept));
+    draft
+        .facts
+        .push(wording(&fact(&f, None, "Reviewed water samples.")));
+    let preview = reviews.preview(dir, draft).unwrap();
+    let saved = reviews
+        .save_checked(dir, preview.operation.unwrap(), || {
+            f.detail(&read, 200, detail("Revised catchment analyst", false));
+        })
+        .unwrap();
+    assert_eq!(saved.reviewed, preview.reviewed);
+    let current = packet::context(dir, scope(&kept))
+        .unwrap()
+        .postings
+        .remove(0);
+    assert_eq!(current.source.listing_title, "Revised catchment analyst");
+    assert_ne!(
+        saved.reviewed.draft.selection.revision,
+        current.selection.revision
+    );
+    assert_eq!(saved.reviewed.source.listing_title, kept.lead.title);
+    assert_eq!(packet::get(dir, &id(&saved)).unwrap(), Some(saved));
+}
+#[test]
+fn contention_and_failed_second_file_preserve_the_first_version_and_export() {
+    let f = Fixture::new();
+    let dir = f.dir.path();
+    let (_, mut d, _) = sample(&f);
+    let r = PacketReviews::default();
+    let first = r
+        .save(dir, r.preview(dir, d.clone()).unwrap().operation.unwrap())
+        .unwrap();
+    let retained = packet_export::export(dir, &id(&first)).unwrap();
+    let result = packet_export::version_documents(dir, &id(&first)).unwrap();
+    let root = dir.join("application-exports");
+    let failed = packet_export::publish(dir, &result, |p, b| {
+        if p.ends_with("Cover letter.docx") {
+            Err(std::io::Error::other("synthetic write failure"))
+        } else {
+            fs::write(p, b)
+        }
+    });
+    assert_eq!(failed.unwrap_err().code, "packet_export_unavailable");
+    assert_eq!(root.read_dir().unwrap().count(), 1);
+    assert_eq!(fs::read(retained.cv).unwrap(), result.cv);
+    assert_eq!(fs::read(retained.letter).unwrap(), result.letter);
+    d.base_version = 1;
+    d.narrative = "I want to work in monitored catchments near Zürich.".into();
+    let op = r.preview(dir, d).unwrap().operation.unwrap();
+    let writer = Connection::open(dir.join("application-packets.sqlite3")).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(r.save(dir, op.clone()).is_err());
+    assert!(packet::check(dir, &op).unwrap().is_none());
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(r.save(dir, op.clone()).unwrap().version, 2);
+    assert_eq!(r.save(dir, op).unwrap().version, 2);
+}
+#[test]
+#[ignore = "Retain an explicitly requested synthetic Word-export sample"]
+fn retain_synthetic_word_documents() {
+    let f = Fixture::new();
+    let (_, mut d, _) = sample(&f);
+    let dir = f.dir.path();
+    d.facts[0].cv =
+        "Analysed water samples from three local streams and documented seasonal differences."
+            .into();
+    d.facts[0].letter="For a recent field project, I analysed samples from three streams and documented how the results changed with the seasons.".into();
+    d.facts[0].wording_approved = true;
+    let r = PacketReviews::default();
+    let preview = r.preview(dir, d).unwrap();
+    let saved = r.save(dir, preview.operation.unwrap()).unwrap();
+    let result = packet_export::export(dir, &id(&saved)).unwrap();
+    let destination = tempfile::Builder::new()
+        .prefix("kareero-packet-example-")
+        .tempdir()
+        .unwrap();
+    fs::copy(result.cv, destination.path().join("CV.docx")).unwrap();
+    fs::copy(result.letter, destination.path().join("Cover letter.docx")).unwrap();
+    fs::write(
+        destination.path().join("review.json"),
+        serde_json::to_vec_pretty(&saved.reviewed.documents).unwrap(),
+    )
+    .unwrap();
+    println!("Synthetic packet: {}", destination.keep().display());
+}
+
+#[test]
+#[ignore = "Requires a fresh paired synthetic HTTPS receiver"]
+fn deliver_saved_word_packet_to_paired_receiver() {
+    use crate::{
+        application_actions as actions, application_commands, controlled_portal::ControlledPortal,
+    };
+    let pairing = std::path::PathBuf::from(
+        std::env::var_os("KAREERO_TEST_PORTAL_PAIRING").expect("owned test pairing required"),
+    );
+    let fixture = Fixture::in_directory(tempfile::tempdir_in(pairing.parent().unwrap()).unwrap());
+    let dir = fixture.dir.path();
+    let (_, draft, _) = sample(&fixture);
+    let packets = PacketReviews::default();
+    let saved = packets
+        .save(dir, packets.preview(dir, draft).unwrap().operation.unwrap())
+        .unwrap();
+    fs::copy(pairing, dir.join("controlled-portal.json")).unwrap();
+    let form = actions::ApplicationForm {
+        name: "Alex Marin".into(),
+        reply_address: "alex@example.invalid".into(),
+        message: "Please review the enclosed water research application.".into(),
+    };
+    let review = application_commands::review_packet(dir, id(&saved), form).unwrap();
+    assert!(actions::application_history(dir).unwrap().is_empty());
+    assert!(!dir.join("application-actions.sqlite3").exists());
+    let bytes = packet_export::version_documents(dir, &id(&saved)).unwrap();
+    use sha2::{Digest, Sha256};
+    for (doc, expected) in review
+        .preview
+        .documents
+        .iter()
+        .zip([bytes.cv, bytes.letter])
+    {
+        assert_eq!(doc.sha256, format!("{:x}", Sha256::digest(expected)));
+        assert!(
+            doc.paragraphs
+                .iter()
+                .all(|p| !p.contains("Private field notebook"))
+        );
+    }
+    let approved = actions::approve(dir, &review).unwrap();
+    let authority = actions::approved(dir, &approved.attempt_id, &approved.preview_id).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let lose_reply = std::env::var_os("KAREERO_TEST_LOST_RECEIPT").is_some();
+    let item = runtime.block_on(async {
+        let portal = ControlledPortal::open(dir).unwrap();
+        let reply = actions::dispatch(dir, &authority, &portal).await;
+        let item = if lose_reply {
+            assert_eq!(reply.unwrap_err(), "portal_unconfirmed");
+            let rows = actions::application_history(dir).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].state, actions::ActionState::Unconfirmed);
+            rows.into_iter().next().unwrap()
+        } else {
+            let item = reply.unwrap();
+            assert_eq!(item.state, actions::ActionState::Sent);
+            item
+        };
+        assert!(actions::dispatch(dir, &authority, &portal).await.is_err());
+        item
+    });
+    assert_eq!(
+        actions::stored_review(dir, &item.attempt_id, &item.preview_id).unwrap(),
+        review.preview
+    );
+    let name = dir.file_name().unwrap().to_os_string();
+    let _owned_by_caller = fixture.dir.keep();
+    let result_file =
+        std::env::var_os("KAREERO_TEST_PORTAL_RESULT").expect("owned result path required");
+    let result = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(result_file)
+        .unwrap();
+    serde_json::to_writer(
+        result,
+        &serde_json::json!({"summary":item,"documents":review.preview.documents,"profile":name.to_str().unwrap()}),
+    )
+    .unwrap();
+}
+
+#[test]
+#[ignore = "Cold reader of the owned application delivery test"]
+fn check_saved_word_delivery_after_restart() {
+    use crate::application_actions as actions;
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("KAREERO_TEST_REOPEN_PROFILE").expect("owned profile required"),
+    );
+    let prior = actions::application_history(&dir).unwrap();
+    assert_eq!(prior.len(), 1);
+    let item = &prior[0];
+    assert_eq!(
+        item.attempt_id,
+        std::env::var("KAREERO_TEST_ORIGINAL_ATTEMPT").unwrap()
+    );
+    assert_eq!(
+        item.preview_id,
+        std::env::var("KAREERO_TEST_ORIGINAL_PREVIEW").unwrap()
+    );
+    let resolved = tauri::async_runtime::block_on(actions::reconcile(
+        &dir,
+        &item.attempt_id,
+        &item.preview_id,
+    ))
+    .unwrap();
+    assert_eq!(resolved.state, actions::ActionState::Sent);
+    let after = actions::application_history(&dir).unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].receipt, resolved.receipt);
+    let output = std::env::var_os("KAREERO_TEST_COLD_RECEIPT").unwrap();
+    let file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(output)
+        .unwrap();
+    serde_json::to_writer(file, &resolved.receipt.unwrap()).unwrap();
+}

@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-reviewed-applications"
+description = "Review and explicitly approve an exact saved application packet for the paired controlled portal."
+commands.allow = ["prepare_application_review","dismiss_application_review","approve_application_review","resume_application_send","check_application_send","stop_application_send","fence_application_send","retry_application_send","list_application_history","read_approved_application","review_portal_checkpoint"]

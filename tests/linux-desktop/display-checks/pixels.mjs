@@ -66,7 +66,7 @@ export function compareArt(firstBytes, secondBytes, view, art) {
   return {width:a.width,height:a.height,crop:{left,top,right,bottom},changed,orangeA,orangeB,paleA,paleB};
 }
 
-// An artwork-only, two-color classification: no raw window or arbitrary colors leave A6.
+// An artwork-only, two-color classification: no raw window or arbitrary colors leave displayChecks.
 export function deriveArtwork(bytes,view,art) {
   const p=decodePng(bytes),sx=p.width/view.width,sy=p.height/view.height;
   if(!art || Math.abs(sx-sy)>.02 || sx<.5 || sx>4 || art.x<0 || art.y<0 || art.width<=0 || art.height<=0 || art.x+art.width>view.width || art.y+art.height>view.height) throw Error('Artwork proof mapping unavailable');

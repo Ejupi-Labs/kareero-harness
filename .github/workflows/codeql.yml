@@ -2,7 +2,10 @@ name: CodeQL
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - kar22-profile-fact-draft
+      - 'feature/*'
   pull_request:
     branches: [main]
   workflow_dispatch:

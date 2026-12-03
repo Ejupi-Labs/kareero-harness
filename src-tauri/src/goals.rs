@@ -40,6 +40,24 @@ pub struct GetGoalInput {
     pub id: String,
 }
 
+fn optional_nonnull<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListSavedGoalsInput {
+    #[serde(default, deserialize_with = "optional_nonnull")]
+    pub after_goal_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedGoalPage {
+    pub goals: Vec<GoalSummary>,
+    pub next_goal_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateGoalInput {

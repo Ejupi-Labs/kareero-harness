@@ -1,0 +1,28 @@
+Kareero for Windows ARM64
+
+This distribution is unsigned. The desktop uses Microsoft Edge WebView2 Runtime.
+
+Extract the whole ZIP. Run Kareero Setup.exe to install in your current user's
+LocalAppData\Programs\Kareero folder. From PowerShell you can also run
+
+    & '.\Kareero Setup.exe' install
+
+Setup prints the installed desktop and CLI paths. Open Kareero.exe from the
+installation directory. Run .\kareero-cli.exe --help to discover the CLI
+commands. The stable paths work after an upgrade.
+
+To install a later release, extract its ZIP separately and run its setup.
+Close the desktop before switching versions. Run the installed setup to check
+the selected build, or run the following command there to restore the previous
+programs.
+
+    & '.\Kareero Setup.exe' rollback
+
+The installer leaves goal records, career facts and application documents in the
+desktop's current-user app-data directory. A program rollback preserves the
+latest data. An older app requires a compatible data schema.
+
+For a separate installation under your account, supply --root and an empty
+directory beneath LocalAppData. This selects the installed program files.
+Kareero's application data still belongs to the same current-user profile.
+Windows browser pairing is unavailable in this distribution.

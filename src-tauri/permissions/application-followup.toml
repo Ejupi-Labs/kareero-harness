@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-application-followup"
+description = "Read original local application history and record local replies, interviews, and reminders."
+commands.allow = ["list_application_followup_history", "get_application_followup", "save_application_followup", "check_application_followup"]

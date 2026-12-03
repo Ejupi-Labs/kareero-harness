@@ -1,0 +1,52 @@
+.directions {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.directions .direction-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 1.25rem;
+  margin-block: 1.5rem;
+}
+.directions .direction-option {
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+.directions .direction-option legend {
+  padding-inline: 0.35rem;
+  font-weight: 650;
+}
+.directions .direction-option blockquote {
+  margin-inline: 0;
+  padding-inline-start: 0.8rem;
+  border-inline-start: 2px solid currentColor;
+  white-space: pre-line;
+}
+.directions input,
+.directions select,
+.directions textarea {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.directions select {
+  width: 100%;
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  padding: 0.7rem 0.8rem;
+}
+.directions select:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+.directions .button {
+  margin: 0.25rem 0.4rem 0.25rem 0;
+  white-space: normal;
+}

@@ -1,0 +1,194 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { mountGoalDraftReview } from './goal-draft-review';
+import { createDraftAdapter, type DraftReceipt } from './local-goal-drafts';
+import { mountApp } from './main';
+import { createGoalAdapter, type Invoke } from './local-goals';
+import { createSearchAdapter } from './local-search';
+const pending: DraftReceipt = {
+  version: 1,
+  requestId: '2250f33c-1d3d-41de-8625-467ae2f927ef',
+  goalId: 'a506a4ff-fd90-4c79-8ddb-1a11953f1003',
+  title: 'Original',
+  aim: 'Working locally',
+  status: 'pending',
+};
+const final = { ...pending, title: 'Edited title', aim: 'First\nSecond', status: 'confirmed' as const };
+const root = document.createElement('main');
+function byText(text: string) {
+  const result = [...root.querySelectorAll('button')].find((b) => b.textContent === text);
+  if (!result) throw new Error('Missing button ' + text);
+  return result;
+}
+const flush = async () => {
+  for (let turn = 0; turn < 12; turn++) await Promise.resolve();
+};
+afterEach(() => {
+  root.replaceChildren();
+  root.remove();
+  vi.useRealTimers();
+});
+it('recovers the exact edited saved goal from an unanswered confirmation in the normal desktop route', async () => {
+  document.body.append(root);
+  vi.useFakeTimers();
+  const native = vi.fn<Invoke>().mockImplementation(async (command) => {
+    if (command === 'read_pending_goal_draft') return pending;
+    if (command === 'confirm_goal_draft') return new Promise(() => {});
+    if (command === 'check_goal_draft') return final;
+    throw new Error('unexpected command');
+  });
+  const goalNative = vi.fn<Invoke>().mockImplementation(async (command) => {
+    if (command === 'get_today') return { recentGoal: null };
+    if (command === 'get_goal')
+      return {
+        id: pending.goalId,
+        title: final.title,
+        aim: final.aim,
+        createdAt: '2026-11-29T13:40:00.123Z',
+      };
+    throw new Error('unexpected');
+  });
+  const search = vi.fn<Invoke>().mockImplementation(async (command) => {
+    if (command === 'get_goal_search') return { status: 'absent' };
+    if (command === 'return_to_goal_search') return { goalId: final.goalId, checkpoint: null, attempts: [] };
+    throw new Error('Unexpected search command');
+  });
+  const app = mountApp(root, {
+    entrance: false,
+    draftAdapter: createDraftAdapter(native, 20),
+    adapter: createGoalAdapter(goalNative),
+    searchAdapter: createSearchAdapter(search),
+  });
+  try {
+    await flush();
+    byText('Review goal draft').click();
+    await flush();
+    expect(root.textContent).toContain(pending.requestId);
+    expect(root.textContent).toContain(pending.goalId);
+    root.querySelector<HTMLInputElement>('form input')!.value = ' Edited title ';
+    root.querySelector('textarea')!.value = 'First\nSecond';
+    byText('Confirm and save goal').click();
+    await vi.advanceTimersByTimeAsync(21);
+    expect(native).toHaveBeenCalledWith('confirm_goal_draft', {
+      input: { requestId: pending.requestId, goalId: pending.goalId, title: final.title, aim: final.aim },
+    });
+    expect(byText('Check this request')).toBe(document.activeElement);
+    byText('Check this request').click();
+    await flush();
+    expect(native).toHaveBeenCalledWith('check_goal_draft', { requestId: pending.requestId });
+    for (const field of [final.requestId, final.goalId, final.title, final.aim])
+      expect(root.textContent).toContain(field);
+    expect(root.querySelector('.goal-aim')?.textContent).toBe('Aim First\nSecond');
+    byText('Open saved goal').click();
+    await flush();
+    expect(goalNative).toHaveBeenCalledWith('get_goal', { input: { id: final.goalId } });
+    expect(root.textContent).toContain('Search');
+    expect(root.textContent).toContain(final.title);
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(search).toHaveBeenCalledWith('get_goal_search', { input: { goalId: final.goalId } });
+    expect(search).toHaveBeenCalledWith('return_to_goal_search', { goalId: final.goalId, command: { kind: 'read' } });
+    expect(native.mock.calls.filter(([cmd]) => cmd === 'confirm_goal_draft')).toHaveLength(1);
+  } finally {
+    app.dispose();
+  }
+});
+it('keeps an unavailable read separate from empty and rejects a different identity on recovery', async () => {
+  document.body.append(root);
+  const responses = vi
+    .fn<Invoke>()
+    .mockResolvedValueOnce(pending)
+    .mockRejectedValueOnce(new Error('unknown'))
+    .mockResolvedValueOnce({ ...final, goalId: '783a6085-9d8c-4a3b-9742-660366315384' })
+    .mockResolvedValueOnce(final);
+  const open = vi.fn();
+  const review = mountGoalDraftReview(root, createDraftAdapter(responses), vi.fn(), open, {
+    requestId: null,
+  });
+  try {
+    await flush();
+    byText('Confirm and save goal').click();
+    await flush();
+    byText('Check this request').click();
+    await flush();
+    expect(root.textContent).toContain('Couldn’t check');
+    expect(root.textContent).not.toContain('Open saved goal');
+    byText('Try checking again').click();
+    await flush();
+    byText('Open saved goal').click();
+    expect(open).toHaveBeenCalledWith(final.goalId);
+  } finally {
+    review.dispose();
+  }
+});
+it('does not send invalid fields and declines only the original selection', async () => {
+  document.body.append(root);
+  const native = vi
+    .fn<Invoke>()
+    .mockResolvedValueOnce(pending)
+    .mockResolvedValueOnce({ ...pending, status: 'declined' });
+  const review = mountGoalDraftReview(root, createDraftAdapter(native), vi.fn(), vi.fn(), {
+    requestId: null,
+  });
+  try {
+    await flush();
+    const title = root.querySelector<HTMLInputElement>('form input')!;
+    title.value = ' ';
+    byText('Confirm and save goal').click();
+    await flush();
+    expect(title).toBe(document.activeElement);
+    expect(native).toHaveBeenCalledTimes(1);
+    byText('Decline draft').click();
+    await flush();
+    expect(native).toHaveBeenCalledWith('decline_goal_draft', {
+      input: { requestId: pending.requestId, goalId: pending.goalId },
+    });
+    expect(root.textContent).toContain('Draft declined.');
+    expect(root.textContent).not.toContain('Open saved goal');
+  } finally {
+    review.dispose();
+  }
+});
+it('bounds all four native calls, including both readbacks', async () => {
+  vi.useFakeTimers();
+  const adapter = createDraftAdapter(() => new Promise(() => {}), 10);
+  const outcomes = Promise.allSettled([
+    adapter.pending(),
+    adapter.check(pending.requestId),
+    adapter.confirm(final),
+    adapter.decline(pending),
+  ]);
+  await vi.advanceTimersByTimeAsync(11);
+  expect((await outcomes).map((r) => r.status)).toEqual(['rejected', 'rejected', 'rejected', 'rejected']);
+});
+
+it('can check an earlier confirmed request after restart while another draft is waiting', async () => {
+  document.body.append(root);
+  const other: DraftReceipt = {
+    ...pending, requestId: '4b9e8a7c-261b-46ed-816c-cd01df1f6c68',
+    goalId: 'df76f525-8850-48b0-98a6-1271dcbfcc36', title: 'Unrelated waiting draft',
+  };
+  const read = vi.fn<Invoke>().mockImplementation(async (command, args) => {
+    if (command === 'read_pending_goal_draft') return other;
+    if (command === 'check_goal_draft' && args?.requestId === final.requestId) return final;
+    throw new Error('unexpected operation');
+  });
+  const open = vi.fn();
+  const review = mountGoalDraftReview(root, createDraftAdapter(read), vi.fn(), open, { requestId: null });
+  try {
+    await flush();
+    expect(root.querySelector<HTMLInputElement>('form input')!.value).toBe(other.title);
+    root.querySelector('summary')!.click();
+    root.querySelector<HTMLInputElement>('details input')!.value = final.requestId;
+    byText('Check request').click();
+    await flush();
+    for (const field of [final.requestId, final.goalId, final.title, final.aim]) expect(root.textContent).toContain(field);
+    byText('Open saved goal').click();
+    expect(open).toHaveBeenCalledWith(final.goalId);
+    byText('Check for another draft').click();
+    await flush();
+    expect(root.querySelector<HTMLInputElement>('form input')!.value).toBe(other.title);
+    expect(read.mock.calls.map(([command]) => command)).toEqual([
+      'read_pending_goal_draft', 'check_goal_draft', 'read_pending_goal_draft',
+    ]);
+  } finally { review.dispose(); }
+});

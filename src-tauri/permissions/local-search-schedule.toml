@@ -1,0 +1,11 @@
+[[permission]]
+identifier = "allow-local-search-schedule"
+description = "Review and manage one saved goal's local listing schedule from the bundled main window."
+commands.allow = [
+  "get_local_search_schedule",
+  "prepare_local_search_grant",
+  "dismiss_local_search_grant",
+  "grant_local_search",
+  "change_local_search_schedule",
+  "check_saved_listings",
+]

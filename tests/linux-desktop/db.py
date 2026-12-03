@@ -10,7 +10,7 @@ def main():
     if len(sys.argv) != 3 or sys.argv[1] not in ('read', 'lock'):
         raise ValueError('DB_ARGUMENTS')
     path = Path(sys.argv[2])
-    base = Path(os.environ['KAR13_WORK']) / 'profiles' / 'core' / 'data'
+    base = Path(os.environ['KAREERO_DESKTOP_WORK']) / 'profiles' / 'core' / 'data'
     expected = base / 'com.ejupilabs.kareero' / 'goals.sqlite3'
     if path != expected or path.is_symlink() or not path.is_file():
         raise ValueError('DB_PATH')

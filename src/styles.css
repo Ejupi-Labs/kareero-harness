@@ -119,3 +119,57 @@ input[readonly], textarea[readonly] { background: var(--soft); }
   .button, input, textarea, .saved-goal, .feedback { border: 1px solid ButtonText; }
   :focus-visible { outline-color: Highlight; }
 }
+
+/* Career profile shares the existing workspace controls and surfaces. */
+.profile { max-width: 48rem; }
+.profile-actions { margin-top: 1.75rem; }
+.profile-list { margin-top: 2rem; }
+.profile-fact { padding: 1.25rem 0; border-top: 1px solid var(--border); }
+.profile-fact .button { margin-top: 1rem; }
+.profile-text { margin-top: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.profile-source { margin-top: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.profile-discard { margin-top: 1rem; }
+.profile select { width: 100%; max-width: 100%; border: 1px solid #85756b; border-radius: .4rem; padding: .7rem .8rem; background: var(--surface); color: var(--ink); font: inherit; }
+.profile select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.browser-inbox select, .manual-listings select { width: 100%; max-width: 100%; padding: .7rem .8rem; border: 1px solid var(--border); border-radius: .4rem; color: var(--ink); background: var(--surface); font: inherit; }
+.browser-inbox select:focus-visible, .manual-listings select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.browser-inbox .button, .browser-shelf .button, .manual-listings .button { margin: .25rem .4rem .5rem 0; }
+.manual-listing-evidence dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.browser-shelf { margin-block: 1.5rem; }
+.browser-shelf summary { cursor: pointer; color: var(--action); }
+.local-search-schedule { overflow-wrap: anywhere; }
+.local-search-schedule label { margin-block: .75rem; }
+.local-search-schedule select {
+  display: block; width: 100%; max-width: 100%; padding: .65rem .75rem;
+  color: var(--ink); background: var(--surface); border: 1px solid var(--border);
+  border-radius: .4rem; font: inherit;
+}
+.local-search-schedule select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.browser-observation p { white-space: pre-wrap; }
+@media (prefers-color-scheme: dark) { .profile select { border-color: #bba89a; } }
+
+.profile .button:disabled { background: var(--soft); color: var(--muted); border-color: var(--border); cursor: not-allowed; }
+@media (forced-colors: active) { .profile .button:disabled { color: GrayText; border-color: GrayText; } }
+
+.profile-fact .button[aria-disabled="true"] { background: var(--soft); color: var(--muted); border-color: var(--border); cursor: wait; }
+@media (forced-colors: active) { .profile-fact .button[aria-disabled="true"] { color: GrayText; border-color: GrayText; } }
+
+.earlier-goals { margin-top: 1.25rem; }
+.earlier-goals ul { padding: 0; margin: .75rem 0 0; list-style: none; }
+.earlier-goals li { padding: .8rem 0; border-top: 1px solid var(--border); }
+.earlier-goals li > .button { text-align: start; }
+.earlier-goals li > .hint { margin-bottom: 0; }
+.earlier-goals [data-action="load-earlier-goals"] { margin-top: .75rem; }
+
+.goal-search-host:not(:empty) { margin: 2rem 0 1rem; }
+.goal-search .detail-body h3 { margin-bottom: .65rem; }
+.goal-search .detail-body h4 { margin: 1.15rem 0 .45rem; }
+.goal-search .detail-body p { white-space: pre-wrap; }
+.goal-search .detail-body p + p { margin-top: .35rem; }
+.goal-search .detail-body ol { margin: 0; padding-inline-start: 1.35rem; }
+.goal-search .detail-body li + li { margin-top: .35rem; }
+.goal-search a { color: var(--focus); text-underline-offset: .15em; }
+.goal-search a:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.goal-search .button:is(:disabled, [aria-disabled="true"]) { background: var(--soft); color: var(--muted); border-color: var(--border); }
+.goal-search .button:disabled { cursor: not-allowed; }
+@media (forced-colors: active) { .goal-search .button:is(:disabled, [aria-disabled="true"]) { color: GrayText; border-color: GrayText; } }

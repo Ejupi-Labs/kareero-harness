@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Build a native, per-user Kareero distribution from one clean product revision."""
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+LINUX_BINS = ("kareero", "kareero-cli", "kareero-listing-host")
+
+
+def command(args, cwd, env=None):
+    subprocess.run(args, cwd=cwd, env=env, check=True)
+
+
+def output(args, cwd):
+    return subprocess.check_output(args, cwd=cwd, text=True).strip()
+
+
+def revision(root):
+    rev = output(["git", "rev-parse", "HEAD"], root)
+    if not re.fullmatch(r"[a-f0-9]{40}", rev):
+        raise ValueError("Expected a complete source revision.")
+    command(["git", "diff", "--quiet", "HEAD"], root)
+    command(["git", "diff", "--cached", "--quiet", "HEAD"], root)
+    if (output(["git", "ls-files", "--others", "--exclude-standard"], root) or
+            any(not row.startswith("H ") for row in output(["git", "ls-files", "-v"], root).splitlines())):
+        raise ValueError("Expected a clean product checkout with ordinary tracked inputs.")
+    return rev
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def linux_archive(product, programs, dest, rev, version):
+    machine = platform.machine()
+    arch = {"aarch64": 183, "x86_64": 62}[machine]
+    contents = {name: (programs / name).read_bytes() for name in LINUX_BINS}
+    for name, data in contents.items():
+        if data[:6] != b"\x7fELF\x02\x01" or int.from_bytes(data[18:20], "little") != arch:
+            raise ValueError(f"{name} must be a native 64-bit ELF.")
+    contents.update({
+        "linux_install.py": (HERE / "linux_install.py").read_bytes(),
+        "pair_listing_browser.py": (product / "tools/pair_listing_browser.py").read_bytes(),
+        "kareero-mark.png": (product / "src/assets/kareero-mark.png").read_bytes(),
+    })
+    manifest = {"format": 1, "revision": rev, "version": version, "architecture": machine,
+                "files": {name: {"sha256": digest(data), "bytes": len(data)} for name, data in contents.items()}}
+    contents["release.json"] = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
+    contents["INSTALL.txt"] = ((HERE / "linux-install.txt").read_bytes().rstrip() + b"\n\n"
+                              + (product / "src/assets/NOTICE.md").read_bytes())
+    name = f"Kareero-{version}-linux-{machine}-{rev[:12]}"
+    with (dest / (name + ".tar.gz")).open("xb") as file, gzip.GzipFile(
+            filename="", fileobj=file, mode="wb", mtime=0) as zipped, tarfile.open(fileobj=zipped, mode="w") as archive:
+        for path, data in sorted(contents.items()):
+            entry = tarfile.TarInfo(name + "/" + path)
+            entry.mode = 0o755 if path in LINUX_BINS or path.endswith(".py") else 0o644
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+    return dest / (name + ".tar.gz")
+
+
+def mac_archive(product, programs, dest, rev, version, identifier):
+    source = programs / "bundle/macos/Kareero.app"
+    bundle = dest / "Kareero.app"
+    command(["ditto", source, bundle], product)
+    info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+    if (info["CFBundleIdentifier"] != identifier or info["CFBundleShortVersionString"] != version
+            or info["CFBundleExecutable"] != "kareero"):
+        raise ValueError("Unexpected Apple bundle identity.")
+    mac = bundle / "Contents/MacOS"
+    cli = mac / "kareero-cli"
+    if not cli.exists() and not cli.is_symlink():
+        shutil.copy2(programs / "kareero-cli", cli)
+    notice = bundle / "Contents/Resources/Kareero-artwork-notice.txt"
+    notice.parent.mkdir(exist_ok=True)
+    with notice.open("xb") as file:
+        file.write((product / "src/assets/NOTICE.md").read_bytes())
+    for binary in (mac / info["CFBundleExecutable"], cli):
+        if (binary.is_symlink() or not binary.is_file()
+                or binary.read_bytes() != (programs / binary.name).read_bytes()):
+            raise ValueError(f"{binary.name} does not match the paired release build.")
+        if output(["lipo", "-archs", binary], product) != "arm64":
+            raise ValueError("Expected a native Apple Silicon program.")
+    # Sign the validated helper, then the bundle including the installed artwork notice.
+    for path in (cli, bundle):
+        command(["codesign", "--force", "--sign", "-", "--timestamp=none", path], product)
+    command(["codesign", "--verify", "--deep", "--strict", bundle], product)
+    archive = dest / f"Kareero-{version}-macos-arm64-{rev[:12]}.zip"
+    command(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", bundle, archive], product)
+    return archive
+
+
+def build(product, dest):
+    rev = revision(product)
+    config_dir = product / "src-tauri"
+    base = json.loads((config_dir / "tauri.conf.json").read_bytes())
+    linux = sys.platform == "linux" and platform.machine() in ("aarch64", "x86_64")
+    mac = sys.platform == "darwin" and platform.machine() == "arm64"
+    if not linux and not mac:
+        raise ValueError("Build on the named Linux or macOS target.")
+    env = os.environ.copy()
+    if mac:
+        env = {k: v for k, v in env.items() if not k.startswith("APPLE_")}
+        env["APPLE_SIGNING_IDENTITY"] = "-"
+    # A platform file may have appeared since the last cached build. Passing it explicitly
+    # makes its configuration part of Cargo's tracked TAURI_CONFIG even on that first build.
+    platform_file = config_dir / ("tauri.linux.conf.json" if linux else "tauri.macos.conf.json")
+    overlay = json.loads(platform_file.read_bytes()) if platform_file.is_file() else {}
+    version = overlay.get("version", base["version"])
+    if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise ValueError("Invalid bundle version.")
+    tauri = ["node", "node_modules/@tauri-apps/cli/tauri.js", "build", "--config", json.dumps(overlay)]
+    if linux:
+        tauri += ["--no-bundle"]
+    else:
+        cfg = {"bundle": {"active": True, "icon": ["../src/assets/kareero-mark.png"], "macOS": {"signingIdentity": "-"}}}
+        # Compare the as-built Mach-O files before applying the final ad hoc bundle signature.
+        tauri += ["--bundles", "app", "--no-sign", "--config", json.dumps(cfg)]
+    command(["npm", "ci", "--no-audit", "--no-fund"], product, env)
+    command(tauri + ["--", "--locked", "--bin", "kareero", "--bin", "kareero-cli"], product, env)
+    manifest = str(product / "src-tauri/Cargo.toml")
+    if linux:
+        command(["cargo", "build", "--release", "--locked", "--manifest-path",
+                 str(product / "src-tauri/crates/listing-inbox/Cargo.toml"), "--bin", "kareero-listing-host"], product, env)
+    metadata = json.loads(output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1",
+                                  "--manifest-path", manifest], product))
+    programs = Path(metadata["target_directory"]) / "release"
+    if revision(product) != rev:
+        raise RuntimeError("The product checkout changed during building.")
+    dest.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".package-", dir=dest) as stage:
+        if linux:
+            archive = linux_archive(product, programs, Path(stage), rev, version)
+        else:
+            archive = mac_archive(product, programs, Path(stage), rev, version,
+                                  overlay.get("identifier", base["identifier"]))
+        final = dest / archive.name
+        os.link(archive, final)
+    print(json.dumps({"product": rev, "platform": platform.platform(), "package": str(final),
+                      "bytes": final.stat().st_size, "sha256": digest(final.read_bytes())}))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--product", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    build(args.product.resolve(), args.output.resolve())

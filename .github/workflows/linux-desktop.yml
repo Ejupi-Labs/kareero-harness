@@ -11,7 +11,7 @@ permissions:
 jobs:
   linux-desktop:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    name: ${{ matrix.scope == 'ordinary-a6' && 'linux-desktop' || format('linux-desktop-{0}', matrix.scope) }}
+    name: Historical Linux desktop verification
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
@@ -23,10 +23,20 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.96.0
       KAR13_BUILD_MODE: stock26-product
       KAR13_SCOPE_MODE: ${{ matrix.scope }}
-      KAR13_SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      KAREERO_DESKTOP_SOURCE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+      KAREERO_DESKTOP_SCOPE_MODE: ${{ matrix.scope }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Check out the workflow event
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          path: candidate
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check out the historical verification source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 598da66e77dbbe92140251b88df38160d74e9e1d
+          path: historical
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -41,9 +51,10 @@ jobs:
         continue-on-error: true
         timeout-minutes: 3
         run: sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends xsettingsd
-      - name: Build frozen product once
+      - name: Build historical frozen product once
         id: build
-        run: python3 tests/linux-desktop/build.py
+        working-directory: historical
+        run: python3 "$GITHUB_WORKSPACE/candidate/tests/linux-desktop/historical-launch.py" build
       - name: Run Linux verification scope
         id: scope
         env:
@@ -54,44 +65,92 @@ jobs:
           KAR13_DRIVER: ${{ steps.build.outputs.driver }}
           KAR13_DRIVER_SHA: ${{ steps.build.outputs.driver_sha }}
           KAR13_NATIVE_DRIVER_SHA: ${{ steps.build.outputs.native_driver_sha }}
-        run: python3 tests/linux-desktop/supervisor.py
+        working-directory: historical
+        run: python3 "$GITHUB_WORKSPACE/candidate/tests/linux-desktop/historical-launch.py" supervisor
       - name: State scope disposition
         if: always()
         env:
           SCOPE_OUTCOME: ${{ steps.scope.outcome }}
           BUILD_OUTCOME: ${{ steps.build.outcome }}
-          A3_OUTCOME: ${{ steps.scope.outputs.a3 }}
+          COLD_REOPEN_OUTCOME: ${{ steps.scope.outputs.coldReopen }}
         run: |
           python3 - <<'PY'
           import json
           import os
           import sys
 
-          mode = os.environ["KAR13_SCOPE_MODE"]
-          a3 = os.environ["A3_OUTCOME"]
+          mode = os.environ["KAREERO_DESKTOP_SCOPE_MODE"]
+          coldReopen = os.environ["COLD_REOPEN_OUTCOME"]
           if mode != "offline-acceptance":
-              a3 = "NOT_RUN"
-          elif a3 not in ("PASS", "INCOMPLETE", "NOT_RUN"):
-              a3 = "UNMEASURED"
+              coldReopen = "NOT_RUN"
+          elif coldReopen not in ("PASS", "INCOMPLETE", "NOT_RUN"):
+              coldReopen = "UNMEASURED"
           result = {
-              "schema": "linux-desktop-disposition-v3",
+              "schema": "linux-desktop-disposition-v4",
+              "sourceKind": "HISTORICAL_BASELINE",
+              "sourceRevision": "598da66e77dbbe92140251b88df38160d74e9e1d",
+              "workflowRevision": os.environ["GITHUB_SHA"],
               "imageTransfer": "DISABLED",
               "mode": mode + "-ubuntu-26.04",
               "build": os.environ["BUILD_OUTCOME"],
               "scope": os.environ["SCOPE_OUTCOME"],
-              "a3": a3,
+              "coldReopen": coldReopen,
               "postcommitReplay": "SEPARATE_PREVIOUS_RUN",
               "independentQa": "PENDING",
               "sonar": "SEPARATE",
               "windows": "SEPARATE",
           }
-          if mode in ("ordinary-a6-remainder", "ordinary-a6-narrow-focus", "ordinary-a6-motion", "ordinary-create-observe"):
-              result["a6Early"] = "SEPARATE_PREVIOUS_RUN"
-          if mode in ("ordinary-a6-narrow-focus", "ordinary-a6-motion", "ordinary-create-observe"):
-              result["a6Compact600"] = "SEPARATE_PREVIOUS_RUN"
+          if mode in ("ordinary-remaining-display-checks", "ordinary-narrow-focus", "ordinary-entrance-preferences", "ordinary-create-observe"):
+              result["createDuringEntrance"] = "SEPARATE_PREVIOUS_RUN"
+          if mode in ("ordinary-narrow-focus", "ordinary-entrance-preferences", "ordinary-create-observe"):
+              result["minimumViewportFocus"] = "SEPARATE_PREVIOUS_RUN"
           if mode == "ordinary-create-observe":
-              result["a6WideMotion"] = "SEPARATE_PREVIOUS_RUN"
+              result["wideEntranceMotion"] = "SEPARATE_PREVIOUS_RUN"
           print(json.dumps(result, sort_keys=True))
           passes = result["build"] == result["scope"] == "success"
-          sys.exit(0 if passes and (mode != "offline-acceptance" or a3 == "PASS") else 1)
+          sys.exit(0 if passes and (mode != "offline-acceptance" or coldReopen == "PASS") else 1)
+          PY
+
+  current-linux-release:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: Current candidate Linux x86-64 release build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+      EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup target add x86_64-unknown-linux-gnu --toolchain 1.96.0
+      - name: Verify separate checkout provenance
+        run: python3 -B tests/linux-desktop/historical-launch.seam.py
+      - name: Build current candidate
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          npm ci --no-audit --no-fund
+          npm run tauri -- build --verbose --target x86_64-unknown-linux-gnu -- --locked
+          git diff --quiet HEAD
+          git diff --cached --quiet
+          test -z "$(git status --porcelain --untracked-files=all)"
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          artifact = Path('src-tauri/target/x86_64-unknown-linux-gnu/release/kareero')
+          data = artifact.read_bytes()
+          print(json.dumps({'schema':'current-desktop-build-v1', 'outcome':'PASS',
+                            'sourceRevision':os.environ['EXPECTED_REVISION'], 'platform':'linux-x86_64',
+                            'sha256':hashlib.sha256(data).hexdigest(), 'bytes':len(data)}))
           PY
