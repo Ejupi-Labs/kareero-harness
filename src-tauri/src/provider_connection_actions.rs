@@ -1,0 +1,111 @@
+use provider_connections::actions::{self, ActionStatus, ConnectionAction, ModelList};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use tauri::AppHandle;
+
+use crate::provider_connection_commands::catalog_path;
+
+fn decode<T: DeserializeOwned>(input: Option<Value>) -> Result<T, &'static str> {
+    serde_json::from_value(input.ok_or("invalid_input")?).map_err(|_| "invalid_input")
+}
+
+#[tauri::command]
+pub(crate) async fn configure_provider_connection(
+    app: AppHandle,
+    input: Option<Value>,
+) -> Result<ConnectionAction, &'static str> {
+    let input = decode(input)?;
+    actions::configure(catalog_path(&app)?, input).await
+}
+
+#[tauri::command]
+pub(crate) async fn connect_gmail_account(
+    app: AppHandle,
+    input: Option<Value>,
+) -> Result<ConnectionAction, &'static str> {
+    let input = decode(input)?;
+    actions::connect_gmail(catalog_path(&app)?, input).await
+}
+
+#[tauri::command]
+pub(crate) async fn disconnect_provider_connection(
+    app: AppHandle,
+    input: Option<Value>,
+) -> Result<ConnectionAction, &'static str> {
+    let input = decode(input)?;
+    actions::disconnect(catalog_path(&app)?, input).await
+}
+
+#[tauri::command]
+pub(crate) async fn revoke_google_grant(
+    app: AppHandle,
+    input: Option<Value>,
+) -> Result<ConnectionAction, &'static str> {
+    let input = decode(input)?;
+    actions::revoke_google(catalog_path(&app)?, input).await
+}
+
+#[tauri::command]
+pub(crate) async fn prepare_provider_legacy_reconnection(
+    app: AppHandle,
+    input: Option<Value>,
+) -> Result<ConnectionAction, &'static str> {
+    let input = decode(input)?;
+    actions::prepare_legacy_reconnection(catalog_path(&app)?, input).await
+}
+
+#[tauri::command]
+pub(crate) async fn read_provider_connection_action(
+    app: AppHandle,
+    input: Option<Value>,
+) -> Result<ActionStatus, &'static str> {
+    let input = decode(input)?;
+    let path = catalog_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || actions::read_action(&path, input))
+        .await
+        .map_err(|_| "connection_status_unavailable")?
+}
+
+#[tauri::command]
+pub(crate) async fn acknowledge_provider_connection_action(
+    app: AppHandle,
+    input: Option<Value>,
+) -> Result<ActionStatus, &'static str> {
+    let input = decode(input)?;
+    let path = catalog_path(&app)?;
+    tauri::async_runtime::spawn_blocking(move || actions::acknowledge_action(&path, input))
+        .await
+        .map_err(|_| "connection_status_unavailable")?
+}
+
+#[tauri::command]
+pub(crate) async fn list_provider_models(input: Option<Value>) -> Result<ModelList, &'static str> {
+    actions::list_models(decode(input)?).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn renderer_cannot_supply_a_secret_or_subscription_executable() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let credential = json!({"requestId": id, "clientId": "synthetic.apps.googleusercontent.com",
+            "useNativeClientSecret": true, "clientSecret": "synthetic-private-value"});
+        assert!(matches!(
+            decode::<actions::ConnectGmailInput>(Some(credential)),
+            Err("invalid_input")
+        ));
+        let runtime = json!({"requestId": id,
+            "route": {"kind": "copilot_subscription", "model": "synthetic-model", "executable": "copilot.exe"}});
+        assert!(matches!(
+            decode::<actions::ConfigureInput>(Some(runtime)),
+            Err("invalid_input")
+        ));
+        assert!(matches!(
+            decode::<actions::ReadInput>(None),
+            Err("invalid_input")
+        ));
+    }
+}

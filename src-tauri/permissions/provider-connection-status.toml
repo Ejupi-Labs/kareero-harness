@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-provider-connection-status"
+description = "Read locally configured provider connections without accessing credentials."
+commands.allow = ["list_provider_connections", "get_provider_catalog_state"]

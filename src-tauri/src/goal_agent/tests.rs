@@ -1,0 +1,1368 @@
+use super::delivery::{Account, Envelope, Lookup, MailResult};
+use super::*;
+use crate::{
+    application_packet::PacketReviews,
+    goal_store::GoalStore,
+    goals::CreateGoalInput,
+    profile_fact_store::ProfileFactStore,
+    profile_facts::{ConfirmationInput, ConfirmationResult, ProfileFact, normalize},
+    vacancies::{Lead, SavedVacancy, Source},
+    vacancy_store::VacancyStore,
+};
+use serde_json::value::to_raw_value;
+use std::{
+    collections::VecDeque,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+const FIRST: &str = "5be14fe5-1bd0-40dd-a06c-a9e1edd31c8e";
+const SECOND: &str = "8be14fe5-1bd0-40dd-a06c-a9e1edd31c8e";
+
+struct Fixture(tempfile::TempDir);
+impl Fixture {
+    fn new() -> Self {
+        let fixture = Self(tempfile::tempdir().unwrap());
+        for id in [FIRST, SECOND] {
+            GoalStore::new(fixture.root())
+                .create_goal(CreateGoalInput {
+                    id: id.into(),
+                    title: "Synthetic coastal goal".into(),
+                    aim: None,
+                })
+                .unwrap();
+        }
+        fixture
+    }
+    fn root(&self) -> &Path {
+        self.0.path()
+    }
+    fn session(&self, goal: &str) -> Session {
+        Store::new(self.root()).read(goal).unwrap()
+    }
+    fn update(&self, goal: &str, action: UpdateAction) -> Session {
+        update(
+            self.root(),
+            &FakeMail::default(),
+            UpdateInput {
+                goal_id: goal.into(),
+                request_id: new_id(),
+                expected_revision: self.session(goal).revision,
+                action,
+            },
+        )
+        .unwrap()
+    }
+    fn vacancy(&self, goal: &str, posting: &str) -> SavedVacancy {
+        self.vacancy_with_sources(goal, posting, Vec::new())
+    }
+    fn vacancy_with_sources(
+        &self,
+        goal: &str,
+        posting: &str,
+        sources: Vec<Source>,
+    ) -> SavedVacancy {
+        let lead = Lead {
+            listing_id: posting.into(),
+            title: "Coastal research assistant".into(),
+            employer: Some("Example laboratory".into()),
+            location_class: "physical_ch".into(),
+            location_text: None,
+            employment_type: None,
+            job_url: None,
+            job_open_key: None,
+            active_in_index: Some(true),
+            sources,
+            matched_location: None,
+            countries: Vec::new(),
+        };
+        VacancyStore::new(self.root())
+            .observe(goal, &lead, OffsetDateTime::now_utc(), true)
+            .unwrap()
+            .unwrap()
+    }
+    fn fact(&self, previous: Option<&ProfileFact>, contribution: &str) -> ProfileFact {
+        let request = normalize(ConfirmationInput {
+            request_id: new_id(),
+            fact_id: previous.map(|fact| fact.id.clone()),
+            expected_revision: previous.map(|fact| fact.revision.clone()),
+            kind: "project".into(),
+            contribution: contribution.into(),
+            source: "Synthetic research record".into(),
+        })
+        .unwrap();
+        match ProfileFactStore::new(self.root()).confirm(request).unwrap() {
+            ConfirmationResult::Committed { current_fact, .. } => current_fact,
+            _ => panic!("expected a persisted fact"),
+        }
+    }
+    fn review(&self, goal: &str, posting: &str) -> Application {
+        let vacancy = self.vacancy(goal, posting);
+        let session = self.update(
+            goal,
+            UpdateAction::PrepareMaterials {
+                vacancy_id: vacancy.vacancy_id.clone(),
+            },
+        );
+        let mut draft = session.packet.unwrap().draft.unwrap();
+        draft.name = "Synthetic Applicant".into();
+        draft.contact = "candidate@example.invalid".into();
+        draft.narrative = "I would like to contribute to the research work.".into();
+        draft.narrative_approved = true;
+        let packets = PacketReviews::default();
+        let operation = packets
+            .preview(self.root(), draft)
+            .unwrap()
+            .operation
+            .unwrap();
+        packets.save(self.root(), operation.clone()).unwrap();
+        self.update(
+            goal,
+            UpdateAction::UseReviewedPacket {
+                vacancy_id: vacancy.vacancy_id,
+                packet_operation_id: operation.operation_id,
+            },
+        );
+        let mut session = self.update(
+            goal,
+            UpdateAction::ReviewApplication {
+                account_id: "synthetic-account".into(),
+                account_generation: "original-generation".into(),
+                recipient: "hiring@example.invalid".into(),
+                subject: "Research application".into(),
+                body: "Please find my materials attached.".into(),
+            },
+        );
+        session.applications.pop().unwrap()
+    }
+    fn approve(&self, goal: &str, app: Application) -> SendInput {
+        let session = self.update(
+            goal,
+            UpdateAction::ApproveApplication {
+                application_id: app.id.clone(),
+                review_digest: app.review_digest,
+            },
+        );
+        let approved = session.applications.last().unwrap();
+        SendInput {
+            goal_id: goal.into(),
+            request_id: new_id(),
+            expected_revision: session.revision,
+            application_id: app.id,
+            mandate_id: approved.mandate_id.clone().unwrap(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct FakeMail {
+    sends: AtomicUsize,
+    response: Mutex<Option<MailResult>>,
+    checked: Mutex<Option<MailResult>>,
+    envelopes: Mutex<Vec<Envelope>>,
+}
+impl Mail for FakeMail {
+    fn account(&self, id: &str, generation: &str) -> Result<Account> {
+        if id != "synthetic-account" || generation != "original-generation" {
+            return Err(AgentError::new("account_unavailable"));
+        }
+        Ok(Account {
+            id: id.into(),
+            label: "Sender example".into(),
+            generation: "original-generation".into(),
+            sender_key: "synthetic-sender".into(),
+        })
+    }
+    async fn send(&self, message: Envelope) -> MailResult {
+        assert_eq!(message.account.id, "synthetic-account");
+        assert_eq!(
+            message.message_id,
+            format!("<{}@application.kareero.local>", message.attempt_id)
+        );
+        assert_eq!(message.recipient, "hiring@example.invalid");
+        assert_eq!(message.subject, "Research application");
+        assert_eq!(message.body, "Please find my materials attached.");
+        assert_eq!(
+            message
+                .attachments
+                .iter()
+                .map(|file| file.name.as_str())
+                .collect::<Vec<_>>(),
+            ["CV.docx", "Cover letter.docx"]
+        );
+        assert!(
+            message
+                .attachments
+                .iter()
+                .all(|file| file.bytes.starts_with(b"PK"))
+        );
+        self.envelopes.lock().unwrap().push(message);
+        self.sends.fetch_add(1, Ordering::SeqCst);
+        self.response
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| MailResult::Sent("synthetic-provider-receipt".into()))
+    }
+    async fn reconcile(&self, lookup: Lookup) -> MailResult {
+        assert_eq!(lookup.account.id, "synthetic-account");
+        assert_eq!(
+            lookup.message_id,
+            self.envelopes.lock().unwrap()[0].message_id
+        );
+        assert_eq!(
+            lookup.attempt_id,
+            self.envelopes.lock().unwrap()[0].attempt_id
+        );
+        self.checked
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or(MailResult::Uncertain)
+    }
+}
+
+#[test]
+fn one_goal_reopens_and_stale_or_conflicting_input_cannot_replace_it() {
+    let f = Fixture::new();
+    let mail = FakeMail::default();
+    let mut request = UpdateInput {
+        goal_id: FIRST.into(),
+        request_id: new_id(),
+        expected_revision: 0,
+        action: UpdateAction::SaveContext {
+            note: "Check the coastal listing.".into(),
+        },
+    };
+    assert_eq!(
+        update(
+            f.root(),
+            &mail,
+            serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap()
+        )
+        .unwrap()
+        .revision,
+        1
+    );
+    assert_eq!(
+        update(
+            f.root(),
+            &mail,
+            serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap()
+        )
+        .unwrap()
+        .revision,
+        1
+    );
+    request.action = UpdateAction::SaveContext {
+        note: "Do not save this.".into(),
+    };
+    assert_eq!(
+        update(
+            f.root(),
+            &mail,
+            serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap()
+        )
+        .unwrap_err()
+        .code,
+        "request_conflict"
+    );
+    request.request_id = new_id();
+    assert_eq!(
+        update(f.root(), &mail, request).unwrap_err(),
+        AgentError::stale(1)
+    );
+    assert_eq!(f.session(FIRST).context.note, "Check the coastal listing.");
+    assert_eq!(f.session(SECOND).revision, 0);
+}
+
+#[test]
+fn packet_fact_revision_is_rechecked_before_mail_claim() {
+    let f = Fixture::new();
+    let fact = f.fact(
+        None,
+        "Mapped coastal plants and documented the observations.",
+    );
+    let app = f.review(FIRST, "example/coast");
+    let send = f.approve(FIRST, app);
+    let mail = FakeMail::default();
+    assert_eq!(mail.sends.load(Ordering::SeqCst), 0);
+    f.fact(
+        Some(&fact),
+        "Mapped coastal plants and checked the observations twice.",
+    );
+    let err = tauri::async_runtime::block_on(delivery::send(
+        f.root(),
+        &LiveOperations::default(),
+        &mail,
+        send,
+    ))
+    .unwrap_err();
+    assert_eq!(err.code, "stale_fact");
+    assert_eq!(mail.sends.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn search_misses_and_material_preparation_preserve_the_selected_reviewed_packet() {
+    let f = Fixture::new();
+    f.fact(
+        None,
+        "Mapped coastal plants and documented the observations.",
+    );
+    let app = f.review(FIRST, "example/coast");
+    let vacancy = app.review.vacancy_id.clone();
+    let selected = f.update(
+        FIRST,
+        UpdateAction::SearchSavedVacancies {
+            terms: "volcanology".into(),
+        },
+    );
+    assert!(selected.vacancies.is_empty());
+    assert_eq!(
+        selected.context.selected_vacancy.as_ref().unwrap().id,
+        vacancy
+    );
+    assert_eq!(
+        selected.packet.unwrap().operation_id.as_deref(),
+        Some(app.review.packet_operation_id.as_str())
+    );
+    let prepared = f.update(
+        FIRST,
+        UpdateAction::PrepareMaterials {
+            vacancy_id: vacancy,
+        },
+    );
+    let packet = prepared.packet.unwrap();
+    assert_eq!(
+        packet.operation_id.as_deref(),
+        Some(app.review.packet_operation_id.as_str())
+    );
+    assert!(packet.draft.is_none());
+}
+
+#[test]
+fn lost_response_remains_uncertain_and_replay_or_another_goal_cannot_send() {
+    let f = Fixture::new();
+    f.fact(
+        None,
+        "Mapped coastal plants and documented the observations.",
+    );
+    let app = f.review(FIRST, "example/coast");
+    let id = app.id.clone();
+    let send = f.approve(FIRST, app);
+    let saved = serde_json::to_value(&send).unwrap();
+    let mail = FakeMail::default();
+    *mail.response.lock().unwrap() = Some(MailResult::Uncertain);
+    tauri::async_runtime::block_on(async {
+        let first = delivery::send(f.root(), &LiveOperations::default(), &mail, send)
+            .await
+            .unwrap();
+        assert_eq!(first.applications[0].status, DeliveryStatus::Uncertain);
+        let replay = delivery::send(
+            f.root(),
+            &LiveOperations::default(),
+            &mail,
+            serde_json::from_value(saved).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay.revision, first.revision);
+        let other = f.review(SECOND, "example/coast");
+        let retry = f.approve(SECOND, other);
+        assert_eq!(
+            delivery::send(f.root(), &LiveOperations::default(), &mail, retry)
+                .await
+                .unwrap_err()
+                .code,
+            "duplicate_application"
+        );
+        let read = |revision| ReconcileInput {
+            goal_id: FIRST.into(),
+            request_id: new_id(),
+            expected_revision: revision,
+            application_id: id.clone(),
+        };
+        let still_uncertain = delivery::reconcile(
+            f.root(),
+            &LiveOperations::default(),
+            &mail,
+            read(first.revision),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            still_uncertain.applications[0].status,
+            DeliveryStatus::Uncertain
+        );
+        *mail.checked.lock().unwrap() = Some(MailResult::Sent("resolved-synthetic-receipt".into()));
+        let confirmed = delivery::reconcile(
+            f.root(),
+            &LiveOperations::default(),
+            &mail,
+            read(still_uncertain.revision),
+        )
+        .await
+        .unwrap();
+        assert_eq!(confirmed.applications[0].status, DeliveryStatus::Sent);
+        let follow = f.update(
+            FIRST,
+            UpdateAction::SaveFollowup {
+                application_id: id,
+                note: "Synthetic reply recorded.".into(),
+                reminder_on: Some("2026-12-10".into()),
+            },
+        );
+        assert_eq!(
+            follow.applications[0].followup.as_ref().unwrap().note,
+            "Synthetic reply recorded."
+        );
+        assert_eq!(
+            f.session(FIRST).applications[0]
+                .receipt
+                .as_ref()
+                .unwrap()
+                .provider_ref,
+            "resolved-synthetic-receipt"
+        );
+    });
+    assert_eq!(mail.sends.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn combined_mandate_records_the_list_and_stops_before_the_next_uncertain_item() {
+    let f = Fixture::new();
+    f.fact(
+        None,
+        "Mapped coastal plants and documented the observations.",
+    );
+    let reviews = [
+        f.review(FIRST, "example/coast"),
+        f.review(FIRST, "example/river"),
+    ];
+    let mail = FakeMail::default();
+    *mail.response.lock().unwrap() = Some(MailResult::Uncertain);
+    let input = BatchInput {
+        goal_id: FIRST.into(),
+        request_id: new_id(),
+        expected_revision: f.session(FIRST).revision,
+        applications: reviews
+            .into_iter()
+            .map(|app| BatchItem {
+                application_id: app.id,
+                review_digest: app.review_digest,
+            })
+            .collect(),
+        expires_at: (OffsetDateTime::now_utc() + time::Duration::minutes(2))
+            .format(&Rfc3339)
+            .unwrap(),
+    };
+    let saved = serde_json::to_value(&input).unwrap();
+    tauri::async_runtime::block_on(async {
+        let session = delivery::batch(f.root(), &LiveOperations::default(), &mail, input)
+            .await
+            .unwrap();
+        assert_eq!(session.batches[0].status, BatchStatus::Uncertain);
+        assert_eq!(session.applications[0].status, DeliveryStatus::Uncertain);
+        assert_eq!(session.applications[1].status, DeliveryStatus::Revoked);
+        assert_eq!(
+            delivery::batch(
+                f.root(),
+                &LiveOperations::default(),
+                &mail,
+                serde_json::from_value(saved).unwrap()
+            )
+            .await
+            .unwrap()
+            .revision,
+            session.revision
+        );
+    });
+    assert_eq!(mail.sends.load(Ordering::SeqCst), 1);
+}
+
+struct FakeModel {
+    replies: Mutex<VecDeque<std::result::Result<ModelReply, ModelFailure>>>,
+    calls: Mutex<Vec<ModelRequest>>,
+}
+impl Model for FakeModel {
+    fn check(&self, _: &str, id: &str, generation: &str) -> Result<()> {
+        if (id, generation) == ("synthetic-model", "original-generation") {
+            Ok(())
+        } else {
+            Err(AgentError::new("model_changed"))
+        }
+    }
+    async fn complete(
+        &self,
+        request: ModelRequest,
+    ) -> std::result::Result<ModelReply, ModelFailure> {
+        self.calls.lock().unwrap().push(request);
+        self.replies.lock().unwrap().pop_front().unwrap()
+    }
+}
+
+fn local_turn_response(contents: &[(&str, &str)]) -> (Session, Vec<serde_json::Value>) {
+    use crate::model_proposal_tests::{metadata, serve};
+    use serde_json::json;
+
+    let f = Fixture::new();
+    f.vacancy(FIRST, "example/coast");
+    let mut replies = metadata("selected");
+    for (finish, content) in contents {
+        replies.extend(metadata("selected"));
+        replies.push((
+            "/v1/chat/completions?autoload=false",
+            json!({"model":"selected","choices":[{"finish_reason":finish,
+                "message":{"role":"assistant","content":content}}]}),
+        ));
+    }
+    let (port, server) = serve(replies);
+    let session = tauri::async_runtime::block_on(async {
+        let model = ModelServer::new(port).unwrap().inspect().await.unwrap();
+        let model_id = model.identity.clone();
+        model_proposals::store_choice(f.root(), FIRST, model).unwrap();
+        let (_, generation) = model_proposals::preference_selection(f.root(), FIRST)
+            .unwrap()
+            .unwrap();
+        turns::run(
+            f.root(),
+            &LiveOperations::default(),
+            &LocalModelAdapter {
+                root: f.root(),
+                goal: FIRST,
+            },
+            RunTurnInput {
+                goal_id: FIRST.into(),
+                request_id: new_id(),
+                expected_revision: 0,
+                model_id,
+                connection_generation: generation,
+                instruction: "Find the saved coastal vacancy.".into(),
+                context_scope: ContextScope {
+                    include_session_note: false,
+                    include_selected_vacancy: false,
+                },
+            },
+        )
+        .await
+        .unwrap()
+    });
+    assert_eq!(f.session(FIRST).turns[0].id, session.turns[0].id);
+    (session, server.join().unwrap())
+}
+
+#[test]
+fn local_turn_requires_the_structured_wire_contract_and_refuses_duplicate_tool_fields() {
+    let (session, wire) = local_turn_response(&[
+        (
+            "stop",
+            r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"wrong","terms":"coastal"},{"kind":"search_saved_vacancies","terms":"coastal"},{"kind":"search_saved_vacancies","terms":"coastal"}]}"#,
+        ),
+        ("stop", r#"{"reply":"I found one saved vacancy."}"#),
+    ]);
+    let turn = &session.turns[0];
+    assert_eq!(turn.status, TurnStatus::Complete);
+    assert_eq!(turn.model_calls, 2);
+    assert_eq!(turn.tool_calls, 2);
+    assert_eq!(
+        turn.entries
+            .iter()
+            .filter(|e| e.kind == "tool_result")
+            .count(),
+        1
+    );
+    assert_eq!(
+        turn.entries
+            .iter()
+            .filter(|e| e.kind == "tool_refused")
+            .count(),
+        2
+    );
+    assert_eq!(wire[0]["response_format"]["type"], "json_schema");
+    assert_eq!(
+        wire[0]["response_format"]["json_schema"]["schema"]["additionalProperties"],
+        false
+    );
+    let model_input = wire[1]["messages"][1]["content"].as_str().unwrap();
+    assert!(model_input.contains("Coastal research assistant"));
+    assert!(model_input.contains("\"matchCount\":1"));
+    assert_eq!(
+        wire[1]["response_format"]["json_schema"]["name"],
+        "goal_agent_final_reply"
+    );
+    assert!(
+        wire[1]["response_format"]["json_schema"]["schema"]["properties"]
+            .get("tools")
+            .is_none()
+    );
+}
+
+#[test]
+fn local_turn_persists_invalid_output_without_provider_text_or_a_tool() {
+    for (finish, content) in [
+        (
+            "stop",
+            r#"{"instruction":"SYNTHETIC_UNEXPECTED_OUTPUT","context":{}}"#,
+        ),
+        (
+            "length",
+            r#"{"reply":"SYNTHETIC_UNEXPECTED_OUTPUT","tools":[]}"#,
+        ),
+    ] {
+        let (session, _) = local_turn_response(&[(finish, content)]);
+        let turn = &session.turns[0];
+        assert_eq!(
+            serde_json::to_value(turn.status).unwrap(),
+            "model_output_invalid"
+        );
+        assert_eq!((turn.model_calls, turn.tool_calls), (1, 0));
+        assert!(
+            !serde_json::to_string(turn)
+                .unwrap()
+                .contains("SYNTHETIC_UNEXPECTED_OUTPUT")
+        );
+    }
+}
+
+#[test]
+fn final_local_reply_cannot_run_a_tool_or_replace_the_observed_result() {
+    let (session, _) = local_turn_response(&[
+        (
+            "stop",
+            r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"coastal"},{"kind":"search_saved_vacancies","terms":"coastal"}]}"#,
+        ),
+        (
+            "stop",
+            r#"{"reply":"I found one saved vacancy.","tools":[{"kind":"search_saved_vacancies","terms":"different"}]}"#,
+        ),
+    ]);
+    let turn = &session.turns[0];
+    assert_eq!(turn.status, TurnStatus::ModelOutputInvalid);
+    assert_eq!((turn.model_calls, turn.tool_calls), (2, 1));
+    assert_eq!(session.vacancies.len(), 1);
+    assert!(turn.entries.iter().any(|entry| entry.kind == "tool_result"));
+}
+
+#[test]
+fn a_model_cannot_supply_a_persons_confirmed_transcription() {
+    let f = Fixture::new();
+    let source = Source {
+        posting_id: Some("fixture-posting".into()),
+        source_id: Some("fixture-source".into()),
+        source_name: Some("Example laboratory".into()),
+        source_kind: None,
+        source_url: Some("https://example.invalid/research".into()),
+        open_key: None,
+        link_status: "https".into(),
+        availability: "unknown".into(),
+        freshness: None,
+        observed_open_at: None,
+        verified_open_at: None,
+        last_seen_at: None,
+        published_at: None,
+        active: None,
+        source_enabled: None,
+    };
+    let vacancy = f.vacancy_with_sources(FIRST, "example/coast", vec![source]);
+    let mut session = f.session(FIRST);
+    let forged = serde_json::json!({"kind":"assess_vacancy","vacancyId":vacancy.vacancy_id,
+        "criteria":{"placement":{"wanted":"internship","evidence":{"kind":"quote",
+            "quote":"The employer offers a paid summer internship", "value":"internship"}}}});
+    let claimed = serde_json::from_value(forged)
+        .ok()
+        .and_then(|proposal| tools::run_proposal(f.root(), &mut session, proposal).ok());
+    assert!(
+        claimed.is_none(),
+        "model's unsupported evidence was classified: {claimed:?}"
+    );
+    assert!(session.assessment.is_none());
+
+    let legitimate = serde_json::from_value(
+        serde_json::json!({"kind":"assess_vacancy","vacancyId":vacancy.vacancy_id}),
+    )
+    .unwrap();
+    tools::run_proposal(f.root(), &mut session, legitimate).unwrap();
+    let assessment = session.assessment.unwrap();
+    assert!(assessment.needs_review);
+    assert!(assessment.findings.is_empty());
+}
+
+#[test]
+fn model_prose_cannot_change_observed_vacancy_results() {
+    let invented = "There are 1000 saved vacancies.";
+    let response = serde_json::json!({"reply":invented,"tools":[{"kind":"search_saved_vacancies","terms":"coastal"}]}).to_string();
+    let (session, _) = local_turn_response(&[
+        ("stop", &response),
+        ("stop", r#"{"reply":"The search is complete.","tools":[]}"#),
+    ]);
+    let turn = &session.turns[0];
+    assert_eq!(session.vacancies.len(), 1);
+    let reply = turn.entries.iter().find(|e| e.text == invented).unwrap();
+    assert_eq!(reply.kind, "reply");
+    assert!(reply.result.is_none());
+    let result = turn
+        .entries
+        .iter()
+        .find(|e| e.kind == "tool_result")
+        .unwrap()
+        .result
+        .as_ref()
+        .unwrap();
+    assert_eq!(result["vacancies"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        result["vacancies"][0]["title"],
+        "Coastal research assistant"
+    );
+    assert!(session.applications.is_empty());
+}
+
+#[test]
+fn the_last_model_round_is_reserved_for_a_reply() {
+    let (session, wire) = local_turn_response(&[
+        (
+            "stop",
+            r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"coastal"}]}"#,
+        ),
+        (
+            "stop",
+            r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"research"}]}"#,
+        ),
+        (
+            "stop",
+            r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"assistant"}]}"#,
+        ),
+        ("stop", r#"{"reply":"I found one saved vacancy."}"#),
+    ]);
+    let turn = &session.turns[0];
+    assert_eq!(turn.status, TurnStatus::Complete);
+    assert_eq!((turn.model_calls, turn.tool_calls), (4, 3));
+    assert!(
+        wire[..3]
+            .iter()
+            .all(|request| request["response_format"]["json_schema"]["name"] == "goal_agent_reply")
+    );
+    assert_eq!(
+        wire[3]["response_format"]["json_schema"]["name"],
+        "goal_agent_final_reply"
+    );
+    assert_eq!(
+        turn.entries.last().unwrap().text,
+        "I found one saved vacancy."
+    );
+}
+
+#[test]
+fn a_turn_reports_allowed_and_refused_tools_and_resumes_after_disconnect() {
+    let f = Fixture::new();
+    f.vacancy(FIRST, "example/coast");
+    let model = FakeModel {
+        replies: Mutex::new(VecDeque::from([
+            Ok(ModelReply {
+                reply: "I will look in the saved vacancies.".into(),
+                tools: vec![
+                    to_raw_value(&serde_json::json!({"kind":"search_saved_vacancies","terms":"coastal"})).unwrap(),
+                    to_raw_value(&serde_json::json!({"kind":"send_mail","recipient":"somebody@example.invalid"})).unwrap(),
+                ],
+            }),
+            Err(ModelFailure::Disconnected),
+            Ok(ModelReply {
+                reply: "Check the same result.".into(),
+                tools: vec![
+                    to_raw_value(&serde_json::json!({"kind":"search_saved_vacancies","terms":"coastal"})).unwrap(),
+                ],
+            }),
+            Ok(ModelReply {
+                reply: "I found one saved vacancy.".into(),
+                tools: Vec::new(),
+            }),
+        ])),
+        calls: Mutex::new(Vec::new()),
+    };
+    let request = RunTurnInput {
+        goal_id: FIRST.into(),
+        request_id: new_id(),
+        expected_revision: 0,
+        model_id: "synthetic-model".into(),
+        connection_generation: "original-generation".into(),
+        instruction: "Find the saved research role.".into(),
+        context_scope: ContextScope {
+            include_session_note: false,
+            include_selected_vacancy: false,
+        },
+    };
+    tauri::async_runtime::block_on(async {
+        let started = turns::run(f.root(), &LiveOperations::default(), &model, request)
+            .await
+            .unwrap();
+        let turn = &started.turns[0];
+        assert_eq!(turn.status, TurnStatus::Disconnected);
+        assert_eq!((turn.model_calls, turn.tool_calls), (2, 2));
+        assert_eq!(started.vacancies.len(), 1);
+        let input = ControlTurnInput {
+            goal_id: FIRST.into(),
+            request_id: new_id(),
+            expected_revision: f.session(FIRST).revision,
+            turn_id: turn.id.clone(),
+            action: TurnAction::Resume,
+        };
+        let resumed = turns::control(f.root(), &LiveOperations::default(), &model, input)
+            .await
+            .unwrap();
+        assert_eq!(resumed.turns[0].status, TurnStatus::Complete);
+        assert_eq!(
+            (resumed.turns[0].model_calls, resumed.turns[0].tool_calls),
+            (4, 2)
+        );
+    });
+    let calls = model.calls.lock().unwrap();
+    assert!(calls[1].context.contains("Coastal research assistant"));
+    assert!(calls[1].context.contains("tool_not_allowed"));
+    assert!(!calls[1].context.contains("somebody@example.invalid"));
+    assert_eq!(calls[2].max_output_tokens, 1024);
+    assert!(calls[3].reply_only);
+    assert!(calls[3].context.contains("Coastal research assistant"));
+    assert!(f.session(SECOND).turns.is_empty());
+}
+
+#[test]
+fn repeated_tools_reuse_saved_work_and_offer_no_more_tool_admission() {
+    let f = Fixture::new();
+    let make = |generation: &str| RunTurnInput {
+        goal_id: FIRST.into(),
+        request_id: new_id(),
+        expected_revision: 0,
+        model_id: "synthetic-model".into(),
+        connection_generation: generation.into(),
+        instruction: "Check the saved vacancies.".into(),
+        context_scope: ContextScope {
+            include_session_note: true,
+            include_selected_vacancy: false,
+        },
+    };
+    let model = FakeModel {
+        replies: Mutex::new(
+            (0..3)
+                .map(|_| {
+                    Ok(ModelReply {
+                        reply: "One more local check.".into(),
+                        tools: vec![
+                            to_raw_value(&serde_json::json!({"kind":"search_saved_vacancies","terms":"coastal"})).unwrap(),
+                        ],
+                    })
+                })
+                .collect(),
+        ),
+        calls: Mutex::new(Vec::new()),
+    };
+    tauri::async_runtime::block_on(async {
+        assert_eq!(
+            turns::run(
+                f.root(),
+                &LiveOperations::default(),
+                &model,
+                make("changed-generation")
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "model_changed"
+        );
+        assert_eq!(f.session(FIRST).revision, 0);
+        let session = turns::run(
+            f.root(),
+            &LiveOperations::default(),
+            &model,
+            make("original-generation"),
+        )
+        .await
+        .unwrap();
+        let turn = &session.turns[0];
+        assert_eq!(turn.status, TurnStatus::ModelOutputInvalid);
+        assert_eq!((turn.model_calls, turn.tool_calls), (3, 1));
+        assert_eq!(turn.completed_tools.len(), 1);
+        assert_eq!(
+            turn.entries
+                .iter()
+                .filter(|e| e.kind == "tool_result")
+                .count(),
+            1
+        );
+        assert_eq!(
+            turn.entries
+                .iter()
+                .filter(|e| e
+                    .result
+                    .as_ref()
+                    .is_some_and(|v| v["code"] == "tool_already_completed"))
+                .count(),
+            1
+        );
+        let render = snapshot(f.session(FIRST), f.root(), &LiveOperations::default());
+        assert!(
+            serde_json::to_value(render).unwrap()["turns"][0]
+                .get("completedTools")
+                .is_none()
+        );
+        let resume = ControlTurnInput {
+            goal_id: FIRST.into(),
+            request_id: new_id(),
+            expected_revision: session.revision,
+            turn_id: turn.id.clone(),
+            action: TurnAction::Resume,
+        };
+        assert_eq!(
+            turns::control(f.root(), &LiveOperations::default(), &model, resume)
+                .await
+                .unwrap_err()
+                .code,
+            "turn_not_resumable"
+        );
+    });
+    let calls = model.calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[2].reply_only);
+}
+
+#[test]
+fn independent_native_owners_cannot_hold_the_same_goal_turn_lease() {
+    let f = Fixture::new();
+    let store = Store::new(f.root());
+    assert!(store.turn_lease(FIRST, false).unwrap().is_none());
+    let lease = store.turn_lease(FIRST, true).unwrap().unwrap();
+    assert_eq!(
+        Store::new(f.root())
+            .turn_lease(FIRST, true)
+            .unwrap_err()
+            .code,
+        "turn_in_progress"
+    );
+    assert!(
+        Store::new(f.root())
+            .turn_lease(SECOND, true)
+            .unwrap()
+            .is_some()
+    );
+    drop(lease);
+    assert!(
+        Store::new(f.root())
+            .turn_lease(FIRST, false)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn rejection_before_submission_requires_a_fresh_review_and_mandate() {
+    let f = Fixture::new();
+    f.fact(
+        None,
+        "Mapped coastal plants and documented the observations.",
+    );
+    let app = f.review(FIRST, "example/coast");
+    let send = f.approve(FIRST, app);
+    let mail = FakeMail::default();
+    *mail.response.lock().unwrap() = Some(MailResult::NotSent);
+    tauri::async_runtime::block_on(async {
+        let incoming = serde_json::to_value(&send).unwrap();
+        let session = delivery::send(f.root(), &LiveOperations::default(), &mail, send)
+            .await
+            .unwrap();
+        assert_eq!(session.applications[0].status, DeliveryStatus::NotSent);
+        let mut retry: SendInput = serde_json::from_value(incoming).unwrap();
+        retry.request_id = new_id();
+        retry.expected_revision = session.revision;
+        assert_eq!(
+            delivery::send(f.root(), &LiveOperations::default(), &mail, retry)
+                .await
+                .unwrap_err()
+                .code,
+            "mandate_unavailable"
+        );
+        let app = f.review(SECOND, "example/coast");
+        let session = delivery::send(
+            f.root(),
+            &LiveOperations::default(),
+            &mail,
+            f.approve(SECOND, app),
+        )
+        .await
+        .unwrap();
+        assert_eq!(session.applications[0].status, DeliveryStatus::Sent);
+    });
+    assert_eq!(mail.sends.load(Ordering::SeqCst), 2);
+}
+
+struct InterruptedMail {
+    admitted: AtomicUsize,
+    fixture: FakeMail,
+}
+impl Mail for InterruptedMail {
+    fn account(&self, id: &str, generation: &str) -> Result<Account> {
+        self.fixture.account(id, generation)
+    }
+    async fn send(&self, _: Envelope) -> MailResult {
+        self.admitted.fetch_add(1, Ordering::SeqCst);
+        std::future::pending().await
+    }
+    async fn reconcile(&self, _: Lookup) -> MailResult {
+        MailResult::Uncertain
+    }
+}
+
+#[test]
+fn dropping_a_claimed_send_preserves_uncertainty_without_another_attempt() {
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+    let f = Fixture::new();
+    f.fact(
+        None,
+        "Mapped coastal plants and documented the observations.",
+    );
+    let app = f.review(FIRST, "example/coast");
+    let input = f.approve(FIRST, app);
+    let replay = serde_json::to_value(&input).unwrap();
+    let mail = InterruptedMail {
+        admitted: AtomicUsize::new(0),
+        fixture: FakeMail::default(),
+    };
+    let live = LiveOperations::default();
+    tauri::async_runtime::block_on(async {
+        let mut operation = Box::pin(delivery::send(f.root(), &live, &mail, input));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(matches!(
+            operation.as_mut().poll(&mut context),
+            Poll::Pending
+        ));
+        assert_eq!(mail.admitted.load(Ordering::SeqCst), 1);
+        drop(operation);
+        let persisted = f.session(FIRST);
+        assert_eq!(persisted.applications[0].status, DeliveryStatus::Uncertain);
+        assert_eq!(
+            delivery::send(
+                f.root(),
+                &LiveOperations::default(),
+                &mail,
+                serde_json::from_value(replay).unwrap()
+            )
+            .await
+            .unwrap()
+            .revision,
+            persisted.revision
+        );
+    });
+    assert_eq!(mail.admitted.load(Ordering::SeqCst), 1);
+}
+
+struct PausedModel {
+    calls: AtomicUsize,
+    release: std::sync::atomic::AtomicBool,
+}
+impl Model for PausedModel {
+    fn check(&self, _: &str, _: &str, _: &str) -> Result<()> {
+        Ok(())
+    }
+    async fn complete(&self, _: ModelRequest) -> std::result::Result<ModelReply, ModelFailure> {
+        use std::{future::poll_fn, task::Poll};
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            poll_fn(|_| {
+                if self.release.load(Ordering::SeqCst) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+            return Ok(ModelReply {
+                reply: "Late reply after stop".into(),
+                tools: vec![
+                    to_raw_value(
+                        &serde_json::json!({"kind":"search_saved_vacancies","terms":"coastal"}),
+                    )
+                    .unwrap(),
+                ],
+            });
+        }
+        Ok(ModelReply {
+            reply: "Explicitly resumed".into(),
+            tools: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn stop_discards_a_late_model_reply_and_resume_spends_the_remaining_budget() {
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+    let f = Fixture::new();
+    f.vacancy(FIRST, "example/coast");
+    let model = PausedModel {
+        calls: AtomicUsize::new(0),
+        release: false.into(),
+    };
+    let live = LiveOperations::default();
+    let turn = new_id();
+    let input = RunTurnInput {
+        goal_id: FIRST.into(),
+        request_id: turn.clone(),
+        expected_revision: 0,
+        model_id: "synthetic-model".into(),
+        connection_generation: "generation".into(),
+        instruction: "Check the saved listing.".into(),
+        context_scope: ContextScope {
+            include_session_note: false,
+            include_selected_vacancy: false,
+        },
+    };
+    tauri::async_runtime::block_on(async {
+        let mut active = Box::pin(turns::run(f.root(), &live, &model, input));
+        assert!(matches!(
+            active
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        ));
+        let request = |action| ControlTurnInput {
+            goal_id: FIRST.into(),
+            request_id: new_id(),
+            expected_revision: f.session(FIRST).revision,
+            turn_id: turn.clone(),
+            action,
+        };
+        let stopped = turns::control(f.root(), &live, &model, request(TurnAction::Stop))
+            .await
+            .unwrap();
+        assert_eq!(stopped.turns[0].status, TurnStatus::Stopped);
+        model.release.store(true, Ordering::SeqCst);
+        let late = active.await.unwrap();
+        assert!(late.vacancies.is_empty());
+        assert!(
+            late.turns[0]
+                .entries
+                .iter()
+                .all(|entry| entry.text != "Late reply after stop")
+        );
+        let resumed = turns::control(f.root(), &live, &model, request(TurnAction::Resume))
+            .await
+            .unwrap();
+        assert_eq!(resumed.turns[0].id, turn);
+        assert_eq!(resumed.turns[0].status, TurnStatus::Complete);
+        assert_eq!(
+            (resumed.turns[0].model_calls, resumed.turns[0].tool_calls),
+            (2, 0)
+        );
+    });
+}
+
+#[test]
+fn configured_choices_return_exact_generations_and_keep_vault_references_native() {
+    use provider_connections::{
+        config::{ProviderConnection, ProviderRoute, ProviderStore},
+        gmail::GmailAccount,
+        vault::SecretRef,
+    };
+    let f = Fixture::new();
+    assert_eq!(
+        serde_json::to_value(Connections::new(f.root(), FIRST).choices().unwrap()).unwrap(),
+        serde_json::json!({"models":[],"accounts":[]})
+    );
+    let path = f.root().join(crate::provider_connection_commands::CATALOG);
+    assert!(!path.exists());
+    let mut store = ProviderStore::open(&path).unwrap();
+    let model = ProviderConnection {
+        id: uuid::Uuid::new_v4(),
+        generation: uuid::Uuid::new_v4(),
+        route: ProviderRoute::LocalServer {
+            port: 8019,
+            model: "fixture-model".into(),
+        },
+    };
+    store.save(&model, None).unwrap();
+    let copilot = ProviderConnection {
+        id: uuid::Uuid::new_v4(),
+        generation: uuid::Uuid::new_v4(),
+        route: ProviderRoute::CopilotSubscription {
+            executable: f.root().join("copilot.exe"),
+            model: "synthetic-subscription-model".into(),
+        },
+    };
+    store.save(&copilot, None).unwrap();
+    let native_secret = SecretRef::fresh();
+    let account = GmailAccount {
+        id: uuid::Uuid::new_v4(),
+        generation: uuid::Uuid::new_v4(),
+        google_subject: "synthetic-owner".into(),
+        label: "candidate@example.invalid".into(),
+        client_id: "synthetic.apps.googleusercontent.com".into(),
+        client_secret: None,
+        refresh_token: native_secret.clone(),
+    };
+    store.save_gmail(&account, None).unwrap();
+    let value = serde_json::to_value(Connections::new(f.root(), FIRST).choices().unwrap()).unwrap();
+    let choice = |model: &ProviderConnection| {
+        value["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == model.id.to_string())
+    };
+    let local = choice(&model).unwrap();
+    assert_eq!(local["generation"], model.generation.to_string());
+    assert_eq!(local["destination"], "127.0.0.1:8019");
+    let subscription = ProviderStore::read_snapshot(&path)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == copilot.id)
+        .unwrap();
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    assert!(provider_connections::copilot::platform_supported());
+    if provider_connections::copilot::platform_supported() {
+        let selected = choice(&copilot).unwrap();
+        assert_eq!(subscription.state, "authorizationRequired");
+        assert_eq!(selected["generation"], copilot.generation.to_string());
+        assert_eq!(selected["destination"], "GitHub Copilot at github.com");
+        assert_eq!(selected["local"], false);
+    } else {
+        assert_eq!(subscription.state, "unsupported");
+        assert!(choice(&copilot).is_none());
+    }
+    assert_eq!(
+        value["accounts"][0]["generation"],
+        account.generation.to_string()
+    );
+    assert!(!value.to_string().contains(&native_secret.id()));
+    assert!(!value.to_string().contains(&account.google_subject));
+    assert!(!value.to_string().contains("copilot.exe"));
+
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE used_generations; PRAGMA user_version=1;")
+        .unwrap();
+    assert_eq!(ProviderStore::read_snapshot(&path).unwrap().len(), 3);
+    assert_eq!(
+        serde_json::to_value(Connections::new(f.root(), FIRST).choices().unwrap()).unwrap(),
+        serde_json::json!({"models":[],"accounts":[]})
+    );
+}
+
+struct DisconnectingLocalModel<'a>(LocalModelAdapter<'a>);
+impl Model for DisconnectingLocalModel<'_> {
+    fn check(&self, goal: &str, id: &str, generation: &str) -> Result<()> {
+        self.0.check(goal, id, generation)
+    }
+    async fn complete(&self, _: ModelRequest) -> std::result::Result<ModelReply, ModelFailure> {
+        Err(ModelFailure::Disconnected)
+    }
+}
+
+#[test]
+fn selecting_a_then_b_then_a_cannot_reactivate_an_old_start_or_resume_consent() {
+    let f = Fixture::new();
+    let model_a = LocalModel {
+        port: 8019,
+        name: "synthetic A".into(),
+        identity: "a".repeat(64),
+    };
+    let model_b = LocalModel {
+        port: 8020,
+        name: "synthetic B".into(),
+        identity: "b".repeat(64),
+    };
+    let preference = f.root().join(format!("model-choice-{FIRST}.json"));
+    std::fs::write(
+        &preference,
+        serde_json::to_vec(&serde_json::json!({"version":1,"goalId":FIRST,"model":model_a}))
+            .unwrap(),
+    )
+    .unwrap();
+    let local = LocalModelAdapter {
+        root: f.root(),
+        goal: FIRST,
+    };
+    let legacy = model_proposals::preference_selection(f.root(), FIRST)
+        .unwrap()
+        .unwrap()
+        .1;
+    assert_eq!(
+        local.selection(&model_a.identity, &legacy).unwrap(),
+        model_a
+    );
+    model_proposals::store_choice(f.root(), FIRST, model_a.clone()).unwrap();
+    let consent = model_proposals::preference_selection(f.root(), FIRST)
+        .unwrap()
+        .unwrap()
+        .1;
+    assert_eq!(
+        local.selection(&model_a.identity, &consent).unwrap(),
+        model_a
+    );
+    let start = |revision, generation: &str| RunTurnInput {
+        goal_id: FIRST.into(),
+        request_id: new_id(),
+        expected_revision: revision,
+        model_id: model_a.identity.clone(),
+        connection_generation: generation.into(),
+        instruction: "Check the saved listing.".into(),
+        context_scope: ContextScope {
+            include_session_note: false,
+            include_selected_vacancy: false,
+        },
+    };
+    let live = LiveOperations::default();
+    tauri::async_runtime::block_on(async {
+        let started = turns::run(
+            f.root(),
+            &live,
+            &DisconnectingLocalModel(local),
+            start(0, &consent),
+        )
+        .await
+        .unwrap();
+        let local = LocalModelAdapter {
+            root: f.root(),
+            goal: FIRST,
+        };
+        assert_eq!(started.turns[0].status, TurnStatus::Disconnected);
+        model_proposals::store_choice(f.root(), FIRST, model_b).unwrap();
+        model_proposals::store_choice(f.root(), FIRST, model_a.clone()).unwrap();
+        let fresh = model_proposals::preference_selection(f.root(), FIRST)
+            .unwrap()
+            .unwrap()
+            .1;
+        assert_ne!(fresh, consent);
+        assert_eq!(local.selection(&model_a.identity, &fresh).unwrap(), model_a);
+        assert_eq!(
+            turns::run(f.root(), &live, &local, start(started.revision, &consent))
+                .await
+                .unwrap_err()
+                .code,
+            "model_changed"
+        );
+        let resume = ControlTurnInput {
+            goal_id: FIRST.into(),
+            request_id: new_id(),
+            expected_revision: started.revision,
+            turn_id: started.turns[0].id.clone(),
+            action: TurnAction::Resume,
+        };
+        assert_eq!(
+            turns::control(f.root(), &live, &local, resume)
+                .await
+                .unwrap_err()
+                .code,
+            "model_changed"
+        );
+        assert_eq!(
+            local
+                .selection(&model_a.identity, &legacy)
+                .unwrap_err()
+                .code,
+            "model_changed"
+        );
+        assert_eq!(f.session(FIRST).turns[0].model_calls, 1);
+    });
+}
