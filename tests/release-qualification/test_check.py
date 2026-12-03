@@ -91,9 +91,11 @@ class ReleaseQualificationTest(unittest.TestCase):
         with self.assertRaisesRegex(InvalidCheck, "journey_identity_mismatch"):
             self.run_check()
 
-    def test_empty_tool_or_a_second_post_does_not_qualify_the_continuation(self):
-        case = "controlled-application"
-        for step, field, invalid in (("nonempty-tool", "matches", 0), ("accepted-cold", "posts", 2)):
+    def test_empty_or_repeated_tool_and_second_post_are_refused(self):
+        examples = (("local-model", "nonempty-tool", "matches", 0),
+                    ("local-model", "nonempty-tool", "tool_calls", 2),
+                    ("controlled-application", "accepted-cold", "posts", 2))
+        for case, step, field, invalid in examples:
             original = self.originals[case, step]
             self.change(case, step, facts={**original["facts"], field: invalid})
             with self.assertRaisesRegex(InvalidCheck, "receipt_facts"):
@@ -101,7 +103,7 @@ class ReleaseQualificationTest(unittest.TestCase):
             self.receipt(case, step, original)
 
     def test_local_reply_must_use_the_exact_result_and_survive_cold_return(self):
-        case, step = "controlled-application", "local-reply-cold"
+        case, step = "local-model", "local-reply-cold"
         original = self.originals[case, step]
         for field, invalid in (("seen_result", "2" * 64), ("cold_reply", "2" * 64), ("useful_reply", False)):
             self.change(case, step, facts={**original["facts"], field: invalid})
@@ -109,6 +111,17 @@ class ReleaseQualificationTest(unittest.TestCase):
                 self.run_check()
         self.change(case, step, method="controlled-desktop")
         with self.assertRaisesRegex(InvalidCheck, "receipt_method"):
+            self.run_check()
+
+    def test_local_model_accepts_the_separate_ordinary_desktop_artifact(self):
+        artifact = self.pin("ordinary-desktop.bin", b"ordinary desktop")
+        self.matrix["artifacts"]["ordinary-desktop"] = artifact
+        self.matrix["journeys"]["local-model"]["desktop"] = "ordinary-desktop"
+        for step in CASES["local-model"]:
+            self.change("local-model", step, desktop_sha256=artifact["sha256"])
+        self.assertEqual(self.run_check()["status"], "pass")
+        self.matrix["journeys"]["response-loss"]["desktop"] = "ordinary-desktop"
+        with self.assertRaisesRegex(InvalidCheck, "continuation_build_changed"):
             self.run_check()
 
     def test_accepted_attachments_and_response_loss_are_bound(self):

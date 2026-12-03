@@ -27,10 +27,12 @@ CASES = {
         "confirm-project-cold": ("desktop", {"goal": "id", "fact": "digest", "source_retained": True, "normal_close": True}),
         "empty-search-cold": ("desktop", {"goal": "id", "attempt": "id", "cold_attempt": "id", "matches": 0, "location_open": True, "normal_close": True}),
     },
-    "controlled-application": {
-        "nonempty-tool": ("desktop", {"goal": "id", "vacancy": "id", "fact": "digest", "matches": "positive", "visible_result": True, "result": "digest"}),
+    "local-model": {
+        "nonempty-tool": ("desktop", {"goal": "id", "vacancy": "id", "fact": "digest", "matches": "positive", "tool_calls": 1, "visible_result": True, "result": "digest"}),
         "local-reply-cold": ("real-local-model", {"goal": "id", "vacancy": "id", "seen_result": "digest", "cold_result": "digest", "reply": "digest", "cold_reply": "digest", "useful_reply": True, "normal_close": True}),
-        "reviewed-packet": ("desktop", {"goal": "id", "vacancy": "id", "fact": "digest", "packet": "digest", "resume_docx": "digest", "cover_docx": "digest", "attachments": 2, "preapproval_posts": 0}),
+    },
+    "controlled-application": {
+        "reviewed-packet": ("desktop", {"goal": "id", "vacancy": "id", "fact": "digest", "selected_evidence_bound": True, "packet": "digest", "resume_docx": "digest", "cover_docx": "digest", "attachments": 2, "preapproval_posts": 0}),
         "accepted-cold": ("controlled-desktop", {"goal": "id", "packet": "digest", "attempt": "id", "cold_attempt": "id", "receipt": "id", "cold_receipt": "id", "resume_docx": "digest", "cover_docx": "digest", "posts": 1, "claim_before_post": True, "normal_close": True}),
     },
     "response-loss": {
@@ -126,14 +128,14 @@ def verify_continuity(case, confirmed):
     elif case == "first-internship":
         same_facts(confirmed, *((step, "goal") for step in CASES[case]))
         same_facts(confirmed, ("failed-save-retry", "goal"), ("failed-save-retry", "cold_goal"))
-    elif case == "controlled-application":
+    elif case == "local-model":
         same_facts(confirmed, *((step, "goal") for step in CASES[case]))
-        for field in ("vacancy", "fact"):
-            same_facts(confirmed, ("nonempty-tool", field), ("reviewed-packet", field))
         same_facts(confirmed, ("nonempty-tool", "vacancy"), ("local-reply-cold", "vacancy"))
         same_facts(confirmed, ("nonempty-tool", "result"), ("local-reply-cold", "seen_result"),
                    ("local-reply-cold", "cold_result"))
         same_facts(confirmed, ("local-reply-cold", "reply"), ("local-reply-cold", "cold_reply"))
+    elif case == "controlled-application":
+        same_facts(confirmed, *((step, "goal") for step in CASES[case]))
         for field in ("packet", "resume_docx", "cover_docx"):
             same_facts(confirmed, ("reviewed-packet", field), ("accepted-cold", field))
         same_facts(confirmed, ("accepted-cold", "receipt"), ("accepted-cold", "cold_receipt"))
