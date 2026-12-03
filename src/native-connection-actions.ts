@@ -8,22 +8,23 @@ export type ConnectionAction =
   | {kind: 'configure'; route: ProviderRoute}
   | {kind: 'gmail'; clientId: string; useNativeClientSecret: boolean}
   | {kind: 'disconnect'; id: string; generation: string; connectionKind: 'provider' | 'gmail'}
-  | {kind: 'revoke'; id: string; generation: string};
+  | {kind: 'revoke'; id: string; generation: string}
+  | {kind: 'legacy'};
 export type ActionOutcome = 'configured' | 'connected' | 'disconnected' | 'revoked' | 'revocation_unconfirmed' |
-  'cancelled' | 'expired' | 'refused' | 'unsupported' | 'unavailable' | 'connection_changed' | 'busy';
+  'cancelled' | 'expired' | 'refused' | 'unsupported' | 'unavailable' | 'connection_changed' | 'busy' | 'prepared';
 export type ActionResult = {requestId: string; outcome: ActionOutcome; connection: NativeConnectionStatus | null};
 export type ActionRead = {state: 'pending' | 'unknown'; result: null} | {state: 'settled'; result: ActionResult};
 export type MarkerRead = {state: 'none'; requestId: null; result: null} | {state: 'pending' | 'unknown'; requestId: string; result: null} | {state: 'settled'; requestId: string; result: ActionResult} | {state: 'unavailable'; requestId: null; result: null};
 export type ReportedModel = {id: string; label: string; source: 'reported'};
 export type ModelRead = {outcome: 'available' | 'refused' | 'unsupported' | 'unavailable'; models: ReportedModel[]};
-type Invoke = (command: string, args: {input: object}) => Promise<unknown>;
+type Invoke = (command: string, args?: {input: object}) => Promise<unknown>;
 
 const uuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 const exact = (value: unknown, keys: string[]): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 export const validPort = (port: number) => Number.isSafeInteger(port) && port > 0 && port <= 65535;
 export const validModel = (model: string, copilot = false) => model.length > 0 && model.length <= 128 && !model.startsWith('-') && !/^sk-[A-Za-z0-9_-]{20,}$/i.test(model) && /^[A-Za-z0-9_.:/-]+$/.test(model) && (!copilot || (!/[:/]/.test(model) && !/^(auto|fusion)$/i.test(model)));
 export const validGoogleClientId = (value: string) => value.length <= 256 && /^[A-Za-z0-9.-]+\.apps\.googleusercontent\.com$/.test(value);
-const outcomes: readonly string[] = ['configured', 'connected', 'disconnected', 'revoked', 'revocation_unconfirmed', 'cancelled', 'expired', 'refused', 'unsupported', 'unavailable', 'connection_changed', 'busy'];
+const outcomes: readonly string[] = ['configured', 'connected', 'disconnected', 'revoked', 'revocation_unconfirmed', 'cancelled', 'expired', 'refused', 'unsupported', 'unavailable', 'connection_changed', 'busy', 'prepared'];
 
 function parseResult(value: unknown, requestId: string): ActionResult | null {
   if (!exact(value, ['requestId', 'outcome', 'connection']) || value.requestId !== requestId || typeof value.outcome !== 'string' || !outcomes.includes(value.outcome)) return null;
@@ -43,6 +44,7 @@ function actionInput(requestId: string, action: ConnectionAction): {command: str
     if (!validGoogleClientId(action.clientId) || typeof action.useNativeClientSecret !== 'boolean') return null;
     return {command: 'connect_gmail_account', input: {requestId, clientId: action.clientId, useNativeClientSecret: action.useNativeClientSecret}};
   }
+  if (action.kind === 'legacy') return {command:'prepare_provider_legacy_reconnection', input:{requestId}};
   if (!uuid(action.id) || !uuid(action.generation)) return null;
   return action.kind === 'disconnect'
     ? {command: 'disconnect_provider_connection', input: {requestId, id: action.id, generation: action.generation, kind: action.connectionKind}}
@@ -78,6 +80,10 @@ export function createNativeConnectionActions(call: Invoke = (command, args) => 
     async latest(): Promise<MarkerRead> {
       try { return marker(await call('read_provider_connection_action', {input:{requestId:null}})); }
       catch { return {state:'unavailable',requestId:null,result:null}; }
+    },
+    async catalog(): Promise<'currentOrAbsent' | 'legacyReconnectionRequired' | 'unavailable'> {
+      try { const result = await call('get_provider_catalog_state'); return result === 'currentOrAbsent' || result === 'legacyReconnectionRequired' ? result : 'unavailable'; }
+      catch { return 'unavailable'; }
     },
     async acknowledge(requestId: string): Promise<boolean> {
       if (!uuid(requestId)) return false;

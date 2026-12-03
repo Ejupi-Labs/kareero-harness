@@ -83,4 +83,13 @@ describe('native connection action boundary', () => {
     call.mockResolvedValueOnce({requestId:null,state:'none',result:null,extra:'private'});
     expect(await native.latest()).toEqual({requestId:null,state:'unavailable',result:null});
   });
+
+  it('reads legacy catalog state without arguments and starts only the explicit preparation command', async () => {
+    const call = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async name => name === 'get_provider_catalog_state' ? 'legacyReconnectionRequired' : {requestId,outcome:'prepared',connection:null});
+    const native = createNativeConnectionActions(call);
+    expect(await native.catalog()).toBe('legacyReconnectionRequired');
+    expect(call).toHaveBeenLastCalledWith('get_provider_catalog_state');
+    expect(await native.act(requestId,{kind:'legacy'})).toEqual({requestId,outcome:'prepared',connection:null});
+    expect(call).toHaveBeenLastCalledWith('prepare_provider_legacy_reconnection',{input:{requestId}});
+  });
 });
