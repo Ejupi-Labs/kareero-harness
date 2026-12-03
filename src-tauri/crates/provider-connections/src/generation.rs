@@ -131,6 +131,14 @@ pub(crate) fn reply_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["reply"],"properties":{"reply":{"type":"string","maxLength":384}}})
 }
 
+fn response_format(route: &ProviderRoute, reply_only: bool) -> Value {
+    if reply_only || matches!(route, ProviderRoute::LocalServer { .. }) {
+        json!({"type":"json_schema","json_schema":{"name":"goal_agent_reply","strict":true,"schema":if reply_only { reply_schema() } else { model_output_schema() }}})
+    } else {
+        json!({"type":"json_object"})
+    }
+}
+
 fn client() -> Result<Client> {
     Client::builder()
         .tls_backend_native()
@@ -272,11 +280,7 @@ async fn generate_mode<V: Vault>(
             return Err(Failure::Unsupported);
         }
     };
-    let response_format = if matches!(&connection.route, ProviderRoute::LocalServer { .. }) {
-        json!({"type":"json_schema","json_schema":{"name":"goal_agent_reply","strict":true,"schema":if reply_only { reply_schema() } else { model_output_schema() }}})
-    } else {
-        json!({"type":"json_object"})
-    };
+    let response_format = response_format(&connection.route, reply_only);
     let body = json!({
         "model": model, "stream": false, "max_tokens": 1024,
         "messages": [{"role":"system","content":instruction},{"role":"user","content":input}],
@@ -355,6 +359,15 @@ mod tests {
 
     #[test]
     fn model_output_has_only_bounded_local_proposals() {
+        let api = ProviderRoute::OpenAiApi {
+            model: "fixture".into(),
+            credential_ref: "fixture".into(),
+        };
+        assert_eq!(response_format(&api, false), json!({"type":"json_object"}));
+        assert_eq!(
+            response_format(&api, true)["json_schema"]["schema"],
+            reply_schema()
+        );
         assert_eq!(
             ModelOutput::parse_reply(r#"{"reply":"Done"}"#)
                 .unwrap()
