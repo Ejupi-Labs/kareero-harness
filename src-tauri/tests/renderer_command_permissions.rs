@@ -91,3 +91,25 @@ fn schedule_renderer_calls_match_the_bundled_schedule_permission() {
     }
     assert!(!granted.contains("core:event:allow-emit"));
 }
+
+#[test]
+fn agent_renderer_receives_only_the_typed_session_and_mandate_commands() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-goal-agent-session";
+    assert!(permission_ids(&capabilities).contains(permission));
+    let allowed: BTreeSet<_> = allow(&manifests, permission).collect();
+    assert_eq!(
+        allowed,
+        BTreeSet::from([
+            "get_goal_agent_session",
+            "update_goal_agent_session",
+            "run_goal_agent_turn",
+            "control_goal_agent_turn",
+            "send_goal_agent_application",
+            "reconcile_goal_agent_application",
+            "authorize_and_send_goal_agent_applications",
+            "stop_goal_agent_application_batch",
+        ])
+    );
+    assert!(allowed.is_subset(&registered_main_commands()));
+}

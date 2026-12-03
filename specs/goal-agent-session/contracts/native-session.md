@@ -23,7 +23,7 @@ Commands take an `input` object. Properties use camel case. Native enum values u
 | `assess_vacancy` | `vacancyId`, optional `criteria` in the existing assessment format | Return source-bound findings for the criteria, reuse a current saved assessment, or indicate that review is needed. |
 | `prepare_materials` | `vacancyId` | Start the existing native packet flow and show its confirmed evidence references. |
 | `use_reviewed_packet` | `vacancyId`, `packetOperationId` | Bind an exactly saved native packet version to the session. |
-| `review_application` | `accountId`, `recipient`, `subject`, `body` | Prepare a review using the selected saved packet. Account display information comes from the connection, and the recipient is entered or confirmed by the person. |
+| `review_application` | `accountId`, `accountGeneration`, `recipient`, `subject`, `body` | Prepare a review using the selected saved packet. Account display information comes from the explicitly selected connection generation, and the recipient is entered or confirmed by the person. |
 | `approve_application` | `applicationId`, `reviewDigest` | Record an exact one-use mandate. |
 | `revoke_application` | `applicationId`, `mandateId` | Revoke authority before dispatch is claimed. |
 | `save_followup` | `applicationId`, `note`, `reminderOn` | Update a confirmed application's local follow-up. Use `null` to clear the reminder. |

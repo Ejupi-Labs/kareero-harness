@@ -7,6 +7,7 @@ mod assessment_store;
 mod controlled_portal;
 mod direction_comparison;
 mod draft_commands;
+mod goal_agent;
 pub mod goal_draft_store;
 pub mod goal_drafts;
 pub mod goal_search;
@@ -241,6 +242,7 @@ async fn get_goal_search(
 
 pub fn run() {
     tauri::Builder::default()
+        .manage(goal_agent::LiveOperations::default())
         .manage(model_proposals::ModelReviews::default())
         .manage(vacancy_commands::VacancyCommands::default())
         .manage(application_commands::Reviews::default())
@@ -270,6 +272,14 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            goal_agent::get_goal_agent_session,
+            goal_agent::update_goal_agent_session,
+            goal_agent::run_goal_agent_turn,
+            goal_agent::control_goal_agent_turn,
+            goal_agent::send_goal_agent_application,
+            goal_agent::reconcile_goal_agent_application,
+            goal_agent::authorize_and_send_goal_agent_applications,
+            goal_agent::stop_goal_agent_application_batch,
             schedule_commands::get_local_search_schedule,
             schedule_commands::prepare_local_search_grant,
             schedule_commands::dismiss_local_search_grant,
