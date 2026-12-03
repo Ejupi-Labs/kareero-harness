@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { connectionStateLabel, createConnectionStatusReader } from './local-connection-status';
+import { connectionStateLabel, createConnectionStatusReader, createNativeConnectionStatusReader } from './local-connection-status';
 
 const id = '11111111-1111-4111-8111-111111111111';
 const revision = '22222222-2222-4222-8222-222222222222';
@@ -8,6 +8,11 @@ const gmail = () => ({id: '33333333-3333-4333-8333-333333333333', generation: re
 afterEach(() => vi.useRealTimers());
 
 describe('read-only connection status adapter', () => {
+  it('uses the exact registered read-only command with no arguments', async () => {
+    const invoke = vi.fn(async (_command: string) => [local()]);
+    expect(await createNativeConnectionStatusReader(invoke).read()).toEqual({ok:true, connections:[local()]});
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('list_provider_connections');
+  });
   it('returns multiple exact public identities without claiming availability', async () => {
     const source = [local(), gmail()];
     const list = vi.fn(async () => source); const reader = createConnectionStatusReader(list);

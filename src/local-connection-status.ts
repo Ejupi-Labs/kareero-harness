@@ -1,3 +1,5 @@
+import { invoke } from '@tauri-apps/api/core';
+
 /** Public status projection from the native connection core. No secrets or writes. */
 export type NativeConnectionKind = 'officialCli' | 'apiKey' | 'localServer' | 'gmailSend';
 export type NativeConnectionState = 'notConfigured' | 'ready' | 'authorizationRequired' | 'unavailable' | 'vaultLocked' | 'unsupported' | 'revocationUnconfirmed';
@@ -64,6 +66,11 @@ export function createConnectionStatusReader(listConnections: () => Promise<unkn
       } finally { if (timer) clearTimeout(timer); }
     },
   };
+}
+
+/** The registered main-window command accepts no arguments and returns no secrets. */
+export function createNativeConnectionStatusReader(call: (command: string) => Promise<unknown> = command => invoke(command), timeoutMs = 10_000) {
+  return createConnectionStatusReader(() => call('list_provider_connections'), timeoutMs);
 }
 
 /** `ready` in the core is local configuration, not a successful network test. */
