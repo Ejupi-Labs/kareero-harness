@@ -1,21 +1,12 @@
-use std::path::PathBuf;
-
 use provider_connections::actions::{self, ActionStatus, ConnectionAction, ModelList};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
-use crate::provider_connection_commands::CATALOG;
+use crate::provider_connection_commands::catalog_path;
 
 fn decode<T: DeserializeOwned>(input: Option<Value>) -> Result<T, &'static str> {
     serde_json::from_value(input.ok_or("invalid_input")?).map_err(|_| "invalid_input")
-}
-
-fn catalog(app: &AppHandle) -> Result<PathBuf, &'static str> {
-    app.path()
-        .app_local_data_dir()
-        .map(|path| path.join(CATALOG))
-        .map_err(|_| "connection_status_unavailable")
 }
 
 #[tauri::command]
@@ -24,7 +15,7 @@ pub(crate) async fn configure_provider_connection(
     input: Option<Value>,
 ) -> Result<ConnectionAction, &'static str> {
     let input = decode(input)?;
-    actions::configure(catalog(&app)?, input).await
+    actions::configure(catalog_path(&app)?, input).await
 }
 
 #[tauri::command]
@@ -33,7 +24,7 @@ pub(crate) async fn connect_gmail_account(
     input: Option<Value>,
 ) -> Result<ConnectionAction, &'static str> {
     let input = decode(input)?;
-    actions::connect_gmail(catalog(&app)?, input).await
+    actions::connect_gmail(catalog_path(&app)?, input).await
 }
 
 #[tauri::command]
@@ -42,7 +33,7 @@ pub(crate) async fn disconnect_provider_connection(
     input: Option<Value>,
 ) -> Result<ConnectionAction, &'static str> {
     let input = decode(input)?;
-    actions::disconnect(catalog(&app)?, input).await
+    actions::disconnect(catalog_path(&app)?, input).await
 }
 
 #[tauri::command]
@@ -51,7 +42,16 @@ pub(crate) async fn revoke_google_grant(
     input: Option<Value>,
 ) -> Result<ConnectionAction, &'static str> {
     let input = decode(input)?;
-    actions::revoke_google(catalog(&app)?, input).await
+    actions::revoke_google(catalog_path(&app)?, input).await
+}
+
+#[tauri::command]
+pub(crate) async fn prepare_provider_legacy_reconnection(
+    app: AppHandle,
+    input: Option<Value>,
+) -> Result<ConnectionAction, &'static str> {
+    let input = decode(input)?;
+    actions::prepare_legacy_reconnection(catalog_path(&app)?, input).await
 }
 
 #[tauri::command]
@@ -60,7 +60,7 @@ pub(crate) async fn read_provider_connection_action(
     input: Option<Value>,
 ) -> Result<ActionStatus, &'static str> {
     let input = decode(input)?;
-    let path = catalog(&app)?;
+    let path = catalog_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || actions::read_action(&path, input))
         .await
         .map_err(|_| "connection_status_unavailable")?
@@ -72,7 +72,7 @@ pub(crate) async fn acknowledge_provider_connection_action(
     input: Option<Value>,
 ) -> Result<ActionStatus, &'static str> {
     let input = decode(input)?;
-    let path = catalog(&app)?;
+    let path = catalog_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || actions::acknowledge_action(&path, input))
         .await
         .map_err(|_| "connection_status_unavailable")?

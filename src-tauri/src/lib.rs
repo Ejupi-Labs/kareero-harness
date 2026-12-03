@@ -275,10 +275,12 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             provider_connection_commands::list_provider_connections,
+            provider_connection_commands::get_provider_catalog_state,
             provider_connection_actions::configure_provider_connection,
             provider_connection_actions::connect_gmail_account,
             provider_connection_actions::disconnect_provider_connection,
             provider_connection_actions::revoke_google_grant,
+            provider_connection_actions::prepare_provider_legacy_reconnection,
             provider_connection_actions::read_provider_connection_action,
             provider_connection_actions::acknowledge_provider_connection_action,
             provider_connection_actions::list_provider_models,

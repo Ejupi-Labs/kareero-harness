@@ -116,12 +116,15 @@ fn agent_renderer_receives_only_the_typed_session_and_mandate_commands() {
 }
 
 #[test]
-fn provider_status_permission_exposes_only_the_local_catalog_reader() {
+fn provider_status_permission_exposes_only_local_catalog_reads() {
     let (capabilities, manifests) = compiled_acl();
     let permission = "allow-provider-connection-status";
     assert!(permission_ids(&capabilities).contains(permission));
     let allowed: BTreeSet<_> = allow(&manifests, permission).collect();
-    assert_eq!(allowed, BTreeSet::from(["list_provider_connections"]));
+    assert_eq!(
+        allowed,
+        BTreeSet::from(["list_provider_connections", "get_provider_catalog_state"])
+    );
     assert!(allowed.is_subset(&registered_main_commands()));
 }
 
@@ -138,6 +141,7 @@ fn provider_action_permission_only_exposes_typed_settings_operations() {
             "connect_gmail_account",
             "disconnect_provider_connection",
             "revoke_google_grant",
+            "prepare_provider_legacy_reconnection",
             "read_provider_connection_action",
             "acknowledge_provider_connection_action",
             "list_provider_models",

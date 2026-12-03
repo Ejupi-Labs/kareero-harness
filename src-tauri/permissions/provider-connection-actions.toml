@@ -6,6 +6,7 @@ commands.allow = [
   "connect_gmail_account",
   "disconnect_provider_connection",
   "revoke_google_grant",
+  "prepare_provider_legacy_reconnection",
   "read_provider_connection_action",
   "acknowledge_provider_connection_action",
   "list_provider_models"
