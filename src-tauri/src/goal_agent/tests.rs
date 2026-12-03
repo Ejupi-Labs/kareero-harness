@@ -1061,6 +1061,17 @@ fn configured_choices_return_exact_generations_and_keep_vault_references_native(
     );
     assert!(!value.to_string().contains(&native_secret.id()));
     assert!(!value.to_string().contains(&account.google_subject));
+
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE used_generations; PRAGMA user_version=1;")
+        .unwrap();
+    assert_eq!(ProviderStore::read_snapshot(&path).unwrap().len(), 2);
+    assert_eq!(
+        serde_json::to_value(Connections::new(f.root(), FIRST).choices().unwrap()).unwrap(),
+        serde_json::json!({"models":[],"accounts":[]})
+    );
 }
 
 struct DisconnectingLocalModel<'a>(LocalModelAdapter<'a>);

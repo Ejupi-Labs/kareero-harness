@@ -8,7 +8,7 @@ use super::{
 use crate::provider_connection_commands::CATALOG;
 use provider_connections::{
     Failure,
-    config::{ProviderConnection, ProviderStore},
+    config::{CatalogState, ProviderConnection, ProviderStore},
     generation::{self, ModelTurn},
     gmail::{self, ClaimedEmail, DeliveryOutcome, GmailAccount},
     vault::SystemVault,
@@ -79,9 +79,15 @@ impl<'a> Connections<'a> {
                 local: true,
             });
         }
-        for item in
-            ProviderStore::read_snapshot(&self.root.join(CATALOG)).map_err(connection_error)?
+        let catalog = self.root.join(CATALOG);
+        let entries = ProviderStore::read_snapshot(&catalog).map_err(connection_error)?;
+        if !entries.is_empty()
+            && ProviderStore::read_catalog_state(&catalog).map_err(connection_error)?
+                == CatalogState::LegacyReconnectionRequired
         {
+            return Ok(choices);
+        }
+        for item in entries {
             if item.state == "unsupported" || item.state == "revocationUnconfirmed" {
                 continue;
             }
@@ -106,7 +112,7 @@ impl<'a> Connections<'a> {
                     true,
                 ),
                 "apiKey" => ("api.openai.com".into(), false),
-                "officialCli" => ("Configured provider account".into(), false),
+                "officialCli" => ("GitHub Copilot at github.com".into(), false),
                 _ => continue,
             };
             choices.models.push(ModelChoice {
