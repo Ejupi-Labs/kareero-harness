@@ -157,36 +157,13 @@ fn response_format(route: &ProviderRoute, reply_only: bool) -> Value {
     }
 }
 
-fn dated_snapshot_suffix(suffix: &str) -> bool {
-    let b = suffix.as_bytes();
-    b.len() == 11
-        && b[0] == b'-'
-        && b[5] == b'-'
-        && b[8] == b'-'
-        && [1, 2, 3, 4, 6, 7, 9, 10]
-            .into_iter()
-            .all(|i| b[i].is_ascii_digit())
-        && (b[6] != b'0' || b[7] != b'0')
-        && (b[6] < b'1' || (b[6] == b'1' && b[7] <= b'2'))
-        && (b[9] != b'0' || b[10] != b'0')
-        && (b[9] < b'3' || (b[9] == b'3' && b[10] <= b'1'))
-}
-
 fn matches_model(route: &ProviderRoute, requested: &str, returned: &str) -> bool {
-    if returned == requested {
-        return true;
-    }
-    if !matches!(route, ProviderRoute::OpenAiApi { .. }) {
-        return false;
-    }
-    let requested_is_snapshot = requested.len() >= 11
-        && requested
-            .get(requested.len() - 11..)
-            .is_some_and(dated_snapshot_suffix);
-    !requested_is_snapshot
-        && returned
-            .strip_prefix(requested)
-            .is_some_and(dated_snapshot_suffix)
+    returned == requested
+        || (matches!(route, ProviderRoute::OpenAiApi { .. })
+            && matches!(
+                (requested, returned),
+                ("gpt-4.1", "gpt-4.1-2025-04-14") | ("gpt-4.1-mini", "gpt-4.1-mini-2025-04-14")
+            ))
 }
 
 fn client() -> Result<Client> {
@@ -476,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn openai_alias_accepts_only_a_dated_same_name_snapshot() {
+    fn openai_alias_accepts_only_documented_snapshots() {
         let api = ProviderRoute::OpenAiApi {
             model: "gpt-4.1".into(),
             credential_ref: "fixture".into(),
@@ -487,6 +464,13 @@ mod tests {
         };
         assert!(matches_model(&api, "gpt-4.1", "gpt-4.1-2025-04-14"));
         assert!(matches_model(&api, "gpt-4.1", "gpt-4.1"));
+        assert!(matches_model(
+            &api,
+            "gpt-4.1-mini",
+            "gpt-4.1-mini-2025-04-14"
+        ));
+        assert!(!matches_model(&api, "gpt-4.1", "gpt-4.1-2026-01-01"));
+        assert!(!matches_model(&api, "gpt-4.1", "gpt-4.1-2025-02-31"));
         assert!(!matches_model(&local, "gpt-4.1", "gpt-4.1-2025-04-14"));
         assert!(!matches_model(&api, "gpt-4.1", "gpt-4.1-mini-2025-04-14"));
         assert!(!matches_model(&api, "gpt-4.1", "gpt-4.1-2025-99-14"));
