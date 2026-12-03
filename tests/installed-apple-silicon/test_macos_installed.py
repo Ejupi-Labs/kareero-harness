@@ -1,10 +1,71 @@
 """Verify that Quit receives the identity of the window observed after launch."""
 
 import unittest
+import json
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
 from subprocess import CompletedProcess
 from unittest.mock import patch
 
 import macos_installed as installed
+
+
+class SecureEntryTests(unittest.TestCase):
+    def test_receipt_requires_the_installed_app_and_all_qualified_facts(self):
+        receipt = {"system": "darwin", "installedHelper": True, "hiddenInput": True,
+                   "vaultRoundTrip": True, "removed": True, "catalogSecretAbsent": True}
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            app, verifier, keychain = stage / "Kareero.app", stage / "verify.py", stage / "owned.keychain-db"
+            helper = app / "Contents/MacOS/kareero-connection-secret"
+            helper.parent.mkdir(parents=True)
+            helper.touch()
+            verifier.touch()
+
+            @contextmanager
+            def isolated(_stage):
+                self.assertEqual(_stage, stage)
+                yield keychain
+
+            with patch.object(installed, "cmd", return_value=CompletedProcess([], 0, b"arm64\n")), patch.object(installed, "disposable_keychain", isolated), patch.object(
+                    installed.subprocess, "run", return_value=CompletedProcess([], 0, json.dumps(receipt).encode())) as run:
+                self.assertEqual(installed.verify_secure_entry(app, stage, verifier), receipt)
+                args = run.call_args.args[0]
+                self.assertEqual(args[2:], ["--app", app, "--keychain", keychain, "--store",
+                                           stage / "secure-profile/provider-connections.sqlite3"])
+
+    def test_missing_receipt_fact_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            app, verifier = stage / "Kareero.app", stage / "verify.py"
+            helper = app / "Contents/MacOS/kareero-connection-secret"
+            helper.parent.mkdir(parents=True)
+            helper.touch()
+            verifier.touch()
+
+            @contextmanager
+            def isolated(_stage):
+                yield stage / "owned.keychain-db"
+
+            with patch.object(installed, "cmd", return_value=CompletedProcess([], 0, b"arm64\n")), patch.object(installed, "disposable_keychain", isolated), patch.object(
+                    installed.subprocess, "run", return_value=CompletedProcess([], 0, b'{}')):
+                with self.assertRaisesRegex(RuntimeError, "receipt unavailable"):
+                    installed.verify_secure_entry(app, stage, verifier)
+
+    def test_wrong_helper_architecture_does_not_open_keychain(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            app, verifier = stage / "Kareero.app", stage / "verify.py"
+            helper = app / "Contents/MacOS/kareero-connection-secret"
+            helper.parent.mkdir(parents=True)
+            helper.touch()
+            verifier.touch()
+            with patch.object(installed, "cmd", return_value=CompletedProcess([], 0, b"x86_64\n")), patch.object(
+                    installed, "disposable_keychain") as isolated:
+                with self.assertRaisesRegex(RuntimeError, "not native Apple Silicon"):
+                    installed.verify_secure_entry(app, stage, verifier)
+                isolated.assert_not_called()
 
 
 class InstalledWindowTests(unittest.TestCase):

@@ -1,0 +1,78 @@
+"""Temporarily use one owned Keychain in a disposable hosted user session."""
+
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import uuid
+
+
+def security(*args):
+    result = subprocess.run(["security", *map(str, args)], stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=30)
+    if result.returncode:
+        raise RuntimeError("Keychain operation unavailable")
+    return result.stdout.decode("utf-8", errors="strict")
+
+
+def paths(output):
+    result = shlex.split(output)
+    if not result or len(set(result)) != len(result) or any(not Path(p).is_absolute() for p in result):
+        raise RuntimeError("Keychain state unavailable")
+    return result
+
+
+def state():
+    default = paths(security("default-keychain", "-d", "user"))
+    search = paths(security("list-keychains", "-d", "user"))
+    if len(default) != 1:
+        raise RuntimeError("Keychain state unavailable")
+    return default[0], search
+
+
+@contextmanager
+def disposable_keychain(stage):
+    """Restore the prior default/search list even when the exercise fails."""
+    stage = Path(stage).resolve(strict=True)
+    target = stage / "secure-entry.keychain-db"
+    if not stage.is_dir() or os.path.lexists(target):
+        raise RuntimeError("Keychain destination unavailable")
+    previous_default, previous_search = state()
+    password = uuid.uuid4().hex + uuid.uuid4().hex
+    identity = None
+    attempted = False
+    try:
+        attempted = True
+        security("create-keychain", "-p", password, target)
+        if target.is_symlink() or not target.is_file():
+            raise RuntimeError("Keychain creation unavailable")
+        identity = (target.stat().st_dev, target.stat().st_ino)
+        security("unlock-keychain", "-p", password, target)
+        security("list-keychains", "-d", "user", "-s", target)
+        security("default-keychain", "-d", "user", "-s", target)
+        if state() != (str(target), [str(target)]):
+            raise RuntimeError("Isolated Keychain unavailable")
+        yield target
+    finally:
+        if attempted:
+            restored = True
+            for operation in (("list-keychains", "-d", "user", "-s", *previous_search),
+                              ("default-keychain", "-d", "user", "-s", previous_default)):
+                try:
+                    security(*operation)
+                except (OSError, RuntimeError, UnicodeError, subprocess.SubprocessError):
+                    restored = False
+            try:
+                restored = restored and state() == (previous_default, previous_search)
+            except (OSError, RuntimeError, UnicodeError, subprocess.SubprocessError):
+                restored = False
+            if not restored:
+                raise RuntimeError("Keychain restoration unavailable")
+            if identity is not None:
+                if (target.is_symlink() or not target.is_file() or
+                        (target.stat().st_dev, target.stat().st_ino) != identity):
+                    raise RuntimeError("Owned Keychain changed")
+                security("delete-keychain", target)
+                if os.path.lexists(target):
+                    raise RuntimeError("Keychain cleanup unavailable")

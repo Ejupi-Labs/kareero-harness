@@ -14,6 +14,7 @@ jobs:
     timeout-minutes: 100
     env:
       EARLIER_REVISION: 5d12b0439c704991ef7956d3885c5d006e4016b6
+      EARLIER_PACKAGER_REVISION: af775fe79dfbf81e37c9221dc6b6072d82ac5236
       # Replaced only after the integrated candidate is frozen and reviewed.
       LATER_REVISION: UNSET_FINAL_CANDIDATE
       RUSTUP_TOOLCHAIN: 1.96.0
@@ -52,25 +53,33 @@ jobs:
           set -euo pipefail
           [[ "$EARLIER_REVISION" =~ ^[0-9a-f]{40}$ && "$LATER_REVISION" =~ ^[0-9a-f]{40}$ ]]
           git cat-file -e "$EARLIER_REVISION^{commit}"
+          git cat-file -e "$EARLIER_PACKAGER_REVISION^{commit}"
           git merge-base --is-ancestor "$LATER_REVISION" "$GITHUB_SHA"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/kareero-cargo"
+          git worktree add --detach "$RUNNER_TEMP/earlier-packager" "$EARLIER_PACKAGER_REVISION"
           build_bundle() {
             local revision=$1
             local folder=$2
+            local packager=$3
             git worktree add --detach "$RUNNER_TEMP/$folder-source" "$revision"
-            python3 tools/distribution/package_unix.py \
+            python3 "$packager" \
               --product "$RUNNER_TEMP/$folder-source" --output "$RUNNER_TEMP/$folder-package" \
               | tee "$RUNNER_TEMP/$folder-build.log"
             tail -n 1 "$RUNNER_TEMP/$folder-build.log" > "$RUNNER_TEMP/$folder-receipt.json"
           }
-          build_bundle "$EARLIER_REVISION" earlier
-          build_bundle "$LATER_REVISION" later
+          build_bundle "$EARLIER_REVISION" earlier "$RUNNER_TEMP/earlier-packager/tools/distribution/package_unix.py"
+          git worktree add --detach "$RUNNER_TEMP/later-source" "$LATER_REVISION"
+          python3 "$RUNNER_TEMP/later-source/tools/distribution/package_unix.py" \
+            --product "$RUNNER_TEMP/later-source" --output "$RUNNER_TEMP/later-package" \
+            | tee "$RUNNER_TEMP/later-build.log"
+          tail -n 1 "$RUNNER_TEMP/later-build.log" > "$RUNNER_TEMP/later-receipt.json"
           python3 - <<'PY'
           import json, os, subprocess, sys
           from pathlib import Path
 
           root = Path(os.environ["RUNNER_TEMP"]).resolve()
-          command = [sys.executable, "tests/installed-apple-silicon/macos_installed.py"]
+          command = [sys.executable, "tests/installed-apple-silicon/macos_installed.py", "--helper-verifier",
+                     str(root / "later-source/tests/desktop-distribution/installed_connection_secret.py")]
           for stage in ("earlier", "later"):
               receipt = json.loads((root / f"{stage}-receipt.json").read_text())
               archive = Path(receipt["package"]).resolve(strict=True)

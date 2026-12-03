@@ -16,6 +16,8 @@ import time
 import uuid
 import zipfile
 
+from disposable_keychain import disposable_keychain
+
 
 def check(ok, why):
     if not ok:
@@ -79,6 +81,26 @@ def open_and_close(probe, bundle):
     return {"pid": pid, "windowObserved": True, "sameProcessGeneration": True, "normalQuitAndOriginalProcessAbsent": True}
 
 
+def verify_secure_entry(app, stage, verifier):
+    helper = app / "Contents/MacOS/kareero-connection-secret"
+    check(helper.is_file() and not helper.is_symlink() and
+          cmd("lipo", "-archs", helper).stdout.strip() == b"arm64", "Installed helper is not native Apple Silicon.")
+    check(verifier.is_file() and not verifier.is_symlink(), "Installed helper verifier unavailable.")
+    profile = stage / "secure-profile"
+    profile.mkdir(mode=0o700)
+    with disposable_keychain(stage) as keychain:
+        checked = subprocess.run([sys.executable, verifier, "--app", app, "--keychain", keychain,
+                                  "--store", profile / "provider-connections.sqlite3"],
+                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        check(checked.returncode == 0, "Installed secure-entry verification unavailable.")
+        receipt = json.loads(checked.stdout)
+        facts = ("installedHelper", "hiddenInput", "vaultRoundTrip", "removed", "catalogSecretAbsent")
+        check(isinstance(receipt, dict) and set(receipt) == {"system", *facts} and
+              receipt["system"] == "darwin" and all(receipt[name] is True for name in facts),
+              "Installed secure-entry receipt unavailable.")
+        return receipt
+
+
 def verify(args):
     check(sys.platform == "darwin" and platform.machine() == "arm64" and os.getuid() == os.geteuid() != 0
           and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("GITHUB_ACTIONS") == "true",
@@ -136,6 +158,7 @@ def verify(args):
                 raise
             check(snapshot() == captured and draft() == receipt, "Upgrade lost draft identity.")
             next_window = open_and_close(probe, app)
+            secure_entry = verify_secure_entry(app, stage, args.helper_verifier)
             # The disposable user's exact new bundle is intentionally damaged to exercise explicit recovery.
             cli = app / "Contents/MacOS/kareero-cli"
             with cli.open("r+b") as f:
@@ -149,7 +172,8 @@ def verify(args):
             return {"platform": platform.platform(), "earlier": args.earlier_sha256, "later": args.later_sha256,
                     "finderBundleId": ident, "originalDataAndCliReceipt": "retained", "damagedProgramRecovery": True,
                     "installedWindows": [first_window, next_window, final_window], "signature": "local ad hoc",
-                    "notarization": "not performed", "browserPairing": "not available in this package"}
+                    "secureEntry": secure_entry, "notarization": "not performed",
+                    "browserPairing": "not available in this package"}
         finally:
             # Remove only the exact bundle adopted from these owned archives.
             if (app.is_dir() and not app.is_symlink() and app.stat().st_ino in owned
@@ -163,4 +187,5 @@ if __name__ == "__main__":
     for name in ("earlier", "later"):
         p.add_argument("--" + name, type=Path, required=True)
         p.add_argument("--" + name + "-sha256", required=True)
+    p.add_argument("--helper-verifier", type=Path, required=True)
     print(json.dumps(verify(p.parse_args()), indent=2))
