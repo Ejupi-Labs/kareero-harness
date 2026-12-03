@@ -11,6 +11,7 @@ permissions:
 jobs:
   hosted-desktop:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: Historical Windows ARM64 verification
     runs-on: windows-11-arm
     timeout-minutes: 60
     env:
@@ -21,15 +22,17 @@ jobs:
       GIT_CONFIG_KEY_1: core.eol
       GIT_CONFIG_VALUE_1: lf
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Check out the historical verification source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: 598da66e77dbbe92140251b88df38160d74e9e1d
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24.18.1
 
-      - name: Build the normal release artifact once
+      - name: Build the historical release artifact once
         id: build
         shell: pwsh
         run: ./tests/hosted-desktop/build.ps1
@@ -43,4 +46,39 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          '{"normalOwner":"NOT_LAUNCHED","driver":"NOT_ATTEMPTED","coldReopen":"NOT_RUN","displayChecks":"NOT_RUN"}'
+          @{sourceKind='HISTORICAL_BASELINE'; sourceRevision='598da66e77dbbe92140251b88df38160d74e9e1d'; workflowRevision=$env:GITHUB_SHA; normalOwner='NOT_LAUNCHED'; driver='NOT_ATTEMPTED'; coldReopen='NOT_RUN'; displayChecks='NOT_RUN'} | ConvertTo-Json -Compress
+
+  current-windows-release:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    name: Current candidate Windows ARM64 release build
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+      EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Build current candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD).Trim() -cne $env:EXPECTED_REVISION) { throw 'CHECKOUT_REVISION_MISMATCH' }
+          if (git status --porcelain --untracked-files=all) { throw 'CHECKOUT_NOT_CLEAN' }
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup target add aarch64-pc-windows-msvc --toolchain 1.96.0
+          npm.cmd ci --no-audit --no-fund
+          npm.cmd run tauri -- build --verbose --target aarch64-pc-windows-msvc -- --locked
+          git diff --exit-code HEAD
+          git diff --cached --exit-code
+          if (git status --porcelain --untracked-files=all) { throw 'CHECKOUT_NOT_CLEAN_AFTER_BUILD' }
+          $artifact = 'src-tauri/target/aarch64-pc-windows-msvc/release/kareero.exe'
+          $item = Get-Item -LiteralPath $artifact
+          $digest = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+          @{schema='current-desktop-build-v1'; outcome='PASS'; sourceRevision=$env:EXPECTED_REVISION; platform='windows-arm64'; sha256=$digest; bytes=$item.Length} | ConvertTo-Json -Compress
