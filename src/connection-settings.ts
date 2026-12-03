@@ -110,9 +110,13 @@ export function createConnectionSettings(options: {
   let confirmation: ConnectionKind | null = null, message = '', uncertain = false, actionUnconfirmed = false;
   let editor: ConnectionKind | null = null;
   let model = '', port = '11434', clientId = '', useNativeClientSecret = false;
+  let invalidField: 'model' | 'port' | 'clientId' | null = null;
   let nativeConfirm: {action: 'disconnect' | 'revoke'; entry: NativeConnectionStatus} | null = null;
-  let nativePending: {requestId: string; action: ConnectionAction} | null = null;
+  let nativePending: {requestId: string; action: ConnectionAction; owner: number} | null = null;
   let checking = false, modelChecking = false, modelMessage = '', modelSerial = 0;
+  let markerReady = !options.service.native, markerReading = false, acknowledging = false, inventoryReviewed = false, resolvedNative = false, knownBusy = false;
+  let resolvedResult: ActionResult | null = null;
+  let recoveryId: string | null = null, recoveryState: 'pending' | 'settled' | 'unknown' | 'unavailable' | null = null;
   let reported: {id: string; label: string}[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
   const deadline = options.deadlineMs ?? 10_000;
@@ -124,7 +128,7 @@ export function createConnectionSettings(options: {
     const active = host.ownerDocument.activeElement as HTMLElement | null;
     const owned = !!active && host.contains(active);
     const targetFocus = focus ?? (owned ? active?.dataset.focus : undefined);
-    const controlsBlocked = busy || loading || uncertain || modelChecking;
+    const controlsBlocked = busy || loading || uncertain || modelChecking || !markerReady;
     const rows = kinds.map(kind => {
       const item = data?.connections.find(connection => connection.kind === kind);
       const status = item?.status ?? 'unknown';
@@ -132,6 +136,7 @@ export function createConnectionSettings(options: {
         ? `<p><strong>${label}:</strong> ${values.map(value => scopeText[value]).join(', ')}</p>` : '';
       const gmail = kind === 'gmail' && item ? scopes('Requested permissions', item.requestedScopes) + scopes('Granted permissions', item.grantedScopes) : '';
       const entries = data?.entries.filter(entry => entry.kind === nativeKinds[kind]) ?? [];
+      const savedGmailScopes = kind === 'gmail' && entries.length ? '<p>Granted permissions are not available in the saved connection status.</p>' : '';
       const configured = entries.length ? `<div class="connection-entries"><h3>Configured connections</h3>${entries.map(entry => {
         const index = data!.entries.indexOf(entry);
         const buttons = options.service.native ? `<div class="actions form-actions"><button type="button" class="button button-secondary" data-connection-action="native-disconnect" data-index="${index}" data-focus="native-disconnect-${index}"${controlsBlocked ? ' aria-disabled="true"' : ''}>Disconnect ${escape(entry.accountLabel ?? entry.model ?? names[kind])}</button>${kind === 'gmail' ? `<button type="button" class="button button-secondary" data-connection-action="native-revoke" data-index="${index}" data-focus="native-revoke-${index}"${controlsBlocked ? ' aria-disabled="true"' : ''}>Revoke Google access for ${escape(entry.accountLabel ?? 'Gmail')}</button>` : ''}</div>` : '';
@@ -142,19 +147,31 @@ export function createConnectionSettings(options: {
       const confirm = confirmation === kind ? `<div class="feedback" role="group" aria-label="Confirm disconnection"><p>Disconnect ${names[kind]}? Provider-side revocation is confirmed only when reported by the connection service.</p><div class="actions form-actions">${button('Confirm disconnect', 'disconnect', kind, controlsBlocked)}${button('Keep connection', 'cancel', kind, controlsBlocked)}</div></div>` : '';
       const openEditor = options.service.native && item ? button('Set up', 'native-edit', kind, controlsBlocked) : '';
       const choices = reported.length ? `<p>Reported models:</p><ul class="connection-models">${reported.map((row, index) => `<li><button type="button" class="button button-secondary" data-connection-action="native-use-model" data-kind="${kind}" data-index="${index}" data-focus="native-use-model-${index}">Use ${escape(row.label)} (${escape(row.id)})</button></li>`).join('')}</ul>` : '';
-      const modelField = `<div class="field"><label for="connection-model">Model identifier</label><input id="connection-model" data-connection-field="model" value="${escape(model)}" maxlength="128" autocomplete="off"></div>`;
-      const portField = `<div class="field"><label for="connection-port">Local server port</label><input id="connection-port" data-connection-field="port" inputmode="numeric" value="${escape(port)}" maxlength="5"${modelChecking ? ' readonly' : ''}></div>`;
-      const setup = editor === kind ? `<div class="connection-editor" role="group" aria-label="Set up ${names[kind]}">${kind === 'gmail' ? `<p>Google will request identity, email address and permission to send Gmail. Kareero will not read your email.</p><div class="field"><label for="connection-client">Google OAuth client ID</label><input id="connection-client" data-connection-field="clientId" value="${escape(clientId)}" maxlength="256" autocomplete="off"></div><label><input type="checkbox" data-connection-field="nativeSecret"${useNativeClientSecret ? ' checked' : ''}> Enter a client secret in the native protected prompt</label>` : `${kind === 'local-model' ? portField : ''}${modelField}${kind === 'local-model' || kind === 'provider-account' ? `<div class="actions form-actions">${button(modelChecking ? 'Checking models…' : 'Find available models', 'native-models', kind, controlsBlocked || modelChecking)}</div>${modelMessage ? `<p>${escape(modelMessage)}</p>` : ''}${choices}` : ''}${kind === 'api-key' ? '<p>Your key is entered in a protected native prompt, not on this page.</p>' : ''}` }<div class="actions form-actions">${button(kind === 'gmail' ? 'Continue to Google consent' : 'Continue', 'native-submit', kind, controlsBlocked)}${button('Cancel setup', 'native-cancel', kind, controlsBlocked)}</div></div>` : '';
+      const modelField = `<div class="field"><label for="connection-model">Model identifier</label><input id="connection-model" data-focus="native-model" data-connection-field="model" value="${escape(model)}" maxlength="128" autocomplete="off"${invalidField === 'model' ? ' aria-invalid="true" aria-describedby="connection-model-error"' : ''}>${invalidField === 'model' ? '<p id="connection-model-error">Enter a supported model identifier.</p>' : ''}</div>`;
+      const portField = `<div class="field"><label for="connection-port">Local server port</label><input id="connection-port" data-focus="native-port" data-connection-field="port" inputmode="numeric" value="${escape(port)}" maxlength="5"${modelChecking ? ' readonly' : ''}${invalidField === 'port' ? ' aria-invalid="true" aria-describedby="connection-port-error"' : ''}>${invalidField === 'port' ? '<p id="connection-port-error">Enter a port between 1 and 65535.</p>' : ''}</div>`;
+      const setup = editor === kind ? `<div class="connection-editor" role="group" aria-label="Set up ${names[kind]}">${kind === 'gmail' ? `<p>Google will request identity, email address and permission to send Gmail. Kareero will not read your email.</p><div class="field"><label for="connection-client">Google OAuth client ID</label><input id="connection-client" data-focus="native-client" data-connection-field="clientId" value="${escape(clientId)}" maxlength="256" autocomplete="off"${invalidField === 'clientId' ? ' aria-invalid="true" aria-describedby="connection-client-error"' : ''}>${invalidField === 'clientId' ? '<p id="connection-client-error">Enter a valid Google OAuth client ID ending in .apps.googleusercontent.com.</p>' : ''}</div><label><input type="checkbox" data-connection-field="nativeSecret"${useNativeClientSecret ? ' checked' : ''}> Enter a client secret in the native protected prompt</label>` : `${kind === 'local-model' ? portField : ''}${modelField}${kind === 'local-model' || kind === 'provider-account' ? `<div class="actions form-actions">${button(modelChecking ? 'Checking models…' : 'Find available models', 'native-models', kind, controlsBlocked || modelChecking)}</div>${modelMessage ? `<p>${escape(modelMessage)}</p>` : ''}${choices}` : ''}${kind === 'api-key' ? '<p>Your key is entered in a protected native prompt, not on this page.</p>' : ''}` }<div class="actions form-actions">${button(kind === 'gmail' ? 'Continue to Google consent' : 'Continue', 'native-submit', kind, controlsBlocked)}${button('Cancel setup', 'native-cancel', kind, controlsBlocked)}</div></div>` : '';
       const entryConfirm = nativeConfirm && nativeKinds[kind] === nativeConfirm.entry.kind ? `<div class="feedback" role="group" aria-label="Confirm ${nativeConfirm.action}"><p>${nativeConfirm.action === 'revoke' ? 'Revoke Google access and disable this local connection? Google may also revoke access for other clients of the same OAuth project.' : `Disconnect ${escape(nativeConfirm.entry.accountLabel ?? nativeConfirm.entry.model ?? names[kind])} on this device? This does not revoke access at the provider.`}</p><div class="actions form-actions">${button(nativeConfirm.action === 'revoke' ? 'Confirm Google revocation' : 'Confirm local disconnect', 'native-confirm', kind, controlsBlocked)}${button('Keep connection', 'native-keep', kind, controlsBlocked)}</div></div>` : '';
-      return `<section class="connection-card" aria-labelledby="connection-${kind}"><h2 id="connection-${kind}">${names[kind]}</h2><p class="supporting">${descriptions[kind]}</p><p class="connection-status"><strong>${uncertain ? 'Last confirmed status' : 'Status'}:</strong> ${statusText[status]}</p>${gmail}${configured}${!options.service.native && !item?.canConnect && !item?.canDisconnect ? '<p class="supporting">Changes are unavailable here right now.</p>' : ''}${openEditor ? `<div class="actions form-actions">${openEditor}</div>` : ''}${primary || remove ? `<div class="actions form-actions">${primary}${remove}</div>` : ''}${setup}${confirm}${entryConfirm}</section>`;
+      return `<section class="connection-card" aria-labelledby="connection-${kind}"><h2 id="connection-${kind}">${names[kind]}</h2><p class="supporting">${descriptions[kind]}</p><p class="connection-status"><strong>${uncertain ? 'Last confirmed status' : 'Status'}:</strong> ${statusText[status]}</p>${gmail}${savedGmailScopes}${configured}${!options.service.native && !item?.canConnect && !item?.canDisconnect ? '<p class="supporting">Changes are unavailable here right now.</p>' : ''}${openEditor ? `<div class="actions form-actions">${openEditor}</div>` : ''}${primary || remove ? `<div class="actions form-actions">${primary}${remove}</div>` : ''}${setup}${confirm}${entryConfirm}</section>`;
     }).join('');
-    host.innerHTML = `<section class="connection-settings" aria-labelledby="connection-settings-heading"><h1 id="connection-settings-heading" tabindex="-1" data-focus="heading">AI and Gmail connections</h1><p class="intro">Manage the services you choose to connect. Opening this page does not connect or send anything.</p><div class="actions form-actions">${button('Back to Settings', 'back')}${button(loading ? 'Checking connections…' : 'Refresh status', 'refresh', undefined, loading || (busy && !uncertain))}${nativePending && uncertain ? button(checking ? 'Checking action…' : 'Check previous action', 'native-check', undefined, checking) : ''}</div>${message ? `<div class="feedback" tabindex="-1" data-focus="feedback"><p>${message}</p></div>` : ''}<div class="connection-list">${rows}</div></section>`;
+    const check = nativePending && uncertain && !resolvedNative ? button(checking ? 'Checking action…' : 'Check previous action', 'native-check', undefined, checking) : '';
+    const recover = options.service.native && (!nativePending || resolvedNative) && !markerReady ? button(markerReading ? 'Checking previous action…' : 'Check previous action', 'native-recover', undefined, markerReading) : '';
+    const acknowledge = ((nativePending && resolvedNative) || recoveryId) && inventoryReviewed && recoveryState !== 'pending' ? button(acknowledging ? 'Saving review…' : 'I reviewed the connections', 'native-ack', undefined, acknowledging) : '';
+    host.innerHTML = `<section class="connection-settings" aria-labelledby="connection-settings-heading"><h1 id="connection-settings-heading" tabindex="-1" data-focus="heading">AI and Gmail connections</h1><p class="intro">Manage the services you choose to connect. Opening this page does not connect or send anything.</p><div class="actions form-actions">${button('Back to Settings', 'back')}${button(loading ? 'Checking connections…' : 'Refresh status', 'refresh', undefined, loading || markerReading || (busy && !uncertain))}${check}${recover}${acknowledge}</div>${message ? `<div class="feedback" tabindex="-1" data-focus="feedback"><p>${message}</p></div>` : ''}<div class="connection-list">${rows}</div></section>`;
     if (targetFocus && owned) host.querySelector<HTMLElement>(`[data-focus="${targetFocus}"]`)?.focus();
     else if (focus === 'heading') host.querySelector<HTMLElement>('[data-focus="heading"]')?.focus();
   };
-  const refresh = async () => {
-    if (disposed || loading || (busy && !uncertain)) return;
-    const serial = ++readSerial, owner = epoch; loading = true; message = 'Checking connection status…'; render();
+  const agreesWithResult = (value: ConnectionSnapshot) => {
+    if (!resolvedNative || !resolvedResult || !nativePending) return true;
+    if (resolvedResult.outcome === 'configured' || resolvedResult.outcome === 'connected') {
+      const expected = resolvedResult.connection;
+      return !!expected && value.entries.some(row => row.id === expected.id && row.generation === expected.generation && row.kind === expected.kind && row.model === expected.model && row.endpoint === expected.endpoint && row.accountLabel === expected.accountLabel);
+    }
+    if ((resolvedResult.outcome === 'disconnected' || resolvedResult.outcome === 'revoked') && (nativePending.action.kind === 'disconnect' || nativePending.action.kind === 'revoke')) { const id = nativePending.action.id; return !value.entries.some(row => row.id === id); }
+    return true;
+  };
+  const refresh = async (allowBusy = false) => {
+    if (disposed || loading || (markerReading && !allowBusy) || (busy && !uncertain && !allowBusy)) return false;
+    const serial = ++readSerial, owner = epoch; loading = true; if (recoveryId || resolvedNative) inventoryReviewed = false; message = 'Checking connection status…'; render();
     let result: ConnectionSnapshot | null = null;
     let readTimer: ReturnType<typeof setTimeout> | null = null;
     try {
@@ -162,11 +179,16 @@ export function createConnectionSettings(options: {
       result = snapshot(await Promise.race([options.service.read(), timeout]));
     } catch { /* Do not expose native error text. */ }
     finally { if (readTimer) clearTimeout(readTimer); }
-    if (disposed || serial !== readSerial || owner !== epoch) return;
+    if (disposed || serial !== readSerial || owner !== epoch) return false;
     loading = false;
-    if (result) { data = result; uncertain = actionUnconfirmed || busy; message = uncertain ? 'Status refreshed. The previous action remains unconfirmed.' : 'Connection status updated.'; }
+    if (result) {
+      data = result; inventoryReviewed = (!!recoveryId || resolvedNative) && agreesWithResult(result); uncertain = actionUnconfirmed || busy || !markerReady;
+      message = resolvedNative && !inventoryReviewed ? 'Current connection status does not match the action result. Refresh it before continuing.'
+        : resolvedResult?.outcome === 'revocation_unconfirmed' ? 'Local connection disabled. Google revocation could not be confirmed. Review the current connections before continuing.'
+        : uncertain ? 'Status refreshed. The previous action remains unconfirmed.' : 'Connection status updated.';
+    }
     else { uncertain = true; message = 'Connection status is unavailable. Try again.'; }
-    render(); announce(message);
+    render(); announce(message); return !!result;
   };
   const act = async (kind: ConnectionKind, operation: ConnectionOperation) => {
     const item = data?.connections.find(value => value.kind === kind);
@@ -189,6 +211,42 @@ export function createConnectionSettings(options: {
     if (result === 'unavailable') { message = 'This connection action is unavailable. No change was confirmed.'; render(); announce(message); return; }
     await refresh();
   };
+  const acknowledgeMarker = async (requestId: string, automatic = false) => {
+    const native = options.service.native;
+    if (!native || acknowledging || disposed || loading || markerReading || !inventoryReviewed || recoveryState === 'pending') return;
+    const visibleMessage = message, knownResult = nativePending?.requestId === requestId;
+    acknowledging = true; render();
+    let ackTimer: ReturnType<typeof setTimeout> | null = null;
+    const acknowledged = await Promise.race([native.acknowledge(requestId).catch(() => false), new Promise<boolean>(resolve => { ackTimer = setTimeout(() => resolve(false), deadline); })]);
+    if (ackTimer) clearTimeout(ackTimer);
+    if (disposed || (nativePending?.requestId !== requestId && recoveryId !== requestId)) return;
+    acknowledging = false;
+    if (!acknowledged) { markerReady = false; uncertain = true; message = 'The review could not be confirmed. Check the previous action again.'; render(); announce(message); return; }
+    nativePending = null; recoveryId = null; recoveryState = null; resolvedNative = false; resolvedResult = null;
+    markerReady = true; busy = false; uncertain = false; actionUnconfirmed = false; inventoryReviewed = false;
+    message = automatic ? visibleMessage : knownResult ? visibleMessage + ' You can make another change.' : 'The previous action remains unconfirmed. Current connections were reviewed; you can start a new action.'; render(); if (!automatic) announce(message);
+  };
+  const recoverMarker = async () => {
+    const native = options.service.native, owner = epoch;
+    if (!native || markerReading || disposed || (nativePending && !resolvedNative)) return;
+    markerReading = true; markerReady = false; inventoryReviewed = false; render();
+    let markerTimer: ReturnType<typeof setTimeout> | null = null;
+    const latest = await Promise.race([native.latest().catch(() => ({state:'unavailable' as const,requestId:null,result:null})), new Promise<{state:'unavailable';requestId:null;result:null}>(resolve => { markerTimer = setTimeout(() => resolve({state:'unavailable',requestId:null,result:null}), deadline); })]);
+    if (markerTimer) clearTimeout(markerTimer);
+    if (disposed || owner !== epoch) return;
+    markerReading = false;
+    if (latest.state === 'none') {
+      nativePending = null; resolvedNative = false; resolvedResult = null; recoveryId = null; recoveryState = null; busy = false; actionUnconfirmed = false; uncertain = false; markerReady = true;
+      await refresh(true); return;
+    }
+    if (latest.state === 'unavailable') { recoveryState = 'unavailable'; uncertain = true; message = 'Could not check the previous connection action. Try checking again.'; render(); announce(message); return; }
+    if (nativePending && nativePending.requestId !== latest.requestId) { uncertain = true; message = 'The previous action could not be matched. Check again.'; render(); announce(message); return; }
+    recoveryId = latest.requestId; recoveryState = latest.state; uncertain = true; actionUnconfirmed = true;
+    const read = await refresh(true);
+    if (disposed || owner !== epoch || !read) return;
+    message = latest.state === 'pending' ? 'A previous connection action is still in progress. Check it again.' : 'A previous connection action needs review. Review the current connections before continuing.';
+    render(); announce(message);
+  };
   const settleNative = async (pending: NonNullable<typeof nativePending>, result: ActionResult) => {
     if (disposed || nativePending !== pending || result.requestId !== pending.requestId) return;
     const mismatch = () => { checking = false; uncertain = true; actionUnconfirmed = true; message = 'The action result did not match the request. Check the same action again.'; render(); announce(message); };
@@ -207,7 +265,16 @@ export function createConnectionSettings(options: {
       if (result.outcome === 'configured' && pending.action.route.kind === 'local_server' && result.connection.endpoint !== `http://127.0.0.1:${pending.action.route.port}`) { mismatch(); return; }
     }
     if (timer) { clearTimeout(timer); timer = null; }
-    nativePending = null; busy = false; checking = false; uncertain = false; actionUnconfirmed = false;
+    if (result.outcome === 'busy') {
+      nativePending = null; resolvedNative = false; checking = false; busy = false; actionUnconfirmed = false;
+      markerReady = false; uncertain = true; inventoryReviewed = false;
+      message = 'Another connection action prevented this request. Checking its status…'; render(); announce(message);
+      await recoverMarker();
+      if (!disposed && markerReady && !nativePending && !recoveryId) { message = 'Another action prevented this request. No new change was made.'; render(); announce(message); }
+      return;
+    }
+    const needsReview = actionUnconfirmed || ['revocation_unconfirmed', 'unavailable', 'connection_changed'].includes(result.outcome) || !host || pending.owner !== epoch;
+    busy = true; checking = false; uncertain = true; resolvedNative = true; resolvedResult = result; inventoryReviewed = false;
     editor = null; nativeConfirm = null;
     const messages: Record<string, string> = {
       configured:'Connection configured.', connected:'Gmail connection authorized.', disconnected:'Connection disconnected on this device.',
@@ -218,8 +285,10 @@ export function createConnectionSettings(options: {
     };
     const notice = messages[result.outcome];
     ++readSerial; loading = false;
-    await refresh();
-    if (!disposed && !nativePending) { message = notice + (uncertain ? ' Connection status could not be refreshed.' : ''); render(); announce(message); }
+    const read = await refresh(true);
+    if (disposed || nativePending !== pending) return;
+    message = !read ? 'The action returned a result, but connection status could not be refreshed.' : !inventoryReviewed ? 'Current connection status does not match the action result. Refresh it before continuing.' : notice + (needsReview ? ' Review the current connections before continuing.' : ''); render(); announce(message);
+    if (read && inventoryReviewed && !needsReview && host) await acknowledgeMarker(pending.requestId, true);
   };
   const startNative = (action: ConnectionAction) => {
     const native = options.service.native;
@@ -227,11 +296,11 @@ export function createConnectionSettings(options: {
     let requestId: string;
     try { requestId = (options.makeRequestId ?? (() => crypto.randomUUID()))(); } catch { message = 'Could not start this action safely.'; render(); return; }
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId)) { message = 'Could not start this action safely.'; render(); return; }
-    const pending = {requestId, action}; nativePending = pending; busy = true; editor = null; nativeConfirm = null;
+    const pending = {requestId, action, owner:epoch}; nativePending = pending; busy = true; markerReady = false; resolvedNative = false; resolvedResult = null; knownBusy = false; inventoryReviewed = false; editor = null; nativeConfirm = null;
     message = 'Waiting for the connection service…'; render('feedback'); announce(message);
     timer = setTimeout(() => { if (nativePending !== pending || disposed) return; uncertain = true; actionUnconfirmed = true; message = 'The action is not yet confirmed. Check the same action before making another change.'; render(); announce(message); }, deadline);
     void native.act(requestId, action).then(result => {
-      if (result && nativePending === pending && actionUnconfirmed) { message = 'A result arrived after the wait. Check the same action before making another change.'; render(); announce(message); }
+      if (result && nativePending === pending && actionUnconfirmed) { if (result.outcome === 'busy' && result.connection === null) knownBusy = true; message = 'A result arrived after the wait. Check the same action before making another change.'; render(); announce(message); }
       else if (result) void settleNative(pending, result);
       else if (nativePending === pending && !disposed) { uncertain = true; actionUnconfirmed = true; message = 'The action could not be confirmed. Check the same action before making another change.'; render(); announce(message); }
     }).catch(() => { if (nativePending === pending && !disposed) { uncertain = true; actionUnconfirmed = true; message = 'The action could not be confirmed. Check the same action before making another change.'; render(); announce(message); } });
@@ -246,6 +315,11 @@ export function createConnectionSettings(options: {
     if (disposed || nativePending !== pending) return;
     checking = false;
     if (answer.state === 'settled') { await settleNative(pending, answer.result); return; }
+    if (answer.state === 'unknown' && knownBusy) {
+      nativePending = null; knownBusy = false; busy = false; actionUnconfirmed = false; markerReady = false; uncertain = true;
+      message = 'Another connection action prevented this request. Checking its status…'; render(); announce(message);
+      await recoverMarker(); return;
+    }
     uncertain = true; actionUnconfirmed = true;
     message = answer.state === 'pending' ? 'The action is still in progress.' : 'The action remains unconfirmed. No action was repeated.';
     render(); announce(message);
@@ -253,7 +327,8 @@ export function createConnectionSettings(options: {
   const findModels = async (kind: ConnectionKind) => {
     const native = options.service.native, number = Number(port), owner = epoch;
     if (!native || modelChecking || busy || loading || uncertain || editor !== kind || (kind !== 'local-model' && kind !== 'provider-account')) return;
-    if (kind === 'local-model' && (!/^\d+$/.test(port) || !validPort(number))) { modelMessage = 'Enter a port between 1 and 65535.'; render(); return; }
+    if (kind === 'local-model' && (!/^\d+$/.test(port) || !validPort(number))) { invalidField = 'port'; message = 'Enter a port between 1 and 65535.'; render('native-port'); announce(message); return; }
+    invalidField = null;
     const serial = ++modelSerial;
     modelChecking = true; modelMessage = 'Checking models…'; reported = []; render();
     let modelTimer: ReturnType<typeof setTimeout> | null = null;
@@ -273,15 +348,17 @@ export function createConnectionSettings(options: {
     if (action === 'back') { options.onBack(); return; }
     if (action === 'refresh') { void refresh(); return; }
     if (action === 'native-check') { void checkNative(); return; }
+    if (action === 'native-recover') { void recoverMarker(); return; }
+    if (action === 'native-ack') { const id = nativePending?.requestId ?? recoveryId; if (id) void acknowledgeMarker(id); return; }
     if ((action === 'native-disconnect' || action === 'native-revoke') && options.service.native && !busy && !loading && !uncertain) {
       const index = Number(target.dataset.index), entry = data?.entries[index];
       if (!Number.isSafeInteger(index) || !entry || (action === 'native-revoke' && entry.kind !== 'gmailSend')) return;
       editor = null; nativeConfirm = {action: action === 'native-revoke' ? 'revoke' : 'disconnect', entry};
       const entryKind = kinds.find(value => nativeKinds[value] === entry.kind)!; render('native-confirm-' + entryKind); return;
     }
-    if (!kinds.includes(kind) || busy || loading || uncertain) return;
-    if (action === 'native-edit' && options.service.native) { ++modelSerial; modelChecking = false; editor = kind; nativeConfirm = null; reported = []; modelMessage = ''; model = ''; clientId = ''; useNativeClientSecret = false; render(); host?.querySelector<HTMLElement>('[data-connection-field]')?.focus(); return; }
-    if (action === 'native-cancel') { ++modelSerial; modelChecking = false; editor = null; reported = []; modelMessage = ''; render('native-edit-' + kind); return; }
+    if (!kinds.includes(kind) || busy || loading || uncertain || !markerReady) return;
+    if (action === 'native-edit' && options.service.native) { ++modelSerial; modelChecking = false; editor = kind; invalidField = null; nativeConfirm = null; reported = []; modelMessage = ''; model = ''; clientId = ''; useNativeClientSecret = false; render(); host?.querySelector<HTMLElement>('[data-connection-field]')?.focus(); return; }
+    if (action === 'native-cancel') { ++modelSerial; modelChecking = false; editor = null; invalidField = null; reported = []; modelMessage = ''; render('native-edit-' + kind); return; }
     if (action === 'native-models') { void findModels(kind); return; }
     if (action === 'native-use-model' && editor === kind) { const choice = reported[Number(target.dataset.index)]; if (!choice) return; model = choice.id; render(); host?.querySelector<HTMLElement>('[data-connection-field="model"]')?.focus(); return; }
     if (action === 'native-keep') { nativeConfirm = null; render('native-edit-' + kind); return; }
@@ -292,10 +369,13 @@ export function createConnectionSettings(options: {
     }
     if (action === 'native-submit' && editor === kind && !modelChecking) {
       if (kind === 'gmail') {
-        if (!validGoogleClientId(clientId)) { message = 'Enter a valid Google OAuth client ID ending in .apps.googleusercontent.com.'; render('feedback'); announce(message); return; }
+        if (!validGoogleClientId(clientId)) { invalidField = 'clientId'; message = 'Enter a valid Google OAuth client ID ending in .apps.googleusercontent.com.'; render('native-client'); announce(message); return; }
+        invalidField = null;
         startNative({kind:'gmail',clientId,useNativeClientSecret});
       } else {
-        if (!validModel(model, kind === 'provider-account') || (kind === 'local-model' && (!/^\d+$/.test(port) || !validPort(Number(port))))) { message = 'Check the model identifier and local server port.'; render('feedback'); announce(message); return; }
+        if (kind === 'local-model' && (!/^\d+$/.test(port) || !validPort(Number(port)))) { invalidField = 'port'; message = 'Enter a port between 1 and 65535.'; render('native-port'); announce(message); return; }
+        if (!validModel(model, kind === 'provider-account')) { invalidField = 'model'; message = 'Enter a supported model identifier.'; render('native-model'); announce(message); return; }
+        invalidField = null;
         const route = kind === 'local-model' ? {kind:'local_server' as const,port:Number(port),model} : kind === 'provider-account' ? {kind:'copilot_subscription' as const,model} : {kind:'api_key' as const,model};
         startNative({kind:'configure',route});
       }
@@ -318,9 +398,10 @@ export function createConnectionSettings(options: {
     mount(root: HTMLElement) {
       if (disposed || host) return;
       host = root; ++epoch; host.addEventListener('click', click); host.addEventListener('input', input); host.addEventListener('change', input); render('heading');
-      if (!busy) void refresh();
+      if (options.service.native && !nativePending) { markerReady = false; void recoverMarker(); }
+      else if (!busy || uncertain) void refresh();
     },
-    unmount() { if (!host) return; host.removeEventListener('click', click); host.removeEventListener('input', input); host.removeEventListener('change', input); host = null; ++epoch; ++readSerial; ++modelSerial; loading = false; modelChecking = false; },
+    unmount() { if (!host) return; host.removeEventListener('click', click); host.removeEventListener('input', input); host.removeEventListener('change', input); host = null; ++epoch; ++readSerial; ++modelSerial; loading = false; modelChecking = false; markerReading = false; },
     dispose() { this.unmount(); disposed = true; ++readSerial; if (timer) clearTimeout(timer); },
   };
 }

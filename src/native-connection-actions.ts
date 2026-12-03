@@ -13,6 +13,7 @@ export type ActionOutcome = 'configured' | 'connected' | 'disconnected' | 'revok
   'cancelled' | 'expired' | 'refused' | 'unsupported' | 'unavailable' | 'connection_changed' | 'busy';
 export type ActionResult = {requestId: string; outcome: ActionOutcome; connection: NativeConnectionStatus | null};
 export type ActionRead = {state: 'pending' | 'unknown'; result: null} | {state: 'settled'; result: ActionResult};
+export type MarkerRead = {state: 'none'; requestId: null; result: null} | {state: 'pending' | 'unknown'; requestId: string; result: null} | {state: 'settled'; requestId: string; result: ActionResult} | {state: 'unavailable'; requestId: null; result: null};
 export type ReportedModel = {id: string; label: string; source: 'reported'};
 export type ModelRead = {outcome: 'available' | 'refused' | 'unsupported' | 'unavailable'; models: ReportedModel[]};
 type Invoke = (command: string, args: {input: object}) => Promise<unknown>;
@@ -49,6 +50,15 @@ function actionInput(requestId: string, action: ConnectionAction): {command: str
 }
 
 export function createNativeConnectionActions(call: Invoke = (command, args) => invoke(command, args)) {
+  const marker = (value: unknown): MarkerRead => {
+    const unavailable: MarkerRead = {state:'unavailable',requestId:null,result:null};
+    if (!exact(value, ['requestId','state','result'])) return unavailable;
+    if (value.state === 'none' && value.requestId === null && value.result === null) return {state:'none',requestId:null,result:null};
+    if (typeof value.requestId !== 'string' || !uuid(value.requestId)) return unavailable;
+    if ((value.state === 'pending' || value.state === 'unknown') && value.result === null) return {state:value.state,requestId:value.requestId,result:null};
+    const result = value.state === 'settled' ? parseResult(value.result,value.requestId) : null;
+    return result ? {state:'settled',requestId:value.requestId,result} : unavailable;
+  };
   return {
     async act(requestId: string, action: ConnectionAction): Promise<ActionResult | null> {
       const request = actionInput(requestId, action);
@@ -64,6 +74,15 @@ export function createNativeConnectionActions(call: Invoke = (command, args) => 
         const result = answer.state === 'settled' ? parseResult(answer.result, requestId) : null;
         return result ? {state: 'settled', result} : {state: 'unknown', result: null};
       } catch { return {state: 'unknown', result: null}; }
+    },
+    async latest(): Promise<MarkerRead> {
+      try { return marker(await call('read_provider_connection_action', {input:{requestId:null}})); }
+      catch { return {state:'unavailable',requestId:null,result:null}; }
+    },
+    async acknowledge(requestId: string): Promise<boolean> {
+      if (!uuid(requestId)) return false;
+      try { return marker(await call('acknowledge_provider_connection_action', {input:{requestId}})).state === 'none'; }
+      catch { return false; }
     },
     async models(route: {kind: 'local_server'; port: number} | {kind: 'copilot_subscription'}): Promise<ModelRead> {
       const unavailable: ModelRead = {outcome: 'unavailable', models: []};

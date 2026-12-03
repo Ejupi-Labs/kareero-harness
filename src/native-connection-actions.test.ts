@@ -61,4 +61,26 @@ describe('native connection action boundary', () => {
     }
     expect(call).not.toHaveBeenCalled();
   });
+
+  it('passes only the public client ID and native-secret choice for Gmail consent', async () => {
+    const call = vi.fn(async () => ({requestId,outcome:'cancelled',connection:null}));
+    await createNativeConnectionActions(call).act(requestId,{kind:'gmail',clientId:'example.apps.googleusercontent.com',useNativeClientSecret:true});
+    expect(call).toHaveBeenCalledExactlyOnceWith('connect_gmail_account', {input:{requestId,clientId:'example.apps.googleusercontent.com',useNativeClientSecret:true}});
+  });
+
+  it('accepts only a well-formed native marker and positive exact acknowledgement', async () => {
+    const call = vi.fn<NonNullable<Parameters<typeof createNativeConnectionActions>[0]>>(async () => ({requestId:null,state:'none',result:null}));
+    const native = createNativeConnectionActions(call);
+    expect(await native.latest()).toEqual({requestId:null,state:'none',result:null});
+    expect(call).toHaveBeenLastCalledWith('read_provider_connection_action',{input:{requestId:null}});
+    call.mockResolvedValueOnce({requestId,state:'unknown',result:null});
+    expect(await native.latest()).toEqual({requestId,state:'unknown',result:null});
+    call.mockResolvedValueOnce({requestId,state:'pending',result:null});
+    expect(await native.acknowledge(requestId)).toBe(false);
+    call.mockResolvedValueOnce({requestId:null,state:'none',result:null});
+    expect(await native.acknowledge(requestId)).toBe(true);
+    expect(call).toHaveBeenLastCalledWith('acknowledge_provider_connection_action',{input:{requestId}});
+    call.mockResolvedValueOnce({requestId:null,state:'none',result:null,extra:'private'});
+    expect(await native.latest()).toEqual({requestId:null,state:'unavailable',result:null});
+  });
 });
