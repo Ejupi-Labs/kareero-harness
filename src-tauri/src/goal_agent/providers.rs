@@ -5,6 +5,7 @@ use super::{
     turns::{Model, ModelFailure, ModelReply, ModelRequest},
     types::{AgentError, Result, uuid},
 };
+use crate::model_transport::AGENT_FINAL_QUESTION;
 use crate::provider_connection_commands::CATALOG;
 use provider_connections::{
     Failure,
@@ -251,10 +252,6 @@ impl Mail for Connections<'_> {
 }
 
 impl Model for Connections<'_> {
-    fn supports_final_reply(&self, generation: &str) -> bool {
-        generation.starts_with("local:")
-    }
-
     fn check(&self, goal: &str, id: &str, generation: &str) -> Result<()> {
         if goal != self.goal {
             return Err(AgentError::new("model_changed"));
@@ -277,20 +274,24 @@ impl Model for Connections<'_> {
             .map_err(|_| ModelFailure::Unavailable)?;
         let mut context: serde_json::Value =
             serde_json::from_str(&request.context).map_err(|_| ModelFailure::InvalidOutput)?;
-        let instruction = context
-            .as_object_mut()
-            .and_then(|object| object.remove("instruction"))
-            .and_then(|value| value.as_str().map(str::to_owned))
-            .ok_or(ModelFailure::InvalidOutput)?;
-        let response = generation::generate(
-            &connection,
-            &ModelTurn {
-                instruction,
-                context,
-            },
-            &self.vault,
-        )
-        .await
+        let instruction = if request.reply_only {
+            AGENT_FINAL_QUESTION.to_owned()
+        } else {
+            context
+                .as_object_mut()
+                .and_then(|object| object.remove("instruction"))
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .ok_or(ModelFailure::InvalidOutput)?
+        };
+        let turn = ModelTurn {
+            instruction,
+            context,
+        };
+        let response = if request.reply_only {
+            generation::generate_reply(&connection, &turn, &self.vault).await
+        } else {
+            generation::generate(&connection, &turn, &self.vault).await
+        }
         .map_err(|error| match error {
             Failure::Disconnected | Failure::Timeout | Failure::Unavailable => {
                 ModelFailure::Disconnected

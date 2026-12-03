@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::{net::TcpStream, time::timeout};
 
+pub(crate) const AGENT_FINAL_QUESTION: &str = "What did the work find for the user?";
+
 pub async fn generate(
     dir: &std::path::Path,
     state: &crate::model_proposals::ModelReviews,
@@ -164,7 +166,7 @@ impl ModelServer {
                 "goal_agent_final_reply",
                 json!({"type":"object","additionalProperties":false,"required":["reply"],
                     "properties":{"reply":{"type":"string","pattern":r"^[^.!?。！？\r\n]{1,160}[.!?。！？]$"}}}),
-                format!("{context}\nWhat did the work find for the user?"),
+                format!("{context}\n{AGENT_FINAL_QUESTION}"),
             )
         } else {
             (

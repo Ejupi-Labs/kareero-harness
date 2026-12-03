@@ -40,9 +40,6 @@ pub(crate) enum ModelFailure {
 
 pub(crate) trait Model: Sync {
     fn check(&self, goal: &str, model: &str, generation: &str) -> Result<()>;
-    fn supports_final_reply(&self, _generation: &str) -> bool {
-        true
-    }
     fn complete(
         &self,
         request: ModelRequest,
@@ -66,7 +63,8 @@ pub(super) fn decode_local_reply(
         let final_reply: FinalReply =
             serde_json::from_str(body).map_err(|_| ModelFailure::InvalidOutput)?;
         return Ok(ModelReply {
-            reply: final_reply.reply,
+            reply: text(&final_reply.reply, 161, false, false)
+                .map_err(|_| ModelFailure::InvalidOutput)?,
             tools: Vec::new(),
         });
     }
@@ -322,8 +320,7 @@ async fn drive(
                 )?;
                 return Ok(None);
             }
-            let reply_only = model.supports_final_reply(&turn.model_binding)
-                && (turn.finish_without_tools || turn.model_calls + 1 == MODEL_CALLS);
+            let reply_only = turn.finish_without_tools || turn.model_calls + 1 == MODEL_CALLS;
             let Ok(context) = projection(turn, reply_only) else {
                 turn.status = TurnStatus::BudgetExhausted;
                 entry(turn, "status", "The bounded turn input is too large.", None)?;
@@ -388,7 +385,7 @@ async fn drive(
                 return Ok(None);
             }
             if let Ok(reply) = if reply_only {
-                text(&reply.reply, 161, false, false)
+                text(&reply.reply, 384, false, false)
             } else {
                 text(&reply.reply, 8000, true, true)
             } {
