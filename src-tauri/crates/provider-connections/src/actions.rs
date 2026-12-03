@@ -67,6 +67,12 @@ pub struct RevokeInput {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LegacyRecoveryInput {
+    pub request_id: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ModelListInput {
     LocalServer { port: u16 },
@@ -671,6 +677,30 @@ pub async fn revoke_google(
     .await
 }
 
+/// Explicitly prepare an undistributed v1 catalog for fresh connections. Old
+/// records are retained disabled; this never restores a consent or a secret.
+pub async fn prepare_legacy_reconnection(
+    path: PathBuf,
+    input: LegacyRecoveryInput,
+) -> Result<ConnectionAction, &'static str> {
+    uuid(&input.request_id)?;
+    let request_id = input.request_id.clone();
+    let marker = path.clone();
+    execute(
+        &marker,
+        input,
+        request_id,
+        "prepare_legacy_reconnection",
+        move || async move {
+            match ProviderStore::prepare_legacy_reconnection(&path) {
+                Ok(()) => ("prepared", None),
+                Err(error) => (fail(error), None),
+            }
+        },
+    )
+    .await
+}
+
 pub async fn list_models(input: ModelListInput) -> Result<ModelList, &'static str> {
     let result = match input {
         ModelListInput::LocalServer { port: 0 } => return Err("invalid_input"),
@@ -717,6 +747,68 @@ mod tests {
         assert_eq!(uuid("not-a-uuid"), Err("invalid_input"));
         assert!(serde_json::from_str::<ReadInput>("{}").is_err());
         assert!(serde_json::from_str::<ReadInput>(r#"{"requestId":null}"#).is_ok());
+    }
+
+    #[tokio::test]
+    async fn legacy_recovery_is_explicit_fenced_and_preserves_old_records() {
+        let _gate = TEST_GATE.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.sqlite3");
+        let old = ProviderConnection {
+            id: Uuid::new_v4(),
+            generation: Uuid::new_v4(),
+            route: ProviderRoute::LocalServer {
+                port: 4321,
+                model: "local-test".into(),
+            },
+        };
+        let mut store = ProviderStore::open(&path).unwrap();
+        store.save(&old, None).unwrap();
+        drop(store);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("DROP TABLE used_generations; PRAGMA user_version=1;")
+            .unwrap();
+        drop(db);
+        let input = LegacyRecoveryInput {
+            request_id: Uuid::new_v4().to_string(),
+        };
+        let result = prepare_legacy_reconnection(path.clone(), input.clone())
+            .await
+            .unwrap();
+        assert_eq!(result.outcome, "prepared");
+        assert_eq!(
+            prepare_legacy_reconnection(path.clone(), input.clone())
+                .await
+                .unwrap()
+                .outcome,
+            "prepared"
+        );
+        assert_eq!(
+            ProviderStore::open(&path)
+                .unwrap()
+                .resolve(old.id, old.generation),
+            Err(Failure::Disconnected)
+        );
+        assert_eq!(
+            acknowledge_action(
+                &path,
+                ReadInput {
+                    request_id: Some(input.request_id)
+                }
+            )
+            .unwrap()
+            .state,
+            "none"
+        );
+        let db = Connection::open(&path).unwrap();
+        let count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM provider_connections WHERE active=0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
     }
 
     #[tokio::test]
