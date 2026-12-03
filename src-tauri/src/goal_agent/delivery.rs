@@ -42,6 +42,9 @@ pub(crate) enum MailResult {
 
 pub(crate) trait Mail: Sync {
     fn account(&self, id: &str, generation: &str) -> Result<Account>;
+    fn verify(&self, _account: &Account) -> impl Future<Output = Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
     fn send(&self, message: Envelope) -> impl Future<Output = MailResult> + Send;
     fn reconcile(&self, lookup: Lookup) -> impl Future<Output = MailResult> + Send;
 }
@@ -355,6 +358,18 @@ pub(super) async fn send(
         return Ok(session);
     }
     let lease = live.claim(&input.application_id)?;
+    let mut before = store.read(&input.goal_id)?;
+    if before.revision != input.expected_revision {
+        return Err(AgentError::stale(before.revision));
+    }
+    let app = before.application(&input.application_id)?;
+    if app.status != DeliveryStatus::Approved
+        || app.mandate_id.as_deref() != Some(input.mandate_id.as_str())
+        || app.batch_id.is_some()
+    {
+        return Err(AgentError::new("mandate_unavailable"));
+    }
+    verify(mail, &validate_review(root, &input.goal_id, app, mail)?.0).await?;
     let change = store.apply(input.request(), "send", &input, |tx, session| {
         let message = claim(
             root,
@@ -391,6 +406,12 @@ async fn bounded(operation: impl Future<Output = MailResult>) -> MailResult {
     tokio::time::timeout(std::time::Duration::from_secs(30), operation)
         .await
         .unwrap_or(MailResult::Uncertain)
+}
+
+async fn verify(mail: &impl Mail, account: &Account) -> Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(12), mail.verify(account))
+        .await
+        .map_err(|_| AgentError::new("account_unavailable"))?
 }
 
 async fn dispatch(mail: &impl Mail, message: Envelope) -> MailResult {
@@ -550,6 +571,24 @@ pub(super) async fn batch(
             break;
         }
         let lease = live.claim(&id)?;
+        let mut current = store.read(&input.goal_id)?;
+        let selected = current.application(&id)?;
+        let verified = bound_account(&selected.review, mail);
+        if selected.status != DeliveryStatus::Approved
+            || selected.batch_id.as_deref() != Some(&batch_id)
+        {
+            status = BatchStatus::Stopped;
+            break;
+        }
+        if let Ok(account) = verified {
+            if verify(mail, &account).await.is_err() {
+                status = BatchStatus::Stopped;
+                break;
+            }
+        } else {
+            status = BatchStatus::Stopped;
+            break;
+        }
         let progress = store.checkpoint(&input.goal_id, |tx, session| {
             if !session
                 .batches

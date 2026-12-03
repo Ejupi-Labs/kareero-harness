@@ -273,6 +273,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             goal_agent::get_goal_agent_session,
+            goal_agent::get_goal_agent_choices,
             goal_agent::update_goal_agent_session,
             goal_agent::run_goal_agent_turn,
             goal_agent::control_goal_agent_turn,

@@ -2138,6 +2138,7 @@ dependencies = [
  "libc",
  "listing-inbox",
  "panta-source",
+ "provider-connections",
  "reqwest",
  "rusqlite",
  "serde",

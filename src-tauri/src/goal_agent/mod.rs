@@ -1,4 +1,5 @@
 mod delivery;
+mod providers;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -10,7 +11,8 @@ use crate::{
     model_proposals::{self, LocalModel},
     model_transport::ModelServer,
 };
-use delivery::{Account, Envelope, Lookup, Mail, MailResult};
+use delivery::Mail;
+use providers::Connections;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -338,11 +340,11 @@ struct LocalModelAdapter<'a> {
 }
 impl LocalModelAdapter<'_> {
     fn selection(&self, id: &str, generation: &str) -> Result<LocalModel> {
-        let model = model_proposals::preference(self.root, self.goal)
-            .map_err(|_| AgentError::new("model_unavailable"))?
-            .ok_or(AgentError::new("model_unavailable"))?;
-        if model.identity != id || format!("local:{}:{}", model.port, model.identity) != generation
-        {
+        let (model, selected_generation) =
+            model_proposals::preference_selection(self.root, self.goal)
+                .map_err(|_| AgentError::new("model_unavailable"))?
+                .ok_or(AgentError::new("model_unavailable"))?;
+        if model.identity != id || selected_generation != generation {
             return Err(AgentError::new("model_changed"));
         }
         Ok(model)
@@ -395,22 +397,21 @@ impl Model for LocalModelAdapter<'_> {
     }
 }
 
-// Replaced by the configured connector adapter at the native integration boundary.
-struct UnconfiguredMail;
-impl Mail for UnconfiguredMail {
-    fn account(&self, _: &str, _: &str) -> Result<Account> {
-        Err(AgentError::new("account_unavailable"))
-    }
-    async fn send(&self, _: Envelope) -> MailResult {
-        MailResult::NotSent
-    }
-    async fn reconcile(&self, _: Lookup) -> MailResult {
-        MailResult::Uncertain
-    }
-}
-
 fn directory(app: &AppHandle) -> Result<PathBuf> {
     app.path().app_local_data_dir().map_err(|_| unavailable())
+}
+
+#[tauri::command]
+pub(crate) async fn get_goal_agent_choices(
+    app: AppHandle,
+    input: ReadInput,
+) -> Result<providers::Choices> {
+    let root = directory(&app)?;
+    local(move || {
+        tools::goal(&root, &input.goal_id)?;
+        Connections::new(&root, &input.goal_id).choices()
+    })
+    .await
 }
 
 async fn local<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
@@ -445,7 +446,8 @@ pub(crate) async fn update_goal_agent_session(
     let work_root = root.clone();
     let session = local(move || {
         tools::goal(&work_root, &input.goal_id)?;
-        update(&work_root, &UnconfiguredMail, input)
+        let goal = input.goal_id.clone();
+        update(&work_root, &Connections::new(&work_root, &goal), input)
     })
     .await?;
     Ok(snapshot(session, &root, &live))
@@ -459,8 +461,9 @@ pub(crate) async fn send_goal_agent_application(
 ) -> Result<Session> {
     let root = directory(&app)?;
     tools::goal(&root, &input.goal_id)?;
+    let goal = input.goal_id.clone();
     Ok(snapshot(
-        delivery::send(&root, &live, &UnconfiguredMail, input).await?,
+        delivery::send(&root, &live, &Connections::new(&root, &goal), input).await?,
         &root,
         &live,
     ))
@@ -474,8 +477,9 @@ pub(crate) async fn reconcile_goal_agent_application(
 ) -> Result<Session> {
     let root = directory(&app)?;
     tools::goal(&root, &input.goal_id)?;
+    let goal = input.goal_id.clone();
     Ok(snapshot(
-        delivery::reconcile(&root, &live, &UnconfiguredMail, input).await?,
+        delivery::reconcile(&root, &live, &Connections::new(&root, &goal), input).await?,
         &root,
         &live,
     ))
@@ -489,8 +493,9 @@ pub(crate) async fn authorize_and_send_goal_agent_applications(
 ) -> Result<Session> {
     let root = directory(&app)?;
     tools::goal(&root, &input.goal_id)?;
+    let goal = input.goal_id.clone();
     Ok(snapshot(
-        delivery::batch(&root, &live, &UnconfiguredMail, input).await?,
+        delivery::batch(&root, &live, &Connections::new(&root, &goal), input).await?,
         &root,
         &live,
     ))
@@ -521,10 +526,7 @@ pub(crate) async fn run_goal_agent_turn(
     let root = directory(&app)?;
     tools::goal(&root, &input.goal_id)?;
     let goal = input.goal_id.clone();
-    let model = LocalModelAdapter {
-        root: &root,
-        goal: &goal,
-    };
+    let model = Connections::new(&root, &goal);
     Ok(snapshot(
         turns::run(&root, &live, &model, input).await?,
         &root,
@@ -541,10 +543,7 @@ pub(crate) async fn control_goal_agent_turn(
     let root = directory(&app)?;
     tools::goal(&root, &input.goal_id)?;
     let goal = input.goal_id.clone();
-    let model = LocalModelAdapter {
-        root: &root,
-        goal: &goal,
-    };
+    let model = Connections::new(&root, &goal);
     Ok(snapshot(
         turns::control(&root, &live, &model, input).await?,
         &root,

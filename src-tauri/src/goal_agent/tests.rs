@@ -1,3 +1,4 @@
+use super::delivery::{Account, Envelope, Lookup, MailResult};
 use super::*;
 use crate::{
     application_packet::PacketReviews,
@@ -759,4 +760,268 @@ fn dropping_a_claimed_send_preserves_uncertainty_without_another_attempt() {
         );
     });
     assert_eq!(mail.admitted.load(Ordering::SeqCst), 1);
+}
+
+struct PausedModel {
+    calls: AtomicUsize,
+    release: std::sync::atomic::AtomicBool,
+}
+impl Model for PausedModel {
+    fn check(&self, _: &str, _: &str, _: &str) -> Result<()> {
+        Ok(())
+    }
+    async fn complete(&self, _: ModelRequest) -> std::result::Result<ModelReply, ModelFailure> {
+        use std::{future::poll_fn, task::Poll};
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            poll_fn(|_| {
+                if self.release.load(Ordering::SeqCst) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+            return Ok(ModelReply {
+                reply: "Late reply after stop".into(),
+                tools: vec![serde_json::json!({"kind":"search_saved_vacancies","terms":"coastal"})],
+            });
+        }
+        Ok(ModelReply {
+            reply: "Explicitly resumed".into(),
+            tools: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn stop_discards_a_late_model_reply_and_resume_spends_the_remaining_budget() {
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+    let f = Fixture::new();
+    f.vacancy(FIRST, "example/coast");
+    let model = PausedModel {
+        calls: AtomicUsize::new(0),
+        release: false.into(),
+    };
+    let live = LiveOperations::default();
+    let turn = new_id();
+    let input = RunTurnInput {
+        goal_id: FIRST.into(),
+        request_id: turn.clone(),
+        expected_revision: 0,
+        model_id: "synthetic-model".into(),
+        connection_generation: "generation".into(),
+        instruction: "Check the saved listing.".into(),
+        context_scope: ContextScope {
+            include_session_note: false,
+            include_selected_vacancy: false,
+        },
+    };
+    tauri::async_runtime::block_on(async {
+        let mut active = Box::pin(turns::run(f.root(), &live, &model, input));
+        assert!(matches!(
+            active
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        ));
+        let request = |action| ControlTurnInput {
+            goal_id: FIRST.into(),
+            request_id: new_id(),
+            expected_revision: f.session(FIRST).revision,
+            turn_id: turn.clone(),
+            action,
+        };
+        let stopped = turns::control(f.root(), &live, &model, request(TurnAction::Stop))
+            .await
+            .unwrap();
+        assert_eq!(stopped.turns[0].status, TurnStatus::Stopped);
+        model.release.store(true, Ordering::SeqCst);
+        let late = active.await.unwrap();
+        assert!(late.vacancies.is_empty());
+        assert!(
+            late.turns[0]
+                .entries
+                .iter()
+                .all(|entry| entry.text != "Late reply after stop")
+        );
+        let resumed = turns::control(f.root(), &live, &model, request(TurnAction::Resume))
+            .await
+            .unwrap();
+        assert_eq!(resumed.turns[0].id, turn);
+        assert_eq!(resumed.turns[0].status, TurnStatus::Complete);
+        assert_eq!(
+            (resumed.turns[0].model_calls, resumed.turns[0].tool_calls),
+            (2, 0)
+        );
+    });
+}
+
+#[test]
+fn configured_choices_return_exact_generations_and_keep_vault_references_native() {
+    use provider_connections::{
+        config::{ProviderConnection, ProviderRoute, ProviderStore},
+        gmail::GmailAccount,
+        vault::SecretRef,
+    };
+    let f = Fixture::new();
+    assert_eq!(
+        serde_json::to_value(Connections::new(f.root(), FIRST).choices().unwrap()).unwrap(),
+        serde_json::json!({"models":[],"accounts":[]})
+    );
+    let path = f.root().join(providers::CATALOG);
+    assert!(!path.exists());
+    let mut store = ProviderStore::open(&path).unwrap();
+    let model = ProviderConnection {
+        id: uuid::Uuid::new_v4(),
+        generation: uuid::Uuid::new_v4(),
+        route: ProviderRoute::LocalServer {
+            port: 8019,
+            model: "fixture-model".into(),
+        },
+    };
+    store.save(&model, None).unwrap();
+    let native_secret = SecretRef::fresh();
+    let account = GmailAccount {
+        id: uuid::Uuid::new_v4(),
+        generation: uuid::Uuid::new_v4(),
+        google_subject: "synthetic-owner".into(),
+        label: "candidate@example.invalid".into(),
+        client_id: "synthetic.apps.googleusercontent.com".into(),
+        client_secret: None,
+        refresh_token: native_secret.clone(),
+    };
+    store.save_gmail(&account, None).unwrap();
+    let value = serde_json::to_value(Connections::new(f.root(), FIRST).choices().unwrap()).unwrap();
+    assert_eq!(
+        value["models"][0]["generation"],
+        model.generation.to_string()
+    );
+    assert_eq!(value["models"][0]["destination"], "127.0.0.1:8019");
+    assert_eq!(
+        value["accounts"][0]["generation"],
+        account.generation.to_string()
+    );
+    assert!(!value.to_string().contains(&native_secret.id()));
+    assert!(!value.to_string().contains(&account.google_subject));
+}
+
+struct DisconnectingLocalModel<'a>(LocalModelAdapter<'a>);
+impl Model for DisconnectingLocalModel<'_> {
+    fn check(&self, goal: &str, id: &str, generation: &str) -> Result<()> {
+        self.0.check(goal, id, generation)
+    }
+    async fn complete(&self, _: ModelRequest) -> std::result::Result<ModelReply, ModelFailure> {
+        Err(ModelFailure::Disconnected)
+    }
+}
+
+#[test]
+fn selecting_a_then_b_then_a_cannot_reactivate_an_old_start_or_resume_consent() {
+    let f = Fixture::new();
+    let model_a = LocalModel {
+        port: 8019,
+        name: "synthetic A".into(),
+        identity: "a".repeat(64),
+    };
+    let model_b = LocalModel {
+        port: 8020,
+        name: "synthetic B".into(),
+        identity: "b".repeat(64),
+    };
+    let preference = f.root().join(format!("model-choice-{FIRST}.json"));
+    std::fs::write(
+        &preference,
+        serde_json::to_vec(&serde_json::json!({"version":1,"goalId":FIRST,"model":model_a}))
+            .unwrap(),
+    )
+    .unwrap();
+    let local = LocalModelAdapter {
+        root: f.root(),
+        goal: FIRST,
+    };
+    let legacy = model_proposals::preference_selection(f.root(), FIRST)
+        .unwrap()
+        .unwrap()
+        .1;
+    assert_eq!(
+        local.selection(&model_a.identity, &legacy).unwrap(),
+        model_a
+    );
+    model_proposals::store_choice(f.root(), FIRST, model_a.clone()).unwrap();
+    let consent = model_proposals::preference_selection(f.root(), FIRST)
+        .unwrap()
+        .unwrap()
+        .1;
+    assert_eq!(
+        local.selection(&model_a.identity, &consent).unwrap(),
+        model_a
+    );
+    let start = |revision, generation: &str| RunTurnInput {
+        goal_id: FIRST.into(),
+        request_id: new_id(),
+        expected_revision: revision,
+        model_id: model_a.identity.clone(),
+        connection_generation: generation.into(),
+        instruction: "Check the saved listing.".into(),
+        context_scope: ContextScope {
+            include_session_note: false,
+            include_selected_vacancy: false,
+        },
+    };
+    let live = LiveOperations::default();
+    tauri::async_runtime::block_on(async {
+        let started = turns::run(
+            f.root(),
+            &live,
+            &DisconnectingLocalModel(local),
+            start(0, &consent),
+        )
+        .await
+        .unwrap();
+        let local = LocalModelAdapter {
+            root: f.root(),
+            goal: FIRST,
+        };
+        assert_eq!(started.turns[0].status, TurnStatus::Disconnected);
+        model_proposals::store_choice(f.root(), FIRST, model_b).unwrap();
+        model_proposals::store_choice(f.root(), FIRST, model_a.clone()).unwrap();
+        let fresh = model_proposals::preference_selection(f.root(), FIRST)
+            .unwrap()
+            .unwrap()
+            .1;
+        assert_ne!(fresh, consent);
+        assert_eq!(local.selection(&model_a.identity, &fresh).unwrap(), model_a);
+        assert_eq!(
+            turns::run(f.root(), &live, &local, start(started.revision, &consent))
+                .await
+                .unwrap_err()
+                .code,
+            "model_changed"
+        );
+        let resume = ControlTurnInput {
+            goal_id: FIRST.into(),
+            request_id: new_id(),
+            expected_revision: started.revision,
+            turn_id: started.turns[0].id.clone(),
+            action: TurnAction::Resume,
+        };
+        assert_eq!(
+            turns::control(f.root(), &live, &local, resume)
+                .await
+                .unwrap_err()
+                .code,
+            "model_changed"
+        );
+        assert_eq!(
+            local
+                .selection(&model_a.identity, &legacy)
+                .unwrap_err()
+                .code,
+            "model_changed"
+        );
+        assert_eq!(f.session(FIRST).turns[0].model_calls, 1);
+    });
 }

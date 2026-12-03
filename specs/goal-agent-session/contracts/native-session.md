@@ -7,6 +7,7 @@ Commands take an `input` object. Properties use camel case. Native enum values u
 | Command | Input beyond the common fields | Meaning |
 | --- | --- | --- |
 | `get_goal_agent_session` | `{ goalId }` only | Load the session or its unsaved initial state. |
+| `get_goal_agent_choices` | `{ goalId }` only | List locally configured options without contacting a model, Gmail or the vault. |
 | `update_goal_agent_session` | `action` from the table below | Change local session state, run a local tool or record a decision. |
 | `send_goal_agent_application` | `applicationId`, `mandateId` | Claim and send the reviewed application through the selected connected account. |
 | `reconcile_goal_agent_application` | `applicationId` | Check the original uncertain attempt through the same connected account. |
@@ -29,6 +30,8 @@ Commands take an `input` object. Properties use camel case. Native enum values u
 | `save_followup` | `applicationId`, `note`, `reminderOn` | Update a confirmed application's local follow-up. Use `null` to clear the reminder. |
 
 The snapshot contains `goalId`, `revision`, `context`, `plan`, `events`, `vacancies`, `assessment`, `packet`, `applications`, `batches`, and `turns`. Context contains `note`, `selectedVacancyId` and `selectedVacancy`. The selected vacancy stays independent of the current search matches. Preparing materials for the selected vacancy preserves an already bound reviewed packet version. Each plan step contains `id`, `label`, `status` and `detail`. Step IDs are `search`, `assessment`, `materials`, `mandate`, `delivery`, and `followup`. Step statuses are `ready`, `pending`, `complete` and `blocked`. Empty assessment and packet values are `null`. Events contain `id`, `kind`, `detail`, and `createdAt` in UTC, and carry no raw provider errors. Applications include `id`, `status`, `reviewDigest`, `review`, `mandateId`, `receipt`, and `followup`. Delivery states are `review`, `approved`, `revoked`, `sending`, `sent`, `not_sent`, and `uncertain`. On reload an unfinished delivery claim must be treated as potentially dispatched. A batch includes `id`, `applicationIds`, `expiresAt` and `status` from `running`, `completed`, `stopped`, `expired`, `interrupted` and `uncertain`. Errors use a bounded `code` value and may include the current `revision` for a stale request.
+
+Connection choices contain `models` with `id`, `generation`, `label`, `destination`, `local` and `accounts` with `id`, `generation`, `label`. A configured choice does not assert current network, credential or account availability. For a selected local model, the native generation represents the persisted selection. Returning to a previously selected model requires a fresh review even if its model identity and port are the same. Resume verifies the original selection generation.
 
 ## Conversational turn
 

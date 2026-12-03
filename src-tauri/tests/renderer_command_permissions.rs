@@ -102,6 +102,7 @@ fn agent_renderer_receives_only_the_typed_session_and_mandate_commands() {
         allowed,
         BTreeSet::from([
             "get_goal_agent_session",
+            "get_goal_agent_choices",
             "update_goal_agent_session",
             "run_goal_agent_turn",
             "control_goal_agent_turn",
