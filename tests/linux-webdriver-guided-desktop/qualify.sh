@@ -11,18 +11,60 @@ runtime_elf_sha=4e4217529360c130f694c058d999f3e73ab2800ea922e15e3f98bd935279ed9c
 model_sha=7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5
 verifier=$(realpath "$(dirname "$0")")
 root=$(git -C "$verifier" rev-parse --show-toplevel)
-scope=$(mktemp -d /var/tmp/kg.XXXXXXXX)
-[[ "$scope" =~ ^/var/tmp/kg\.[A-Za-z0-9]{8}$ ]]
+registry=$(realpath -e "${RUNNER_TEMP:?}")/kareero-webdriver-scope
+action=${1:?}
+shift
 phase=START
+registered=no
+
+owned_scope() {
+  [[ "$scope" =~ ^/var/tmp/kg\.[A-Za-z0-9]{8}$ && -d "$scope" && ! -L "$scope" && -O "$scope" ]]
+}
+
+read_scope() {
+  [[ -f "$registry" && ! -L "$registry" && -O "$registry" ]]
+  mapfile -t paths < "$registry"
+  [[ ${#paths[@]} == 1 ]]
+  scope=${paths[0]}
+  [[ "$scope" =~ ^/var/tmp/kg\.[A-Za-z0-9]{8}$ ]]
+  if [[ "$action" != cleanup || -e "$scope" || -L "$scope" ]]; then owned_scope; fi
+  registered=yes
+}
+
+remove_scope() {
+  if [[ -e "$scope" || -L "$scope" ]]; then
+    owned_scope && rm -rf -- "$scope" && [[ ! -e "$scope" && ! -L "$scope" ]] || return 1
+  fi
+  if [[ "$registered" == yes ]]; then rm -- "$registry" || return 1; fi
+}
+
+if [[ "$action" == cleanup ]]; then
+  [[ $# == 0 ]]
+  if [[ -e "$registry" || -L "$registry" ]]; then
+    read_scope
+    remove_scope
+  fi
+  printf '%s\n' WEBDRIVER_SCOPE_CLOSED
+  exit 0
+fi
+
+[[ $# == 1 ]]
+case "$action" in
+  build) scope=$(mktemp -d /var/tmp/kg.XXXXXXXX); owned_scope ;;
+  observe) read_scope ;;
+  *) exit 2 ;;
+esac
 
 finish() {
   local result=$? interface= live=
   trap - EXIT
   if [[ -s "$scope/interface.receipt" ]]; then interface=$(cat "$scope/interface.receipt"); fi
   if [[ -s "$scope/live.receipt" ]]; then live=$(cat "$scope/live.receipt"); fi
-  if ! rm -rf -- "$scope" || [[ -e "$scope" ]]; then
-    phase=CLEANUP
-    result=1
+  if [[ "$action" != build ]] || (( result != 0 )); then
+    if ! remove_scope; then
+      phase=CLEANUP
+      result=1
+    fi
   fi
   if [[ -n "$interface" ]]; then printf '%s\n' "$interface"; fi
   if [[ -n "$live" ]]; then printf '%s\n' "$live"; fi
@@ -33,7 +75,11 @@ finish() {
   exit "$result"
 }
 trap finish EXIT
-exec 2>"$scope/preflight.log"
+if [[ "$action" == build ]]; then
+  (set -o noclobber; printf '%s\n' "$scope" > "$registry")
+  registered=yes
+fi
+exec 2>"$scope/$action.log"
 
 [[ $(uname -m) == x86_64 && $(id -u) != 0 && ${GITHUB_RUN_ATTEMPT:-} == 1 ]]
 grep -qx 'ID=ubuntu' /etc/os-release
@@ -54,58 +100,59 @@ disk_at_least() {
 }
 
 phase=NATIVE_ORACLE
-[[ $# == 1 ]]
 oracle_sha=$(python3 -B "$root/tests/linux-guided-model/native_gate.py" --check "$1")
 [[ "$oracle_sha" =~ ^[a-f0-9]{64}$ ]]
-phase=SOURCE
-disk_at_least 9500000
-git -C "$root" merge-base --is-ancestor "$revision" HEAD
-for name in product seed-source; do
-  git clone --shared --no-checkout -- "$root" "$scope/$name" >/dev/null
-  git -C "$scope/$name" checkout --detach "$revision" >/dev/null
-  [[ $(git -C "$scope/$name" rev-parse 'HEAD^{tree}') == "$tree" ]]
-  [[ -z $(git -C "$scope/$name" status --porcelain --untracked-files=all) ]]
-done
-
-phase=BUILD
-export CARGO_TARGET_DIR="$scope/build" CARGO_BUILD_JOBS=3 RUSTUP_TOOLCHAIN=1.96.0
 assets="$scope/assets"
-mkdir -p "$assets/install-home" "$assets/install-data" "$assets/driver-build"
-python3 -B "$scope/product/tools/distribution/package_unix.py" \
-  --product "$scope/product" --output "$scope/distribution" >"$scope/build.log" 2>&1
-mapfile -t packages < <(find "$scope/distribution" -maxdepth 1 -type f -name 'Kareero-*-linux-x86_64-*.tar.gz')
-[[ ${#packages[@]} == 1 ]]
-archive_sha=$(sha "${packages[0]}")
-
-phase=BUILD_SEED
-python3 -B "$root/tests/linux-native-model/stage.py" "$scope/seed-source"
-(
-  cd "$scope/seed-source"
-  npm ci --no-audit --no-fund
-  npm run build
-  cargo build --manifest-path src-tauri/Cargo.toml --release --locked --bin kareero-native-guided-qualification
-) >"$scope/build-seed.log" 2>&1
-install -m 0500 -- "$scope/build/release/kareero-native-guided-qualification" "$assets/seed"
-seed_sha=$(sha "$assets/seed")
-rm -rf -- "$scope/build"
-unset CARGO_TARGET_DIR
-
-phase=DRIVER_BUILD
-python3 -B "$verifier/build-driver.py" "$assets/driver-build"
 driver="$assets/driver-build/driver/bin/tauri-driver"
-driver_sha=$(sha "$driver")
-[[ $(sha /usr/bin/WebKitWebDriver) == "$native_sha" ]]
-
-phase=INSTALL
-mkdir "$scope/package"
-tar --extract --gzip --no-same-owner --strip-components=1 --directory "$scope/package" --file "${packages[0]}"
-[[ $(sha "${packages[0]}") == "$archive_sha" ]]
-HOME="$assets/install-home" XDG_DATA_HOME="$assets/install-data" \
-  XDG_CONFIG_HOME="$assets/install-home/.config" XDG_STATE_HOME="$assets/install-home/.local/state" \
-  "$scope/package/linux_install.py" install >"$scope/install.log" 2>&1
 app="$assets/install-data/kareero-programs/releases/$revision/kareero"
-app_sha=$(sha "$app")
-python3 -B - "$scope/package/release.json" "$revision" "$app" "$app_sha" <<'PY'
+
+build() {
+  phase=SOURCE
+  disk_at_least 9500000
+  git -C "$root" merge-base --is-ancestor "$revision" HEAD
+  for name in product seed-source; do
+    git clone --shared --no-checkout -- "$root" "$scope/$name" >/dev/null
+    git -C "$scope/$name" checkout --detach "$revision" >/dev/null
+    [[ $(git -C "$scope/$name" rev-parse 'HEAD^{tree}') == "$tree" ]]
+    [[ -z $(git -C "$scope/$name" status --porcelain --untracked-files=all) ]]
+  done
+
+  phase=BUILD
+  export CARGO_TARGET_DIR="$scope/build" CARGO_BUILD_JOBS=3 RUSTUP_TOOLCHAIN=1.96.0
+  mkdir -p "$assets/install-home" "$assets/install-data" "$assets/driver-build"
+  python3 -B "$scope/product/tools/distribution/package_unix.py" \
+    --product "$scope/product" --output "$scope/distribution" >"$scope/build.log" 2>&1
+  mapfile -t packages < <(find "$scope/distribution" -maxdepth 1 -type f -name 'Kareero-*-linux-x86_64-*.tar.gz')
+  [[ ${#packages[@]} == 1 ]]
+  archive_sha=$(sha "${packages[0]}")
+
+  phase=BUILD_SEED
+  python3 -B "$root/tests/linux-native-model/stage.py" "$scope/seed-source"
+  (
+    cd "$scope/seed-source"
+    npm ci --no-audit --no-fund
+    npm run build
+    cargo build --manifest-path src-tauri/Cargo.toml --release --locked --bin kareero-native-guided-qualification
+  ) >"$scope/build-seed.log" 2>&1
+  install -m 0500 -- "$scope/build/release/kareero-native-guided-qualification" "$assets/seed"
+  seed_sha=$(sha "$assets/seed")
+  rm -rf -- "$scope/build"
+  unset CARGO_TARGET_DIR
+
+  phase=DRIVER_BUILD
+  python3 -B "$verifier/build-driver.py" "$assets/driver-build"
+  driver_sha=$(sha "$driver")
+  [[ $(sha /usr/bin/WebKitWebDriver) == "$native_sha" ]]
+
+  phase=INSTALL
+  mkdir "$scope/package"
+  tar --extract --gzip --no-same-owner --strip-components=1 --directory "$scope/package" --file "${packages[0]}"
+  [[ $(sha "${packages[0]}") == "$archive_sha" ]]
+  HOME="$assets/install-home" XDG_DATA_HOME="$assets/install-data" \
+    XDG_CONFIG_HOME="$assets/install-home/.config" XDG_STATE_HOME="$assets/install-home/.local/state" \
+    "$scope/package/linux_install.py" install >"$scope/install.log" 2>&1
+  app_sha=$(sha "$app")
+  python3 -B - "$scope/package/release.json" "$revision" "$app" "$app_sha" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -113,6 +160,34 @@ manifest = json.loads(Path(sys.argv[1]).read_bytes())
 assert manifest["architecture"] == "x86_64" and manifest["revision"] == sys.argv[2]
 assert manifest["files"]["kareero"] == {"sha256": sys.argv[4], "bytes": Path(sys.argv[3]).stat().st_size}
 PY
+  [[ -z $(git -C "$scope/product" status --porcelain --untracked-files=all) ]]
+
+  phase=BUILD_HANDOFF
+  printf '%s\n' "$GITHUB_SHA" "$oracle_sha" "$archive_sha" "$app_sha" "$seed_sha" "$driver_sha" > "$scope/ready.tmp"
+  mv -- "$scope/ready.tmp" "$scope/ready"
+  printf '{"schema":"linux-guided-webdriver-build-v1","outcome":"PASS","revision":"%s","tree":"%s","archiveSha256":"%s","appSha256":"%s","seedSha256":"%s","driverSha256":"%s"}\n' \
+    "$revision" "$tree" "$archive_sha" "$app_sha" "$seed_sha" "$driver_sha"
+}
+
+if [[ "$action" == build ]]; then
+  build
+  exit 0
+fi
+
+phase=BUILD_HANDOFF
+[[ -f "$scope/ready" && ! -L "$scope/ready" && -O "$scope/ready" ]]
+mapfile -t ready < "$scope/ready"
+[[ ${#ready[@]} == 6 && ${ready[0]} == "$GITHUB_SHA" && ${ready[1]} == "$oracle_sha" ]]
+for digest in "${ready[@]:2}"; do [[ "$digest" =~ ^[a-f0-9]{64}$ ]]; done
+archive_sha=${ready[2]}
+app_sha=${ready[3]}
+seed_sha=${ready[4]}
+driver_sha=${ready[5]}
+mapfile -t packages < <(find "$scope/distribution" -maxdepth 1 -type f -name 'Kareero-*-linux-x86_64-*.tar.gz')
+[[ ${#packages[@]} == 1 && $(sha "${packages[0]}") == "$archive_sha" ]]
+[[ $(sha "$app") == "$app_sha" && $(sha "$assets/seed") == "$seed_sha" && $(sha "$driver") == "$driver_sha" ]]
+[[ $(sha /usr/bin/WebKitWebDriver) == "$native_sha" ]]
+[[ $(git -C "$scope/product" rev-parse HEAD) == "$revision" && $(git -C "$scope/product" rev-parse 'HEAD^{tree}') == "$tree" ]]
 [[ -z $(git -C "$scope/product" status --porcelain --untracked-files=all) ]]
 
 outer=$(stat -Lc %i /proc/self/ns/net)
