@@ -37,7 +37,7 @@ def request(native=None, *, extra=False):
     return ev.canonical({
         "model": ev.ALIAS, "stream": False, "max_tokens": 1024,
         "response_format": ev.REPLY_FORMAT,
-        "messages": [{"role": "system", "content": ev.SEARCH_SYSTEM},
+        "messages": [{"role": "system", "content": ev.PROVIDER_SYSTEM},
                      {"role": "user", "content": ev.canonical({"instruction": ev.SEARCH_SYSTEM, "context": context}).decode()}],
     })
 
@@ -100,6 +100,12 @@ class EvidenceTest(unittest.TestCase):
             ev.request_result(ev.canonical(edited), LISTING)
         edited = ev.json_bytes(request())
         edited["messages"][0]["content"] = "Different system instruction"
+        with self.assertRaises(AssertionError):
+            ev.request_result(ev.canonical(edited), LISTING)
+        edited = ev.json_bytes(request())
+        user = ev.json_bytes(edited["messages"][1]["content"])
+        user["instruction"] = ev.PROVIDER_SYSTEM
+        edited["messages"][1]["content"] = ev.canonical(user).decode()
         with self.assertRaises(AssertionError):
             ev.request_result(ev.canonical(edited), LISTING)
         edited = ev.json_bytes(request())
