@@ -25,6 +25,14 @@ Submit the specification pin for coordinator review before application code. Bri
 
 The local database and system vault cannot share an atomic commit. The journal and fencing order are requirements for restart behavior. Avoid any design that publishes an unverified keychain pointer or relies on automatic retry of a potentially performed external action. A missing OS slot is a local state and carries no evidence about the presence of the remote account.
 
+## Production Settings integration
+
+The integration owner registers the nine reviewed portal Settings commands and their state on the main Tauri app. Attach a dedicated permission to the existing main-window capability. That list covers inventory, check, native entry and replacement, enabled state, per-action policy, removal, and local registration preparation review and staging. It excludes any credential release or browser operation. The native handlers independently require the main window and enforce the foreground at secure entry.
+
+Mount Portal passwords from ordinary Settings. Back returns focus to the entry, and navigating out unmounts the view. Keep Connections and the originating Settings route available. The inventory decides whether native secure entry is available on the current system. Registration preparation stages local data only. Browser disclosure, login, registration and application submission require their own later runtime claim with current policy and revisions.
+
+Apply and review the qualified mount against the approved component. Verify that every named permission and every registration refer to the same nine commands, the capability is scoped to the main window, and the renderer can use the normal Settings route without invoking any secret-bearing operation automatically. Run renderer and native module checks. Any claim about Windows Credential Manager refers to the exact qualified product paths. Paired browser operations and other platform credential cycles have separate acceptance.
+
 ## Qualification sequence
 
 Use the real OS store with a run-specific portal qualification namespace and an owned local HTTPS fixture. Install using the normal packaged path and use a disposable browser profile with ordinary trust for the fixture's test certificate. Qualify Windows ARM64 first as the initial desktop and paired Chrome target. Record the actual architecture, OS and browser version, Harness and Companion commits, package and fixture identities, namespace isolation and acceptance outcome. Build results and end-to-end results for each platform are separate.
