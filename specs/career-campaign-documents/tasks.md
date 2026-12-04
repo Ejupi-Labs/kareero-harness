@@ -1,0 +1,12 @@
+# Tasks: career campaign and documents
+
+- [x] Inventory the current desktop and the primary original Kareero reference without reading personal material.
+- [x] Write the proposed user behavior and semantic import/export contract before code.
+- [ ] Obtain generalized QA requirements and agree exact runtime ownership, wire version, formats, limits and recovery semantics; update the specification first.
+- [ ] Put the reviewed specification and inventory on main before implementation.
+- [ ] Define fixture-only acceptance data and native contract tests, including no duplicate, source/version binding and actual submitted-byte evidence.
+- [ ] Implement and test explicit import preview/review/commit and recovery with a real native adapter.
+- [ ] Implement and test profile/storytelling, independent goal scope and person-facing background questions/progress.
+- [ ] Implement and test existing and agent-created CV/letter drafts, optional photo, review, version-bound preview and export.
+- [ ] Verify normal desktop, keyboard/screen-reader, minimum layout, offline/failure/cold recovery and actual artifacts with independent QA.
+- [ ] Report exact platform/build evidence and unresolved limitations; do not perform real searches, applications or browser actions for this work.
