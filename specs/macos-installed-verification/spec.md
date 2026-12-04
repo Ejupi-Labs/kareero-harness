@@ -17,6 +17,10 @@ Keychain file identity is an ownership guard, not a promise that macOS will pres
 
 Verify the diagnostic with synthetic seams covering each fixed functional phase, malformed and failed child responses, a simultaneous exercise and cleanup failure, successful restoration, unchanged owned identity, and changed or unknown identity. Assert that public diagnostics contain only allowlisted phase/result values and no supplied sensitive strings. No new hosted execution follows from this source change; a separately reviewed candidate and authorized disposable runner are required.
 
+When secure-entry fails, independently attempt the existing application rollback only after positive restoration of the previous Keychain default and search list. An identity or deletion failure after that positive restoration retains the Keychain but does not prevent the separate application rollback. Report rollback as `PASS`, `INCOMPLETE`, or `NOT_ATTEMPTED`, without converting the secure-entry failure into success. An unverified restoration, unknown setup, or other ambiguous security context withholds rollback. Test both independent completion and refusal without a live runner.
+
+The diagnostic verifier may come from a separately reviewed verification commit while the application still builds from the named candidate. The workflow must bind and report both source identities, and execute the reviewed verifier rather than the older verifier in the candidate checkout. No product file or package is changed by the diagnostic source.
+
 ## User scenarios and testing
 
 ### Install and open a named candidate (P1)
