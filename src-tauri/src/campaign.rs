@@ -8,7 +8,7 @@ mod verify;
 
 use provider_connections::{
     config::{CatalogState, ProviderStore},
-    discovery::{self, DiscoveryRequest, RejectionReason},
+    discovery::{self, DiscoveryRequest, RejectionReason, SearchBudget},
     discovery_diagnostics::{EnvelopeState, IncompleteReason, ProviderStatus, ResponseDiagnostic},
     vault::SystemVault,
 };
@@ -65,6 +65,14 @@ pub struct Plan {
     pub interval_minutes: u16,
     pub max_runs: u8,
     pub expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_budget: Option<SearchBudget>,
+}
+
+impl Plan {
+    fn effective_search_budget(&self) -> SearchBudget {
+        self.search_budget.unwrap_or_default()
+    }
 }
 
 #[derive(Debug)]
@@ -165,6 +173,7 @@ struct Review {
     interval_minutes: u16,
     max_runs: u8,
     expires_at: i64,
+    search_budget: Option<SearchBudget>,
 }
 
 #[derive(Deserialize)]
@@ -382,6 +391,7 @@ fn plan(input: Review) -> Result<(Uuid, Uuid, i64, Plan)> {
         || !(1..=20).contains(&input.max_candidates)
         || !(1..=1440).contains(&input.interval_minutes)
         || !(1..=64).contains(&input.max_runs)
+        || !input.search_budget.unwrap_or_default().valid()
     {
         return Err(Error::InvalidRequest);
     }
@@ -399,6 +409,7 @@ fn plan(input: Review) -> Result<(Uuid, Uuid, i64, Plan)> {
             interval_minutes: input.interval_minutes,
             max_runs: input.max_runs,
             expires_at: input.expires_at,
+            search_budget: input.search_budget,
         },
     ))
 }
@@ -495,7 +506,8 @@ fn review(
         request,
         &hash,
         json!({"version":1,"status":"review","campaignId":campaign,
-        "revision":expected,"reviewDigest":hash,"plan":plan}),
+        "revision":expected,"reviewDigest":hash,"plan":plan,
+        "effectiveSearchBudget":plan.effective_search_budget()}),
     )
 }
 
@@ -553,6 +565,7 @@ fn authorize(
         .ok_or(Error::ReviewUnavailable)?;
     let approved: Plan = stored(&text)?;
     if approved.expires_at <= at
+        || !approved.effective_search_budget().valid()
         || input.review_digest
             != digest(&(
                 "review",
@@ -664,7 +677,8 @@ fn status(root: &Path, input: Status, at: i64) -> Result<Value> {
             };
             rows.push(
                 json!({"campaignId":id,"revision":revision,"plan":plan,"nextDue":due,
-                "used":used,"status":state,"attempts":attempts}),
+                "used":used,"status":state,"attempts":attempts,
+                "effectiveSearchBudget":plan.effective_search_budget()}),
             );
         }
     }
@@ -716,6 +730,9 @@ fn claim(root: &Path, at: i64) -> Result<Option<Claim>> {
     };
     let id = Uuid::new_v4();
     let plan: Plan = stored(&raw)?;
+    if !plan.effective_search_budget().valid() {
+        return Err(Error::StoreUnavailable);
+    }
     tx.execute(
         "INSERT INTO attempts VALUES(?1,?2,?3,?4,?5,'claimed',?6)",
         params![
@@ -881,6 +898,7 @@ pub async fn production_discovery(root: &Path, work: Discovery) -> DiscoveryResu
         return DiscoveryResult::NotDispatched;
     };
     let vault = SystemVault::default();
+    let search_budget = work.plan.effective_search_budget();
     discovery::discover(
         &store,
         &vault,
@@ -891,6 +909,7 @@ pub async fn production_discovery(root: &Path, work: Discovery) -> DiscoveryResu
             query: work.plan.query,
             allowed_domains: work.plan.allowed_domains,
             max_candidates: u16::from(work.plan.max_candidates),
+            search_budget,
         },
     )
     .await

@@ -374,6 +374,7 @@ mod tests {
                 interval_minutes: 15,
                 max_runs: 1,
                 expires_at: 20,
+                search_budget: None,
             };
             let db = open(root, true).unwrap().unwrap();
             db.execute(
