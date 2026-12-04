@@ -32,6 +32,30 @@ pub struct DiscoveryRequest {
     pub query: String,
     pub allowed_domains: Vec<String>,
     pub max_candidates: u16,
+    #[serde(default)]
+    pub search_budget: SearchBudget,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchBudget {
+    pub max_web_calls: u8,
+    pub max_output_tokens: u32,
+}
+
+impl Default for SearchBudget {
+    fn default() -> Self {
+        Self {
+            max_web_calls: 1,
+            max_output_tokens: 2048,
+        }
+    }
+}
+
+impl SearchBudget {
+    pub fn valid(&self) -> bool {
+        (1..=8).contains(&self.max_web_calls) && (256..=16_384).contains(&self.max_output_tokens)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -113,6 +137,7 @@ impl DiscoveryRequest {
                 .chars()
                 .any(|c| c.is_control() && c != '\n' && c != '\t')
             && (1..=MAX_CANDIDATES).contains(&self.max_candidates)
+            && self.search_budget.valid()
             && self.allowed_domains.len() <= MAX_DOMAINS
             && self
                 .allowed_domains
@@ -203,6 +228,9 @@ fn parse_response(
         if input_tokens.checked_add(output_tokens) != Some(total_tokens) {
             return invalid(InvalidReason::Usage);
         }
+        if output_tokens > u64::from(request.search_budget.max_output_tokens) {
+            return invalid(InvalidReason::UsageLimit);
+        }
         Some(ObservedUsage {
             input_tokens,
             output_tokens,
@@ -219,7 +247,7 @@ fn parse_response(
         match item["type"].as_str() {
             Some("web_search_call") if item["status"] == "completed" => {
                 search_calls += 1;
-                if search_calls > 1 {
+                if search_calls > usize::from(request.search_budget.max_web_calls) {
                     return invalid(InvalidReason::ToolCount);
                 }
             }
@@ -283,7 +311,7 @@ fn parse_response(
             _ => return invalid(InvalidReason::UnexpectedOutputItem),
         }
     }
-    if search_calls != 1 {
+    if search_calls == 0 {
         return invalid(InvalidReason::ToolCount);
     }
     if texts == 0 {
@@ -370,8 +398,8 @@ where
         tool["filters"] = json!({"allowed_domains":request.allowed_domains});
     }
     let body = json!({"model":model, "instructions":INSTRUCTION, "input":request.query,
-        "tools":[tool], "tool_choice":"required", "max_tool_calls":1,
-        "max_output_tokens":2048, "store":false, "stream":false});
+        "tools":[tool], "tool_choice":"required", "max_tool_calls":request.search_budget.max_web_calls,
+        "max_output_tokens":request.search_budget.max_output_tokens, "store":false, "stream":false});
     let Ok(wire) = client
         .post(ENDPOINT)
         .header(header::AUTHORIZATION, authorization)
@@ -453,6 +481,19 @@ mod tests {
         }
     }
 
+    struct NoVault;
+    impl Vault for NoVault {
+        fn put(&self, _: &SecretRef, _: &[u8]) -> Result<()> {
+            panic!("vault called")
+        }
+        fn get(&self, _: &SecretRef) -> Result<Zeroizing<Vec<u8>>> {
+            panic!("vault called")
+        }
+        fn remove(&self, _: &SecretRef) -> Result<()> {
+            panic!("vault called")
+        }
+    }
+
     fn setup() -> (ProviderConnection, FixtureVault, DiscoveryRequest) {
         let reference = SecretRef::fresh();
         let connection = ProviderConnection {
@@ -470,6 +511,7 @@ mod tests {
             query: "synthetic vacancy".into(),
             allowed_domains: vec!["example.org".into()],
             max_candidates: 5,
+            search_budget: SearchBudget::default(),
         };
         (connection, FixtureVault(reference), request)
     }
@@ -481,6 +523,105 @@ mod tests {
                 {"type":"url_citation","url":"https://jobs.example.org/fixture","title":"Synthetic posting","start_index":0,"end_index":9}
             ]}]}
         ]})
+    }
+
+    #[test]
+    fn budget_bounds_and_legacy_default_are_explicit() {
+        assert_eq!(
+            SearchBudget::default(),
+            SearchBudget {
+                max_web_calls: 1,
+                max_output_tokens: 2048
+            }
+        );
+        assert!(
+            SearchBudget {
+                max_web_calls: 1,
+                max_output_tokens: 256
+            }
+            .valid()
+        );
+        assert!(
+            SearchBudget {
+                max_web_calls: 8,
+                max_output_tokens: 16_384
+            }
+            .valid()
+        );
+        for value in [
+            SearchBudget {
+                max_web_calls: 0,
+                max_output_tokens: 2048,
+            },
+            SearchBudget {
+                max_web_calls: 9,
+                max_output_tokens: 2048,
+            },
+            SearchBudget {
+                max_web_calls: 1,
+                max_output_tokens: 255,
+            },
+            SearchBudget {
+                max_web_calls: 1,
+                max_output_tokens: 16_385,
+            },
+        ] {
+            assert!(!value.valid());
+        }
+        let (_, _, request) = setup();
+        let mut wire = serde_json::to_value(&request).unwrap();
+        wire.as_object_mut().unwrap().remove("searchBudget");
+        let restored: DiscoveryRequest = serde_json::from_value(wire).unwrap();
+        assert_eq!(restored.search_budget, SearchBudget::default());
+    }
+
+    #[test]
+    fn admitted_budget_accepts_multiple_completed_calls_but_not_overflow_or_incomplete() {
+        let (connection, _, mut request) = setup();
+        request.search_budget = SearchBudget {
+            max_web_calls: 2,
+            max_output_tokens: 256,
+        };
+        let parse = |value: &Value| {
+            parse_response(
+                value.to_string().as_bytes(),
+                &request,
+                &connection.route,
+                "gpt-6.2-sol",
+            )
+        };
+        let mut two = response();
+        two["output"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"web_search_call","status":"completed"}));
+        assert!(
+            matches!(parse(&two), DiscoveryOutcome::Completed { diagnostic, .. } if diagnostic.counts.web_completed == 2)
+        );
+        let mut three = two.clone();
+        three["output"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"web_search_call","status":"completed"}));
+        assert!(
+            matches!(parse(&three), DiscoveryOutcome::InvalidResponse { diagnostic } if diagnostic.reason == Some(InvalidReason::ToolCount))
+        );
+        let mut incomplete = two.clone();
+        incomplete["output"][2]["status"] = json!("in_progress");
+        assert!(
+            matches!(parse(&incomplete), DiscoveryOutcome::InvalidResponse { diagnostic } if diagnostic.reason == Some(InvalidReason::ToolIncomplete))
+        );
+        let mut excess = two.clone();
+        excess["usage"] = json!({"input_tokens":20,"output_tokens":257,"total_tokens":277});
+        assert!(
+            matches!(parse(&excess), DiscoveryOutcome::InvalidResponse { diagnostic } if diagnostic.reason == Some(InvalidReason::UsageLimit))
+        );
+        let mut absent = two;
+        absent["usage"] = Value::Null;
+        assert!(matches!(
+            parse(&absent),
+            DiscoveryOutcome::Completed { usage: None, .. }
+        ));
     }
 
     #[test]
@@ -893,7 +1034,11 @@ mod tests {
 
     #[tokio::test]
     async fn real_request_serialization_uses_vault_fixed_endpoint_and_required_search() {
-        let (mut connection, vault, request) = setup();
+        let (mut connection, vault, mut request) = setup();
+        request.search_budget = SearchBudget {
+            max_web_calls: 3,
+            max_output_tokens: 4096,
+        };
         if let ProviderRoute::OpenAiApi { model, .. } = &mut connection.route {
             *model = "synthetic-model-2026-01-01".into();
         }
@@ -949,7 +1094,8 @@ mod tests {
                 json!(["example.org"])
             );
             assert_eq!(body["tool_choice"], "required");
-            assert_eq!(body["max_tool_calls"], 1);
+            assert_eq!(body["max_tool_calls"], 3);
+            assert_eq!(body["max_output_tokens"], 4096);
             let mut payload = response();
             payload["model"] = json!("synthetic-model-2026-01-01");
             let body = payload.to_string();
@@ -982,6 +1128,13 @@ mod tests {
         request.connection_generation = Uuid::new_v4();
         let outcome = discover_with_transport(connection, &vault, request, |_, _| async {
             panic!("transport called")
+        })
+        .await;
+        assert_eq!(outcome, DiscoveryOutcome::NotDispatched);
+        let (connection, _, mut request) = setup();
+        request.search_budget.max_web_calls = 0;
+        let outcome = discover_with_transport(connection, &NoVault, request, |_, _| async {
+            panic!("transport called with invalid budget")
         })
         .await;
         assert_eq!(outcome, DiscoveryOutcome::NotDispatched);
@@ -1051,6 +1204,10 @@ mod tests {
             &vault,
             request,
             move |client, mut wire| async move {
+                let body: Value =
+                    serde_json::from_slice(wire.body().unwrap().as_bytes().unwrap()).unwrap();
+                assert_eq!(body["max_tool_calls"], 1);
+                assert_eq!(body["max_output_tokens"], 2048);
                 *wire.url_mut() = format!("http://{address}/v1/responses").parse().unwrap();
                 client.execute(wire).await
             },
