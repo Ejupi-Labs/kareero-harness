@@ -26,6 +26,12 @@ Review and dispatch are different transitions. Bind each external effect to an e
 
 Persist bounded states for `awaiting_browser`, `awaiting_person`, `ready_for_review`, `confirmed`, `not_dispatched` and `uncertain`. Keep original intent, authority revision, last verified evidence and attempt identity across restart. A typed human checkpoint names the required next step and safe origin, with no code or secret values. An explicit resume takes a new attachment or page witness as needed and revalidates the original operation and current authority. A status check may read positive evidence correlated with the original operation. Absence of a receipt is unresolved. A confirmed receipt includes the safe site reference when available, accepted time, attempt, source and submitted material version. Diagnostics and public receipts include only bounded statuses and approved aggregate observations.
 
+## Credential release interface
+
+The password-manager lane owns the vault, its storage and the native decision to release a credential. The browser session owns only a one-use delivery to the verified matching sign-in control. The future login review binds origin, tenant, account, credential generation, session, page and control, and the user's dedicated login intent. Unknown destination or new site is a stop before requesting any credential. A separately approved or delegated signup, upload or send does not grant login. Never call this interface during a read or a navigation.
+
+The approved credential is confined to the admitted delivery, in memory, and excluded from trace, snapshots, receipts and model-visible form or accessibility evidence. Companion never reads an existing password value or Chrome's store. Human checkpoints remain explicit and bound to the exact session. The first host slice implements no vault or login operation.
+
 ## Order and proof
 
 1. Freeze this spec and the Companion counterpart before work. Agree the exact closed DTOs, attachment handshake and package identity with the campaign runtime owner. Test the paired source against common frames, revoked or consumed challenges, generation mismatch and worker or Chrome disconnect.
