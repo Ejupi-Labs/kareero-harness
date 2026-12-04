@@ -32,6 +32,10 @@ For the first native custody implementation, `DocumentStore` is constructed with
 
 The runtime owner validates goal, vacancy source, packet, review, member identity and external consent before supplying an authorized member list to native `read_verified_members`. That method accepts bounded `(fileVersionId, filename, contentDigest)` entries and returns the same ordered entries with native-only bytes only if every stored length, name and SHA-256 matches. No partial result may escape on a failed member. The exact Tauri command and picker envelopes remain a separate contract with the registering owner; no unregistered command or invented renderer-side file handle implies a working integration.
 
+## First desktop seam
+
+The first desktop import controller receives an injected service with `choose`, `import` and `checkImport` methods. `choose` is available only through an explicit action and returns cancellation, a fixed refusal, or metadata and an opaque token for the exact inspected native snapshot. For text only it may return the bounded local text for review; the view labels it unconfirmed. Import supplies the token, digest, one of `document`, `narrative`, or `fact_candidate`, and a fresh operation UUID. `checkImport` addresses that same tuple and is read-only. An unavailable or malformed response leaves the operation unresolved, disables a new import and exposes only explicit checking. A missing record by itself does not prove that an outstanding worker cannot still write. The controller does not assume that an injected seam is a registered production service or grant file, profile or external-use authority.
+
 ## Explicit import and preview
 
 - **Select**: the person chooses individual files or a supported archive through a native chooser. The runtime returns opaque handles, limited safe display metadata and capability/format availability. No recursive implicit crawl or unrelated file access.
