@@ -22,7 +22,7 @@ export type DocumentService = {
   import(request: ImportRequest): Promise<{ outcome: 'saved'; document: SavedDocument } | { outcome: 'unavailable' | 'conflict' }>;
   checkImport(request: ImportRequest): Promise<{ outcome: 'saved'; document: SavedDocument } | { outcome: 'absent' | 'pending' | 'unavailable' | 'conflict' }>;
 };
-type Options = { service: DocumentService; onBack: () => void; announce?: (message: string) => void; makeId?: () => string; deadlineMs?: number };
+type Options = { service: DocumentService; onBack: () => void; announce?: (message: string) => void; makeId?: () => string; deadlineMs?: number; allowSelection?: boolean };
 const uuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 const hash = (value: string) => /^[a-f0-9]{64}$/u.test(value);
 function validDocument(value: InspectedDocument): boolean {
@@ -70,7 +70,9 @@ export function createCareerDocuments(options: Options) {
     const button = (label: string, key: string, fn: () => void, disabled = false) => {
       const b = doc.createElement('button'); b.type = 'button'; b.className = 'button button-secondary'; b.textContent = label; b.dataset.documentFocus = key; if (disabled) b.setAttribute('aria-disabled', 'true'); b.onclick = () => { if (!disabled) fn(); }; return b;
     };
-    actions.append(button('Choose a file', 'choose', () => void choose(), choosing || !!pending), button('Back', 'back', options.onBack)); section.append(actions);
+    if (options.allowSelection !== false) actions.append(button('Choose a file', 'choose', () => void choose(), choosing || !!pending));
+    actions.append(button('Back', 'back', options.onBack)); section.append(actions);
+    if (options.allowSelection === false) { const note = doc.createElement('p'); note.textContent = 'File selection is not available in this view yet. Sources can be added with the local document import command.'; section.append(note); }
     if (selected) {
       const review = doc.createElement('section'); const h = doc.createElement('h2'); h.textContent = 'Review selected file'; review.append(h);
       const meta = doc.createElement('p'); meta.textContent = `${selected.filename} · ${selected.format.toUpperCase()} · ${selected.byteLength} bytes`; review.append(meta);
