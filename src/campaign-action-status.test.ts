@@ -12,6 +12,6 @@ describe('discovery-only campaign actions', () => {
   it('offers the separately owned settings route only for the reported checkpoint', () => {
     const host = document.createElement('div'); const open = vi.fn(); const unmount = mountCampaignActionStatus(host, 'portal_access_required', open);
     expect(host.textContent).toContain('needs access to the portal'); host.querySelector('button')!.click(); expect(open).toHaveBeenCalledTimes(1);
-    expect(host.textContent).not.toContain('Resume'); unmount(); expect(host.childElementCount).toBe(0);
+    expect(host.textContent).not.toContain('Resume'); const old = host.querySelector('button')!; unmount(); old.click(); expect(open).toHaveBeenCalledTimes(1); expect(host.childElementCount).toBe(0);
   });
 });

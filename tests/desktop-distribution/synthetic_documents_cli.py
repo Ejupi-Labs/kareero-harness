@@ -4,12 +4,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import tempfile
 import uuid
 
-EXPECTED_ID = "com.ejupilabs.kareero.syntheticdocuments20261204"
+PROFILE_PREFIX = "com.ejupilabs.kareero.syntheticdocuments"
 
 
 def call(binary, payload):
@@ -56,15 +57,15 @@ def selected(binary, path, kind, interpretation):
 
 
 def main():
-    parser = argparse.ArgumentParser(); parser.add_argument("--binary", type=Path, required=True)
+    parser = argparse.ArgumentParser(); parser.add_argument("--binary", type=Path, required=True); parser.add_argument("--profile-id", required=True)
     args = parser.parse_args()
-    if os.name != "nt" or not args.binary.is_file():
+    if os.name != "nt" or not args.binary.is_file() or not re.fullmatch(re.escape(PROFILE_PREFIX) + r"[a-z0-9]{6,32}", args.profile_id):
         raise RuntimeError("PREFLIGHT_UNAVAILABLE")
     identity = call(args.binary, {"version": 1, "action": "identity"})
-    if identity.get("profileIdentifier") != EXPECTED_ID:
+    if identity.get("profileIdentifier") != args.profile_id:
         raise RuntimeError("PROFILE_ID_MISMATCH")
     local = subprocess.check_output(["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('LocalApplicationData')"], text=True, timeout=15).strip()
-    profile = Path(local) / EXPECTED_ID
+    profile = Path(local) / args.profile_id
     if profile.exists() or profile.is_symlink():
         raise RuntimeError("PROFILE_NOT_FRESH")
     private = Path(tempfile.mkdtemp(prefix="kareero-documents-synthetic-"))
@@ -104,6 +105,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
-        print(json.dumps({"status": "INCOMPLETE"}))
+    except Exception as error:
+        allowed = {"PREFLIGHT_UNAVAILABLE", "PROFILE_ID_MISMATCH", "PROFILE_NOT_FRESH", "CLI_REFUSED", "CLI_INVALID_RECEIPT", "INSPECTION_MISMATCH", "IMPORT_MISMATCH", "PDF_VERIFY_FAILED", "HISTORY_PREVIEW_FAILED", "COLD_HISTORY_FAILED", "ORIGINAL_BYTES_MISMATCH"}
+        reason = str(error) if isinstance(error, RuntimeError) and str(error) in allowed else "UNEXPECTED"
+        print(json.dumps({"status": "INCOMPLETE", "reason": reason}))
         raise SystemExit(1)
