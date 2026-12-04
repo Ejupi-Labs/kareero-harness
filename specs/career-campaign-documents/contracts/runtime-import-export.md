@@ -64,6 +64,8 @@ The first executable path may be the separate `kareero-documents` CLI. It resolv
 
 The document-owned mapping draft supports review and cold recovery; it is not the coordinator's durable staging or a campaign dedup decision. The coordinator remains the sole owner of accepted application claims and must separately validate and stage the reviewed batch before `check_history` can use it. A CLI receipt never asserts a portal or mail handoff.
 
+For CLI use, the supplied inspection UUID and digest are a caller-held correlation and exact-byte check, not proof that a prior review occurred. Explicit CLI invocation is the person's local choice. The desktop must use its own native in-memory inspection state and reviewed UI; it must not treat a caller-chosen UUID as proof of a prior desktop inspection.
+
 ## Explicit import and preview
 
 - **Select**: the person chooses individual files or a supported archive through a native chooser. The runtime returns opaque handles, limited safe display metadata and capability/format availability. No recursive implicit crawl or unrelated file access.
