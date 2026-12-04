@@ -22,6 +22,8 @@ For each supported action, the person can review a mode: act automatically withi
 
 The initial discovery-only runtime does not yet support those four action rules. Its desktop projection identifies them individually as not yet available; it must not present them as saved choices or perform them. A positively reported `portal_access_required` checkpoint is shown as needing access and can open the separately owned portal settings. Resume is offered only by a supported runtime transition which revalidates the campaign, destination, credentials, packet and mandate revisions; changed bindings require review again.
 
+A read-only goal-scoped work projection distinguishes queued, running, waiting for the person, completed, failed and unknown. It shows the last observed milestone and any positively bound question in plain language. The view can open the existing review for a reported question but does not itself answer, resume or claim that a worker is active. No progress is invented when a read is unavailable or stale.
+
 ## User journey and behavior
 
 1. **Bring existing work.** From a clearly labeled local import entry, the person explicitly selects supported files or a supported campaign archive. A read-only preview shows source roles, counts, proposed relationships, duplicates, omissions, unsupported content and conflicts before any durable import. The person may cancel or choose what to accept. Originals remain unchanged. The runtime binds confirmation to the exact preview and source bytes, and never silently scans an arbitrary folder or executes embedded content.
