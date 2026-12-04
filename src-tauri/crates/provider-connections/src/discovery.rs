@@ -47,6 +47,14 @@ pub struct ObservedUsage {
     pub total_tokens: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RejectionReason {
+    Authentication,
+    AccessDenied,
+    RateLimited,
+    RequestRejected,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DiscoveryOutcome {
     Completed {
@@ -58,6 +66,8 @@ pub enum DiscoveryOutcome {
     NotDispatched,
     /// The request may have reached the provider; never automatically repeat it.
     Uncertain,
+    /// The provider refused this attempt; this never authorizes a retry.
+    Rejected { reason: RejectionReason },
     /// A successful HTTP response was not a complete, usable hosted search.
     InvalidResponse,
 }
@@ -293,14 +303,6 @@ where
     else {
         return DiscoveryOutcome::NotDispatched;
     };
-    // These public model entries document the Responses web-search tool. This
-    // check does not claim that a particular project can access any of them.
-    if !matches!(
-        model.as_str(),
-        "gpt-6.2-sol" | "gpt-6.1-terra" | "gpt-6-luna"
-    ) {
-        return DiscoveryOutcome::NotDispatched;
-    }
     let Ok(secret_ref) = SecretRef::parse(credential_ref) else {
         return DiscoveryOutcome::NotDispatched;
     };
@@ -344,7 +346,21 @@ where
         return DiscoveryOutcome::Uncertain;
     };
     if !response.status().is_success() {
-        return DiscoveryOutcome::Uncertain;
+        return match response.status().as_u16() {
+            401 => DiscoveryOutcome::Rejected {
+                reason: RejectionReason::Authentication,
+            },
+            403 => DiscoveryOutcome::Rejected {
+                reason: RejectionReason::AccessDenied,
+            },
+            429 => DiscoveryOutcome::Rejected {
+                reason: RejectionReason::RateLimited,
+            },
+            400 | 404 | 422 => DiscoveryOutcome::Rejected {
+                reason: RejectionReason::RequestRejected,
+            },
+            _ => DiscoveryOutcome::Uncertain,
+        };
     }
     if response
         .content_length()
@@ -464,6 +480,21 @@ mod tests {
         let mut sample = response();
         sample["model"] = json!("different-model");
         assert_eq!(parse(&sample), DiscoveryOutcome::InvalidResponse);
+        let fourth = ProviderRoute::OpenAiApi {
+            model: "synthetic-model-2026-01-01".into(),
+            credential_ref: SecretRef::fresh().id(),
+        };
+        let mut sample = response();
+        sample["model"] = json!("different-model-2026-01-01");
+        assert_eq!(
+            parse_response(
+                sample.to_string().as_bytes(),
+                &request,
+                &fourth,
+                "synthetic-model-2026-01-01"
+            ),
+            DiscoveryOutcome::InvalidResponse
+        );
         let mut sample = response();
         sample["output"][1]["content"][0]["annotations"][0]["end_index"] = json!(999);
         assert_eq!(parse(&sample), DiscoveryOutcome::InvalidResponse);
@@ -494,7 +525,10 @@ mod tests {
 
     #[tokio::test]
     async fn real_request_serialization_uses_vault_fixed_endpoint_and_required_search() {
-        let (connection, vault, request) = setup();
+        let (mut connection, vault, request) = setup();
+        if let ProviderRoute::OpenAiApi { model, .. } = &mut connection.route {
+            *model = "synthetic-model-2026-01-01".into();
+        }
         let directory = tempfile::tempdir().unwrap();
         let mut store = ProviderStore::open(&directory.path().join("catalog.sqlite3")).unwrap();
         store.save(&connection, None).unwrap();
@@ -538,7 +572,7 @@ mod tests {
                 raw.extend_from_slice(&buf[..n]);
             }
             let body: Value = serde_json::from_slice(&raw[end..end + length]).unwrap();
-            assert_eq!(body["model"], "gpt-6.2-sol");
+            assert_eq!(body["model"], "synthetic-model-2026-01-01");
             assert_eq!(body["store"], false);
             assert_eq!(body["tools"][0]["type"], "web_search");
             assert_eq!(body["tools"][0]["external_web_access"], true);
@@ -548,7 +582,9 @@ mod tests {
             );
             assert_eq!(body["tool_choice"], "required");
             assert_eq!(body["max_tool_calls"], 1);
-            let body = response().to_string();
+            let mut payload = response();
+            payload["model"] = json!("synthetic-model-2026-01-01");
+            let body = payload.to_string();
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -588,15 +624,36 @@ mod tests {
         })
         .await;
         assert_eq!(outcome, DiscoveryOutcome::NotDispatched);
+    }
+
+    #[tokio::test]
+    async fn configured_fourth_model_reaches_transport_without_fallback() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
         let (mut connection, vault, request) = setup();
         if let ProviderRoute::OpenAiApi { model, .. } = &mut connection.route {
-            *model = "unverified-model".into();
+            *model = "synthetic-model-2026-01-01".into();
         }
-        let outcome = discover_with_transport(connection, &vault, request, |_, _| async {
-            panic!("transport called")
-        })
+        let called = Arc::new(AtomicBool::new(false));
+        let marker = called.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let result = discover_with_transport(
+            connection,
+            &vault,
+            request,
+            move |client, mut wire| async move {
+                marker.store(true, Ordering::SeqCst);
+                *wire.url_mut() = format!("http://{address}/v1/responses").parse().unwrap();
+                client.execute(wire).await
+            },
+        )
         .await;
-        assert_eq!(outcome, DiscoveryOutcome::NotDispatched);
+        assert!(called.load(Ordering::SeqCst));
+        assert_eq!(result, DiscoveryOutcome::Uncertain);
     }
 
     #[tokio::test]
@@ -633,5 +690,36 @@ mod tests {
         .await;
         server.join().unwrap();
         assert_eq!(outcome, DiscoveryOutcome::Uncertain);
+    }
+
+    #[tokio::test]
+    async fn authentication_rejection_is_closed_and_contains_no_provider_text() {
+        let (connection, vault, request) = setup();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut input = [0; 4096];
+            let _ = stream.read(&mut input).unwrap();
+            stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 17\r\nConnection: close\r\n\r\nprivate-test-text").unwrap();
+        });
+        let outcome = discover_with_transport(
+            connection,
+            &vault,
+            request,
+            move |client, mut wire| async move {
+                *wire.url_mut() = format!("http://{address}/v1/responses").parse().unwrap();
+                client.execute(wire).await
+            },
+        )
+        .await;
+        server.join().unwrap();
+        assert_eq!(
+            outcome,
+            DiscoveryOutcome::Rejected {
+                reason: RejectionReason::Authentication
+            }
+        );
+        assert!(!format!("{outcome:?}").contains("private-test-text"));
     }
 }
