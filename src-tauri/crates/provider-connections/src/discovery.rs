@@ -253,14 +253,25 @@ fn parse_response(
     let Some(output) = data["output"].as_array() else {
         return invalid(InvalidReason::OutputMissing);
     };
+    let partial_mode = output
+        .iter()
+        .any(|item| item["type"] == "web_search_call" && item["status"] == "searching");
+    let selected = if partial_mode {
+        match select_partial_final(output) {
+            Some(value) => Some(value),
+            None => return invalid(InvalidReason::MessageShape),
+        }
+    } else {
+        None
+    };
     let mut search_calls = 0usize;
     let mut pending = 0usize;
     let mut completed_search = 0usize;
-    let mut messages = 0usize;
-    let mut non_final_phase = false;
     let mut texts = 0usize;
+    let mut citations = 0usize;
+    let mut outside_scope = 0usize;
     let mut leads: Vec<Lead> = Vec::new();
-    for item in output {
+    for (index, item) in output.iter().enumerate() {
         match item["type"].as_str() {
             Some("web_search_call") if item["status"] == "completed" => {
                 search_calls += 1;
@@ -278,10 +289,12 @@ fn parse_response(
             }
             Some("web_search_call") => return invalid(InvalidReason::ToolIncomplete),
             Some("message") if item["role"] == "assistant" && item["status"] == "completed" => {
-                messages += 1;
-                non_final_phase |= item
-                    .get("phase")
-                    .is_some_and(|p| !p.is_null() && p != "final");
+                if selected
+                    .as_ref()
+                    .is_some_and(|(selected_index, _, _)| *selected_index != index)
+                {
+                    continue;
+                }
                 let Some(content) = item["content"].as_array() else {
                     return invalid(InvalidReason::MessageShape);
                 };
@@ -323,7 +336,12 @@ fn parse_response(
                         if !allowed_url(url, &[]) {
                             return invalid(InvalidReason::Citation);
                         }
-                        if allowed_url(url, &request.allowed_domains)
+                        citations += 1;
+                        let in_scope = allowed_url(url, &request.allowed_domains);
+                        if !in_scope {
+                            outside_scope += 1;
+                        }
+                        if in_scope
                             && !leads.iter().any(|lead| lead.source_url == url)
                             && leads.len() < usize::from(request.max_candidates)
                         {
@@ -354,12 +372,26 @@ fn parse_response(
         if completed_search == 0 {
             return invalid(InvalidReason::ToolCount);
         }
-        if messages != 1 || non_final_phase {
+        let Some((_, phase, commentary_messages)) = selected else {
             return invalid(InvalidReason::MessageShape);
-        }
+        };
+        let (Ok(output_text), Ok(citations), Ok(outside_scope)) = (
+            u16::try_from(texts),
+            u16::try_from(citations),
+            u16::try_from(outside_scope),
+        ) else {
+            return invalid(InvalidReason::ContentShape);
+        };
         let reason = PartialReason::UnfinishedSearchItems;
         let mut partial = diagnostic.clone();
         partial.partial_reason = Some(reason);
+        partial.partial_validation = Some(discovery_diagnostics::PartialValidation {
+            phase,
+            commentary_messages,
+            output_text,
+            citations,
+            outside_scope,
+        });
         if !partial.partial_allows_source_read(reason, request.search_budget.max_web_calls) {
             return invalid(InvalidReason::ToolIncomplete);
         }
@@ -376,6 +408,54 @@ fn parse_response(
         model: model.to_owned(),
         usage,
         diagnostic,
+    }
+}
+
+fn select_partial_final(
+    output: &[Value],
+) -> Option<(usize, discovery_diagnostics::FinalMessagePhase, u16)> {
+    use discovery_diagnostics::FinalMessagePhase;
+    let mut commentary = 0u16;
+    let mut final_index = None;
+    let mut unphased_index = None;
+    for (index, item) in output
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item["type"] == "message")
+    {
+        if item["role"] != "assistant"
+            || item["status"] != "completed"
+            || !item["content"].is_array()
+        {
+            return None;
+        }
+        match item.get("phase") {
+            Some(phase) if phase == "commentary" => {
+                if final_index.is_some() || unphased_index.is_some() {
+                    return None;
+                }
+                commentary = commentary.checked_add(1)?;
+            }
+            Some(phase) if phase == "final_answer" => {
+                if final_index.replace(index).is_some() || unphased_index.is_some() {
+                    return None;
+                }
+            }
+            None | Some(Value::Null) => {
+                if commentary != 0
+                    || final_index.is_some()
+                    || unphased_index.replace(index).is_some()
+                {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    if let Some(index) = final_index {
+        Some((index, FinalMessagePhase::FinalAnswer, commentary))
+    } else {
+        unphased_index.map(|index| (index, FinalMessagePhase::Unspecified, 0))
     }
 }
 
@@ -754,6 +834,106 @@ mod tests {
             ..Default::default()
         };
         assert!(!old.partial_allows_source_read(PartialReason::UnfinishedSearchItems, 1));
+    }
+
+    #[test]
+    fn partial_response_uses_only_the_unique_final_message() {
+        let (connection, _, request) = setup();
+        let parse = |value: &Value| {
+            parse_response(
+                value.to_string().as_bytes(),
+                &request,
+                &connection.route,
+                "gpt-6.2-sol",
+            )
+        };
+        let mut sample = response();
+        sample["output"][0]["action"] = json!({"type":"search"});
+        sample["output"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"web_search_call","status":"searching"}));
+        for phase in [None, Some(Value::Null), Some(json!("final_answer"))] {
+            let mut value = sample.clone();
+            if let Some(phase) = phase {
+                value["output"][1]["phase"] = phase;
+            }
+            assert!(
+                matches!(parse(&value), DiscoveryOutcome::Partial { leads, .. } if leads.len() == 1)
+            );
+        }
+        for phase in ["commentary", "final", "unknown"] {
+            let mut value = sample.clone();
+            value["output"][1]["phase"] = json!(phase);
+            assert!(matches!(
+                parse(&value),
+                DiscoveryOutcome::InvalidResponse { .. }
+            ));
+        }
+        let mut with_commentary = sample.clone();
+        with_commentary["output"][1]["phase"] = json!("final_answer");
+        with_commentary["output"].as_array_mut().unwrap().insert(1, json!({"type":"message","role":"assistant","status":"completed","phase":"commentary",
+            "content":[{"type":"output_text","text":"intermediate","annotations":[{"type":"url_citation","url":"not-a-url","title":"Ignore","start_index":0,"end_index":2}]}]}));
+        let DiscoveryOutcome::Partial {
+            leads,
+            diagnostic,
+            reason,
+            ..
+        } = parse(&with_commentary)
+        else {
+            panic!("expected final-only partial")
+        };
+        assert_eq!(leads.len(), 1);
+        assert_eq!(leads[0].source_url, "https://jobs.example.org/fixture");
+        assert_eq!(diagnostic.counts.malformed_urls, 1);
+        assert_eq!(
+            diagnostic
+                .partial_validation
+                .as_ref()
+                .unwrap()
+                .commentary_messages,
+            1
+        );
+        assert_eq!(diagnostic.partial_validation.as_ref().unwrap().citations, 1);
+        assert!(diagnostic.partial_allows_source_read(reason, 1));
+        let mut historical = serde_json::to_value(&diagnostic).unwrap();
+        historical
+            .as_object_mut()
+            .unwrap()
+            .remove("partialValidation");
+        let historical: ResponseDiagnostic = serde_json::from_value(historical).unwrap();
+        assert!(!historical.partial_allows_source_read(reason, 1));
+        let mut after = with_commentary.clone();
+        let commentary = after["output"].as_array_mut().unwrap().remove(1);
+        after["output"].as_array_mut().unwrap().push(commentary);
+        assert!(matches!(
+            parse(&after),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let mut unphased = with_commentary.clone();
+        unphased["output"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("phase");
+        assert!(matches!(
+            parse(&unphased),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let mut duplicate = with_commentary.clone();
+        duplicate["output"]
+            .as_array_mut()
+            .unwrap()
+            .push(with_commentary["output"][2].clone());
+        assert!(matches!(
+            parse(&duplicate),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let mut unfinished = with_commentary;
+        unfinished["output"][1]["status"] = json!("in_progress");
+        assert!(matches!(
+            parse(&unfinished),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
     }
 
     #[tokio::test]

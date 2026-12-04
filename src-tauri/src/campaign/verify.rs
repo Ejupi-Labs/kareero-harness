@@ -384,7 +384,9 @@ mod tests {
 
     #[test]
     fn partial_response_keeps_the_original_budget_and_only_authorizes_the_saved_candidate() {
-        use provider_connections::discovery_diagnostics::{Counts, ModelRelation};
+        use provider_connections::discovery_diagnostics::{
+            Counts, FinalMessagePhase, ModelRelation, PartialValidation,
+        };
         tauri::async_runtime::block_on(async {
             let profile = tempfile::tempdir().unwrap();
             let root = profile.path();
@@ -432,15 +434,25 @@ mod tests {
                         envelope_state: Some(EnvelopeState::Consistent),
                         model_relation: ModelRelation::Exact,
                         partial_reason: Some(reason),
+                        partial_validation: Some(PartialValidation {
+                            phase: FinalMessagePhase::FinalAnswer,
+                            commentary_messages: 1,
+                            output_text: 1,
+                            citations: 1,
+                            outside_scope: 0,
+                        }),
                         counts: Counts {
                             web_calls: 5,
                             web_completed: 4,
                             web_completed_search: 4,
+                            web_action_search: 5,
                             web_searching: 1,
                             web_incomplete: 1,
-                            assistant_messages: 1,
-                            message_completed: 1,
-                            output_text: 1,
+                            assistant_messages: 2,
+                            message_completed: 2,
+                            output_text: 2,
+                            citation: 1,
+                            offset_scalar_valid: 1,
                             ..Counts::default()
                         },
                         ..ResponseDiagnostic::default()
