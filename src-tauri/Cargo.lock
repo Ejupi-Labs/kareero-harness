@@ -2320,6 +2320,7 @@ dependencies = [
  "uuid",
  "webbrowser",
  "windows-sys 0.61.2",
+ "winreg",
  "zeroize",
  "zip",
 ]
@@ -3345,6 +3346,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "copilot-sdk",
+ "html5ever",
  "keyring",
  "reqwest",
  "rpassword",

@@ -7,6 +7,7 @@ edition = "2024"
 owned-portal-keychain = []
 
 [dependencies]
+html5ever = "=0.38.0"
 base64 = "=0.22.1"
 copilot-sdk = { version = "=2.0.7", default-features = false, features = ["local-runtime"] }
 keyring = { version = "=3.6.3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }

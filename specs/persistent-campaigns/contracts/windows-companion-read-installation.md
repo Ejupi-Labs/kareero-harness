@@ -1,0 +1,11 @@
+# Install the Windows Companion read pair
+
+The Windows ARM64 distribution provides the installed browser-session CLI. The legacy listing inbox receiver and the Companion Native Messaging host are separate. Setup's existing `browserPairing` value describes the listing receiver. Use the paired CLI's `browser-session status` for current Companion registration. An installed program or a registered manifest alone does not prove a successful browser attachment.
+
+The ordinary distribution keeps its application identifier. A browser reading qualification uses a separate synthetic Windows user or an explicitly isolated build profile, so that a different installation directory cannot accidentally reuse operational data. Use the same normal installer, Companion key, browser permissions, Native Messaging frames and read entry points. The existing per-user browser registration must be inspected and preserved. Do not automate loading an unpacked extension or changing browser security settings. A fixture uses a standard Chrome installation with the intended profile and an already trusted synthetic HTTPS origin. Qualification records its release commit, PE and extension hashes, approved browser/profile scope, exact read and cold receipt disposition.
+
+The first qualification takes place on a synthetic fixture. Operational citations remain available for the independently authorized automatic reader and richer publication evidence. The two paths have separate receipts.
+
+The Windows join compiles the existing recurring campaign worker and browser review alongside this read. Preserve the reusable discovery callback for the worker and the prior browser review projection for positively verified Greenhouse receipts. The retained citation reader can use its one-shot route separately. Verify all of these paths in the same locked native build.
+
+An operational status read returns the registered Chrome extension ID when paired. Pairing is idempotent for that same ID and refuses a conflicting registration. Unpairing can take the expected ID and removes only the positively attributed registration and its native manifest. A foreign or conflicting registration must be left intact. Removing the Companion extension and revoking a site grant use Chrome's ordinary controls. Setup rollback can restore a previously installed release without changing the app data.

@@ -11,6 +11,9 @@ use std::{
     process::ExitCode,
 };
 
+#[cfg(windows)]
+mod browser_session;
+
 fn profile() -> Option<PathBuf> {
     dirs::data_local_dir().map(|directory| directory.join(env!("KAREERO_DESKTOP_IDENTIFIER")))
 }
@@ -57,6 +60,10 @@ fn run_campaign(arguments: &[OsString]) -> ExitCode {
 
 fn main() -> ExitCode {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    #[cfg(windows)]
+    if let Some(result) = browser_session::handle(&arguments) {
+        return result;
+    }
     if arguments == ["--help"] || arguments == ["-h"] {
         println!(
             "Kareero CLI {}\n\nUsage: kareero-cli setup draft-goal\nRead a versioned JSON goal draft from standard input. Review it in the Kareero desktop app before saving.\n\nkareero-cli campaign review|authorize|run-due|status|verify-lead|assess|assess-semantic|assessment|eligibility|adopt-vacancy\nUse versioned JSON on stdin. Assess a verified posting, reopen a saved assessment, or adopt an eligible vacancy for document staging.\nWith campaign status, set includeChoices to true to find goal and model connection IDs.\nUse --version to show the CLI version.",
@@ -65,6 +72,14 @@ fn main() -> ExitCode {
         #[cfg(unix)]
         println!(
             "Manage local portal passwords with kareero-cli portal-passwords <list|add|replace|check|disable|enable|remove>."
+        );
+        println!("Campaign readback: posting, review-companion-read, companion-read-status.");
+        println!(
+            "For a separately reviewed citation: review-auto-companion-read, authorize-auto-companion-read, control-auto-companion-read, auto-companion-grant-status."
+        );
+        #[cfg(windows)]
+        println!(
+            "Installed Companion: browser-session pair EXTENSION_ID | status | unpair | read-retained | read-approved."
         );
         return ExitCode::SUCCESS;
     }

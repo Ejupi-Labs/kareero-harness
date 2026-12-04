@@ -142,7 +142,9 @@ fn public_ipv4(ip: Ipv4Addr) -> bool {
         || (a == 203 && b == 0 && c == 113))
 }
 
-fn approved_addresses(resolved: impl Iterator<Item = SocketAddr>) -> Option<Vec<SocketAddr>> {
+pub(crate) fn approved_addresses(
+    resolved: impl Iterator<Item = SocketAddr>,
+) -> Option<Vec<SocketAddr>> {
     let resolved: Vec<_> = resolved.take(17).collect();
     if resolved.len() > 16
         || resolved
@@ -166,7 +168,7 @@ fn valid_text(value: &str, max: usize) -> bool {
             .any(|c| c.is_control() && c != '\n' && c != '\t' && c != '\r')
 }
 
-fn contact_hints(content: &str) -> Vec<ContactHint> {
+pub(crate) fn contact_hints(content: &str) -> Vec<ContactHint> {
     let mut hints = Vec::new();
     for (start, _) in content.match_indices("mailto:") {
         let suffix = &content[start + 7..];

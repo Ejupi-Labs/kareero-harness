@@ -40,6 +40,14 @@ pub(crate) struct OfficialObservation {
     pub location: Option<String>,
     pub text: String,
     pub heading_spans: Vec<TextSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<EvidenceTransport>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EvidenceTransport {
+    RenderedBrowser,
 }
 
 fn sha256(value: &str) -> String {
@@ -215,6 +223,48 @@ impl ProjectedText {
 }
 
 impl OfficialObservation {
+    /// Exact URL scope is sufficient to refer to this observation, but does not
+    /// establish an employer, cross-host identity, or an adoption authority.
+    pub(crate) fn from_job_posting(
+        verification_id: Uuid,
+        observed_at: i64,
+        source: &provider_connections::job_posting::PostingObservation,
+    ) -> Option<Self> {
+        let url = reqwest::Url::parse(&source.source_url).ok()?;
+        let host = url.host_str()?.to_owned();
+        let projected = ProjectedText::from_html(&source.description);
+        Some(Self {
+            version: 1,
+            verification_id,
+            identity: OfficialIdentity {
+                authority: "job_posting_url_only".into(),
+                tenant: host,
+                posting_id: sha256(&source.source_url),
+            },
+            source_url: source.source_url.clone(),
+            api_url: source.source_url.clone(),
+            observed_at,
+            response_sha256: source.page_sha256.clone(),
+            content_sha256: sha256(&source.description),
+            text_sha256: sha256(&projected.text),
+            text_complete: !projected.incomplete,
+            title: source.title.clone(),
+            // JSON-LD is a source assertion; the runtime has not bound the
+            // publisher to the named employer.
+            organization: None,
+            location: None,
+            text: projected.text,
+            heading_spans: projected.headings,
+            transport: None,
+        })
+    }
+
+    /// The current supported strong identity is derived by the Greenhouse
+    /// reader from its validated board token and numeric posting ID.
+    pub(crate) fn has_adoptable_identity(&self) -> bool {
+        self.identity.authority == "greenhouse"
+    }
+
     /// Call only after the native verifier accepts this response for the retained lead.
     pub(crate) fn from_greenhouse(
         verification_id: Uuid,
@@ -242,6 +292,7 @@ impl OfficialObservation {
             location: observation.location.clone(),
             text: projected.text,
             heading_spans: projected.headings,
+            transport: None,
         }
     }
 

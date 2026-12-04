@@ -114,23 +114,26 @@ fn verified_vacancy_assessment_reopens_and_guards_the_document_handoff() {
             verify_input,
             || at,
             |_| async {
-                provider_connections::greenhouse::VerifyOutcome::Verified(Box::new(
-                    provider_connections::greenhouse::PostingObservation {
-                        source_url: url.into(),
-                        api_url: "https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/42"
-                            .into(),
-                        tenant: "synthetic".into(),
-                        posting_id: "42".into(),
-                        title: "Synthetic bakery posting".into(),
-                        company_name: None,
-                        location: None,
-                        content: "<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p>"
-                            .into(),
-                        response_sha256: "f".repeat(64),
-                        contact_hints: Vec::new(),
-                        reported_posting_url: None,
-                    },
-                ))
+                verify::RouteOutcome::Greenhouse(
+                    provider_connections::greenhouse::VerifyOutcome::Verified(Box::new(
+                        provider_connections::greenhouse::PostingObservation {
+                            source_url: url.into(),
+                            api_url: "https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/42"
+                                .into(),
+                            tenant: "synthetic".into(),
+                            posting_id: "42".into(),
+                            title: "Synthetic bakery posting".into(),
+                            company_name: None,
+                            location: None,
+                            content:
+                                "<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p>"
+                                    .into(),
+                            response_sha256: "f".repeat(64),
+                            contact_hints: Vec::new(),
+                            reported_posting_url: None,
+                        },
+                    )),
+                )
             },
         )
         .await
@@ -366,14 +369,14 @@ fn legacy_semantic_eligibility_reopens_for_history_but_cannot_adopt_or_claim() {
                 "version":1,"campaignId":campaign_id,"operationId":operation_id,"sourceUrl":source_url,
                 "allowedHosts":["boards.greenhouse.io","boards-api.greenhouse.io"]
             }).to_string()).unwrap(), || at, |_| async {
-                VerifyOutcome::Verified(Box::new(PostingObservation {
+                verify::RouteOutcome::Greenhouse(VerifyOutcome::Verified(Box::new(PostingObservation {
                     source_url: source_url.into(),
                     api_url: "https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/42".into(),
                     tenant: "synthetic".into(), posting_id: "42".into(),
                     title: "Synthetic technical vacancy".into(), company_name: None, location: None,
                         content: format!("<h2>Keeping service running</h2><p>{requirement}</p><h2>Working together</h2><p>{bonus}</p>"),
                     response_sha256: "d".repeat(64), contact_hints: Vec::new(), reported_posting_url: None,
-                }))
+                })))
             }).await.unwrap();
             let verification_id: Uuid =
                 stored(&verification["verificationId"].to_string()).unwrap();

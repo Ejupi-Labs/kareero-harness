@@ -3,6 +3,7 @@ use crate::vacancy_assessment::{
     matching::AssessmentBinding, official_observation::OfficialObservation,
 };
 use provider_connections::greenhouse::{PostingObservation, VerifyOutcome, VerifyRequest};
+use provider_connections::job_posting::{ReadOutcome, ReadRequest};
 
 const API_HOST: &str = "boards-api.greenhouse.io";
 
@@ -14,6 +15,38 @@ pub(super) struct Input {
     operation_id: Uuid,
     source_url: String,
     allowed_hosts: Vec<String>,
+    #[serde(default)]
+    source_reader: Option<Reader>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reader {
+    JobPosting,
+}
+
+pub(super) enum RouteRequest {
+    Greenhouse(VerifyRequest),
+    JobPosting(ReadRequest),
+}
+pub(super) enum RouteOutcome {
+    Greenhouse(VerifyOutcome),
+    JobPosting(ReadOutcome),
+}
+
+pub(super) async fn dispatch(request: RouteRequest) -> RouteOutcome {
+    match request {
+        RouteRequest::Greenhouse(request) => {
+            RouteOutcome::Greenhouse(provider_connections::greenhouse::verify(request).await)
+        }
+        RouteRequest::JobPosting(request) => RouteOutcome::JobPosting(
+            provider_connections::job_posting::read(
+                request,
+                std::time::Instant::now() + Duration::from_secs(15),
+            )
+            .await,
+        ),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -25,6 +58,8 @@ enum State {
     Refused,
     Unavailable,
     InvalidResponse,
+    NeedsReview,
+    RequiresCompanion,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -51,6 +86,10 @@ pub(super) struct Receipt {
     posting: Option<Posting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     observation: Option<OfficialObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generic_posting: Option<super::job_posting::Summary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generic_channels: Option<super::job_posting::PrivateChannels>,
 }
 
 impl Receipt {
@@ -59,8 +98,114 @@ impl Receipt {
             State::Pending => json!("uncertain"),
             result => json!(result),
         };
-        json!({"verificationId":self.id,"sourceUrl":self.source_url,"status":state,"posting":self.posting})
+        let posting = match &self.generic_posting {
+            Some(value) => json!(value),
+            None => json!(self.posting),
+        };
+        json!({"verificationId":self.id,"sourceUrl":self.source_url,"status":state,"posting":posting})
     }
+
+    /// Local-only projection; the owning runtime must first bind the exact IDs.
+    pub(super) fn detail(&self) -> Value {
+        let mut result = self.view();
+        result["status"] = json!(self.state);
+        result["description"] = match &self.observation {
+            Some(value) if self.state == State::Verified && value.validate() => json!({
+                "text":value.text, "textSha256":value.text_sha256,
+                "complete":value.text_complete, "normalization":"official_observation_v1",
+                "offsetUnit":"utf8_bytes", "headings":value.heading_spans,
+                "sourceUrl":self.source_url, "responseSha256":value.response_sha256
+            }),
+            _ => Value::Null,
+        };
+        result["channels"] = match &self.generic_channels {
+            Some(value) if self.state == State::Verified => value.detail(&self.source_url),
+            _ => Value::Null,
+        };
+        result
+    }
+}
+
+pub(super) fn saved_posting(root: &Path, input: SavedPosting, goal: Option<Uuid>) -> Result<Value> {
+    ids(
+        input.version,
+        &[input.campaign_id, input.operation_id, input.verification_id],
+    )?;
+    ids(input.version, goal.as_slice())?;
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    let (observed_revision, current_revision, evidence) = posting_evidence(&tx, &input, goal)?;
+    let receipt = evidence
+        .postings
+        .iter()
+        .find(|receipt| receipt.id == input.verification_id)
+        .ok_or(Error::ReviewUnavailable)?;
+    if receipt.observation.as_ref().is_some_and(|observation| {
+        receipt.state != State::Verified
+            || observation.verification_id != receipt.id
+            || observation.source_url != receipt.source_url
+            || !observation.validate()
+    }) {
+        return Err(Error::StoreUnavailable);
+    }
+    let mut view = receipt.detail();
+    view["version"] = json!(1);
+    view["campaignId"] = json!(input.campaign_id);
+    view["operationId"] = json!(input.operation_id);
+    view["historical"] = json!(
+        observed_revision != current_revision || evidence.prior_response_rejection().is_some()
+    );
+    Ok(view)
+}
+
+fn posting_evidence(
+    tx: &Transaction<'_>,
+    input: &SavedPosting,
+    goal: Option<Uuid>,
+) -> Result<(i64, i64, Evidence)> {
+    let row: Option<(i64, i64, String)> = tx
+        .query_row(
+            "SELECT attempts.revision,campaigns.revision,attempts.evidence
+         FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign
+         WHERE attempts.id=?1 AND attempts.campaign=?2 AND attempts.status='completed'
+           AND (?3 IS NULL OR json_extract(campaigns.plan,'$.goalId')=?3)",
+            params![
+                input.operation_id.to_string(),
+                input.campaign_id.to_string(),
+                goal.map(|id| id.to_string())
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(database_error)?;
+    let (observed_revision, current_revision, raw) = row.ok_or(Error::ReviewUnavailable)?;
+    Ok((observed_revision, current_revision, stored(&raw)?))
+}
+
+pub(super) fn retained_for_companion(
+    tx: &Transaction<'_>,
+    input: &SavedPosting,
+    goal: Uuid,
+) -> Result<(i64, String)> {
+    let (observed_revision, current_revision, evidence) = posting_evidence(tx, input, Some(goal))?;
+    if observed_revision != current_revision {
+        return Err(Error::StaleRevision);
+    }
+    let receipt = evidence
+        .postings
+        .iter()
+        .find(|receipt| receipt.id == input.verification_id)
+        .ok_or(Error::ReviewUnavailable)?;
+    if receipt.state != State::RequiresCompanion
+        || evidence.prior_response_rejection().is_some()
+        || !evidence
+            .leads
+            .iter()
+            .any(|lead| lead.source_url == receipt.source_url)
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok((current_revision, receipt.source_url.clone()))
 }
 
 pub(super) fn load_for_matching(
@@ -74,11 +219,13 @@ pub(super) fn load_for_matching(
     ).optional().map_err(database_error)?;
     let evidence: Evidence = stored(&evidence.ok_or(Error::ReviewUnavailable)?)?;
     let response_rejection = evidence.prior_response_rejection();
-    let receipt = evidence
+    let Some(receipt) = evidence
         .postings
         .into_iter()
         .find(|receipt| receipt.id == binding.verification_id && receipt.state == State::Verified)
-        .ok_or(Error::ReviewUnavailable)?;
+    else {
+        return super::retained_browser::matching_observation(tx, binding);
+    };
     let posting = receipt.posting.ok_or(Error::StoreUnavailable)?;
     let Some(observation) = receipt.observation else {
         return Ok(None);
@@ -129,13 +276,18 @@ pub(super) fn load_for_matching(
     Ok(Some(observation))
 }
 
-fn approved(input: &Input) -> Result<Option<VerifyRequest>> {
+fn approved(input: &Input) -> Result<Option<RouteRequest>> {
     ids(input.version, &[input.campaign_id, input.operation_id])?;
     if input.source_url.len() > 2048 || input.source_url.chars().any(char::is_control) {
         return Err(Error::InvalidRequest);
     }
     let source = reqwest::Url::parse(&input.source_url).map_err(|_| Error::InvalidRequest)?;
     let host = source.host_str().ok_or(Error::InvalidRequest)?;
+    if matches!(input.source_reader, Some(Reader::JobPosting)) {
+        return super::job_posting::request(&input.source_url, &input.allowed_hosts)
+            .map(RouteRequest::JobPosting)
+            .map(Some);
+    }
     if !matches!(host, "boards.greenhouse.io" | "job-boards.greenhouse.io") {
         return Ok(None);
     }
@@ -149,10 +301,10 @@ fn approved(input: &Input) -> Result<Option<VerifyRequest>> {
     {
         return Err(Error::InvalidRequest);
     }
-    Ok(Some(VerifyRequest {
+    Ok(Some(RouteRequest::Greenhouse(VerifyRequest {
         source_url: input.source_url.clone(),
         allowed_hosts: vec![host.to_owned(), API_HOST.to_owned()],
-    }))
+    })))
 }
 
 fn evidence(tx: &Transaction<'_>, input: &Input) -> Result<Evidence> {
@@ -235,10 +387,10 @@ pub(super) async fn execute<F>(
     root: &Path,
     input: Input,
     clock: impl Fn() -> i64,
-    verify: impl FnOnce(VerifyRequest) -> F,
+    verify: impl FnOnce(RouteRequest) -> F,
 ) -> Result<Value>
 where
-    F: Future<Output = VerifyOutcome>,
+    F: Future<Output = RouteOutcome>,
 {
     let request = approved(&input)?;
     let Some(mut db) = open(root, false)? else {
@@ -254,7 +406,14 @@ where
             "operationId":input.operation_id,"sourceUrl":input.source_url}),
         );
     };
-    let approval = digest(&(&request.source_url, &request.allowed_hosts))?;
+    let approval = match &request {
+        RouteRequest::Greenhouse(request) => {
+            digest(&(&request.source_url, &request.allowed_hosts))?
+        }
+        RouteRequest::JobPosting(request) => {
+            digest(&("job_posting", &request.source_url, &request.approved_host))?
+        }
+    };
     if let Some(prior) = saved
         .postings
         .iter()
@@ -273,18 +432,56 @@ where
         state: State::Pending,
         posting: None,
         observation: None,
+        generic_posting: None,
+        generic_channels: None,
     });
     update(tx, &input, &saved)?;
 
-    let (state, posting, observation) = match verify(request).await {
-        VerifyOutcome::Verified(value) => match posting(id, &input.source_url, *value, clock()) {
-            Some((posting, observation)) => (State::Verified, Some(posting), observation),
-            None => (State::InvalidResponse, None, None),
-        },
-        VerifyOutcome::Unsupported => (State::Unsupported, None, None),
-        VerifyOutcome::Refused => (State::Refused, None, None),
-        VerifyOutcome::Unavailable => (State::Unavailable, None, None),
-        VerifyOutcome::InvalidResponse => (State::InvalidResponse, None, None),
+    let (state, posting, observation, generic_posting, generic_channels) = match verify(request)
+        .await
+    {
+        RouteOutcome::Greenhouse(VerifyOutcome::Verified(value)) => {
+            match posting(id, &input.source_url, *value, clock()) {
+                Some((posting, observation)) => {
+                    (State::Verified, Some(posting), observation, None, None)
+                }
+                None => (State::InvalidResponse, None, None, None, None),
+            }
+        }
+        RouteOutcome::Greenhouse(VerifyOutcome::Unsupported) => {
+            (State::Unsupported, None, None, None, None)
+        }
+        RouteOutcome::Greenhouse(VerifyOutcome::Refused) => {
+            (State::Refused, None, None, None, None)
+        }
+        RouteOutcome::Greenhouse(VerifyOutcome::Unavailable) => {
+            (State::Unavailable, None, None, None, None)
+        }
+        RouteOutcome::Greenhouse(VerifyOutcome::InvalidResponse) => {
+            (State::InvalidResponse, None, None, None, None)
+        }
+        RouteOutcome::JobPosting(ReadOutcome::Observed(value)) => {
+            match super::job_posting::project(id, &input.source_url, *value, clock()) {
+                Some((summary, observation, channels)) => (
+                    State::Verified,
+                    None,
+                    Some(observation),
+                    Some(summary),
+                    Some(channels),
+                ),
+                None => (State::InvalidResponse, None, None, None, None),
+            }
+        }
+        RouteOutcome::JobPosting(ReadOutcome::NeedsReview) => {
+            (State::NeedsReview, None, None, None, None)
+        }
+        RouteOutcome::JobPosting(ReadOutcome::RequiresCompanion) => {
+            (State::RequiresCompanion, None, None, None, None)
+        }
+        RouteOutcome::JobPosting(ReadOutcome::Refused) => (State::Refused, None, None, None, None),
+        RouteOutcome::JobPosting(ReadOutcome::Unavailable) => {
+            (State::Unavailable, None, None, None, None)
+        }
     };
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -298,6 +495,8 @@ where
     row.state = state;
     row.posting = posting;
     row.observation = observation;
+    row.generic_posting = generic_posting;
+    row.generic_channels = generic_channels;
     let reply = view(&input, row);
     update(tx, &input, &saved)?;
     Ok(reply)
@@ -307,6 +506,241 @@ where
 mod tests {
     use super::*;
     use std::{cell::Cell, future::ready};
+
+    fn generic_source_case(
+        host: &str,
+        source: &str,
+        title: &str,
+        org: &str,
+        description: &str,
+        normalized: &str,
+    ) {
+        use provider_connections::{
+            job_posting,
+            source_text::{NormalizationVersion, OffsetUnit, SourceField, SourceText},
+        };
+        tauri::async_runtime::block_on(async {
+            let profile = tempfile::tempdir().unwrap();
+            let root = profile.path();
+            let campaign = Uuid::new_v4();
+            let operation = Uuid::new_v4();
+            let plan = Plan {
+                goal_id: Uuid::new_v4(),
+                connection_id: Uuid::new_v4(),
+                connection_generation: Uuid::new_v4(),
+                query: "synthetic".into(),
+                allowed_domains: Vec::new(),
+                max_candidates: 1,
+                interval_minutes: 15,
+                max_runs: 1,
+                expires_at: 20,
+                matching: None,
+                search_budget: None,
+            };
+            let db = open(root, true).unwrap().unwrap();
+            db.execute(
+                "INSERT INTO campaigns VALUES(?1,1,?2,10,1)",
+                params![campaign.to_string(), wire(&plan).unwrap()],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO attempts VALUES(?1,?2,1,10,10,'completed',?3)",
+                params![
+                    operation.to_string(),
+                    campaign.to_string(),
+                    wire(&Evidence {
+                        leads: vec![Lead {
+                            source_url: source.into(),
+                            title: title.into()
+                        }],
+                        discovery_diagnostic: Some(ResponseDiagnostic {
+                            provider_status: ProviderStatus::Completed,
+                            envelope_state: Some(EnvelopeState::Consistent),
+                            ..ResponseDiagnostic::default()
+                        }),
+                        ..Evidence::default()
+                    })
+                    .unwrap()
+                ],
+            )
+            .unwrap();
+            drop(db);
+            let input = json!({"version":1,"campaignId":campaign,"operationId":operation,
+                    "sourceUrl":source,"sourceReader":"job_posting","allowedHosts":[host]})
+            .to_string();
+            let reads = Cell::new(0);
+            let run = super::super::execute_with_reader(
+                root,
+                Command::from_name("verify-lead").unwrap(),
+                input.as_bytes(),
+                |_| -> std::future::Ready<DiscoveryResult> { panic!("discovery must not run") },
+                |request| {
+                    let RouteRequest::JobPosting(request) = request else {
+                        panic!("wrong reader")
+                    };
+                    assert_eq!(request.source_url, source);
+                    assert_eq!(request.approved_host, host);
+                    reads.set(reads.get() + 1);
+                    let text = normalized.to_owned();
+                    ready(RouteOutcome::JobPosting(ReadOutcome::Observed(Box::new(
+                        job_posting::PostingObservation {
+                            source_url: source.into(),
+                            fetched_url: {
+                                let mut url = reqwest::Url::parse(source).unwrap();
+                                url.set_fragment(None);
+                                url.to_string()
+                            },
+                            page_sha256: "d".repeat(64),
+                            json_ld: json!({"directApply":true,"applicationContact":{"email":"contact@example.org"},
+                                "potentialAction":{"@type":"ApplyAction","target":"https://apply.example.org/role"}}).to_string(),
+                            posting_pointer: "".into(),
+                            title: title.into(),
+                            asserted_employer: Some(org.into()),
+                            description: description.into(),
+                            normalized_text: SourceText {
+                                version: NormalizationVersion::HtmlTextV1,
+                                field: SourceField::JobPostingDescription,
+                                offset_unit: OffsetUnit::Utf8Bytes,
+                                sha256: format!("{:x}", Sha256::digest(text.as_bytes())),
+                                text,
+                            },
+                            contact_hints: Vec::new(),
+                            channel_candidates: vec![
+                                job_posting::ChannelCandidate {kind:job_posting::ChannelKind::DirectApply,
+                                    value:source.into(),locator:"/directApply".into()},
+                                job_posting::ChannelCandidate {kind:job_posting::ChannelKind::InformationalContact,
+                                    value:"contact@example.org".into(),locator:"/applicationContact/email".into()},
+                                job_posting::ChannelCandidate {kind:job_posting::ChannelKind::ApplyAction,
+                                    value:"https://apply.example.org/role".into(),locator:"/potentialAction/target".into()},
+                            ],
+                        },
+                    ))))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(run["status"], "verified");
+            assert_eq!(run["posting"]["identityScope"], "source_url_only");
+            assert!(!run.to_string().contains(description));
+            let again = super::super::execute_with_reader(
+                root,
+                Command::from_name("verify-lead").unwrap(),
+                input.as_bytes(),
+                |_| -> std::future::Ready<DiscoveryResult> { panic!("discovery must not run") },
+                |_| -> std::future::Ready<RouteOutcome> { panic!("replayed source read") },
+            )
+            .await
+            .unwrap();
+            assert_eq!(again, run);
+            assert_eq!(reads.get(), 1);
+            let db = open(root, false).unwrap().unwrap();
+            let raw: String = db
+                .query_row(
+                    "SELECT evidence FROM attempts WHERE id=?1",
+                    [operation.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let saved: Evidence = super::super::stored(&raw).unwrap();
+            let observation = saved.postings[0].observation.as_ref().unwrap();
+            assert!(observation.validate());
+            assert!(!observation.has_adoptable_identity());
+            assert_eq!(observation.identity.tenant, host);
+            assert_eq!(observation.text, normalized);
+            assert!(!raw.contains(description));
+            let detail = saved.postings[0].detail();
+            assert_eq!(detail["sourceUrl"], source);
+            let mut fetched = reqwest::Url::parse(source).unwrap();
+            fetched.set_fragment(None);
+            assert_eq!(detail["posting"]["fetchedUrl"], fetched.as_str());
+            assert_eq!(detail["description"]["text"], normalized);
+            assert_eq!(detail["description"]["textSha256"], observation.text_sha256);
+            assert_eq!(
+                detail["channels"]["candidates"].as_array().unwrap().len(),
+                3
+            );
+            assert_eq!(
+                detail["channels"]["candidates"][0]["interpretation"],
+                "listing_assertion_only"
+            );
+            assert_eq!(
+                detail["channels"]["candidates"][1]["interpretation"],
+                "contact_hint_only"
+            );
+            assert_eq!(
+                detail["channels"]["candidates"][2]["interpretation"],
+                "target_unverified"
+            );
+            assert_eq!(detail["channels"]["candidates"][2]["authorizesSend"], false);
+            assert_eq!(
+                detail["channels"]["candidates"][2]["jsonPointer"],
+                "/potentialAction/target"
+            );
+            assert!(!detail.to_string().contains(description));
+            let wrong = json!({"version":1,"campaignId":campaign,"operationId":operation,
+                    "sourceUrl":source,"sourceReader":"job_posting","allowedHosts":["other.example.org"]}).to_string();
+            assert_eq!(
+                super::super::execute_with_reader(
+                    root,
+                    Command::from_name("verify-lead").unwrap(),
+                    wrong.as_bytes(),
+                    |_| -> std::future::Ready<DiscoveryResult> { panic!("discovery must not run") },
+                    |_| -> std::future::Ready<RouteOutcome> { panic!("out of scope read") }
+                )
+                .await,
+                Err(Error::InvalidRequest)
+            );
+            let unretained = json!({"version":1,"campaignId":campaign,"operationId":operation,
+                    "sourceUrl":format!("https://{host}/not-retained"),"sourceReader":"job_posting","allowedHosts":[host]}).to_string();
+            assert_eq!(
+                super::super::execute_with_reader(
+                    root,
+                    Command::from_name("verify-lead").unwrap(),
+                    unretained.as_bytes(),
+                    |_| -> std::future::Ready<DiscoveryResult> { panic!("discovery must not run") },
+                    |_| -> std::future::Ready<RouteOutcome> { panic!("unretained read") }
+                )
+                .await,
+                Err(Error::ReviewUnavailable)
+            );
+        });
+    }
+
+    #[test]
+    fn normal_verify_command_accepts_a_bakery_source() {
+        generic_source_case(
+            "careers.example.org",
+            "https://careers.example.org/jobs/bakery1",
+            "Synthetic bakery",
+            "Synthetic bakery org",
+            "<h2>Requirements</h2><p>Part time.</p>",
+            "Requirements\nPart time.",
+        );
+    }
+
+    #[test]
+    fn normal_verify_command_accepts_an_operations_source() {
+        generic_source_case(
+            "jobs.example.net",
+            "https://jobs.example.net/vacancy/42",
+            "Synthetic operations",
+            "Synthetic operations org",
+            "<h2>Conditions</h2><p>Different role.</p>",
+            "Conditions\nDifferent role.",
+        );
+    }
+
+    #[test]
+    fn normal_verify_command_keeps_fragmented_citation_on_cold_readback() {
+        generic_source_case(
+            "jobs.example.net",
+            "https://jobs.example.net/vacancy/42?ref=synthetic%2Bfixture#role-42",
+            "Synthetic operations",
+            "Synthetic operations org",
+            "<h2>Conditions</h2><p>Different role.</p>",
+            "Conditions\nDifferent role.",
+        );
+    }
 
     #[test]
     fn previously_stored_but_unqualified_leads_cannot_start_a_source_read() {
@@ -392,6 +826,8 @@ mod tests {
                             observed_at: 11,
                         }),
                         observation: None,
+                        generic_posting: None,
+                        generic_channels: None,
                     }],
                     ..Evidence::default()
                 });
@@ -443,9 +879,10 @@ mod tests {
                         operation_id: operation,
                         source_url: source.into(),
                         allowed_hosts: vec!["boards.greenhouse.io".into(), API_HOST.into()],
+                        source_reader: None,
                     },
                     || 12,
-                    |_| -> std::future::Ready<VerifyOutcome> {
+                    |_| -> std::future::Ready<RouteOutcome> {
                         panic!("an unqualified lead must not enter the connector")
                     },
                 )
@@ -465,21 +902,29 @@ mod tests {
     }
 
     #[test]
-    fn partial_response_keeps_the_original_budget_and_only_authorizes_the_saved_candidate() {
+    fn partial_response_reopens_the_original_budget_and_one_generic_source_receipt() {
         use provider_connections::discovery_diagnostics::{
             Counts, FinalMessagePhase, ModelRelation, PartialValidation,
+        };
+        use provider_connections::job_posting::{
+            ChannelCandidate, ChannelKind, PostingObservation as GenericPosting,
+        };
+        use provider_connections::source_text::{
+            NormalizationVersion, OffsetUnit, SourceField, SourceText,
         };
         tauri::async_runtime::block_on(async {
             let profile = tempfile::tempdir().unwrap();
             let root = profile.path();
             let campaign = Uuid::new_v4();
-            let source = "https://boards.greenhouse.io/example/jobs/42";
+            let host = "careers.example.org";
+            let source = "https://careers.example.org/jobs/42?ref=synthetic%2Bfixture#role-42";
+            let fetched = "https://careers.example.org/jobs/42?ref=synthetic%2Bfixture";
             let mut plan = Plan {
                 goal_id: Uuid::new_v4(),
                 connection_id: Uuid::new_v4(),
                 connection_generation: Uuid::new_v4(),
                 query: "fixture".into(),
-                allowed_domains: vec!["boards.greenhouse.io".into()],
+                allowed_domains: vec![host.into()],
                 max_candidates: 1,
                 interval_minutes: 15,
                 max_runs: 1,
@@ -487,7 +932,7 @@ mod tests {
                 matching: None,
                 search_budget: Some(SearchBudget {
                     max_web_calls: 4,
-                    max_output_tokens: 4096,
+                    max_output_tokens: 2048,
                 }),
             };
             {
@@ -581,77 +1026,160 @@ mod tests {
             ] {
                 assert_eq!(saved[key], result[key], "{key}");
             }
-            let request = |url: &str| Input {
-                version: 1,
-                campaign_id: campaign,
-                operation_id: operation,
-                source_url: url.into(),
-                allowed_hosts: vec!["boards.greenhouse.io".into(), API_HOST.into()],
+            let request = |url: &str, host: &str| {
+                json!({
+                    "version":1,"campaignId":campaign,"operationId":operation,
+                    "sourceUrl":url,"sourceReader":"job_posting","allowedHosts":[host]
+                })
+                .to_string()
+            };
+            let no_discovery = |_| -> std::future::Ready<DiscoveryResult> {
+                panic!("a source check reran discovery")
+            };
+            let no_read = |_| -> std::future::Ready<RouteOutcome> {
+                panic!("a refused or cold result entered the source reader")
             };
             assert_eq!(
-                execute(
+                super::super::execute_with_reader(
                     root,
-                    request("https://boards.greenhouse.io/example/jobs/43"),
-                    || 12,
-                    |_| -> std::future::Ready<VerifyOutcome> {
-                        panic!("foreign candidate dispatched")
-                    }
+                    Command::VerifyLead,
+                    request(source, "outside.example.org").as_bytes(),
+                    no_discovery,
+                    no_read,
+                )
+                .await,
+                Err(Error::InvalidRequest)
+            );
+            assert_eq!(
+                super::super::execute_with_reader(
+                    root,
+                    Command::VerifyLead,
+                    request("https://careers.example.org/jobs/43", host).as_bytes(),
+                    no_discovery,
+                    no_read,
                 )
                 .await,
                 Err(Error::ReviewUnavailable)
             );
+            assert_eq!(
+                super::super::execute_with_reader(
+                    root,
+                    Command::VerifyLead,
+                    request(fetched, host).as_bytes(),
+                    no_discovery,
+                    no_read,
+                )
+                .await,
+                Err(Error::ReviewUnavailable)
+            );
+            let approved = request(source, host);
             let reads = Cell::new(0);
-            let verified = execute(
+            let verified = super::super::execute_with_reader(
                 root,
-                request(source),
-                || 12,
-                |bound| {
-                    assert_eq!(bound.source_url, source);
+                Command::VerifyLead,
+                approved.as_bytes(),
+                no_discovery,
+                |request| {
+                    let RouteRequest::JobPosting(request) = request else {
+                        panic!("wrong reader")
+                    };
+                    assert_eq!(request.source_url, source);
+                    assert_eq!(request.approved_host, host);
                     reads.set(reads.get() + 1);
-                    ready(VerifyOutcome::Verified(Box::new(PostingObservation {
-                        source_url: bound.source_url,
-                        api_url: "https://boards-api.greenhouse.io/v1/boards/example/jobs/42"
-                            .into(),
-                        tenant: "example".into(),
-                        posting_id: "42".into(),
-                        title: "Fixture posting".into(),
-                        company_name: None,
-                        location: None,
-                        content: "<p>Weekly hours: 20 hours</p>".into(),
-                        response_sha256: "d".repeat(64),
-                        contact_hints: Vec::new(),
-                        reported_posting_url: None,
-                    })))
+                    let text = "Synthetic posting description".to_owned();
+                    ready(RouteOutcome::JobPosting(ReadOutcome::Observed(Box::new(
+                        GenericPosting {
+                            source_url: source.into(),
+                            fetched_url: fetched.into(),
+                            page_sha256: "d".repeat(64),
+                            json_ld: json!({"directApply":true,"applicationContact":{"email":"contact@example.org"},
+                                "potentialAction":{"@type":"ApplyAction","target":"https://careers.example.org/apply"}}).to_string(),
+                            posting_pointer: "".into(),
+                            title: "Synthetic posting".into(),
+                            asserted_employer: None,
+                            description: text.clone(),
+                            normalized_text: SourceText {
+                                version: NormalizationVersion::HtmlTextV1,
+                                field: SourceField::JobPostingDescription,
+                                offset_unit: OffsetUnit::Utf8Bytes,
+                                sha256: format!("{:x}", Sha256::digest(text.as_bytes())),
+                                text,
+                            },
+                            contact_hints: Vec::new(),
+                            channel_candidates: vec![
+                                ChannelCandidate { kind: ChannelKind::ApplyAction, value: "https://careers.example.org/apply".into(), locator: "/potentialAction/target".into() },
+                                ChannelCandidate { kind: ChannelKind::InformationalContact, value: "contact@example.org".into(), locator: "/applicationContact/email".into() },
+                                ChannelCandidate { kind: ChannelKind::DirectApply, value: source.into(), locator: "/directApply".into() },
+                            ],
+                        },
+                    ))))
                 },
             )
             .await
             .unwrap();
             assert_eq!(verified["status"], "verified");
+            assert_eq!(verified["posting"]["identityScope"], "source_url_only");
+            let again = super::super::execute_with_reader(
+                root,
+                Command::VerifyLead,
+                approved.as_bytes(),
+                no_discovery,
+                no_read,
+            )
+            .await
+            .unwrap();
+            assert_eq!(again, verified);
+            let cold = super::super::execute_with_reader(
+                root,
+                Command::Status,
+                json!({"version":1,"campaignId":campaign})
+                    .to_string()
+                    .as_bytes(),
+                no_discovery,
+                no_read,
+            )
+            .await
+            .unwrap();
+            let attempts = cold["campaigns"][0]["attempts"].as_array().unwrap();
+            assert_eq!(attempts.len(), 1);
+            assert_eq!(attempts[0]["admittedSearchBudget"]["maxOutputTokens"], 2048);
+            let postings = attempts[0]["postings"].as_array().unwrap();
+            assert_eq!(postings.len(), 1);
+            assert_eq!(postings[0]["verificationId"], verified["verificationId"]);
+            assert_eq!(postings[0]["sourceUrl"], source);
+            let saved = super::super::execute_with_reader(
+                root,
+                Command::Posting,
+                json!({"version":1,"campaignId":campaign,
+                    "operationId":operation,"verificationId":verified["verificationId"]})
+                .to_string()
+                .as_bytes(),
+                no_discovery,
+                no_read,
+            )
+            .await
+            .unwrap();
+            assert_eq!(saved["sourceUrl"], source);
+            assert_eq!(saved["posting"]["fetchedUrl"], fetched);
+            let candidates = saved["channels"]["candidates"].as_array().unwrap();
+            assert_eq!(candidates.len(), 3);
+            for (candidate, interpretation) in candidates.iter().zip([
+                "target_unverified",
+                "contact_hint_only",
+                "listing_assertion_only",
+            ]) {
+                assert_eq!(candidate["sourceUrl"], source);
+                assert_eq!(candidate["grade"], "source_reported");
+                assert_eq!(candidate["interpretation"], interpretation);
+                assert_eq!(candidate["authorizesSend"], false);
+                assert!(candidate["jsonPointer"].as_str().unwrap().starts_with('/'));
+            }
             assert_eq!(
-                execute(
-                    root,
-                    request(source),
-                    || 13,
-                    |_| -> std::future::Ready<VerifyOutcome> { panic!("replayed source read") }
-                )
-                .await
-                .unwrap(),
-                verified
+                saved["description"]["text"],
+                "Synthetic posting description"
             );
+            assert_eq!(saved["verificationId"], verified["verificationId"]);
             assert_eq!(reads.get(), 1);
-            let mut db = open(root, false).unwrap().unwrap();
-            let tx = db.transaction().unwrap();
-            let binding = AssessmentBinding {
-                campaign_id: campaign,
-                revision: 1,
-                goal_id: plan.goal_id,
-                operation_id: operation,
-                verification_id: stored(&verified["verificationId"].to_string()).unwrap(),
-            };
-            let observation = load_for_matching(&tx, &binding).unwrap().unwrap();
-            assert_eq!(observation.source_url, source);
-            assert_eq!(observation.text, "Weekly hours: 20 hours");
-            assert_eq!(observation.verification_id, binding.verification_id);
         });
     }
 
@@ -710,13 +1238,14 @@ mod tests {
                 operation_id: operation,
                 source_url: url.into(),
                 allowed_hosts: vec!["boards.greenhouse.io".into(), API_HOST.into()],
+                source_reader: None,
             };
             assert_eq!(
                 execute(
                     root,
                     request("https://boards.greenhouse.io/example/jobs/41"),
                     || 11,
-                    |_| -> std::future::Ready<VerifyOutcome> { panic!("foreign source read") }
+                    |_| -> std::future::Ready<RouteOutcome> { panic!("foreign source read") }
                 )
                 .await,
                 Err(Error::ReviewUnavailable)
@@ -727,28 +1256,33 @@ mod tests {
                 request(source),
                 || 11,
                 |wanted| {
+                    let RouteRequest::Greenhouse(wanted) = wanted else {
+                        panic!("wrong reader")
+                    };
                     assert_eq!(wanted.source_url, source);
                     reads.set(reads.get() + 1);
-                    ready(VerifyOutcome::Verified(Box::new(PostingObservation {
-                        source_url: source.into(),
-                        api_url: "https://boards-api.greenhouse.io/v1/boards/example/jobs/42"
-                            .into(),
-                        tenant: "example".into(),
-                        posting_id: "42".into(),
-                        title: "Fixture posting".into(),
-                        company_name: None,
-                        location: None,
-                        content:
-                            "<b>Private raw fixture content</b><script>hidden-fixture</script>"
+                    ready(RouteOutcome::Greenhouse(VerifyOutcome::Verified(Box::new(
+                        PostingObservation {
+                            source_url: source.into(),
+                            api_url: "https://boards-api.greenhouse.io/v1/boards/example/jobs/42"
                                 .into(),
-                        response_sha256: "d".repeat(64),
-                        contact_hints: vec![provider_connections::greenhouse::ContactHint {
-                            email: "synthetic-contact@example.com".into(),
-                            start: 0,
-                            end: 1,
-                        }],
-                        reported_posting_url: None,
-                    })))
+                            tenant: "example".into(),
+                            posting_id: "42".into(),
+                            title: "Fixture posting".into(),
+                            company_name: None,
+                            location: None,
+                            content:
+                                "<b>Private raw fixture content</b><script>hidden-fixture</script>"
+                                    .into(),
+                            response_sha256: "d".repeat(64),
+                            contact_hints: vec![provider_connections::greenhouse::ContactHint {
+                                email: "synthetic-contact@example.com".into(),
+                                start: 0,
+                                end: 1,
+                            }],
+                            reported_posting_url: None,
+                        },
+                    ))))
                 },
             )
             .await
@@ -761,7 +1295,7 @@ mod tests {
                     root,
                     request(source),
                     || 12,
-                    |_| -> std::future::Ready<VerifyOutcome> { panic!("replayed source read") }
+                    |_| -> std::future::Ready<RouteOutcome> { panic!("replayed source read") }
                 )
                 .await
                 .unwrap(),

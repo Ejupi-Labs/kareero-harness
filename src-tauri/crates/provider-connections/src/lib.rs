@@ -9,7 +9,9 @@ pub mod discovery_diagnostics;
 pub mod generation;
 pub mod gmail;
 pub mod greenhouse;
+pub mod job_posting;
 pub mod oauth;
+pub mod source_text;
 pub mod vault;
 
 use serde::{Deserialize, Serialize};

@@ -5,8 +5,11 @@ use crate::{
     vacancy_assessment::matching::MatchingPlan,
 };
 pub use provider_connections::discovery::{DiscoveryOutcome as DiscoveryResult, Lead};
+mod job_posting;
 pub(crate) mod matching;
+pub mod retained_browser;
 mod verify;
+mod worker;
 
 use provider_connections::{
     config::{CatalogState, ProviderStore},
@@ -249,6 +252,14 @@ pub enum Command {
     RunDue,
     Status,
     VerifyLead,
+    Posting,
+    ReviewCompanionRead,
+    CompanionReadStatus,
+    ReviewAutoCompanionRead,
+    AuthorizeAutoCompanionRead,
+    ControlAutoCompanionRead,
+    AutoCompanionGrantStatus,
+    Control,
     Assess,
     AssessSemantic,
     Assessment,
@@ -264,6 +275,14 @@ impl Command {
             "run-due" => Some(Self::RunDue),
             "status" => Some(Self::Status),
             "verify-lead" => Some(Self::VerifyLead),
+            "posting" => Some(Self::Posting),
+            "review-companion-read" => Some(Self::ReviewCompanionRead),
+            "companion-read-status" => Some(Self::CompanionReadStatus),
+            "review-auto-companion-read" => Some(Self::ReviewAutoCompanionRead),
+            "authorize-auto-companion-read" => Some(Self::AuthorizeAutoCompanionRead),
+            "control-auto-companion-read" => Some(Self::ControlAutoCompanionRead),
+            "auto-companion-grant-status" => Some(Self::AutoCompanionGrantStatus),
+            "control" => Some(Self::Control),
             "assess" => Some(Self::Assess),
             "assess-semantic" => Some(Self::AssessSemantic),
             "assessment" => Some(Self::Assessment),
@@ -371,12 +390,20 @@ fn open(root: &Path, create: bool) -> Result<Option<Connection>> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>();
+    if version >= 2 {
+        expected.push(worker::CONTROL_SCHEMA);
+    }
+    if version == 3 {
+        expected.push(worker::REVOCATION_SCHEMA);
+    }
     expected.sort_unstable();
     let actual = connection.prepare(
         "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY sql",
     ).and_then(|mut q| q.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>())
         .map_err(database_error)?;
-    if (application_id, version, mode.as_str()) != (APPLICATION_ID, 1, "delete")
+    if application_id != APPLICATION_ID
+        || !matches!(version, 1..=3)
+        || mode != "delete"
         || actual != expected
     {
         return Err(unavailable);
@@ -785,11 +812,12 @@ fn claim(root: &Path, at: i64) -> Result<Option<Claim>> {
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(database_error)?;
+    let filter = worker::claim_filter(&tx)?;
     let row: Option<(String, i64, String, i64)> = tx.query_row(
-        "SELECT id,revision,plan,next_due FROM campaigns WHERE next_due<=?1
+        &format!("SELECT id,revision,plan,next_due FROM campaigns WHERE next_due<=?1
         AND json_extract(plan,'$.expiresAt')>?1 AND used<json_extract(plan,'$.maxRuns')
         AND NOT EXISTS(SELECT 1 FROM attempts WHERE campaign=campaigns.id AND status IN ('claimed','uncertain'))
-        ORDER BY next_due,id LIMIT 1", [at], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
+        {filter} ORDER BY next_due,id LIMIT 1"), [at], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
     ).optional().map_err(database_error)?;
     let Some((campaign, revision, raw, due)) = row else {
         return Ok(None);
@@ -1029,6 +1057,20 @@ pub async fn execute<F>(
 where
     F: Future<Output = DiscoveryResult>,
 {
+    execute_with_reader(root, command, input, discover, verify::dispatch).await
+}
+
+async fn execute_with_reader<F, R>(
+    root: &Path,
+    command: Command,
+    input: impl Read,
+    discover: impl FnOnce(Discovery) -> F,
+    reader: impl FnOnce(verify::RouteRequest) -> R,
+) -> Result<Value>
+where
+    F: Future<Output = DiscoveryResult>,
+    R: Future<Output = verify::RouteOutcome>,
+{
     let at = now();
     match command {
         Command::Review => review(root, read(input)?, at, review_binding),
@@ -1040,15 +1082,24 @@ where
         Command::Assessment => matching::get(root, read(input)?),
         Command::Eligibility => matching::handoff(root, read(input)?),
         Command::AdoptVacancy => matching::adopt(root, read(input)?),
-        Command::VerifyLead => {
-            verify::execute(
-                root,
-                read(input)?,
-                now,
-                provider_connections::greenhouse::verify,
-            )
-            .await
-        }
+        Command::Posting => verify::saved_posting(root, read(input)?, None),
+        Command::ReviewCompanionRead => retained_browser::review(root, read(input)?),
+        Command::CompanionReadStatus => retained_browser::status(root, read(input)?),
+        Command::ReviewAutoCompanionRead => retained_browser::automatic::review(root, read(input)?),
+        Command::AuthorizeAutoCompanionRead => Ok(json!(retained_browser::automatic::authorize(
+            root,
+            read(input)?
+        )?)),
+        Command::ControlAutoCompanionRead => Ok(json!(retained_browser::automatic::control(
+            root,
+            read(input)?
+        )?)),
+        Command::AutoCompanionGrantStatus => Ok(json!(retained_browser::automatic::status(
+            root,
+            read(input)?
+        )?)),
+        Command::Control => worker::change(root, read(input)?, at),
+        Command::VerifyLead => verify::execute(root, read(input)?, now, reader).await,
     }
 }
 
