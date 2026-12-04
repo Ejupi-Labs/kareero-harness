@@ -1,0 +1,26 @@
+# Copilot subscription authentication
+
+## Outcome
+
+A person can connect a supported, user-authenticated GitHub Copilot subscription through a documented official authentication route. Model discovery and generation must use the same authenticated identity and the pinned official runtime. Opening Settings or checking models does not submit a model request. A configured connection is not proof of entitlement, billing, or a successful turn.
+
+The current SDK's empty mode uses an isolated runtime directory and disables its system-keychain integration. Consequently the ordinary Copilot CLI login cannot be assumed visible to Kareero. The official SDK also documents GitHub CLI authentication as a distinct fallback. Establish which route is effective before describing it as usable. Do not copy, expose, or retrieve the user's OAuth token in Kareero.
+
+## Acceptance
+
+- On the supported Windows ARM64, Linux ARM64 and Linux x86-64 combinations, discovery and generation use the same documented, user-owned authentication route. If the route is unavailable, unauthenticated, ambiguous, or returns an unexpected host or authentication type, refuse before model discovery or a turn as appropriate.
+- Preserve the official executable hash, version and protocol checks, empty mode, private runtime and working directories, environment token and alternate-provider exclusions, bounded model output, and absence of registered OS, filesystem, MCP or other ambient tools. A renderer cannot supply credentials, executable paths, authentication headers or provider endpoints.
+- The selected login must survive the distinct short-lived runtime instances used for discovery and generation without transferring credentials through Settings, command-line arguments, logs, or new plaintext credential files. Retain the SDK's system-keychain isolation and never inspect a personal credential store during tests.
+- A controlled synthetic identity and transport demonstrate discovery and a model turn across separate runtime instances, including signed-out and unexpected-authentication negatives. Where possible exercise the pinned official CLI without network or a real account and demonstrate the exact supported credential channel; distinguish a simulated peer from that measurement. No external model request, personal token or paid inference is permitted.
+- Document the precise prerequisites and steps for each supported route, the separation of disconnect and provider revocation, and what has and has not been measured. Normal build and test gates run on the reviewable candidate, followed by independent review.
+
+## Plan
+
+1. Inspect the pinned SDK and official CLI documentation, and characterize the official runtime in an isolated synthetic environment without real credentials.
+2. Select the smallest supported authentication route that satisfies the acceptance criteria. Record any limits that cannot be measured rather than enabling a speculative route.
+3. Implement and test the connection and documentation together; review the final diff, run applicable checks, and submit a separate draft pull request.
+
+## References
+
+- [Copilot SDK authentication](https://docs.github.com/en/copilot/how-tos/copilot-sdk/auth/authenticate)
+- [Copilot CLI authentication](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli)
