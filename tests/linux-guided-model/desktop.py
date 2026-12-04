@@ -102,9 +102,18 @@ class Desktop:
     def prove(self):
         assert self.xid is not None and self.child.poll() is None
         assert command("xdotool", "getwindowpid", self.xid) == str(self.child.pid)
-        assert command("xdotool", "getactivewindow") == self.xid
         assert "Map State: IsViewable" in command("xwininfo", "-id", self.xid)
         assert os.stat(f"/proc/{self.child.pid}/ns/net").st_ino == os.stat("/proc/self/ns/net").st_ino
+        assert command("xdotool", "getactivewindow") == self.xid
+
+    def client_bounds(self):
+        state = command("xwininfo", "-id", self.xid)
+        assert "Map State: IsViewable" in state
+        values = []
+        for field in ("Absolute upper-left X", "Absolute upper-left Y", "Width", "Height"):
+            [value] = re.findall(r"^\s*" + field + r":\s*(-?\d+)\s*$", state, re.MULTILINE)
+            values.append(int(value))
+        return tuple(values)
 
     def nodes(self):
         desktop = AX.get_desktop(0)
@@ -112,7 +121,7 @@ class Desktop:
         assert len(apps) <= 1
         return census(apps[0]) if apps else []
 
-    def node(self, expected, roles=None, *, enabled=False, within=None, seconds=18):
+    def node(self, expected, roles=None, *, enabled=False, within=None, accepts=None, seconds=18):
         def sample():
             nodes = self.nodes()
             if within:
@@ -132,32 +141,33 @@ class Desktop:
                     hits.append(node)
             if roles is not None:
                 assert len(hits) <= 1
-            return hits[0] if hits else None
+            return hits[0] if hits and (accepts is None or accepts(hits[0])) else None
 
         return until(sample, seconds)
 
-    @staticmethod
-    def point(node):
+    def point(self, node):
         component = node.get_component_iface()
         assert component is not None
         rect = component.get_extents(AX.CoordType.SCREEN)
         x, y = rect.x + rect.width // 2, rect.y + rect.height // 2
+        left, top, width, height = self.client_bounds()
         if not (node.get_state_set().contains(AX.StateType.SHOWING) and rect.width > 0
-                and rect.height > 0 and 0 < x < 1280 and 0 < y < 900):
+                and rect.height > 0 and 0 < x < 1280 and 0 < y < 900
+                and left <= x < left + width and top <= y < top + height):
             return None
         return str(x), str(y)
 
     def see(self, expected, roles=None):
         target = self.node(expected, roles)
         if not self.point(target):
-            assert target.get_component_iface().scroll_to(AX.ScrollType.ANYWHERE)
+            assert target.get_component_iface().scroll_to(AX.ScrollType.TOP_EDGE)
             until(lambda: self.point(self.node(expected, roles, seconds=2)), 5)
         self.prove()
 
     def click(self, expected, roles=(AX.Role.PUSH_BUTTON,), *, within=None):
         target = self.node(expected, roles, enabled=True, within=within)
         if not self.point(target):
-            assert target.get_component_iface().scroll_to(AX.ScrollType.ANYWHERE)
+            assert target.get_component_iface().scroll_to(AX.ScrollType.TOP_EDGE)
         point = until(lambda: self.point(self.node(expected, roles, enabled=True, within=within, seconds=2)), 5)
         self.prove()
         command("xdotool", "mousemove", "--sync", *point)
@@ -171,14 +181,24 @@ class Desktop:
         command("xdotool", "key", "--clearmodifiers", *keys)
 
     def type(self, name, value):
-        target = self.node(name, (AX.Role.ENTRY, AX.Role.TEXT, AX.Role.SPIN_BUTTON), enabled=True)
+        roles = (AX.Role.ENTRY, AX.Role.TEXT, AX.Role.SPIN_BUTTON)
+        target = self.node(name, roles, enabled=True)
         assert target.get_component_iface().grab_focus()
+
+        def focused(node):
+            return node.get_state_set().contains(AX.StateType.FOCUSED)
+
+        def entered(node):
+            iface = node.get_text_iface()
+            return (iface is not None and iface.get_character_count() == len(value)
+                    and AX.Text.get_text(iface, 0, len(value)) == value)
+
+        self.node(name, roles, enabled=True, accepts=focused)
         self.key("ctrl+a")
-        assert target.get_state_set().contains(AX.StateType.FOCUSED)
+        self.node(name, roles, enabled=True, accepts=focused)
         self.prove()
         command("xdotool", "type", "--clearmodifiers", "--delay", "2", value)
-        iface = self.node(name, (AX.Role.ENTRY, AX.Role.TEXT, AX.Role.SPIN_BUTTON)).get_text_iface()
-        assert AX.Text.get_text(iface, 0, iface.get_character_count()) == value
+        self.node(name, roles, accepts=entered)
 
     def choose_only(self, name, option):
         target = self.node(name, (AX.Role.COMBO_BOX,), enabled=True)
@@ -209,44 +229,63 @@ class GuidedScene:
 
     def bind_fixture(self):
         window = self.ui
-        self.phase("GOAL")
+        self.phase("GOAL_OPEN")
         window.node("Today", (AX.Role.HEADING,))
         window.click("Create a goal")
+        self.phase("GOAL_TITLE")
         window.type("Goal title", GOAL)
+        self.phase("GOAL_SAVE")
         window.click("Save goal")
+        self.phase("GOAL_READBACK")
         window.node("Open goal", (AX.Role.PUSH_BUTTON,))
-        self.phase("FACT")
+        self.phase("FACT_OPEN")
         window.click("Today")
         window.click("Career profile")
         window.click("Add a fact")
+        self.phase("FACT_CONTRIBUTION")
         window.type("What did you do?", FACT)
+        self.phase("FACT_SOURCE")
         window.type("Source reference", FACT_SOURCE)
+        self.phase("FACT_REVIEW")
         window.click("Review fact")
         window.see(FACT)
+        window.see(f"Source reference: {FACT_SOURCE}")
+        self.phase("FACT_CONFIRM")
         window.click("Confirm and save")
+        self.phase("FACT_READBACK")
         window.node("Career profile", (AX.Role.HEADING,))
         window.see(FACT)
-        self.phase("LINK")
+        self.phase("LINK_OPEN")
         window.click("Today")
         window.click("Browser inbox")
+        self.phase("LINK_LISTING")
         window.see(TITLE, (AX.Role.HEADING,))
         for value in ("Odoo recruitment", OBSERVED, FIXTURE["source"]["originalUrl"]):
             window.see(value)
+        self.phase("LINK_SELECT")
         window.click("Choose a goal")
         window.choose_only("Saved goal", GOAL)
+        self.phase("LINK_SAVE")
         window.click("Link to selected goal")
+        self.phase("LINK_READBACK")
         window.see(f"Linked to {GOAL} on this device.")
 
     def configure(self):
         window = self.ui
+        self.phase("LOCAL_OPEN")
         window.click("Settings")
         window.click("Connections")
-        window.click("Set up", within="Local AI model")
+        self.phase("LOCAL_SETUP")
+        window.click("Set up Local AI model", within="Local AI model")
+        self.phase("LOCAL_PORT")
         window.type("Local server port", str(PORT))
-        window.click("Find available models")
+        self.phase("LOCAL_MODELS")
+        window.click("Find available models Local AI model", within="Local AI model")
         window.click(lambda value: value.startswith("Use ") and value.endswith(f" ({ALIAS})"))
-        window.click("Continue")
-        window.see("Connection configured.")
+        self.phase("LOCAL_SAVE")
+        window.click("Continue Local AI model", within="Local AI model")
+        self.phase("LOCAL_READBACK")
+        window.node("Connection configured.")
         window.see(f"Destination: http://127.0.0.1:{PORT}")
 
     def open_session(self):
@@ -258,14 +297,19 @@ class GuidedScene:
 
     def submit(self):
         window = self.ui
+        self.phase("REVIEW_INSTRUCTION")
         window.type("Instruction for this goal", INSTRUCTION)
+        self.phase("REVIEW_MODEL")
         window.choose_only("Model connection", lambda value: ALIAS in value and value.endswith(f"127.0.0.1:{PORT}"))
+        self.phase("REVIEW_TERMS")
         window.click("Search saved vacancies before asking the model", (AX.Role.CHECK_BOX,))
         window.type("Search terms", TERMS)
+        self.phase("REVIEW_BIND")
         window.click("Review model request")
         for value in ("This request goes to the local model on this device.", "Search saved vacancies for this goal",
                       INSTRUCTION, TERMS, f"127.0.0.1:{PORT}", ALIAS):
             window.see(value)
+        self.phase("ASK")
         window.click("Ask the agent")
 
     def observe(self, reply):

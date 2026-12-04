@@ -292,21 +292,23 @@ def observe(args, report):
     report["fixtureSha256"] = listing[2]
     phase("DISPLAY")
     with display(args.scope):
+        phase("WINDOW_BIND")
         first_window = Desktop(launcher, executable, elf_sha)
         try:
             first_window.bind()
             scene = GuidedScene(first_window, phase)
             scene.bind_fixture()
+            phase("SAVED_CONTEXT")
             goal, fact = saved_context(profile, listing)
             observed = Observation(profile, goal, listing)
             phase("WORKER")
             with worker(args.server, args.model), relay(observed):
                 phase("CONNECTION")
                 scene.configure()
-                phase("REVIEW")
+                phase("SESSION_OPEN")
                 scene.open_session()
-                phase("TURN")
                 scene.submit()
+                phase("TURN")
                 first = terminal(profile, goal, listing, 90)
                 assert first["status"] in ("complete", "disconnected", "model_unavailable", "model_output_invalid")
                 report["turnStatus"] = first["status"].upper()
