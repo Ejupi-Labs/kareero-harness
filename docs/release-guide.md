@@ -40,6 +40,8 @@ Use **Disconnect** on a saved row and **Confirm local disconnect** to disable th
 
 To set up Gmail, enable the Gmail API in a Google Cloud project, configure the OAuth consent screen and audience, create a **Desktop app** OAuth client and add permitted test users if the app is in External testing. Under **Gmail**, choose **Set up** and enter the OAuth client ID. On Windows, if your client requires a secret, select **Enter a client secret in the native protected prompt** before choosing **Continue to Google consent**. The protected Gmail secret prompt is Windows-only. A client that requires a secret cannot complete this setup on Linux or macOS. [Gmail desktop client prerequisites](https://developers.google.com/workspace/gmail/api/quickstart/python) · [Desktop OAuth flow](https://developers.google.com/identity/protocols/oauth2/native-app)
 
+Kareero stores the Gmail refresh token in the system credential store. Start Kareero in a desktop session with an unlocked Secret Service on Linux or an accessible Keychain on macOS, including when the OAuth client requires no secret.
+
 Kareero requests identity and `gmail.send`. [Gmail scopes](https://developers.google.com/workspace/gmail/api/auth/scopes)
 
 1. In the goal’s agent session, go to **Opportunities** and choose the **Use** button for the saved vacancy. Under **Application materials**, choose **Open application packet**.
