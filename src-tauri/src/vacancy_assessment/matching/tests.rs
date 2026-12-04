@@ -92,7 +92,7 @@ fn bakery() -> Market {
                 fact_exhaustive: true,
                 values: text(&["le français", "l’italien", "l’allemand"], Some(" ou ")),
             }),
-            criterion("sourdough", "Levain", Mode::Required, Rule::Employer {
+            criterion("sourdough", "Levain", Mode::Preferred, Rule::Employer {
                 clauses: vec![clause(Force::Preferred, "La pratique ", " est appréciée.")],
                 fact_phrases: vec![capture("Pratique confirmée : ", "")],
                 fact_exhaustive: true,
@@ -420,6 +420,35 @@ fn unselected_fact_cannot_supply_a_requirement() {
 }
 
 #[test]
+fn employer_preference_cannot_downgrade_a_personal_requirement() {
+    let market = technical_operations();
+    let (mut plan, facts) = plan(&market);
+    let binding = binding();
+    let source = observation(&market, market.body.into(), binding.verification_id);
+    let id = Uuid::new_v4();
+    let mut previously_eligible =
+        evaluate(id, binding.clone(), &plan, Some(&source), &facts, &[]).unwrap();
+    assert_eq!(previously_eligible.status, Status::Eligible);
+    let platform = plan
+        .criteria
+        .iter_mut()
+        .find(|criterion| criterion.key == "platform")
+        .unwrap();
+    platform.mode = Mode::Required;
+    let blocked = evaluate(id, binding.clone(), &plan, Some(&source), &facts, &[]).unwrap();
+    assert_eq!(blocked.findings[3].mode, Mode::Required);
+    assert_eq!(blocked.findings[3].reason, Reason::Gap);
+    assert_eq!(blocked.status, Status::Skipped);
+
+    previously_eligible.plan = plan.clone();
+    assert!(
+        previously_eligible
+            .eligible(&binding, 30, 11, &plan, &source, &facts)
+            .is_none()
+    );
+}
+
+#[test]
 fn attributed_interpretation_can_assess_unseen_paraphrases_under_reviewed_scope() {
     let market = technical_operations();
     let (mut plan, facts) = plan(&market);
@@ -428,6 +457,7 @@ fn attributed_interpretation_can_assess_unseen_paraphrases_under_reviewed_scope(
         <h2>Who settles in well</h2><p>Come with a minimum of four years spent keeping production services running.
         Linux exposure is a bonus.</p>";
     let source = observation(&market, advert.into(), binding.verification_id);
+    plan.coverage.headings = vec!["Who settles in well".into()];
     plan.coverage
         .obligation_markers
         .extend(["minimum".into(), "bonus".into()]);
@@ -478,6 +508,76 @@ fn attributed_interpretation_can_assess_unseen_paraphrases_under_reviewed_scope(
         merged
             .eligible(&binding, 30, 11, &plan, &source, &facts)
             .is_some()
+    );
+
+    let mut unscoped = plan.clone();
+    unscoped.coverage.headings = vec!["An absent requirements heading".into()];
+    let unscoped_baseline =
+        evaluate(id, binding.clone(), &unscoped, Some(&source), &facts, &[]).unwrap();
+    let unscoped_proposal = semantic::ReviewInput::new(&unscoped, &source, &facts)
+        .unwrap()
+        .attribute(id, &response.to_string())
+        .unwrap();
+    let unscoped_result = semantic::merge(
+        unscoped_baseline,
+        unscoped_proposal,
+        unscoped.semantic.as_ref().unwrap(),
+    );
+    assert_eq!(unscoped_result.status, Status::NeedsReview);
+    assert!(
+        unscoped_result
+            .holds
+            .contains(&Reason::UncoveredRequirements)
+    );
+    assert!(
+        unscoped_result
+            .eligible(&binding, 30, 11, &unscoped, &source, &facts)
+            .is_none()
+    );
+
+    let truncated = observation(
+        &market,
+        format!("{advert}<p>{}</p>", "x".repeat(25 * 1024)),
+        binding.verification_id,
+    );
+    assert!(!truncated.text_complete);
+    assert!(truncated.text.contains("minimum of four years"));
+    let withheld = evaluate(id, binding.clone(), &plan, Some(&truncated), &facts, &[]).unwrap();
+    assert_eq!(withheld.status, Status::NeedsReview);
+    assert!(withheld.holds.contains(&Reason::UncoveredRequirements));
+    assert!(semantic::ReviewInput::new(&plan, &truncated, &facts).is_none());
+
+    let mut personal_requirement = plan.clone();
+    personal_requirement
+        .criteria
+        .iter_mut()
+        .find(|criterion| criterion.key == "platform")
+        .unwrap()
+        .mode = Mode::Required;
+    let personal_baseline = evaluate(
+        id,
+        binding.clone(),
+        &personal_requirement,
+        Some(&source),
+        &facts,
+        &[],
+    )
+    .unwrap();
+    let personal_proposal = semantic::ReviewInput::new(&personal_requirement, &source, &facts)
+        .unwrap()
+        .attribute(id, &response.to_string())
+        .unwrap();
+    let personal = semantic::merge(
+        personal_baseline,
+        personal_proposal,
+        personal_requirement.semantic.as_ref().unwrap(),
+    );
+    assert_eq!(personal.findings[3].mode, Mode::Required);
+    assert_eq!(personal.status, Status::Skipped);
+    assert!(
+        personal
+            .eligible(&binding, 30, 11, &personal_requirement, &source, &facts)
+            .is_none()
     );
 
     let mut waiver_swap = response.clone();
@@ -572,6 +672,7 @@ fn corroborated_french_prose_supports_alternatives_and_a_condition_specific_waiv
         <p>Pour parler dans le fournil, le français ou l’italien convient. La pratique du levain est appréciée.</p>
         <p>Pour ce poste, aucun permis de conduire n’est exigé.</p>";
     let source = observation(&market, advert.into(), binding.verification_id);
+    plan.coverage.headings = vec!["Le travail ensemble".into()];
     plan.coverage.obligation_markers.push("convient".into());
     plan.semantic = Some(serde_json::from_value(serde_json::json!({
         "connectionId": Uuid::new_v4(), "connectionGeneration": Uuid::new_v4(),

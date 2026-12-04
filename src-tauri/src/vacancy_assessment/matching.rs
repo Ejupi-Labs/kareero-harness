@@ -452,25 +452,26 @@ impl Decision {
         if version != &ObservationVersion::from(latest) {
             return None;
         }
-        if let Some(proposal) = &self.interpretation {
+        let baseline = evaluate(
+            self.assessment_id,
+            self.binding.clone(),
+            plan,
+            Some(latest),
+            facts,
+            &[],
+        )
+        .ok()?;
+        let current = if let Some(proposal) = &self.interpretation {
             let input = semantic::ReviewInput::new(plan, latest, facts)?;
             if !input.rechecks(proposal, self.assessment_id) {
                 return None;
             }
-            let baseline = evaluate(
-                self.assessment_id,
-                self.binding.clone(),
-                plan,
-                Some(latest),
-                facts,
-                &[],
-            )
-            .ok()?;
-            if semantic::merge(baseline, proposal.clone(), plan.semantic.as_ref()?).status
-                != Status::Eligible
-            {
-                return None;
-            }
+            semantic::merge(baseline, proposal.clone(), plan.semantic.as_ref()?)
+        } else {
+            baseline
+        };
+        if current.status != Status::Eligible {
+            return None;
         }
         Some(Eligibility {
             goal_id: self.binding.goal_id,
@@ -769,18 +770,14 @@ fn employer(
         .take(4)
         .map(|(sentence, _, _)| sentence.cite(source))
         .collect::<Vec<_>>();
-    let mode = if observed
-        .iter()
-        .any(|(_, _, force)| *force == Force::Required)
+    let mode = if criterion.mode == Mode::Required
+        || observed
+            .iter()
+            .any(|(_, _, force)| *force == Force::Required)
     {
         Mode::Required
-    } else if observed
-        .iter()
-        .any(|(_, _, force)| *force == Force::Preferred)
-    {
-        Mode::Preferred
     } else {
-        criterion.mode
+        Mode::Preferred
     };
     let outcome = match observed.first() {
         None => Reason::MissingEvidence,

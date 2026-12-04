@@ -334,7 +334,7 @@ fn legacy_semantic_eligibility_reopens_for_history_but_cannot_adopt_or_claim() {
                         "factPhrases":[{"kind":"capture","prefix":"Confirmed operations experience: ","suffix":""}],
                         "factExhaustive":true,"values":{"kind":"number","unit":"years"}}}],
                 "selectedFacts":[{"id":current_fact.id,"revision":current_fact.revision}],
-                "unknownEvidence":"ask","coverage":{"headings":["Requirements"],"obligationMarkers":["minimum"],
+                "unknownEvidence":"ask","coverage":{"headings":["Keeping service running"],"obligationMarkers":["minimum"],
                     "contextSentences":[],"noRequirementsSentences":["None"]},
                 "semantic":{"connectionId":model.id,"connectionGeneration":model.generation,
                     "permission":"delegate","criteria":["experience"],"maxInterpretations":1}
@@ -371,7 +371,7 @@ fn legacy_semantic_eligibility_reopens_for_history_but_cannot_adopt_or_claim() {
                     api_url: "https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/42".into(),
                     tenant: "synthetic".into(), posting_id: "42".into(),
                     title: "Synthetic technical vacancy".into(), company_name: None, location: None,
-                    content: format!("<h2>Keeping service running</h2><p>{requirement} {bonus}</p>"),
+                        content: format!("<h2>Keeping service running</h2><p>{requirement}</p><h2>Working together</h2><p>{bonus}</p>"),
                     response_sha256: "d".repeat(64), contact_hints: Vec::new(), reported_posting_url: None,
                 }))
             }).await.unwrap();

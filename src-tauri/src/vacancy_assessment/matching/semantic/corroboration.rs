@@ -182,13 +182,10 @@ impl ReviewInput<'_> {
             .filter(|entry| entries.get(&entry.key) == Some(&Support::Corroborated))
             .collect::<Vec<_>>();
         let material_is_corroborated = proposal.entries.iter().all(|entry| {
-            let material = match entry.reading {
-                Reading::Required | Reading::Waived => true,
-                Reading::Offer => self.plan.criteria.iter().any(|criterion| {
+            let material = matches!(entry.reading, Reading::Required | Reading::Waived)
+                || self.plan.criteria.iter().any(|criterion| {
                     criterion.key == entry.key && criterion.mode == Mode::Required
-                }),
-                Reading::Preferred => false,
-            };
+                });
             !material || entries.get(&entry.key) == Some(&Support::Corroborated)
         });
         let used = |span| {
@@ -226,6 +223,7 @@ impl ReviewInput<'_> {
         Qualification {
             version: SUPPORT_VERSION,
             coverage_complete: proposal.coverage_complete
+                && self.has_reviewed_scope
                 && proposal.unresolved.is_empty()
                 && entries.len() == proposal.entries.len()
                 && material_is_corroborated

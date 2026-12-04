@@ -121,6 +121,7 @@ pub(crate) struct ReviewInput<'a> {
     policy: &'a Policy,
     native_uncovered: Vec<TextSpan>,
     native_coverage_complete: bool,
+    has_reviewed_scope: bool,
 }
 
 impl<'a> ReviewInput<'a> {
@@ -174,6 +175,7 @@ impl<'a> ReviewInput<'a> {
             policy,
             native_uncovered,
             native_coverage_complete,
+            has_reviewed_scope: found_section,
         })
     }
 
@@ -352,9 +354,6 @@ pub(crate) fn merge(
                 finding.finding.reason = finding.reason.text().into();
             }
             continue;
-        }
-        if interpreted.reading == Reading::Preferred {
-            finding.mode = Mode::Preferred;
         }
         finding.finding.origin =
             "Attributed model interpretation of the official observation".into();
