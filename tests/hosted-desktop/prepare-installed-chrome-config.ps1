@@ -61,18 +61,11 @@ if (@($listed | Where-Object { $_ -ceq "${test}: test" }).Count -ne 1) {
 }
 
 $leaf = [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile($tlsCert, $tlsKey)
-$chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
 try {
-  # This is an offline trust preflight. Chrome independently checks the HTTPS connection.
-  $chain.ChainPolicy.DisableCertificateDownloads = $true
-  $chain.ChainPolicy.RevocationMode = 'NoCheck'
-  if ($leaf.GetNameInfo('DnsName', $false) -cne 'workshop.example' -or !$chain.Build($leaf)) {
-    throw 'The runner does not trust the synthetic HTTPS fixture certificate.'
+  if ($leaf.GetNameInfo('DnsName', $false) -cne 'workshop.example') {
+    throw 'The fixture certificate does not name the synthetic origin.'
   }
-} finally {
-  $chain.Dispose()
-  $leaf.Dispose()
-}
+} finally { $leaf.Dispose() }
 
 $config = Join-Path $root.FullName ('chrome-reader-config-' + [guid]::NewGuid().ToString('N') + '.json')
 @{

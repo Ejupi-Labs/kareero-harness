@@ -1,0 +1,150 @@
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory)][string]$PackageDirectory,
+  [Parameter(Mandatory)][string]$InputRoot,
+  [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}\z')][string]$SourceRevision
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+    $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'ARM64' -or !$env:RUNNER_TEMP) {
+  throw 'Disposable hosted Windows ARM64 required.'
+}
+$temp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
+$package = (Resolve-Path -LiteralPath $PackageDirectory).Path
+$inputs = (Resolve-Path -LiteralPath $InputRoot).Path
+foreach ($directory in @($package, $inputs)) {
+  $relative = [IO.Path]::GetRelativePath($temp, $directory)
+  if ($relative -eq '.' -or $relative -eq '..' -or $relative.StartsWith('..\') -or
+      [IO.Path]::IsPathRooted($relative) -or
+      ((Get-Item -LiteralPath $directory).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'Package and QA inputs must live in runner temporary storage.'
+  }
+}
+foreach ($member in @('chrome-win64/chrome.exe', 'puppeteer/package-lock.json',
+                      'puppeteer/node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js', 'companion.zip')) {
+  if (!(Test-Path -LiteralPath (Join-Path $inputs $member) -PathType Leaf)) {
+    throw "Required installed Chrome input is missing: $member."
+  }
+}
+
+$local = [Environment]::GetFolderPath('LocalApplicationData')
+$data = Join-Path $local 'com.ejupilabs.kareero'
+$roaming = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'com.ejupilabs.kareero'
+if ((Test-Path -LiteralPath $data) -or (Test-Path -LiteralPath $roaming)) {
+  throw 'The runner app profile must be unused.'
+}
+if (git status --porcelain --untracked-files=all) { throw 'The QA checkout must be clean.' }
+git merge-base --is-ancestor $SourceRevision HEAD
+$qaRevision = (git rev-parse HEAD).Trim()
+
+function Read-Json([string]$Path) {
+  Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json -AsHashtable
+}
+function Digest([string]$Path) {
+  (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+function Confirm-Binary([string]$Path, $Pin) {
+  if ((Get-Item -LiteralPath $Path).Length -ne $Pin.bytes -or (Digest $Path) -cne $Pin.sha256) {
+    throw 'Installed binary does not match the reviewed package.'
+  }
+}
+
+$receipt = Read-Json (Join-Path $package 'package-receipt.json')
+$manifestPath = Join-Path $package 'release.json'
+$manifest = Read-Json $manifestPath
+$carrier = '730cd59c08cd6bf83f3446fab2ed2f338d34fe77'
+if ($receipt.schema -cne 'hosted-windows-package-v1' -or $receipt.sourceRevision -cne $SourceRevision -or
+    $receipt.builderRevision -cne $SourceRevision -or $receipt.carrierRevision -cne $carrier -or
+    $receipt.installedSmoke -cne 'passed' -or $receipt.integrationChecks -cne 'passed' -or $receipt.signing -cne 'unsigned' -or
+    $manifest.format -ne 1 -or $manifest.revision -cne $SourceRevision -or $manifest.platform -cne 'windows-arm64' -or
+    $manifest.productVersion -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+\z') {
+  throw 'Package provenance differs from the reviewed inputs.'
+}
+$archiveName = "Kareero-$($manifest.productVersion)-windows-arm64-$($SourceRevision.Substring(0,12)).zip"
+$expectedFiles = @($archiveName, 'release.json', 'archive.sha256', 'package-receipt.json')
+$files = @(Get-ChildItem -LiteralPath $package -Force)
+if ($files.Count -ne $expectedFiles.Count -or (Compare-Object $expectedFiles $files.Name -CaseSensitive) -or
+    @($files | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count) {
+  throw 'The downloaded product artifact must contain exactly four regular files.'
+}
+$archive = Join-Path $package $archiveName
+$archiveSha = Digest $archive
+if ($receipt.archive -cne $archiveName -or $archiveSha -cne $receipt.sha256 -or
+    (Get-Content -Raw -LiteralPath (Join-Path $package 'archive.sha256')).Trim() -cne "$archiveSha  $archiveName" -or
+    (Digest $manifestPath) -cne $receipt.manifestSha256) {
+  throw 'Package digest or manifest sidecar mismatch.'
+}
+
+$nonce = [guid]::NewGuid().ToString('N')
+$stage = Join-Path $temp "kareero-installed-qa-$nonce"
+$installRoot = Join-Path $local "KareeroPackageTest-$nonce"
+$seeder = Join-Path $inputs 'kareero_lib.exe'
+if ((Test-Path -LiteralPath $installRoot) -or (Test-Path -LiteralPath $seeder)) {
+  throw 'Use an empty QA installation and a fresh seeder destination.'
+}
+$zip = [IO.Compression.ZipFile]::OpenRead($archive)
+try {
+  $members = @($zip.Entries | ForEach-Object FullName)
+  $expected = @('Installation.txt', 'Kareero Setup.exe', 'payload/kareero.exe',
+                'payload/kareero-cli.exe', 'release.json')
+  if ($members.Count -ne $expected.Count -or (Compare-Object $expected $members -CaseSensitive)) {
+    throw 'Unexpected installation package members.'
+  }
+} finally { $zip.Dispose() }
+Expand-Archive -LiteralPath $archive -DestinationPath $stage
+if ((Digest (Join-Path $stage 'release.json')) -cne $receipt.manifestSha256) {
+  throw 'Embedded manifest differs from the verified sidecar.'
+}
+$setup = Join-Path $stage 'Kareero Setup.exe'
+Confirm-Binary $setup $receipt.setup
+Confirm-Binary (Join-Path $stage 'payload/kareero.exe') $manifest.desktop
+Confirm-Binary (Join-Path $stage 'payload/kareero-cli.exe') $manifest.cli
+
+# The only native build in this run is the libtest executable. Setup uses the original ZIP.
+$env:RUSTUP_TOOLCHAIN = '1.96.0'
+npm.cmd ci --no-audit --no-fund | Out-Host
+npm.cmd run build | Out-Host
+$target = Join-Path $temp "kareero-reader-seeder-$nonce"
+$cargoArgs = @('test', '--manifest-path', 'src-tauri/Cargo.toml', '--locked', '-p', 'kareero',
+               '--lib', '--no-run', '--target-dir', $target, '--message-format=json-render-diagnostics')
+$executables = @(& cargo @cargoArgs | ForEach-Object {
+  $message = $_ | ConvertFrom-Json
+  if ($message.reason -ceq 'compiler-artifact' -and $message.target.name -ceq 'kareero_lib' -and
+      $message.profile.test -and $message.executable) { $message.executable }
+})
+if ($executables.Count -ne 1) { throw 'Expected one kareero_lib test executable from Cargo.' }
+Copy-Item -LiteralPath $executables[0] -Destination $seeder
+$seederSha = Digest $seeder
+
+$installed = & $setup install --root $installRoot | ConvertFrom-Json -AsHashtable
+if ($installed.state -cne 'ready' -or $installed.revision -cne $SourceRevision -or $installed.applicationData -ine $data -or
+    $installed.cli -ine (Join-Path $installRoot 'kareero-cli.exe') -or
+    $installed.desktop -ine (Join-Path $installRoot 'Kareero.exe')) { throw 'Setup installed an unexpected program or profile.' }
+$release = Join-Path $installRoot "releases/$SourceRevision"
+Confirm-Binary (Join-Path $release 'kareero.exe') $manifest.desktop
+Confirm-Binary (Join-Path $release 'kareero-cli.exe') $manifest.cli
+
+$browserOutput = & (Join-Path $PSScriptRoot 'invoke-with-chrome-fixture-trust.ps1') -InputRoot $inputs -Action {
+  $priorConfig = $env:KAREERO_QA_CHROME_CONFIG
+  $config = & (Join-Path $PSScriptRoot 'prepare-installed-chrome-config.ps1') -InputRoot $inputs -SeederSha256 $seederSha
+  try {
+    $env:KAREERO_QA_CHROME_CONFIG = $config
+    $browserArgs = @{ InstalledRoot = $installRoot; SourceRevision = $SourceRevision; ArchiveSha256 = $archiveSha }
+    & (Join-Path $PSScriptRoot 'installed-chrome-reader.ps1') @browserArgs
+  } finally {
+    $env:KAREERO_QA_CHROME_CONFIG = $priorConfig
+    Remove-Item -LiteralPath $config -Force
+  }
+}
+$browser = ($browserOutput -join "`n") | ConvertFrom-Json -AsHashtable
+if ($browser.schema -cne 'installed-chrome-reader-v1' -or $browser.sourceRevision -cne $SourceRevision -or
+    $browser.archiveSha256 -cne $archiveSha) { throw 'Chrome receipt is not bound to the installed package.' }
+@{
+  qaRevision = $qaRevision
+  seederSha256 = $seederSha
+  fixtureTrustCleanup = 'PASS'
+  browser = $browser
+} | ConvertTo-Json -Compress -Depth 6
+if ($browser.checks.Values -ccontains 'FAIL') { exit 1 }
