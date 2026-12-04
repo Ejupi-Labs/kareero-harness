@@ -18,3 +18,11 @@ Help a new user install Kareero and see which combinations have been verified. G
 2. Link the public guide and support matrix from the README. Add the executable check, its synthetic controls and the runbook.
 3. Run documentation/link checks and focused positive and negative controls for the qualification check. Validate the available same-assembly inputs before selecting expensive replays. Preserve closed earlier receipts at their original pins.
 4. Publish the documentation and tooling changes through ordinary pull request review and checks. Use the private release receipt to reconcile the final distribution and separate unverified production or platform states.
+
+## Release guide follow-up
+
+1. Describe the saved-goal agent, guided local search, Connections and reviewed Gmail controls from the current product. Use the actual labels and distinguish saved local work from separately authorized external requests. Keep the supported synthetic browser intake and Safari build scope as recorded.
+2. Describe the loopback model path, GitHub Copilot with the accepted native CLI and OpenAI with a supported strict Structured Outputs model on Chat Completions. Document the signed-out Linux x86-64 Copilot check at its measured scope. Give Windows protected entry and the installed Linux and macOS terminal helper route, plus the distinct billing and local disconnection behavior. Link the terminal guide delivered with the helper. Keep production credentials and private evidence out of the documentation.
+3. Update measured support only when exact source and artifact evidence is available. Report unfinished observations as such. For the macOS recovery check, distinguish the confirmed absence of the synthetic item after disconnect from unconfirmed removal of the temporary Keychain file. Keep installed recovery, secure entry, provider use, signing and Safari distinct.
+
+Update the README and stable setup steps first. Compare labels, platform gates and commands against the reviewed source and verify relative links after the corresponding feature branches land. Update the support matrix last from exact reviewed outcomes. Check the outgoing diff and linked evidence before ordinary pull request review.
