@@ -6,11 +6,12 @@ Kareero is a Tauri desktop app for managing a career search. Start on **Today**,
 
 ## What you can do
 
-- Save a goal with a title and an optional aim. Confirm project and employment facts separately in your profile.
-- Review the inputs for a saved-goal search and reopen its results. **Search with Panta** makes a network request. Saved vacancies can be reopened offline. You can also enter a listing manually and link it to a goal.
-- If you already run a compatible single-model llama.cpp server on this computer, connect it to review role suggestions drawn from the goal text.
-- Compare a vacancy with a goal using **Match**, **Gap** and **Unknown**. Prepare application materials and keep a local follow-up record.
-- With the Linux browser receiver configured, use **Send to Kareero** in the paired browser companion after reviewing the listing. In the desktop app, open **Today** → **Saved work** → **Browser inbox**. Choose **Review later** to leave the listing pending, or **Choose a goal** and **Link to selected goal** to file it.
+- Save a goal with a title and an optional aim. Add sourced project and employment facts in **Career profile**, then review and confirm each fact yourself.
+- Reopen a goal and choose **Open agent session**. Review what the selected model will receive. Search vacancies saved to the goal, compare a vacancy with the goal using **Match**, **Gap** and **Unknown**, and prepare application materials from the evidence you reviewed.
+- In **Settings → Connections**, choose a compatible local llama.cpp server, GitHub Copilot with your own eligible access, or an OpenAI API project key on a supported platform. GitHub manages Copilot usage and charges. OpenAI bills API usage to the API project. [Connection setup and costs](docs/release-guide.md#connections)
+- Review and authorize **Search with Panta** separately when you want a live Swiss search. It makes a network request. Saved vacancies can be reopened offline. You can also enter a listing manually and link it to a goal.
+- Review the Gmail account, recipient, message and attachments for the selected vacancy. Choose **Approve this application** to grant permission for that attempt, then **Send approved application** to submit it. If **Submission unconfirmed** appears, use **Check this attempt**. The attempt may remain unconfirmed with send-only access. Checking makes no additional submission. [Gmail setup and delivery limits](docs/release-guide.md#gmail-authorization-and-delivery)
+- With Linux browser pairing set up, review the supported synthetic Odoo listing and choose **Send to Kareero**. In the desktop app, open **Today → Saved work → Browser inbox**. Choose **Review later** to leave it pending, or **Choose a goal** and **Link to selected goal** to file it. [Browser evidence](#verified-browser-delivery)
 
 ## Verified browser delivery
 
