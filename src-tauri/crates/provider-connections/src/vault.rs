@@ -7,6 +7,7 @@ use zeroize::Zeroizing;
 use crate::{Failure, Result};
 
 const SERVICE: &str = "com.ejupilabs.kareero.connections";
+const PORTAL_SERVICE: &str = "com.ejupilabs.kareero.portal-credentials";
 const MAX_SECRET: usize = 16 * 1024;
 
 /// A reference is non-secret, but is never interpreted as an arbitrary vault name.
@@ -46,37 +47,71 @@ pub trait Vault: Send + Sync {
 /// OS credential manager: Windows Credential Manager, macOS Keychain, or
 /// Linux Secret Service. No filesystem or in-memory fallback is used.
 pub struct SystemVault {
-    gate: Mutex<()>,
+    device: DeviceKeychain,
 }
 
 impl Default for SystemVault {
     fn default() -> Self {
         Self {
-            gate: Mutex::new(()),
+            device: DeviceKeychain::new(SERVICE.to_owned()),
         }
-    }
-}
-
-impl SystemVault {
-    fn entry(id: &SecretRef) -> Result<keyring::Entry> {
-        keyring::Entry::new(SERVICE, &id.id()).map_err(|_| Failure::VaultUnavailable)
     }
 }
 
 impl Vault for SystemVault {
     fn put(&self, id: &SecretRef, value: &[u8]) -> Result<()> {
+        self.device.put(&id.id(), value)
+    }
+
+    fn get(&self, id: &SecretRef) -> Result<Zeroizing<Vec<u8>>> {
+        self.device.get(&id.id())
+    }
+
+    fn remove(&self, id: &SecretRef) -> Result<()> {
+        self.device.remove(&id.id())
+    }
+}
+
+/// Native OS-store primitive. Portal scope is distinct from provider references.
+pub struct DeviceKeychain {
+    service: String,
+    gate: Mutex<()>,
+}
+
+impl DeviceKeychain {
+    fn new(service: String) -> Self {
+        Self {
+            service,
+            gate: Mutex::new(()),
+        }
+    }
+
+    pub fn portal_credentials() -> Self {
+        Self::new(PORTAL_SERVICE.to_owned())
+    }
+
+    #[cfg(feature = "owned-portal-keychain")]
+    pub fn qualification_portal_credentials(run: Uuid) -> Self {
+        Self::new(format!("{PORTAL_SERVICE}.qualification.{run}"))
+    }
+
+    fn entry(&self, id: &str) -> Result<keyring::Entry> {
+        keyring::Entry::new(&self.service, id).map_err(|_| Failure::VaultUnavailable)
+    }
+
+    pub fn put(&self, id: &str, value: &[u8]) -> Result<()> {
         if value.is_empty() || value.len() > MAX_SECRET {
             return Err(Failure::InvalidInput);
         }
         let _guard = self.gate.lock().map_err(|_| Failure::VaultUnavailable)?;
-        Self::entry(id)?
+        self.entry(id)?
             .set_secret(value)
             .map_err(|_| Failure::VaultUnavailable)
     }
 
-    fn get(&self, id: &SecretRef) -> Result<Zeroizing<Vec<u8>>> {
+    pub fn get(&self, id: &str) -> Result<Zeroizing<Vec<u8>>> {
         let _guard = self.gate.lock().map_err(|_| Failure::VaultUnavailable)?;
-        let bytes = Self::entry(id)?.get_secret().map_err(|error| match error {
+        let bytes = self.entry(id)?.get_secret().map_err(|error| match error {
             keyring::Error::NoEntry => Failure::NotConfigured,
             _ => Failure::VaultUnavailable,
         })?;
@@ -87,9 +122,9 @@ impl Vault for SystemVault {
         Ok(bytes)
     }
 
-    fn remove(&self, id: &SecretRef) -> Result<()> {
+    pub fn remove(&self, id: &str) -> Result<()> {
         let _guard = self.gate.lock().map_err(|_| Failure::VaultUnavailable)?;
-        match Self::entry(id)?.delete_credential() {
+        match self.entry(id)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(_) => Err(Failure::VaultUnavailable),
         }
@@ -106,14 +141,6 @@ pub enum SecretPurpose {
 /// Native-only secret entry. On unsupported platforms callers must report it.
 #[cfg(windows)]
 pub fn prompt_secret<V: Vault>(vault: &V, purpose: SecretPurpose) -> Result<SecretRef> {
-    use windows_sys::Win32::Security::Credentials::{
-        CREDUI_FLAGS_ALWAYS_SHOW_UI, CREDUI_FLAGS_DO_NOT_PERSIST,
-        CREDUI_FLAGS_EXCLUDE_CERTIFICATES, CREDUI_FLAGS_GENERIC_CREDENTIALS,
-        CREDUI_FLAGS_KEEP_USERNAME, CREDUI_INFOW, CredUIPromptForCredentialsW,
-    };
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(Some(0)).collect()
-    }
     let (target_text, caption_text, message_text) = match purpose {
         SecretPurpose::OpenAiApiKey => (
             "Kareero OpenAI API key",
@@ -126,18 +153,71 @@ pub fn prompt_secret<V: Vault>(vault: &V, purpose: SecretPurpose) -> Result<Secr
             "Enter your Google OAuth desktop client secret in the password field. Kareero stores it in Windows Credential Manager.",
         ),
     };
-    let target = wide(target_text);
-    let caption = wide(caption_text);
-    let message = wide(message_text);
+    let key = prompt_windows_value(0, target_text, caption_text, message_text, "Secret")?;
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(Failure::InvalidInput);
+    }
+    let reference = SecretRef::fresh();
+    vault.put(&reference, key.as_bytes())?;
+    Ok(reference)
+}
+
+#[cfg(windows)]
+pub fn prompt_portal_password(
+    parent: isize,
+    origin: &str,
+    realm: &str,
+    account: &str,
+) -> Result<Zeroizing<String>> {
+    let context = if realm.is_empty() {
+        format!("Site: {origin}\nEnter the password for the account shown below.")
+    } else {
+        format!("Site: {origin}\nTenant: {realm}\nEnter the password for the account shown below.")
+    };
+    prompt_windows_value(
+        parent,
+        "Kareero portal password",
+        "Kareero: save portal password",
+        &context,
+        account,
+    )
+}
+
+#[cfg(windows)]
+fn prompt_windows_value(
+    parent: isize,
+    target: &str,
+    caption: &str,
+    message: &str,
+    account: &str,
+) -> Result<Zeroizing<String>> {
+    use windows_sys::Win32::Security::Credentials::{
+        CREDUI_FLAGS_ALWAYS_SHOW_UI, CREDUI_FLAGS_DO_NOT_PERSIST,
+        CREDUI_FLAGS_EXCLUDE_CERTIFICATES, CREDUI_FLAGS_GENERIC_CREDENTIALS,
+        CREDUI_FLAGS_KEEP_USERNAME, CREDUI_INFOW, CredUIPromptForCredentialsW,
+    };
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(Some(0)).collect()
+    }
+    if [target, caption, message, account]
+        .iter()
+        .any(|text| text.contains('\0'))
+        || account.encode_utf16().count() > 256
+    {
+        return Err(Failure::InvalidInput);
+    }
+    let target = wide(target);
+    let caption = wide(caption);
+    let message = wide(message);
     let mut username = [0u16; 257];
-    for (slot, unit) in username.iter_mut().zip("Secret".encode_utf16()) {
+    for (slot, unit) in username.iter_mut().zip(account.encode_utf16()) {
         *slot = unit;
     }
     let mut password = Zeroizing::new([0u16; 257]);
     let mut save = 0;
     let info = CREDUI_INFOW {
         cbSize: std::mem::size_of::<CREDUI_INFOW>() as u32,
-        hwndParent: std::ptr::null_mut(),
+        hwndParent: parent as _,
         pszMessageText: message.as_ptr(),
         pszCaptionText: caption.as_ptr(),
         hbmBanner: std::ptr::null_mut(),
@@ -172,14 +252,9 @@ pub fn prompt_secret<V: Vault>(vault: &V, purpose: SecretPurpose) -> Result<Secr
         .iter()
         .position(|unit| *unit == 0)
         .ok_or(Failure::InvalidInput)?;
-    let key =
-        Zeroizing::new(String::from_utf16(&password[..len]).map_err(|_| Failure::InvalidInput)?);
-    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(Failure::InvalidInput);
-    }
-    let reference = SecretRef::fresh();
-    vault.put(&reference, key.as_bytes())?;
-    Ok(reference)
+    Ok(Zeroizing::new(
+        String::from_utf16(&password[..len]).map_err(|_| Failure::InvalidInput)?,
+    ))
 }
 
 #[cfg(not(windows))]

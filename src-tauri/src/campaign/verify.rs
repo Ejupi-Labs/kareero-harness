@@ -465,6 +465,197 @@ mod tests {
     }
 
     #[test]
+    fn partial_response_keeps_the_original_budget_and_only_authorizes_the_saved_candidate() {
+        use provider_connections::discovery_diagnostics::{
+            Counts, FinalMessagePhase, ModelRelation, PartialValidation,
+        };
+        tauri::async_runtime::block_on(async {
+            let profile = tempfile::tempdir().unwrap();
+            let root = profile.path();
+            let campaign = Uuid::new_v4();
+            let source = "https://boards.greenhouse.io/example/jobs/42";
+            let mut plan = Plan {
+                goal_id: Uuid::new_v4(),
+                connection_id: Uuid::new_v4(),
+                connection_generation: Uuid::new_v4(),
+                query: "fixture".into(),
+                allowed_domains: vec!["boards.greenhouse.io".into()],
+                max_candidates: 1,
+                interval_minutes: 15,
+                max_runs: 1,
+                expires_at: 20,
+                matching: None,
+                search_budget: Some(SearchBudget {
+                    max_web_calls: 4,
+                    max_output_tokens: 4096,
+                }),
+            };
+            {
+                let db = open(root, true).unwrap().unwrap();
+                db.execute(
+                    "INSERT INTO campaigns VALUES(?1,1,?2,10,0)",
+                    params![campaign.to_string(), wire(&plan).unwrap()],
+                )
+                .unwrap();
+            }
+            let work = claim(root, 10).unwrap().unwrap();
+            let operation = work.id;
+            let reason = PartialReason::UnfinishedSearchItems;
+            let result = finish(
+                root,
+                work,
+                DiscoveryResult::Partial {
+                    leads: vec![Lead {
+                        source_url: source.into(),
+                        title: "Fixture lead".into(),
+                    }],
+                    model: "fixture-model".into(),
+                    usage: None,
+                    reason,
+                    diagnostic: ResponseDiagnostic {
+                        provider_status: ProviderStatus::Completed,
+                        envelope_state: Some(EnvelopeState::Consistent),
+                        model_relation: ModelRelation::Exact,
+                        partial_reason: Some(reason),
+                        partial_validation: Some(PartialValidation {
+                            phase: FinalMessagePhase::FinalAnswer,
+                            commentary_messages: 1,
+                            output_text: 1,
+                            citations: 1,
+                            outside_scope: 0,
+                        }),
+                        counts: Counts {
+                            web_calls: 5,
+                            web_completed: 4,
+                            web_completed_search: 4,
+                            web_action_search: 5,
+                            web_searching: 1,
+                            web_incomplete: 1,
+                            assistant_messages: 2,
+                            message_completed: 2,
+                            output_text: 2,
+                            citation: 2,
+                            offset_scalar_valid: 2,
+                            malformed_urls: 1,
+                            ..Counts::default()
+                        },
+                        ..ResponseDiagnostic::default()
+                    },
+                },
+            )
+            .unwrap();
+            assert_eq!(result["status"], "partial");
+            assert!(result["leadRejection"].is_null());
+            assert_eq!(result["discoveryDiagnostic"]["counts"]["malformedUrls"], 1);
+            assert_eq!(result["partialReason"], "unfinished_search_items");
+            assert_eq!(result["admittedSearchBudget"]["maxWebCalls"], 4);
+
+            plan.search_budget = None;
+            {
+                let db = open(root, false).unwrap().unwrap();
+                db.execute(
+                    "UPDATE campaigns SET revision=2,plan=?2 WHERE id=?1",
+                    params![campaign.to_string(), wire(&plan).unwrap()],
+                )
+                .unwrap();
+            }
+            let view = status(
+                root,
+                Status {
+                    version: 1,
+                    campaign_id: Some(campaign),
+                    ..Status::default()
+                },
+                11,
+            )
+            .unwrap();
+            assert_eq!(view["campaigns"][0]["used"], 1);
+            let saved = &view["campaigns"][0]["attempts"][0];
+            for key in [
+                "status",
+                "operationId",
+                "leads",
+                "partialReason",
+                "admittedSearchBudget",
+                "discoveryDiagnostic",
+            ] {
+                assert_eq!(saved[key], result[key], "{key}");
+            }
+            let request = |url: &str| Input {
+                version: 1,
+                campaign_id: campaign,
+                operation_id: operation,
+                source_url: url.into(),
+                allowed_hosts: vec!["boards.greenhouse.io".into(), API_HOST.into()],
+            };
+            assert_eq!(
+                execute(
+                    root,
+                    request("https://boards.greenhouse.io/example/jobs/43"),
+                    || 12,
+                    |_| -> std::future::Ready<VerifyOutcome> {
+                        panic!("foreign candidate dispatched")
+                    }
+                )
+                .await,
+                Err(Error::ReviewUnavailable)
+            );
+            let reads = Cell::new(0);
+            let verified = execute(
+                root,
+                request(source),
+                || 12,
+                |bound| {
+                    assert_eq!(bound.source_url, source);
+                    reads.set(reads.get() + 1);
+                    ready(VerifyOutcome::Verified(Box::new(PostingObservation {
+                        source_url: bound.source_url,
+                        api_url: "https://boards-api.greenhouse.io/v1/boards/example/jobs/42"
+                            .into(),
+                        tenant: "example".into(),
+                        posting_id: "42".into(),
+                        title: "Fixture posting".into(),
+                        company_name: None,
+                        location: None,
+                        content: "<p>Weekly hours: 20 hours</p>".into(),
+                        response_sha256: "d".repeat(64),
+                        contact_hints: Vec::new(),
+                        reported_posting_url: None,
+                    })))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(verified["status"], "verified");
+            assert_eq!(
+                execute(
+                    root,
+                    request(source),
+                    || 13,
+                    |_| -> std::future::Ready<VerifyOutcome> { panic!("replayed source read") }
+                )
+                .await
+                .unwrap(),
+                verified
+            );
+            assert_eq!(reads.get(), 1);
+            let mut db = open(root, false).unwrap().unwrap();
+            let tx = db.transaction().unwrap();
+            let binding = AssessmentBinding {
+                campaign_id: campaign,
+                revision: 1,
+                goal_id: plan.goal_id,
+                operation_id: operation,
+                verification_id: stored(&verified["verificationId"].to_string()).unwrap(),
+            };
+            let observation = load_for_matching(&tx, &binding).unwrap().unwrap();
+            assert_eq!(observation.source_url, source);
+            assert_eq!(observation.text, "Weekly hours: 20 hours");
+            assert_eq!(observation.verification_id, binding.verification_id);
+        });
+    }
+
+    #[test]
     fn only_a_saved_exact_citation_can_receive_one_read_receipt() {
         tauri::async_runtime::block_on(async {
             let profile = tempfile::tempdir().unwrap();

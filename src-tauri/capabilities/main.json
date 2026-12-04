@@ -7,6 +7,7 @@
     "allow-local-goals",
     "allow-provider-connection-status",
     "allow-provider-connection-actions",
+    "allow-portal-credentials",
     "allow-goal-agent-session",
     "allow-local-search-schedule",
     "core:event:allow-listen",

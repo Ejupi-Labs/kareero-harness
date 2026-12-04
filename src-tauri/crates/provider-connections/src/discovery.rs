@@ -10,6 +10,7 @@ use url::{Host, Url};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub use crate::discovery_diagnostics::PartialReason;
 use crate::{
     config::{ProviderConnection, ProviderRoute, ProviderStore},
     discovery_diagnostics::{self, InvalidReason, ResponseDiagnostic},
@@ -87,6 +88,15 @@ pub enum DiscoveryOutcome {
         model: String,
         usage: Option<ObservedUsage>,
         diagnostic: ResponseDiagnostic,
+    },
+    /// Valid final-message citations while one or more search items remain
+    /// unfinished. These are unverified leads, never permission to retry.
+    Partial {
+        leads: Vec<Lead>,
+        model: String,
+        usage: Option<ObservedUsage>,
+        diagnostic: ResponseDiagnostic,
+        reason: PartialReason,
     },
     /// Invalid request, unsupported/disconnected route, vault or local setup failure.
     NotDispatched,
@@ -237,22 +247,54 @@ fn parse_response(
             total_tokens,
         })
     };
+    if diagnostic.web_search_billing_state == discovery_diagnostics::UsageState::Invalid {
+        return invalid(InvalidReason::Usage);
+    }
     let Some(output) = data["output"].as_array() else {
         return invalid(InvalidReason::OutputMissing);
     };
+    let partial_mode = output
+        .iter()
+        .any(|item| item["type"] == "web_search_call" && item["status"] == "searching");
+    let selected = if partial_mode {
+        match select_partial_final(output) {
+            Some(value) => Some(value),
+            None => return invalid(InvalidReason::MessageShape),
+        }
+    } else {
+        None
+    };
     let mut search_calls = 0usize;
+    let mut pending = 0usize;
+    let mut completed_search = 0usize;
     let mut texts = 0usize;
+    let mut citations = 0usize;
+    let mut outside_scope = 0usize;
     let mut leads: Vec<Lead> = Vec::new();
-    for item in output {
+    for (index, item) in output.iter().enumerate() {
         match item["type"].as_str() {
             Some("web_search_call") if item["status"] == "completed" => {
                 search_calls += 1;
+                if item["action"]["type"] == "search" {
+                    completed_search += 1;
+                }
                 if search_calls > usize::from(request.search_budget.max_web_calls) {
                     return invalid(InvalidReason::ToolCount);
                 }
             }
+            Some("web_search_call")
+                if item["status"] == "searching" && unfinished_without_result(item) =>
+            {
+                pending += 1;
+            }
             Some("web_search_call") => return invalid(InvalidReason::ToolIncomplete),
             Some("message") if item["role"] == "assistant" && item["status"] == "completed" => {
+                if selected
+                    .as_ref()
+                    .is_some_and(|(selected_index, _, _)| *selected_index != index)
+                {
+                    continue;
+                }
                 let Some(content) = item["content"].as_array() else {
                     return invalid(InvalidReason::MessageShape);
                 };
@@ -294,7 +336,12 @@ fn parse_response(
                         if !allowed_url(url, &[]) {
                             return invalid(InvalidReason::Citation);
                         }
-                        if allowed_url(url, &request.allowed_domains)
+                        citations += 1;
+                        let in_scope = allowed_url(url, &request.allowed_domains);
+                        if !in_scope {
+                            outside_scope += 1;
+                        }
+                        if in_scope
                             && !leads.iter().any(|lead| lead.source_url == url)
                             && leads.len() < usize::from(request.max_candidates)
                         {
@@ -312,10 +359,49 @@ fn parse_response(
         }
     }
     if search_calls == 0 {
-        return invalid(InvalidReason::ToolCount);
+        return invalid(if pending > 0 {
+            InvalidReason::ToolIncomplete
+        } else {
+            InvalidReason::ToolCount
+        });
     }
     if texts == 0 {
         return invalid(InvalidReason::TextMissing);
+    }
+    if pending > 0 {
+        if completed_search == 0 {
+            return invalid(InvalidReason::ToolCount);
+        }
+        let Some((_, phase, commentary_messages)) = selected else {
+            return invalid(InvalidReason::MessageShape);
+        };
+        let (Ok(output_text), Ok(citations), Ok(outside_scope)) = (
+            u16::try_from(texts),
+            u16::try_from(citations),
+            u16::try_from(outside_scope),
+        ) else {
+            return invalid(InvalidReason::ContentShape);
+        };
+        let reason = PartialReason::UnfinishedSearchItems;
+        let mut partial = diagnostic.clone();
+        partial.partial_reason = Some(reason);
+        partial.partial_validation = Some(discovery_diagnostics::PartialValidation {
+            phase,
+            commentary_messages,
+            output_text,
+            citations,
+            outside_scope,
+        });
+        if !partial.partial_allows_source_read(reason, request.search_budget.max_web_calls) {
+            return invalid(InvalidReason::ToolIncomplete);
+        }
+        return DiscoveryOutcome::Partial {
+            leads,
+            model: model.to_owned(),
+            usage,
+            diagnostic: partial,
+            reason,
+        };
     }
     DiscoveryOutcome::Completed {
         leads,
@@ -323,6 +409,72 @@ fn parse_response(
         usage,
         diagnostic,
     }
+}
+
+fn select_partial_final(
+    output: &[Value],
+) -> Option<(usize, discovery_diagnostics::FinalMessagePhase, u16)> {
+    use discovery_diagnostics::FinalMessagePhase;
+    let mut commentary = 0u16;
+    let mut final_index = None;
+    let mut unphased_index = None;
+    for (index, item) in output
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| item["type"] == "message")
+    {
+        if item["role"] != "assistant"
+            || item["status"] != "completed"
+            || !item["content"].is_array()
+        {
+            return None;
+        }
+        match item.get("phase") {
+            Some(phase) if phase == "commentary" => {
+                if final_index.is_some() || unphased_index.is_some() {
+                    return None;
+                }
+                commentary = commentary.checked_add(1)?;
+            }
+            Some(phase) if phase == "final_answer" => {
+                if final_index.replace(index).is_some() || unphased_index.is_some() {
+                    return None;
+                }
+            }
+            None | Some(Value::Null) => {
+                if commentary != 0
+                    || final_index.is_some()
+                    || unphased_index.replace(index).is_some()
+                {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    if let Some(index) = final_index {
+        Some((index, FinalMessagePhase::FinalAnswer, commentary))
+    } else {
+        unphased_index.map(|index| (index, FinalMessagePhase::Unspecified, 0))
+    }
+}
+
+fn unfinished_without_result(item: &Value) -> bool {
+    ["result", "results", "output", "error"]
+        .iter()
+        .all(|key| item.get(*key).is_none_or(Value::is_null))
+        && item.get("action").is_none_or(|action| {
+            action.is_null()
+                || action.is_object()
+                    && ["result", "results", "output", "error", "sources"]
+                        .iter()
+                        .all(|key| {
+                            action.get(*key).is_none_or(|v| {
+                                v.is_null()
+                                    || *key == "sources" && v.as_array().is_some_and(Vec::is_empty)
+                            })
+                        })
+        })
 }
 
 /// Resolve the exact active generation synchronously, then perform at most one
@@ -523,6 +675,307 @@ mod tests {
                 {"type":"url_citation","url":"https://jobs.example.org/fixture","title":"Synthetic posting","start_index":0,"end_index":9}
             ]}]}
         ]})
+    }
+
+    #[test]
+    fn terminal_response_keeps_only_final_citations_when_search_item_remains() {
+        let (connection, _, mut request) = setup();
+        request.max_candidates = 10;
+        for (complete, cap) in [(1usize, 1u8), (4, 4)] {
+            request.search_budget.max_web_calls = cap;
+            let mut sample = response();
+            sample["service_tier"] = json!("default");
+            sample["usage"] =
+                json!({"input_tokens":37745,"output_tokens":1276,"total_tokens":39021});
+            sample["tool_usage"] = json!({"web_search":{"num_requests":2}});
+            sample["output"][0]["action"] = json!({"type":"search"});
+            let annotations = (0..9)
+                .map(|i| {
+                    json!({"type":"url_citation", "url":format!("https://jobs.example.org/{i}"),
+                "title":format!("Synthetic {i}"), "start_index":0, "end_index":9})
+                })
+                .collect::<Vec<_>>();
+            sample["output"][1]["content"][0]["annotations"] = json!(annotations);
+            for _ in 1..complete {
+                sample["output"].as_array_mut().unwrap().insert(0, json!({"type":"web_search_call","status":"completed","action":{"type":"search"}}));
+            }
+            sample["output"].as_array_mut().unwrap().insert(0, json!({"type":"web_search_call","status":"searching","action":{"type":"search","sources":[]}}));
+            let outcome = parse_response(
+                sample.to_string().as_bytes(),
+                &request,
+                &connection.route,
+                "gpt-6.2-sol",
+            );
+            let DiscoveryOutcome::Partial {
+                leads,
+                usage: Some(usage),
+                diagnostic,
+                reason,
+                ..
+            } = outcome
+            else {
+                panic!("expected partial result")
+            };
+            assert_eq!(reason, PartialReason::UnfinishedSearchItems);
+            assert_eq!(leads.len(), 9);
+            assert_eq!(usage.output_tokens, 1276);
+            assert_eq!(diagnostic.counts.web_completed, complete as u16);
+            assert_eq!(diagnostic.counts.web_searching, 1);
+            assert_eq!(diagnostic.counts.citation, 9);
+            assert_eq!(diagnostic.web_search_billable_requests, Some(2));
+            assert!(!diagnostic.envelope_allows_source_read());
+            assert!(diagnostic.partial_allows_source_read(reason, cap));
+        }
+    }
+
+    #[test]
+    fn partial_response_does_not_weaken_existing_gates() {
+        let (connection, _, request) = setup();
+        let mut sample = response();
+        sample["output"][0]["action"] = json!({"type":"search"});
+        sample["output"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"web_search_call","status":"searching"}));
+        let parse = |value: &Value| {
+            parse_response(
+                value.to_string().as_bytes(),
+                &request,
+                &connection.route,
+                "gpt-6.2-sol",
+            )
+        };
+        assert!(matches!(parse(&sample), DiscoveryOutcome::Partial { .. }));
+        let mut no_finished = sample.clone();
+        no_finished["output"][0]["status"] = json!("searching");
+        assert!(matches!(
+            parse(&no_finished),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let mut no_finished_search = sample.clone();
+        no_finished_search["output"][0]["action"]["type"] = json!("open_page");
+        assert!(matches!(
+            parse(&no_finished_search),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let mut too_many = sample.clone();
+        too_many["output"].as_array_mut().unwrap().push(
+            json!({"type":"web_search_call","status":"completed","action":{"type":"search"}}),
+        );
+        assert!(matches!(
+            parse(&too_many),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        for (field, value) in [
+            ("result", json!({"some":"data"})),
+            ("error", json!({"type":"error"})),
+        ] {
+            let mut v = sample.clone();
+            v["output"][2][field] = value;
+            assert!(matches!(
+                parse(&v),
+                DiscoveryOutcome::InvalidResponse { .. }
+            ));
+        }
+        let mut sources = sample.clone();
+        sources["output"][2]["action"] =
+            json!({"type":"search","sources":[{"url":"https://example.org"}]});
+        assert!(matches!(
+            parse(&sources),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let mut failed = sample.clone();
+        failed["output"][2]["status"] = json!("failed");
+        assert!(matches!(
+            parse(&failed),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let mut message = sample.clone();
+        message["output"][1]["status"] = json!("in_progress");
+        assert!(matches!(
+            parse(&message),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let mut phase = sample.clone();
+        phase["output"][1]["phase"] = json!("analysis");
+        assert!(matches!(
+            parse(&phase),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let mut two_messages = sample.clone();
+        two_messages["output"]
+            .as_array_mut()
+            .unwrap()
+            .push(response()["output"][1].clone());
+        assert!(matches!(
+            parse(&two_messages),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let mut citation = sample.clone();
+        citation["output"][1]["content"][0]["annotations"][0]["url"] = json!("not-a-url");
+        assert!(matches!(
+            parse(&citation),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let mut envelope = sample.clone();
+        envelope["incomplete_details"] = json!({"reason":"max_output_tokens"});
+        assert!(matches!(
+            parse(&envelope),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let mut billing = sample.clone();
+        billing["tool_usage"] = json!({"web_search":{"num_requests":"invalid"}});
+        assert!(matches!(
+            parse(&billing),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let old = crate::discovery_diagnostics::ResponseDiagnostic {
+            reason: Some(InvalidReason::ToolIncomplete),
+            ..Default::default()
+        };
+        assert!(!old.partial_allows_source_read(PartialReason::UnfinishedSearchItems, 1));
+    }
+
+    #[test]
+    fn partial_response_uses_only_the_unique_final_message() {
+        let (connection, _, request) = setup();
+        let parse = |value: &Value| {
+            parse_response(
+                value.to_string().as_bytes(),
+                &request,
+                &connection.route,
+                "gpt-6.2-sol",
+            )
+        };
+        let mut sample = response();
+        sample["output"][0]["action"] = json!({"type":"search"});
+        sample["output"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"web_search_call","status":"searching"}));
+        for phase in [None, Some(Value::Null), Some(json!("final_answer"))] {
+            let mut value = sample.clone();
+            if let Some(phase) = phase {
+                value["output"][1]["phase"] = phase;
+            }
+            assert!(
+                matches!(parse(&value), DiscoveryOutcome::Partial { leads, .. } if leads.len() == 1)
+            );
+        }
+        for phase in ["commentary", "final", "unknown"] {
+            let mut value = sample.clone();
+            value["output"][1]["phase"] = json!(phase);
+            assert!(matches!(
+                parse(&value),
+                DiscoveryOutcome::InvalidResponse { .. }
+            ));
+        }
+        let mut with_commentary = sample.clone();
+        with_commentary["output"][1]["phase"] = json!("final_answer");
+        with_commentary["output"].as_array_mut().unwrap().insert(1, json!({"type":"message","role":"assistant","status":"completed","phase":"commentary",
+            "content":[{"type":"output_text","text":"intermediate","annotations":[{"type":"url_citation","url":"not-a-url","title":"Ignore","start_index":0,"end_index":2}]}]}));
+        let DiscoveryOutcome::Partial {
+            leads,
+            diagnostic,
+            reason,
+            ..
+        } = parse(&with_commentary)
+        else {
+            panic!("expected final-only partial")
+        };
+        assert_eq!(leads.len(), 1);
+        assert_eq!(leads[0].source_url, "https://jobs.example.org/fixture");
+        assert_eq!(diagnostic.counts.malformed_urls, 1);
+        assert_eq!(
+            diagnostic
+                .partial_validation
+                .as_ref()
+                .unwrap()
+                .commentary_messages,
+            1
+        );
+        assert_eq!(diagnostic.partial_validation.as_ref().unwrap().citations, 1);
+        assert!(diagnostic.partial_allows_source_read(reason, 1));
+        let mut historical = serde_json::to_value(&diagnostic).unwrap();
+        historical
+            .as_object_mut()
+            .unwrap()
+            .remove("partialValidation");
+        let historical: ResponseDiagnostic = serde_json::from_value(historical).unwrap();
+        assert!(!historical.partial_allows_source_read(reason, 1));
+        let mut after = with_commentary.clone();
+        let commentary = after["output"].as_array_mut().unwrap().remove(1);
+        after["output"].as_array_mut().unwrap().push(commentary);
+        assert!(matches!(
+            parse(&after),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let mut unphased = with_commentary.clone();
+        unphased["output"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("phase");
+        assert!(matches!(
+            parse(&unphased),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let mut duplicate = with_commentary.clone();
+        duplicate["output"]
+            .as_array_mut()
+            .unwrap()
+            .push(with_commentary["output"][2].clone());
+        assert!(matches!(
+            parse(&duplicate),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+        let mut unfinished = with_commentary;
+        unfinished["output"][1]["status"] = json!("in_progress");
+        assert!(matches!(
+            parse(&unfinished),
+            DiscoveryOutcome::InvalidResponse { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn partial_result_uses_one_normal_wire_request_without_retry() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let (connection, vault, request) = setup();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut raw = [0; 8192];
+            let n = stream.read(&mut raw).unwrap();
+            assert!(String::from_utf8_lossy(&raw[..n]).starts_with("POST /v1/responses "));
+            let mut payload = response();
+            payload["output"][0]["action"] = json!({"type":"search"});
+            payload["output"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"type":"web_search_call","status":"searching"}));
+            let body = payload.to_string();
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+        });
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let calls = attempts.clone();
+        let outcome = discover_with_transport(
+            connection,
+            &vault,
+            request,
+            move |client, mut wire| async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(wire.url().as_str(), ENDPOINT);
+                *wire.url_mut() = format!("http://{address}/v1/responses").parse().unwrap();
+                client.execute(wire).await
+            },
+        )
+        .await;
+        server.join().unwrap();
+        assert!(matches!(outcome, DiscoveryOutcome::Partial { leads, .. } if leads.len() == 1));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
     }
 
     #[test]
