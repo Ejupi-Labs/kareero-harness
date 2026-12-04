@@ -77,18 +77,26 @@ fn vault(window: &WebviewWindow) -> Result<Vault> {
 }
 
 fn foreground(window: &WebviewWindow) -> Result<()> {
-    if cfg!(windows) && window.is_focused().map_err(|_| Failure::Unavailable)? {
-        Ok(())
-    } else {
-        Err(Failure::AuthorityRequired)
+    prompt_parent(window).map(|_| ())
+}
+
+#[cfg(windows)]
+fn require_foreground(parent: isize) -> Result<()> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // The top-level Win32 window remains foreground while WebView2 owns keyboard focus.
+    // SAFETY: this reads the current foreground handle without borrowing window memory.
+    if parent == 0 || unsafe { GetForegroundWindow() } as isize != parent {
+        return Err(Failure::AuthorityRequired);
     }
+    Ok(())
 }
 
 fn prompt_parent(window: &WebviewWindow) -> Result<isize> {
     #[cfg(windows)]
     {
-        foreground(window)?;
-        return Ok(window.hwnd().map_err(|_| Failure::Unavailable)?.0 as isize);
+        let parent = window.hwnd().map_err(|_| Failure::Unavailable)?.0 as isize;
+        require_foreground(parent)?;
+        Ok(parent)
     }
     #[cfg(not(windows))]
     {
@@ -101,6 +109,7 @@ fn prompt(parent: isize, identity: &Identity) -> Result<Zeroizing<Vec<u8>>> {
     #[cfg(windows)]
     {
         use provider_connections::{Failure as DeviceFailure, vault::prompt_portal_password};
+        require_foreground(parent)?;
         let password = prompt_portal_password(
             parent,
             &identity.origin,
