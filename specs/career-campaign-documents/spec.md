@@ -20,6 +20,8 @@ The first goal can be created with minimal data. The same flow accepts different
 
 For each supported action, the person can review a mode: act automatically within the approved mandate, ask for confirmation, or prohibit the action. Login, account registration, document sharing and application submission are separate actions with separate authorization. A campaign that needs portal access reports that state and offers a route to the dedicated portal settings and an explicit resume after access is available. The campaign view neither owns nor reads the portal password catalogue. Status remains truthful when an action or integration is unavailable.
 
+The initial discovery-only runtime does not yet support those four action rules. Its desktop projection identifies them individually as not yet available; it must not present them as saved choices or perform them. A positively reported `portal_access_required` checkpoint is shown as needing access and can open the separately owned portal settings. Resume is offered only by a supported runtime transition which revalidates the campaign, destination, credentials, packet and mandate revisions; changed bindings require review again.
+
 ## User journey and behavior
 
 1. **Bring existing work.** From a clearly labeled local import entry, the person explicitly selects supported files or a supported campaign archive. A read-only preview shows source roles, counts, proposed relationships, duplicates, omissions, unsupported content and conflicts before any durable import. The person may cancel or choose what to accept. Originals remain unchanged. The runtime binds confirmation to the exact preview and source bytes, and never silently scans an arbitrary folder or executes embedded content.
