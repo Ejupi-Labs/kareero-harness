@@ -11,7 +11,7 @@ let root: HTMLElement;
 let controller: ReturnType<typeof createCareerDocuments>;
 function button(name: string) { const result = root.querySelector<HTMLButtonElement>(`[data-document-focus="${name}"]`); if (!result) throw new Error('Missing button'); return result; }
 function setup() {
-  const list = vi.fn<DocumentService['list']>().mockResolvedValue({ outcome: 'available', documents: [], hasMore: false });
+  const list = vi.fn<DocumentService['list']>().mockResolvedValue({ outcome: 'available', documents: [], nextBefore: null });
   const choose = vi.fn<DocumentService['choose']>().mockResolvedValue({ outcome: 'inspected', document: sample });
   const save = vi.fn<DocumentService['import']>().mockResolvedValue({ outcome: 'saved', document: { fileVersionId: version, filename: sample.filename, format: sample.format, contentDigest: sample.contentDigest, byteLength: sample.byteLength, interpretation: 'fact_candidate', parentVersionId: null } });
   const checkImport = vi.fn<DocumentService['checkImport']>().mockResolvedValue({ outcome: 'pending' });
@@ -61,8 +61,14 @@ describe('career document import', () => {
   });
   it('only links a new version after an explicit choice of a compatible saved source', async () => {
     const api = setup(); const earlier = { fileVersionId: version, filename: 'earlier.txt', format: 'text' as const, contentDigest: 'b'.repeat(64), byteLength: 8, interpretation: 'narrative' as const, parentVersionId: null };
-    api.list.mockResolvedValue({ outcome: 'available', documents: [earlier], hasMore: false }); controller.unmount(); controller.mount(root); await flush();
+    api.list.mockResolvedValue({ outcome: 'available', documents: [earlier], nextBefore: null }); controller.unmount(); controller.mount(root); await flush();
     button('choose').click(); await flush(); const parent = root.querySelector<HTMLSelectElement>('[data-document-focus="parent"]')!; parent.value = version; parent.dispatchEvent(new Event('change'));
     button('import').click(); await flush(); expect(api.save.mock.calls[0][0].parentVersionId).toBe(version);
+  });
+  it('loads older sources using the native cursor', async () => {
+    const api = setup(); const items = Array.from({ length: 101 }, (_, index) => ({ fileVersionId: `123e4567-e89b-42d3-a456-${String(index).padStart(12, '0')}`, filename: `${index}.pdf`, format: 'pdf' as const, contentDigest: 'a'.repeat(64), byteLength: 10, interpretation: 'document' as const, parentVersionId: null }));
+    api.list.mockImplementation(async before => before ? { outcome: 'available', documents: items.slice(100), nextBefore: null } : { outcome: 'available', documents: items.slice(0, 100), nextBefore: items[99].fileVersionId });
+    controller.unmount(); controller.mount(root); await flush(); button('more').click(); await flush();
+    expect(api.list).toHaveBeenLastCalledWith(items[99].fileVersionId); expect(root.textContent).toContain('100.pdf');
   });
 });

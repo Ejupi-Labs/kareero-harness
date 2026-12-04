@@ -16,7 +16,7 @@ export type SavedDocument = Omit<InspectedDocument, 'token' | 'text' | 'format'>
 };
 export type ImportRequest = { token: string; contentDigest: string; interpretation: DocumentInterpretation; parentVersionId: string | null; operationId: string };
 export type DocumentService = {
-  list(): Promise<{ outcome: 'available'; documents: SavedDocument[]; hasMore: boolean } | { outcome: 'unavailable' }>;
+  list(before: string | null): Promise<{ outcome: 'available'; documents: SavedDocument[]; nextBefore: string | null } | { outcome: 'unavailable' }>;
   choose(): Promise<{ outcome: 'inspected'; document: InspectedDocument } | { outcome: 'cancelled' | 'unsupported' | 'unavailable' }>;
   import(request: ImportRequest): Promise<{ outcome: 'saved'; document: SavedDocument } | { outcome: 'unavailable' | 'conflict' }>;
   checkImport(request: ImportRequest): Promise<{ outcome: 'saved'; document: SavedDocument } | { outcome: 'absent' | 'pending' | 'unavailable' | 'conflict' }>;
@@ -31,7 +31,7 @@ function validDocument(value: InspectedDocument): boolean {
   return value.text === undefined || ((value.format === 'text' || value.format === 'markdown') && typeof value.text === 'string' && value.text.length <= 256 * 1024);
 }
 function matches(saved: SavedDocument, selected: InspectedDocument, request: ImportRequest): boolean {
-  return !!saved && uuid(saved.fileVersionId) && saved.filename === selected.filename && saved.format === selected.format && saved.contentDigest === request.contentDigest && saved.byteLength === selected.byteLength && saved.interpretation === request.interpretation && saved.parentVersionId === request.parentVersionId;
+  return validSaved(saved) && saved.filename === selected.filename && saved.format === selected.format && saved.contentDigest === request.contentDigest && saved.byteLength === selected.byteLength && saved.interpretation === request.interpretation && saved.parentVersionId === request.parentVersionId;
 }
 function validSaved(value: SavedDocument): boolean {
   if (!value || !uuid(value.fileVersionId)) return false;
@@ -47,7 +47,7 @@ function validSaved(value: SavedDocument): boolean {
 export function createCareerDocuments(options: Options) {
   let host: HTMLElement | null = null, disposed = false, choosing = false, checking = false, waiting = false;
   let selected: InspectedDocument | null = null, saved: SavedDocument | null = null, pending: ImportRequest | null = null;
-  let library: SavedDocument[] = [], libraryState: 'loading' | 'available' | 'unavailable' = 'loading', hasMore = false, listEpoch = 0;
+  let library: SavedDocument[] = [], libraryState: 'loading' | 'available' | 'unavailable' = 'loading', nextBefore: string | null = null, listEpoch = 0;
   let interpretation: DocumentInterpretation = 'document', message = '', epoch = 0;
   let parentVersionId: string | null = null;
   let checkEpoch = 0;
@@ -94,20 +94,21 @@ export function createCareerDocuments(options: Options) {
     const state = doc.createElement('p'); state.textContent = libraryState === 'loading' ? 'Loading saved sources…' : libraryState === 'unavailable' ? 'Saved sources could not be refreshed.' : library.length ? 'Saved on this device. Importing did not share these sources.' : 'No saved sources yet.'; librarySection.append(state);
     if (libraryState === 'unavailable') librarySection.append(button('Refresh sources', 'refresh', () => void load()));
     if (library.length) { const list = doc.createElement('ul'); for (const item of library) { const row = doc.createElement('li'); row.textContent = `${item.filename} · ${item.format === 'history_json' ? 'Application history' : item.format.toUpperCase()}${item.duplicateOf ? ' · same bytes as another saved version' : ''}`; list.append(row); } librarySection.append(list); }
-    if (hasMore && libraryState === 'available') { const more = doc.createElement('p'); more.textContent = 'More saved sources exist.'; librarySection.append(more); }
+    if (nextBefore && libraryState === 'available') librarySection.append(button('Load more sources', 'more', () => void load(nextBefore)));
     section.append(librarySection);
     root.append(section);
     const target = old || forceFocus ? focus ?? old : undefined;
     if (target) root.querySelector<HTMLElement>(`[data-document-focus="${target}"]`)?.focus();
   }
-  async function load() {
+  async function load(before: string | null = null) {
     const current = ++listEpoch; libraryState = 'loading'; render();
     let response: Awaited<ReturnType<DocumentService['list']>>;
-    try { response = await options.service.list(); } catch { response = { outcome: 'unavailable' }; }
+    try { response = await options.service.list(before); } catch { response = { outcome: 'unavailable' }; }
     if (disposed || current !== listEpoch) return;
-    if (response?.outcome === 'available' && Array.isArray(response.documents) && response.documents.length <= 100 && response.documents.every(validSaved) && new Set(response.documents.map(item => item.fileVersionId)).size === response.documents.length && typeof response.hasMore === 'boolean') {
-      library = saved && !response.documents.some(item => item.fileVersionId === saved!.fileVersionId) ? [saved, ...response.documents] : response.documents; hasMore = response.hasMore; libraryState = 'available';
-    } else { libraryState = 'unavailable'; hasMore = false; }
+    if (response?.outcome === 'available' && Array.isArray(response.documents) && response.documents.length <= 100 && response.documents.every(validSaved) && new Set(response.documents.map(item => item.fileVersionId)).size === response.documents.length && (response.nextBefore === null || (response.documents.length === 100 && response.nextBefore === response.documents[response.documents.length - 1].fileVersionId)) && (!before || !response.documents.some(item => library.some(existing => existing.fileVersionId === item.fileVersionId)))) {
+      const combined = before ? [...library, ...response.documents] : response.documents;
+      library = saved && !combined.some(item => item.fileVersionId === saved!.fileVersionId) ? [saved, ...combined] : combined; nextBefore = response.nextBefore; libraryState = 'available';
+    } else { libraryState = 'unavailable'; }
     render();
   }
   async function choose() {

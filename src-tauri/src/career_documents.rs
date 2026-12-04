@@ -190,7 +190,7 @@ pub struct StoredDocument {
 #[serde(rename_all = "camelCase")]
 pub struct DocumentList {
     pub documents: Vec<StoredDocument>,
-    pub has_more: bool,
+    pub next_before: Option<String>,
 }
 #[derive(Clone)]
 pub struct DocumentStore(PathBuf);
@@ -389,15 +389,33 @@ impl DocumentStore {
         }))
     }
     /// Metadata is informational; byte custody is checked again on use.
-    pub fn list_documents(&self) -> Result<DocumentList, VacancyError> {
+    pub fn list_documents(&self, before: Option<&str>) -> Result<DocumentList, VacancyError> {
+        if before.is_some_and(|id| !valid_uuid(id)) {
+            return Err(refused());
+        }
         let Some(db) = self.connection(false)? else {
+            if before.is_some() {
+                return Err(conflict());
+            }
             return Ok(DocumentList {
                 documents: Vec::new(),
-                has_more: false,
+                next_before: None,
             });
         };
-        let mut stmt = db.prepare("SELECT version_id,filename,format,interpretation,digest,byte_length,duplicate_of,length(bytes),parent_version_id FROM document_versions ORDER BY rowid DESC LIMIT 101")?;
-        let mut rows = stmt.query([])?;
+        let boundary: Option<i64> = match before {
+            Some(id) => Some(
+                db.query_row(
+                    "SELECT rowid FROM document_versions WHERE version_id=?",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or_else(conflict)?,
+            ),
+            None => None,
+        };
+        let mut stmt = db.prepare("SELECT version_id,filename,format,interpretation,digest,byte_length,duplicate_of,length(bytes),parent_version_id FROM document_versions WHERE (?1 IS NULL OR rowid < ?1) ORDER BY rowid DESC LIMIT 101")?;
+        let mut rows = stmt.query([boundary])?;
         let mut documents = Vec::new();
         while let Some(row) = rows.next()? {
             let entry = StoredDocument {
@@ -448,9 +466,14 @@ impl DocumentStore {
         }
         let has_more = documents.len() > 100;
         documents.truncate(100);
+        let next_before = if has_more {
+            documents.last().map(|item| item.file_version_id.clone())
+        } else {
+            None
+        };
         Ok(DocumentList {
             documents,
-            has_more,
+            next_before,
         })
     }
     /// Return only the exact retained history source for the native mapping flow.
@@ -740,9 +763,9 @@ mod tests {
             second.duplicate_of.as_deref(),
             Some(first.file_version_id.as_str())
         );
-        let list = store.list_documents().unwrap();
+        let list = store.list_documents(None).unwrap();
         assert_eq!(list.documents, vec![second, first.clone()]);
-        assert!(!list.has_more);
+        assert!(list.next_before.is_none());
         assert!(store.read_verified_members(&[member(&first)]).is_err());
     }
     #[test]
@@ -818,6 +841,27 @@ mod tests {
             .unwrap();
         assert_eq!(saved.content_digest, digest(&raw));
         assert!(store.read_verified_members(&[member(&saved)]).is_err());
-        assert_eq!(store.list_documents().unwrap().documents[0], saved);
+        assert_eq!(store.list_documents(None).unwrap().documents[0], saved);
+    }
+    #[test]
+    fn library_pages_do_not_hide_older_versions_or_accept_foreign_cursor() {
+        let (_dir, store) = setup();
+        for i in 0..101 {
+            import(
+                &store,
+                &format!("file-{i}.pdf"),
+                format!("%PDF-1.7\n{i}").as_bytes(),
+            );
+        }
+        let page = store.list_documents(None).unwrap();
+        assert_eq!(page.documents.len(), 100);
+        let rest = store.list_documents(page.next_before.as_deref()).unwrap();
+        assert_eq!(rest.documents.len(), 1);
+        assert!(rest.next_before.is_none());
+        assert!(
+            store
+                .list_documents(Some(&Uuid::new_v4().to_string()))
+                .is_err()
+        );
     }
 }

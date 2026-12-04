@@ -105,7 +105,7 @@ pub fn inspect_history(bytes: Vec<u8>) -> Result<HistoryPreview, VacancyError> {
     })
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HistoryMapping {
     pub source_authority: Option<String>,
@@ -135,6 +135,7 @@ pub struct HistoryRow {
 pub struct HistoryBatch {
     pub file_version_id: String,
     pub content_digest: String,
+    pub mapping_digest: String,
     pub rows: Vec<HistoryRow>,
 }
 /// A read-only mapping; the runtime must separately review and persist decisions.
@@ -150,9 +151,17 @@ pub fn map_saved_history(
         return Err(invalid());
     }
     let rows = map_history(&preview, mapping)?;
+    let mut canonical = mapping.clone();
+    canonical.reported_values.sort();
+    canonical.uncertain_values.sort();
+    let serialized = serde_json::to_vec(&canonical).map_err(|_| invalid())?;
+    let mut digest = Sha256::new();
+    digest.update(b"kareero-history-mapping-v1\0");
+    digest.update(serialized);
     Ok(HistoryBatch {
         file_version_id: file_version_id.to_owned(),
         content_digest: content_digest.to_owned(),
+        mapping_digest: format!("{:x}", digest.finalize()),
         rows,
     })
 }
@@ -328,8 +337,44 @@ mod tests {
         assert_eq!(batch.file_version_id, saved.file_version_id);
         assert_eq!(batch.content_digest, saved.content_digest);
         assert_eq!(batch.rows[0].outcome, "reported");
+        let mut reordered = mapping();
+        reordered.reported_values.push("applied".into());
+        let first = map_saved_history(
+            &store,
+            &saved.file_version_id,
+            &saved.content_digest,
+            &reordered,
+        )
+        .unwrap();
+        reordered.reported_values.reverse();
+        let second = map_saved_history(
+            &store,
+            &saved.file_version_id,
+            &saved.content_digest,
+            &reordered,
+        )
+        .unwrap();
+        assert_eq!(first.mapping_digest, second.mapping_digest);
+        assert_ne!(batch.mapping_digest, first.mapping_digest);
         assert!(
             map_saved_history(&store, &saved.file_version_id, &"0".repeat(64), &mapping()).is_err()
+        );
+    }
+    #[test]
+    fn distinct_synthetic_scenarios_use_the_same_mapping_code() {
+        let a = inspect_history(br#"{"version":1,"rows":[{"source":"local-a","posting":"baker-1","status":"sent","channel":"in person"}]}"#.to_vec()).unwrap();
+        let b = inspect_history(br#"{"version":1,"rows":[{"source":"local-b","posting":"operations-2","status":"waiting","channel":"online"}]}"#.to_vec()).unwrap();
+        let mut common = mapping();
+        common.channel = Some("channel".into());
+        let a = map_history(&a, &common).unwrap();
+        let b = map_history(&b, &common).unwrap();
+        assert_eq!(
+            (a[0].outcome, a[0].channel.as_deref()),
+            ("reported", Some("in person"))
+        );
+        assert_eq!(
+            (b[0].outcome, b[0].channel.as_deref()),
+            ("uncertain", Some("online"))
         );
     }
 }
