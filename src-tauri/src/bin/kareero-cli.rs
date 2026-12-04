@@ -5,11 +5,18 @@ use kareero_lib::{
 use serde_json::json;
 use std::io::{self, Write};
 
+#[cfg(any(windows, test))]
+mod browser_session;
+
 fn main() -> std::process::ExitCode {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    #[cfg(windows)]
+    if let Some(result) = browser_session::handle(&arguments) {
+        return result;
+    }
     if arguments == ["--help"] || arguments == ["-h"] {
         println!(
-            "Kareero CLI {}\n\nUsage: kareero-cli setup draft-goal\nRead a versioned JSON goal draft from standard input. Review it in the Kareero desktop app before saving.\nUse --version to show the CLI version.",
+            "Kareero CLI {}\n\nUsage: kareero-cli setup draft-goal\nRead a versioned JSON goal draft from standard input. Review it in the Kareero desktop app before saving.\nOn Windows: kareero-cli browser-session pair EXTENSION_ID | status | unpair | goals [AFTER_GOAL_ID] | read GOAL_ID HTTPS_ORIGIN [VISIBLE_LINK_URL] | receipt OPERATION_ID\nUse --version to show the CLI version.",
             env!("CARGO_PKG_VERSION")
         );
         return std::process::ExitCode::SUCCESS;

@@ -42,6 +42,7 @@ uuid = { version = "1", features = ["v4"] }
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 sha2 = "=0.10.9"
 webbrowser = { version = "=1.2.8", features = ["hardened"] }
+url = "2"
 zip = { version = "=9.9.0", default-features = false }
 tempfile = "3"
 
@@ -53,4 +54,5 @@ panta-source = { path = "crates/panta-source", features = ["fixture-responses"] 
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_IO"] }
+winreg = "0.56"

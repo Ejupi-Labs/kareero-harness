@@ -2313,9 +2313,11 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "url",
  "uuid",
  "webbrowser",
  "windows-sys 0.61.2",
+ "winreg",
  "zeroize",
  "zip",
 ]
