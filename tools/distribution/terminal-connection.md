@@ -17,8 +17,9 @@ store="$HOME/Library/Application Support/com.ejupilabs.kareero/provider-connecti
 ```
 
 In the Apple Silicon package check, the installed app opened normally and rollback succeeded. The installed helper
-created a synthetic Keychain entry, and disconnection removed it. A separate Keychain value reader timed out. The
-check leaves the app's own use of the stored key for a model request unverified.
+created a synthetic Keychain entry, and disconnection removed that entry. A separate Keychain value reader timed out.
+The verifier restored the original Keychain preferences and kept the temporary Keychain file because its identity
+could not be confirmed. The check leaves the app's own use of the stored key for a model request unverified.
 
 Choose a model identifier and enter the key only when the hidden prompt appears. This saves the connection locally. Settings lists the result after refresh.
 
