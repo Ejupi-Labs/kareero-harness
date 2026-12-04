@@ -1,0 +1,7 @@
+# Reviewed provider search limits
+
+This connector contract implements the reviewed campaign budget specified in `8a5777bcc764a7e92e7dca6a3c1fc2a067a54f7c`. The separate runtime owns review, digest compatibility, authority and claim accounting; this adapter accepts only the limits from that admitted claim.
+
+`SearchBudget { maxWebCalls, maxOutputTokens }` uses explicit integer ranges 1–8 and 256–16384. Its default is one call and 2048 output tokens, preserving the old wire request when the budget is omitted. Validate before vault or transport, map exactly to Responses `max_tool_calls` and `max_output_tokens`, and never substitute a larger value. Accept one or more completed web call items up to the exact admitted maximum, all completed, while retaining every existing model, message, citation and usage check. If usage is supplied, output tokens must not exceed the admitted bound; missing usage is reported as missing. Incomplete, absent or excess calls, excess usage and provider incomplete status return a closed refusal/diagnostic and no leads. No fallback or automatic retry is authorized.
+
+Controlled tests check lower/upper/invalid bounds, exact request serialization, default backward behavior, one and several completed calls, missing/incomplete/excess calls, absent and excess usage, scope and model mismatch. Diagnostic counters describe all observed calls and do not infer their actions. These tests use no external service or real key. Review and delivery authority, pricing-tier selection and existing attempts remain unchanged.
