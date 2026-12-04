@@ -29,7 +29,7 @@ Career change retained confirmed Employment and both directions across reopening
 
 On an earlier Windows ARM64 build, a real Qwen2.5 7B turn retained one exact saved vacancy at cold reopen. Its reply reported one match, but omitted the complete title and listing reference. A separate earlier local turn returned an empty native result and reached its call limit. [Earlier application source](https://github.com/Ejupi-Labs/kareero-harness/commit/6be99280de6aec0d8222719c56ac8922a868af34)
 
-The candidate’s Linux ARM64 Qwen3 run installed the exact app in its loopback scope and seeded a synthetic listing. It stopped during goal setup before any model inference or saved-vacancy tool result. A faithful model reply and its appearance after reopening remain unverified on this candidate. [Linux ARM64 guided-model run](https://github.com/Ejupi-Labs/kareero-harness/actions/runs/47242596799)
+The candidate’s Linux ARM64 Qwen3 runs installed the exact app in an isolated loopback scope and seeded a synthetic listing. The first stopped during goal setup. The second bound the app window and stopped during the first goal-opening checks. Both stopped before model inference or a saved-vacancy tool result. A faithful model reply and its appearance after reopening remain unverified on this candidate. [First guided-model run](https://github.com/Ejupi-Labs/kareero-harness/actions/runs/47242596799) · [Second guided-model run](https://github.com/Ejupi-Labs/kareero-harness/actions/runs/47246890072)
 
 ### macOS candidate package
 
