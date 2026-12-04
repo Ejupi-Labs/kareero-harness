@@ -138,8 +138,23 @@ impl Fixture {
 fn page() -> Value {
     json!({"count":null,"page_count":1,"limit":5,"offset":0,"has_more":false,"next_offset":null,"snapshot_at":"2026-10-10T00:00:00Z",
     "query":"environmental","interpreted_terms":["environmental"],"query_truncated":false,
-    "jobs":[{"id":"panta/1","title":"Water quality intern","company":"Synthetic lab","location_class":"physical_ch","source_enabled":true,"matched_posting_id":"lab1",
+    "jobs":[{"id":"panta/1","title":"Water quality intern","company":"Synthetic lab","location_class":"physical_ch","employment_type":"Internship","source_enabled":true,"matched_posting_id":"lab1",
     "source_name":"Synthetic employer board","source_id":"lab","source_url":"https://careers.example.org/water","source_freshness":"stale","verified_open_at":"2026-10-08T09:00:00Z"}]})
+}
+
+#[test]
+fn missing_internship_evidence_remains_partial_at_service_boundary() {
+    let fixture = Fixture::new();
+    let mut body = page();
+    body["jobs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("employment_type");
+    let outcome = fixture.confirm(&fixture.prepare(FIRST), 200, body);
+    assert_eq!(outcome.status, "partial");
+    assert_eq!(outcome.unresolved, Some(1));
+    assert!(outcome.leads.is_empty());
+    assert!(!outcome.can_read_detail);
 }
 fn detail(title: &str, active: bool) -> Value {
     json!({"job":{"id":"panta/1","title":title,"location_class":"physical_ch","active":active},
