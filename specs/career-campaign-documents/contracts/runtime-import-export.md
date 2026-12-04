@@ -66,6 +66,8 @@ The document-owned mapping draft supports review and cold recovery; it is not th
 
 For CLI use, the supplied inspection UUID and digest are a caller-held correlation and exact-byte check, not proof that a prior review occurred. Explicit CLI invocation is the person's local choice. The desktop must use its own native in-memory inspection state and reviewed UI; it must not treat a caller-chosen UUID as proof of a prior desktop inspection.
 
+The initial read-only Tauri bodies proposed for registration are `list_career_documents({input:{before:string|null}})`, `check_career_document_import({input:{operationId,token,contentDigest}})` and `preview_career_history({input:{fileVersionId,contentDigest,mapping}})`. They resolve the bundled main window's app-local profile in native code and never accept a source path or raw file bytes. The check returns `saved` with its exact receipt or `not_observed`; `not_observed` is not a no-write or retry grant. The history body returns the checked batch as local preview, not a coordinator preview token or staged result. Registration, capability and the coordinator remain separately owned and are required before these bodies are reachable.
+
 ## Explicit import and preview
 
 - **Select**: the person chooses individual files or a supported archive through a native chooser. The runtime returns opaque handles, limited safe display metadata and capability/format availability. No recursive implicit crawl or unrelated file access.
