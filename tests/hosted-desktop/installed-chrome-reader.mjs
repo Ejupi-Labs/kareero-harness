@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { digest, equalReference, extensionId, extensionRevision, extensionSha, fixtures, peMachine, publication, seedReceipt, seederArgs, sha, statuses, validOrigin } from './installed-chrome-reader-contract.mjs';
+import { actionPopup, digest, equalReference, extensionId, extensionRevision, extensionSha, fixtures, peMachine, publication, seedReceipt, seederArgs, sha, statuses, validOrigin } from './installed-chrome-reader-contract.mjs';
 
 const [installedRoot, sourceRevision, archiveSha256, companionRevision = extensionRevision, companionArchiveSha256 = extensionSha, companionExtensionId = extensionId] = process.argv.slice(2);
 const checks = Object.fromEntries(statuses.map(key => [key, 'NOT_RUN']));
@@ -123,7 +123,9 @@ async function run() {
     await invoke(join(env.SystemRoot,'System32','tar.exe'),['-xf',packagePath,'-C',extensionDir]).completion;
     const manifest = JSON.parse(await readFile(join(extensionDir,'manifest.json'),'utf8'));
     const id = Array.from(sha(Buffer.from(manifest.key,'base64')).slice(0,32), hex => 'abcdefghijklmnop'[parseInt(hex,16)]).join('');
-    if (id !== extensionId || manifest.version !== '0.1.0' || manifest.manifest_version !== 3) stop(phase,'companion_unavailable');
+    const action = actionPopup(manifest,id);
+    if (!action || manifest.version !== '0.1.0' || manifest.manifest_version !== 3 ||
+        !await lstat(join(extensionDir,action.leaf)).then(file => file.isFile(), () => false)) stop(phase,'companion_unavailable');
     server = await serve(config.origin,data,config,temp).catch(() => null);
     if (!server) stop(phase,'fixture_unavailable');
     const puppeteer = await import(pathToFileURL(driver).href).then(module => module.default ?? module).catch(() => null);
@@ -170,14 +172,13 @@ async function run() {
     const source = ref => { const { goalId, ...sourceRef } = ref; return campaign('posting',sourceRef); };
     const original = await Promise.all(refs.map(source));
     assert(original.every((row,index) => row.status === 'requires_companion' && row.sourceUrl === data[index].citation && row.verificationId === refs[index].verificationId),phase);
-    const popupUrl = `chrome-extension://${extensionId}/browser-session.html`;
     const permit = async origin => {
       const worker = (await extension.workers())[0];
       return worker?.evaluate(scope => chrome.permissions.contains({ origins:[scope + '/*'] }), origin);
     };
     const popup = async () => {
       if (!await start.evaluate(() => document.hasFocus() && document.visibilityState === 'visible')) stop(phase,'focus_unavailable');
-      const target = browser.waitForTarget(item => item.type() === 'page' && item.url() === popupUrl,{timeout:4500});
+      const target = browser.waitForTarget(item => item.type() === 'page' && item.url() === action.url,{timeout:4500});
       target.catch(() => {});
       if (!extension.triggerAction) stop(phase,'focus_unavailable');
       await extension.triggerAction(start).catch(() => stop(phase,'focus_unavailable'));

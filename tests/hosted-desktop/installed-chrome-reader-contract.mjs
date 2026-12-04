@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 export const extensionId = 'ecmebohahpppjkdmbelpjhgjajogncjk';
-export const extensionRevision = 'ecc6e46149ec08e1722d70a34bdb8fc3a0587d98';
-export const extensionSha = 'c12d791ffec8c934fcacef4f72f901b16cbab0dc81cfc7601a27a611e2e690a8';
+export const extensionRevision = '773b16cfe8128c2d4133d0a33ef9aa014706514f';
+export const extensionSha = '59d5d4f60933a11faeb9bc10cf812968753bd1ec5c1a9fe913e1f29e2bc6677f';
 export const statuses = ['pairing','attachment','foreground','deniedAccess','originPermission','firstRead','secondRead','coldReadback','cleanup'];
 export const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 export const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -15,6 +15,12 @@ const entries = [
 ];
 export const equalReference = (actual, expected) => actual && Object.keys(actual).length === keys.length && keys.every(key => uuid(actual[key]) && actual[key] === expected[key]);
 export const validOrigin = origin => origin === 'https://workshop.example';
+export function actionPopup(manifest, id) {
+  const leaf = manifest?.action?.default_popup;
+  if (id !== extensionId || typeof leaf !== 'string' || !/^[a-z0-9][a-z0-9_-]*\.html$/u.test(leaf)) return null;
+  return { leaf, url: new URL(leaf, `chrome-extension://${id}/`).href };
+}
+
 export const seederArgs = ['--ignored','--exact','--nocapture','campaign::retained_browser::tests::export_hosted_reader_fixture'];
 const seedMarker = 'KAREERO_SYNTHETIC_READER_SEED=';
 

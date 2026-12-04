@@ -34,7 +34,7 @@ function Require-Input([string]$Name, [string]$Sha256) {
 $chromeSha = 'e9cd3956ba93f37bd2f552cedd16ebcb9ef2d2260bae3ab22015aa51f25665f8'
 $puppeteerSha = '059b251260c5499581d308029e4a207102624d35f1390b6b0fdad6563f5d186d'
 $lockSha = '146aa385d5ab2014b46fa5e62d4650f38b58072a39244333ba8e76d81b5cf44e'
-$companionSha = 'c12d791ffec8c934fcacef4f72f901b16cbab0dc81cfc7601a27a611e2e690a8'
+$companionSha = '59d5d4f60933a11faeb9bc10cf812968753bd1ec5c1a9fe913e1f29e2bc6677f'
 $chrome = Require-Input 'chrome-win64/chrome.exe' $chromeSha
 [void](Require-Input 'puppeteer/package-lock.json' $lockSha)
 $puppeteer = Require-Input 'puppeteer/node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js' $puppeteerSha

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { equalReference, fixtures, peMachine, publication, references, seedReceipt, seederArgs, validOrigin } from './installed-chrome-reader-contract.mjs';
+import { actionPopup, equalReference, extensionId, fixtures, peMachine, publication, references, seedReceipt, seederArgs, validOrigin } from './installed-chrome-reader-contract.mjs';
 
 const origin = 'https://workshop.example';
 const id = value => `12345678-1234-4234-8234-${String(value).padStart(12,'0')}`;
@@ -33,6 +33,19 @@ test('loads the two pinned templates and substitutes only a synthetic HTTPS orig
   for (const unsafe of ['http://fixture.example','https://fixture.example:444','https://127.0.0.1','https://fixture.example/#path','https://jobsite.com','https://fixture.example']) {
     assert(!validOrigin(unsafe)); await assert.rejects(fixtures(unsafe));
   }
+});
+
+test('observes the manifest action popup for both layouts and refuses scope changes', () => {
+  const manifest = leaf => ({ action: { default_popup: leaf } });
+  const prefix = `chrome-extension://${extensionId}/`;
+  for (const leaf of ['approved-reader.html','browser-session.html']) {
+    assert.deepEqual(actionPopup(manifest(leaf),extensionId),{leaf,url:prefix+leaf});
+  }
+  for (const leaf of ['../approved-reader.html','folder/approved-reader.html','approved-reader.html?new','approved-reader.html#new',
+    'https://workshop.example/popup.html','//other.extension/approved-reader.html','approved-reader%2Ehtml','approved-reader.js',null]) {
+    assert.equal(actionPopup(manifest(leaf),extensionId),null);
+  }
+  assert.equal(actionPopup(manifest('approved-reader.html'),'a'.repeat(32)),null);
 });
 
 test('reports the machine from the PE header instead of the runner architecture', () => {

@@ -9,7 +9,7 @@ Use a fresh GitHub-hosted Windows ARM64 user with Node 24.18.1, the standard Kar
 | Downloaded product artifact | Four files from the successful package run. Match the exact public product revision, inner ZIP SHA-256, and identical internal and external `release.json`. |
 | `chrome-win64/chrome.exe` and its distribution files | Chrome for Testing 151.0.7922.47 win64. The official ZIP SHA-256 is `fc77bb98b550b7da23b14edfa282b59a022e7fdb075ac7625d2a5152ceb22396`. The PE is x64. Report the browser version and platform measured by the adapter. |
 | `puppeteer` | Install the reviewed lockfile with `npm ci --ignore-scripts`. Its pinned `puppeteer-core` 25.4.0 exposes the Chrome extension APIs used by the adapter. |
-| `companion.zip` | Reviewed Companion lineage `ecc6e46149ec08e1722d70a34bdb8fc3a0587d98`, exact SHA-256 `c12d791ffec8c934fcacef4f72f901b16cbab0dc81cfc7601a27a611e2e690a8`. Use a QA-approved runner input source. |
+| `companion.zip` | Reviewed public Companion revision `773b16cfe8128c2d4133d0a33ef9aa014706514f`, exact SHA-256 `59d5d4f60933a11faeb9bc10cf812968753bd1ec5c1a9fe913e1f29e2bc6677f`. Build it with that revision's approved listing reader packager. The driver validates the popup declared by the verified archive. |
 | `fixture-cert.pem` and `fixture-key.pem` | Certificate and matching leaf key for `workshop.example`. The disposable runner user already trusts the QA test issuer. Keep the key inside that run. Use the QA listener on loopback HTTPS port 443. |
 | `kareero_lib.exe` | ARM64 libtest binary compiled from the public product revision plus the reviewed test-only exporter. Record the composition commit and exact binary SHA-256. |
 
