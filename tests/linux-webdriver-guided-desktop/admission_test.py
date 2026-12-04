@@ -26,7 +26,8 @@ class AdmissionTests(unittest.TestCase):
             "transport": "TAURI_DRIVER", "appSha256": self.args.app_sha, "seedSha256": self.args.seed_sha,
             "nativeSha256": self.args.native_sha, "driverSha256": self.args.driver_sha,
             "webkitLibrarySha256": self.args.webkit_sha, "fixtureGoalSha256": "f" * 64,
-            "guidedControl": True, "coldRead": True, "normalClose": True, "loopbackOnly": True, "modelPosts": 0,
+            "guidedControl": True, "coldRead": True, "normalClose": True, "loopbackOnly": True,
+            "modelListenerClosed": True, "modelPosts": 0,
             "ax": "HEADING_SHOWING",
         }
 
@@ -40,12 +41,20 @@ class AdmissionTests(unittest.TestCase):
 
     def test_interface_refuses_incomplete_or_different_artifacts(self):
         for changed in ({"outcome": "INCOMPLETE"}, {"modelPosts": 1}, {"modelPosts": False},
+                        {"modelListenerClosed": False},
                         {"driverSha256": "9" * 64}, {"architecture": "aarch64"},
                         {"webkitLibrarySha256": "9" * 64}, {"coldRead": False}, {"extra": "withheld"}):
             with self.subTest(changed=changed):
                 self.write({**self.interface, **changed})
                 with self.assertRaises((AssertionError, KeyError, ValueError)):
                     admission.require_interface(self.log, self.args)
+
+    def test_listener_closure_receipt_is_required(self):
+        interface = self.interface.copy()
+        del interface["modelListenerClosed"]
+        self.write(interface)
+        with self.assertRaises(AssertionError):
+            admission.require_interface(self.log, self.args)
 
     def test_interface_refuses_absent_or_duplicate_handback_and_receipts(self):
         self.write(self.interface, close=False)
@@ -69,7 +78,8 @@ class AdmissionTests(unittest.TestCase):
     def live_receipt(self):
         result = {key: "1" * 64 for key in project.DIGESTS}
         return {**result, **project.IDENTITY, "phase": "COMPLETE", "outcome": "PASS", "modelPosts": 1,
-                "coldRead": True, "normalClose": True, "workerClosed": True, "loopbackOnly": True, "turnStatus": "COMPLETE",
+                "coldRead": True, "normalClose": True, "workerClosed": True, "loopbackOnly": True,
+                "reviewVisible": True, "turnStatus": "COMPLETE",
                 "modelSha256": ev.MODEL_SHA, "runtimeArchiveSha256": RUNTIME_ARCHIVE_SHA,
                 "runtimeElfSha256": RUNTIME_ELF_SHA,
                 "appSha256": self.args.app_sha, "driverSha256": self.args.driver_sha,
@@ -89,7 +99,7 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(self.projection()["outcome"], "INCOMPLETE")
         for changed in ({"fixtureGoalSha256": self.interface["fixtureGoalSha256"]},
                         {"driverSha256": "9" * 64}, {"interfaceSha256": "9" * 64},
-                        {"modelSha256": "9" * 64}, {"workerClosed": False}):
+                        {"modelSha256": "9" * 64}, {"workerClosed": False}, {"reviewVisible": False}):
             with self.subTest(changed=changed):
                 self.write({**result, **changed})
                 with self.assertRaises(AssertionError):

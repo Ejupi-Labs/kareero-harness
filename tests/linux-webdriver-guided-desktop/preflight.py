@@ -8,8 +8,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess as sp
-from threading import Thread
+from threading import Condition, Thread
 import time
 from urllib.parse import urlsplit
 
@@ -251,28 +252,66 @@ def prove_display():
     assert "window id" in command("xprop", "-root", "_NET_SUPPORTING_WM_CHECK")
 
 
+class RefusalHandler(BaseHTTPRequestHandler):
+    def log_message(self, _format, *_args):
+        pass
+
+    def do_POST(self):
+        with self.server.drained:
+            self.server.posts += 1
+        self.send_response(503)
+        self.end_headers()
+
+
+class RefusalServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, port):
+        super().__init__(("127.0.0.1", port), RefusalHandler)
+        self.socket.settimeout(0.25)
+        self.drained = Condition()
+        self.pending = set()
+        self.posts = 0
+
+    def get_request(self):
+        request, address = super().get_request()
+        request.settimeout(2)
+        with self.drained:
+            self.pending.add(request)
+        return request, address
+
+    def shutdown_request(self, request):
+        try:
+            super().shutdown_request(request)
+        finally:
+            with self.drained:
+                self.pending.remove(request)
+                self.drained.notify_all()
+
+    def drain(self, timeout):
+        with self.drained:
+            if self.drained.wait_for(lambda: not self.pending, timeout):
+                return
+            for request in self.pending:
+                with suppress(OSError):
+                    request.shutdown(socket.SHUT_RDWR)
+            self.drained.wait_for(lambda: not self.pending, 1)
+        raise RuntimeError("model refusal handlers did not settle")
+
+
 @contextmanager
-def refuse_model_requests():
-    posts = []
-
-    class Refuse(BaseHTTPRequestHandler):
-        def log_message(self, _format, *_args):
-            pass
-
-        def do_POST(self):
-            posts.append(True)
-            self.send_response(503)
-            self.end_headers()
-
-    with ThreadingHTTPServer(("127.0.0.1", ev.PORT), Refuse) as server:
-        thread = Thread(target=server.serve_forever)
+def refuse_model_requests(port=ev.PORT, drain_timeout=3):
+    with RefusalServer(port) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
         thread.start()
         try:
-            yield posts
+            yield server
         finally:
             server.shutdown()
+            server.server_close()
             thread.join(3)
             assert not thread.is_alive()
+            server.drain(drain_timeout)
 
 
 @contextmanager
@@ -323,7 +362,8 @@ def session(args, report, data, other_listeners=()):
                 window.call("DELETE", "")
     finally:
         assert run.stop(child)
-        assert run.listeners() == other_listeners
+        # The intermediary can exit while the native driver is still releasing its socket.
+        wait_for(lambda: run.listeners() == other_listeners, 3)
 
 
 def accessibility(world):
@@ -433,7 +473,7 @@ def observe(args, report):
     storage = profile / "goals.sqlite3"
     key = storage.stat().st_dev, storage.stat().st_ino
     prove_display()
-    with refuse_model_requests() as posts:
+    with refuse_model_requests() as refusal:
         with session(args, report, data, {f"127.0.0.1:{ev.PORT}"}) as window:
             prove_webkit(window, report, args.webkit_sha)
             open_goal(window, report, args.accessibility)
@@ -453,9 +493,11 @@ def observe(args, report):
         prove_store(profile, identity)
         assert (storage.stat().st_dev, storage.stat().st_ino) == key
         report["coldRead"] = True
-        assert not posts
-        report["modelPosts"] = 0
+        report["phase"] = "MODEL_LISTENER_DRAIN"
     assert not run.listeners()
+    report["modelListenerClosed"] = True
+    report["modelPosts"] = refusal.posts
+    assert refusal.posts == 0
 
 
 def artifact_arguments(parser):

@@ -27,10 +27,12 @@ def prepare_review(window):
     window.type_text("#agent-model-search-terms", ev.TERMS)
     window.click("button", "Review model request")
     window.element(".agent-review h3", "Review model request")
-    window.element(".agent-review p", "This request goes to the local model on this device.")
+    window.show(".agent-review p", "This request goes to the local model on this device.")
     for value in (ev.ALIAS, f"127.0.0.1:{ev.PORT}", ev.INSTRUCTION,
                   "Search saved vacancies for this goal", ev.TERMS):
-        window.element(".agent-review dd", value)
+        window.show(".agent-review dd", value)
+    window.show(".agent-review p", "The model receives your instruction and the bounded local search result. "
+                "Use the saved assessment to compare a vacancy with your confirmed evidence.")
     window.element(".agent-review button", "Ask the agent")
 
 
@@ -71,6 +73,7 @@ def observe(args, report):
             open_goal(window, report)
             report["phase"] = "REQUEST_REVIEW"
             prepare_review(window)
+            report["reviewVisible"] = True
             assert observed.attempts == observed.forwarded == 0
             report["phase"] = "ASK"
             window.click(".agent-review button", "Ask the agent")

@@ -21,7 +21,7 @@ PHASES = {
     "SAVED_GOAL_OPEN", "AGENT_OPEN", "REQUEST_REVIEW", "ASK", "TURN", "VISIBLE_RESULT", "FIRST_CLOSE",
     "WORKER_CLOSE", "COLD_RESULT", "COLD_CLOSE", "CHECKER", "COMPLETE",
 }
-FLAGS = {"coldRead", "normalClose", "workerClosed", "loopbackOnly"}
+FLAGS = {"coldRead", "normalClose", "workerClosed", "loopbackOnly", "reviewVisible"}
 IDENTITY = {"schema": SCHEMA, "revision": ev.REVISION, "tree": ev.TREE,
             "architecture": "x86_64", "transport": "REAL_LOCAL_MODEL"}
 ENUMS = {

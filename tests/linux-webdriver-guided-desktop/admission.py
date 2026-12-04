@@ -15,7 +15,7 @@ AX_OUTCOMES = {"HEADING_SHOWING", "HEADING_NOT_SHOWING", "REGISTRY_UNAVAILABLE",
 PHASES = {"ISOLATION", "INSTALL_IDENTITY", "NATIVE_SEED", "DRIVER_START", "WEBDRIVER_SESSION",
           "OWNED_WINDOW", "WEBKIT_BINDING", "TODAY_VISIBLE", "SAVED_GOAL_VISIBLE",
           "SAVED_GOAL_OPEN", "AGENT_OPEN", "GUIDED_CONTROL", "FIRST_CLOSE", "COLD_GOAL_VISIBLE",
-          "COLD_CLOSE", "COMPLETE"}
+          "COLD_CLOSE", "MODEL_LISTENER_DRAIN", "COMPLETE"}
 
 
 def read_lines(log):
@@ -53,7 +53,7 @@ def require_interface(log, args, *, controlled=False):
     }
     if args.driver:
         expected["driverSha256"] = args.driver_sha
-    flags = {"guidedControl", "normalClose", "coldRead", "loopbackOnly"}
+    flags = {"guidedControl", "normalClose", "coldRead", "loopbackOnly", "modelListenerClosed"}
     assert set(receipt) - {"ax"} == set(expected) | flags | {"modelPosts", "fixtureGoalSha256"}
     assert all(receipt[key] == value for key, value in expected.items())
     assert all(receipt[key] is True for key in flags)
@@ -77,6 +77,8 @@ def incomplete(log):
             result["savedDom"] = receipt["savedDom"]
         if receipt.get("ax") in AX_OUTCOMES:
             result["ax"] = receipt["ax"]
+        if receipt.get("modelListenerClosed") is True and type(receipt.get("modelPosts")) is int:
+            result.update(modelListenerClosed=True, modelPosts=receipt["modelPosts"])
     return result
 
 
