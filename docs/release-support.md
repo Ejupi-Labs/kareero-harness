@@ -17,6 +17,8 @@ A historical check applies to its recorded build. A release must cite the exact 
 
 The observations below use the application source at `6d5ab9f82c295ea286f0691b6e0643a9821450a4`. Fourteen of the fifteen required qualification steps passed on their recorded artifacts. The useful local model reply remains incomplete. The optional installed standard-user window check remains unmeasured. [Public candidate revision](https://github.com/Ejupi-Labs/kareero-harness/commit/6d5ab9f82c295ea286f0691b6e0643a9821450a4)
 
+The product code and tests at main revision `f4f800285c2fe66688eaaca80286b5d821f7a0a1` match the measured source. The Git diff contains only the README, the terminal-connection specification and the terminal user guide. The observations remain pinned to the revision that was built and run. [Main revision](https://github.com/Ejupi-Labs/kareero-harness/commit/f4f800285c2fe66688eaaca80286b5d821f7a0a1)
+
 ### Career journeys and controlled applications
 
 On Linux ARM64, Chrome delivered one reviewed synthetic Odoo listing. The same record and receipt survived **Review later**, reopening, an explicit link to the selected goal and a second reopening. This was a browser-to-inbox transfer.
