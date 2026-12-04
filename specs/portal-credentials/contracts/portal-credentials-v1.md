@@ -17,6 +17,8 @@ This contract accompanies [the draft spec](../spec.md). The feature owner, integ
 
 ## Settings commands
 
+The [inventory and Unix terminal contract](inventory-and-terminal.md) defines the bounded inventory page and the installed local management route.
+
 Use the bundled main window's named Tauri permission and explicit native command registration. The strict input shapes below use camel case. `expectedRevision` always refers to the displayed revision. `mutationId` is an opaque caller-generated correlation ID for one exact user action. A repeated ID may report the same outcome, and cannot acquire a second native prompt or change another account.
 
 | Command | Request | Result |
