@@ -4,6 +4,7 @@ mod application_followup;
 mod application_followup_commands;
 mod application_packet;
 mod assessment_store;
+pub mod campaign;
 mod controlled_portal;
 mod direction_comparison;
 mod draft_commands;

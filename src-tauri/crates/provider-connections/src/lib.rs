@@ -4,8 +4,11 @@
 pub mod actions;
 pub mod config;
 pub mod copilot;
+pub mod discovery;
+pub mod discovery_diagnostics;
 pub mod generation;
 pub mod gmail;
+pub mod greenhouse;
 pub mod oauth;
 pub mod vault;
 
