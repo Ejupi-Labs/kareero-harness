@@ -249,6 +249,7 @@ pub fn run() {
         .manage(model_proposals::ModelReviews::default())
         .manage(vacancy_commands::VacancyCommands::default())
         .manage(application_commands::Reviews::default())
+        .manage(portal_credentials::PreparationReviews::default())
         .manage(Arc::new(application_packet::PacketReviews::default()))
         .setup(|app| {
             schedule_commands::start(app)?;
@@ -275,6 +276,15 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            portal_credentials::portal_credentials_list,
+            portal_credentials::portal_credentials_check,
+            portal_credentials::portal_credentials_add,
+            portal_credentials::portal_credentials_replace,
+            portal_credentials::portal_credentials_set_enabled,
+            portal_credentials::portal_credentials_set_policy,
+            portal_credentials::portal_credentials_remove,
+            portal_credentials::portal_credentials_review_preparation,
+            portal_credentials::portal_credentials_stage_registration,
             provider_connection_commands::list_provider_connections,
             provider_connection_commands::get_provider_catalog_state,
             provider_connection_actions::configure_provider_connection,

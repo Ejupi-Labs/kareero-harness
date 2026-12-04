@@ -1,5 +1,6 @@
 import './styles.css';
 import { createConnectionSettings, createNativeConnectionSettingsService } from './connection-settings';
+import { createPortalCredentialSettings } from './portal-credentials';
 import { createNativeConnectionStatusReader } from './local-connection-status';
 import { createNativeConnectionActions } from './native-connection-actions';
 import { mountAgentSession, type AgentView } from './agent-session';
@@ -36,7 +37,7 @@ type AgentRoute = { kind: 'agent'; from: Detail; goal: Goal; view: AgentView };
 type AgentTool = { kind: 'panta' } | { kind: 'assessment' | 'packet'; vacancyId: string };
 type AgentToolRoute = { kind: 'agent-tool'; from: AgentRoute; tool: AgentTool };
 type WorkRoute = { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | Detail | AgentRoute | AgentToolRoute;
-type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' }) & { from: WorkRoute; focus: string | null; direct: boolean };
+type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' }) & { from: WorkRoute; focus: string | null; direct: boolean };
 type Route = WorkRoute | SettingsRoute;
 type Mounted = { dispose(): void };
 type Draft = {
@@ -158,6 +159,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     makeRequestId: makeId,
   });
   let connectionsMounted = false;
+  const portalScreen = createPortalCredentialSettings({
+    onBack: () => {
+      if (route.kind !== 'portal-passwords') return;
+      route = { ...route, kind: 'settings' };
+      render('open-portal-passwords');
+    },
+  });
+  let portalMounted = false;
   let goalListings: ReturnType<typeof mountGoalBrowserListings> | null = null;
 
   function announce(message: string) {
@@ -271,7 +280,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     let oldKey = active instanceof HTMLElement && content.contains(active) ? active.dataset.focus ?? null : null;
     const selection: [number | null, number | null] | undefined = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : undefined;
     shell.dataset.route = route.kind;
-    for (const [control, activePage] of [[todayNav, route.kind === 'today'], [settingsNav, route.kind === 'settings' || route.kind === 'connections']] as const) {
+    for (const [control, activePage] of [[todayNav, route.kind === 'today'], [settingsNav, route.kind === 'settings' || route.kind === 'connections' || route.kind === 'portal-passwords']] as const) {
       control.className = activePage ? 'nav-current' : 'nav-link';
       if (activePage) control.setAttribute('aria-current', 'page');
       else control.removeAttribute('aria-current');
@@ -279,6 +288,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (agentSession && route.kind !== 'agent') { agentSession.dispose(); agentSession = null; }
     if (agentTool && route.kind !== 'agent-tool') { agentTool.dispose(); agentTool = null; }
     if (connectionsMounted && route.kind !== 'connections') { connectionScreen.unmount(); connectionsMounted = false; }
+    if (portalMounted && route.kind !== 'portal-passwords') { portalScreen.unmount(); portalMounted = false; }
     if (directionsMounted && route.kind !== 'directions') { directions.unmount(); directionsMounted = false; }
     if (inbox && route.kind !== 'inbox') { inbox.dispose(); inbox = null; }
     if (manualListings && route.kind !== 'listings') { manualListings.dispose(); manualListings = null; }
@@ -304,6 +314,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     if (route.kind === 'agent-tool') {
       if (!agentTool) agentTool = mountAgentTool(route);
+      return;
+    }
+    if (route.kind === 'portal-passwords') {
+      if (!portalMounted) {
+        content.replaceChildren();
+        portalScreen.mount(content);
+        portalMounted = true;
+      }
       return;
     }
     if (route.kind === 'connections') {
@@ -345,7 +363,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     if (route.kind === 'settings') {
       content.innerHTML = '<section class="detail"><h1 tabindex="-1" data-focus="settings-heading">Settings</h1><div class="actions form-actions">'
-        + button('Connections', 'open-connections') + button('Back', 'back-settings', { secondary: true }) + '</div></section>';
+        + button('Connections', 'open-connections') + button('Portal passwords', 'open-portal-passwords')
+        + button('Back', 'back-settings', { secondary: true }) + '</div></section>';
       restoreFocus(focus ?? 'settings-heading');
       return;
     }
@@ -516,7 +535,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
 
   function openSettings(kind: SettingsRoute['kind'] = 'settings') {
     const from = route;
-    if (from.kind === 'settings' || from.kind === 'connections') return;
+    if (from.kind === 'settings' || from.kind === 'connections' || from.kind === 'portal-passwords') return;
     const active = doc.activeElement;
     const focus = active instanceof HTMLElement ? active.dataset.focus ?? null : null;
     leaveCurrentGoal(() => {
@@ -528,7 +547,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   }
 
   function leaveSettings() {
-    if (route.kind !== 'settings' && route.kind !== 'connections') return;
+    if (route.kind !== 'settings' && route.kind !== 'connections' && route.kind !== 'portal-passwords') return;
     const { from, focus } = route;
     epoch++;
     route = from;
@@ -693,6 +712,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       case 'open-connections':
         if (route.kind === 'settings') { route = { ...route, kind: 'connections' }; render('settings-heading'); }
         break;
+      case 'open-portal-passwords':
+        if (route.kind === 'settings') { route = { ...route, kind: 'portal-passwords' }; render(); }
+        break;
       case 'back-settings': leaveSettings(); break;
       case 'browser-inbox': openInbox(); break;
       case 'listings': openListingRoute('listings'); break;
@@ -749,6 +771,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     agentSession?.dispose();
     agentTool?.dispose();
     connectionScreen.dispose();
+    portalScreen.dispose();
     directions.unmount();
     search.dispose();
     profile.dispose();
