@@ -29,6 +29,7 @@ mod packet_commands;
 mod packet_export;
 mod packet_store;
 mod portal_checkpoint;
+pub mod portal_credentials;
 pub mod profile_fact_store;
 pub mod profile_facts;
 mod provider_connection_actions;

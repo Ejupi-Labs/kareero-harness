@@ -39,6 +39,8 @@ Local statuses use `unchecked`, `present`, `missing`, `unavailable` and `cleanup
 
 ## Native runtime contract
 
+Use `portal_credentials::read_policy(profile, reference, expected_revision)` for the first native policy snapshot. It uses the catalog in read-only mode and returns the bounded credential metadata with an unchecked local slot status. It does not open the OS store. The runtime verifies the exact identity against the action it is reviewing and owns the final authority and blocker shown for each action. [Identity vectors](vectors/identity-v1.json) cover canonicalization and scope matching.
+
 This in-process seam is available only to the trusted native runtime and returns no password. Each request resolves the expected identity from the reviewed intent. At use, match it against the current vault revision and live browser evidence. Every mutating or disclosure operation has a distinct native authority decision and action reference. The runtime remains the authoritative claim issuer for browser effects and serializes claims with current revocation and budgets.
 
 | Operation | Inputs beyond the authority context | Outcome |

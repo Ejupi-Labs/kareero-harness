@@ -1,0 +1,364 @@
+use super::types::*;
+use crate::store_file::{StoreFile, directory_exists};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io::ErrorKind;
+use std::path::Path;
+use std::time::Duration;
+
+const DATABASE: &str = "credentials.sqlite3";
+const LEASE: &str = "credentials.lock";
+pub const CAPACITY: usize = 128;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    pub id: String,
+    pub identity: Identity,
+    pub revision: u32,
+    pub enabled: bool,
+    pub policy: Policy,
+    pub registration: RegistrationStatus,
+    pub attempt_ref: Option<String>,
+    pub slot: Option<String>,
+    pub pending_slot: Option<String>,
+    pub retired_slot: Option<String>,
+    pub removed: bool,
+}
+
+impl Entry {
+    pub fn public(&self, status: LocalStatus) -> Credential {
+        Credential {
+            credential_ref: self.id.clone(),
+            credential_revision: self.revision,
+            identity: self.identity.clone(),
+            enabled: self.enabled && !self.removed && self.slot.is_some(),
+            local_status: if self.retired_slot.is_some() {
+                LocalStatus::CleanupPending
+            } else {
+                status
+            },
+            registration_status: if self.slot.is_some() {
+                self.registration
+            } else {
+                RegistrationStatus::None
+            },
+            last_sign_in_status: "unchecked",
+            policy: self.policy.clone(),
+            write_pending: self.pending_slot.is_some(),
+        }
+    }
+
+    pub fn advance(&mut self) -> Result<()> {
+        self.revision = self.revision.checked_add(1).ok_or(Failure::Unavailable)?;
+        Ok(())
+    }
+
+    fn decode(encoded: String) -> Result<Self> {
+        let row: Self = serde_json::from_str(&encoded).map_err(|_| Failure::Unavailable)?;
+        if id(&row.id).is_err()
+            || row.identity.clone().canonical().as_ref() != Ok(&row.identity)
+            || row.revision == 0
+            || [
+                &row.slot,
+                &row.pending_slot,
+                &row.retired_slot,
+                &row.attempt_ref,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|reference| id(reference).is_err())
+            || (row.removed && (row.slot.is_some() || row.pending_slot.is_some() || row.enabled))
+        {
+            return Err(Failure::Unavailable);
+        }
+        Ok(row)
+    }
+}
+
+pub struct Store {
+    database: Connection,
+    file: StoreFile,
+    lease_file: Option<StoreFile>,
+    _lease: Option<File>,
+}
+
+fn new_file(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+fn exists(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => Ok(true),
+        Ok(_) => Err(Failure::Unavailable),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(Failure::Unavailable),
+    }
+}
+
+fn acquire(root: &Path) -> Result<(File, StoreFile)> {
+    let path = root.join(LEASE);
+    let handle = match new_file(&path) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            let bound = StoreFile::bind(root, LEASE, true).map_err(|_| Failure::Unavailable)?;
+            let handle = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .map_err(|_| Failure::Unavailable)?;
+            if !bound
+                .matches_handle(&handle)
+                .map_err(|_| Failure::Unavailable)?
+            {
+                return Err(Failure::Unavailable);
+            }
+            handle
+        }
+        Err(_) => return Err(Failure::Unavailable),
+    };
+    let bound = StoreFile::bind(root, LEASE, true).map_err(|_| Failure::Unavailable)?;
+    if !bound
+        .matches_handle(&handle)
+        .map_err(|_| Failure::Unavailable)?
+    {
+        return Err(Failure::Unavailable);
+    }
+    handle.try_lock().map_err(|_| Failure::Unavailable)?;
+    Ok((handle, bound))
+}
+
+impl Store {
+    pub fn open(profile: &Path, write: bool) -> Result<Option<Self>> {
+        let root = profile.join("portal-credentials");
+        if !profile.is_absolute() {
+            return Err(Failure::Unavailable);
+        }
+        if !directory_exists(&root).map_err(|_| Failure::Unavailable)? {
+            if !write {
+                return Ok(None);
+            }
+            fs::create_dir_all(profile).map_err(|_| Failure::Unavailable)?;
+            if !directory_exists(profile).map_err(|_| Failure::Unavailable)? {
+                return Err(Failure::Unavailable);
+            }
+            #[cfg(not(unix))]
+            let builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            let builder = {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut builder = fs::DirBuilder::new();
+                builder.mode(0o700);
+                builder
+            };
+            match builder.create(&root) {
+                Ok(()) => (),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
+                Err(_) => return Err(Failure::Unavailable),
+            }
+        }
+        let (lease, lease_file) = if write {
+            let (lease, binding) = acquire(&root)?;
+            (Some(lease), Some(binding))
+        } else {
+            (None, None)
+        };
+        let path = root.join(DATABASE);
+        let create = !exists(&path)?;
+        if create {
+            for suffix in ["-journal", "-wal", "-shm"] {
+                if exists(&root.join(format!("{DATABASE}{suffix}")))? {
+                    return Err(Failure::Unavailable);
+                }
+            }
+            if !write {
+                return Ok(None);
+            }
+            new_file(&path).map_err(|_| Failure::Unavailable)?;
+        }
+        let file = StoreFile::bind(&root, DATABASE, true).map_err(|_| Failure::Unavailable)?;
+        if exists(&root.join(format!("{DATABASE}-journal")))? {
+            StoreFile::bind(&root, &format!("{DATABASE}-journal"), true)
+                .map_err(|_| Failure::Unavailable)?;
+        }
+        let flags = OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | if write {
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+            } else {
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+            };
+        #[cfg(windows)]
+        file.rollback_header(write)
+            .map_err(|_| Failure::Unavailable)?;
+        let database = Connection::open_with_flags(&path, flags)?;
+        #[cfg(unix)]
+        file.rollback_header(&database, write)
+            .map_err(|_| Failure::Unavailable)?;
+        database.busy_timeout(Duration::from_secs(2))?;
+        let journal: String =
+            database.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        if !journal.eq_ignore_ascii_case("delete") {
+            return Err(Failure::Unavailable);
+        }
+
+        // A crash after allocating the empty file can resume initialization under the lease.
+        let version: u32 = database.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if write {
+            database.execute_batch("PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;")?;
+            if version == 0 {
+                let objects: u32 =
+                    database
+                        .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
+                if objects != 0 {
+                    return Err(Failure::Unavailable);
+                }
+                database.execute_batch(
+                    "BEGIN IMMEDIATE;
+                    CREATE TABLE credentials(
+                        id TEXT PRIMARY KEY, origin TEXT NOT NULL, realm TEXT NOT NULL,
+                        account TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(origin, realm, account)
+                    );
+                    CREATE TABLE taken_mutations(id TEXT PRIMARY KEY);
+                    PRAGMA user_version=1;
+                    COMMIT;",
+                )?;
+            }
+        }
+        let version: u32 = database.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version != 1 {
+            return Err(Failure::Unavailable);
+        }
+        let store = Self {
+            database,
+            file,
+            lease_file,
+            _lease: lease,
+        };
+        store.recheck()?;
+        Ok(Some(store))
+    }
+
+    fn recheck(&self) -> Result<()> {
+        if let Some(binding) = &self.lease_file {
+            binding.recheck().map_err(|_| Failure::Unavailable)?;
+        }
+        self.file.recheck().map_err(|_| Failure::Unavailable)
+    }
+
+    pub fn inventory(&self) -> Result<Vec<Entry>> {
+        self.recheck()?;
+        let mut query = self
+            .database
+            .prepare("SELECT body FROM credentials ORDER BY origin, realm, account LIMIT 129")?;
+        let rows = query
+            .query_map([], |row| row.get(0))?
+            .map(|row| Entry::decode(row?))
+            .collect::<Result<Vec<_>>>()?;
+        if rows.len() > CAPACITY {
+            return Err(Failure::Unavailable);
+        }
+        self.recheck()?;
+        Ok(rows)
+    }
+
+    pub fn by_id(&self, reference: &str) -> Result<Option<Entry>> {
+        self.recheck()?;
+        id(reference)?;
+        let value: Option<String> = self
+            .database
+            .query_row(
+                "SELECT body FROM credentials WHERE id=?1",
+                [reference],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let entry = value.map(Entry::decode).transpose()?;
+        if entry.as_ref().is_some_and(|entry| entry.id != reference) {
+            return Err(Failure::Unavailable);
+        }
+        Ok(entry)
+    }
+
+    pub fn contains(&self, identity: &Identity) -> Result<bool> {
+        self.recheck()?;
+        let result = self
+            .database
+            .query_row(
+                "SELECT 1 FROM credentials WHERE origin=?1 AND realm=?2 AND account=?3",
+                params![identity.origin, identity.realm.key(), identity.account],
+                |_| Ok(()),
+            )
+            .optional()?;
+        Ok(result.is_some())
+    }
+
+    pub fn count(&self) -> Result<u32> {
+        self.database
+            .query_row("SELECT count(*) FROM credentials", [], |row| row.get(0))
+            .map_err(Into::into)
+    }
+
+    pub fn fresh_mutation(&self, mutation: &str) -> Result<()> {
+        id(mutation)?;
+        if self
+            .database
+            .query_row(
+                "SELECT 1 FROM taken_mutations WHERE id=?1",
+                [mutation],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
+        {
+            return Err(Failure::Conflict);
+        }
+        Ok(())
+    }
+
+    pub fn take_prompt(&self, mutation: &str) -> Result<()> {
+        self.recheck()?;
+        self.database
+            .execute("INSERT INTO taken_mutations(id) VALUES (?1)", [mutation])?;
+        self.recheck()
+    }
+
+    pub fn save(&mut self, entry: &Entry, mutation: Option<&str>) -> Result<()> {
+        self.recheck()?;
+        let body = serde_json::to_string(entry).map_err(|_| Failure::Unavailable)?;
+        let tx = self
+            .database
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(mutation) = mutation {
+            tx.execute("INSERT INTO taken_mutations(id) VALUES (?1)", [mutation])?;
+        }
+        tx.execute(
+            "INSERT INTO credentials (id, origin, realm, account, body) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+            params![
+                entry.id,
+                entry.identity.origin,
+                entry.identity.realm.key(),
+                entry.identity.account,
+                body
+            ],
+        )?;
+        tx.commit()?;
+        self.recheck()
+    }
+
+    pub fn remove(&mut self, reference: &str) -> Result<()> {
+        self.recheck()?;
+        self.database
+            .execute("DELETE FROM credentials WHERE id=?1", [reference])?;
+        self.recheck()
+    }
+}
