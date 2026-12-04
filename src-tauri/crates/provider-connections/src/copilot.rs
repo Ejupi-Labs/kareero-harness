@@ -318,7 +318,7 @@ async fn verify_client(client: &Client) -> Result<VerifiedAuthentication> {
         .await
         .map_err(|_| Failure::Unavailable)?;
     if !auth.is_authenticated
-        || !matches!(auth.auth_type.as_deref(), Some("user" | "gh-cli"))
+        || auth.auth_type.as_deref() != Some("gh-cli")
         || !matches!(
             auth.host.as_deref(),
             Some("github.com" | "https://github.com")
@@ -326,16 +326,11 @@ async fn verify_client(client: &Client) -> Result<VerifiedAuthentication> {
     {
         return Err(Failure::Refused);
     }
-    let method = match auth.auth_type.as_deref() {
-        Some("user") => "user",
-        Some("gh-cli") => "ghCli",
-        _ => return Err(Failure::Refused),
-    };
     let label = auth.login.filter(|value| {
         !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
     });
     Ok(VerifiedAuthentication {
-        method,
+        method: "ghCli",
         account_label: label,
         runtime_version: EXPECTED_RUNTIME_VERSION,
     })
@@ -694,6 +689,7 @@ mod tests {
             (true, "gh-cli", "github.com", true),
             (false, "gh-cli", "github.com", false),
             (true, "env", "github.com", false),
+            (true, "user", "github.com", false),
             (true, "gh-cli", "example.invalid", false),
         ] {
             let directory = tempfile::tempdir().unwrap();
@@ -767,56 +763,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reported_environment_auth_never_reaches_a_model_turn() {
-        let directory = tempfile::tempdir().unwrap();
-        let (client_io, server_io) = tokio::io::duplex(8192);
-        let (client_read, client_write) = tokio::io::split(client_io);
-        let (server_read, mut server_write) = tokio::io::split(server_io);
-        let client = Client::from_streams(
-            ClientMode::Empty,
-            client_read,
-            client_write,
-            directory.path().to_owned(),
-        )
-        .unwrap();
-        let server = tokio::spawn(async move {
-            let mut reader = BufReader::new(server_read);
-            for expected in ["status.get", "auth.getStatus"] {
-                let mut header = String::new();
-                reader.read_line(&mut header).await.unwrap();
-                let length: usize = header
-                    .trim()
-                    .strip_prefix("Content-Length: ")
-                    .unwrap()
-                    .parse()
+    async fn undocumented_auth_never_reaches_a_model_turn() {
+        for auth_type in ["env", "user"] {
+            let directory = tempfile::tempdir().unwrap();
+            let (client_io, server_io) = tokio::io::duplex(8192);
+            let (client_read, client_write) = tokio::io::split(client_io);
+            let (server_read, mut server_write) = tokio::io::split(server_io);
+            let client = Client::from_streams(
+                ClientMode::Empty,
+                client_read,
+                client_write,
+                directory.path().to_owned(),
+            )
+            .unwrap();
+            let server = tokio::spawn(async move {
+                let mut reader = BufReader::new(server_read);
+                for expected in ["status.get", "auth.getStatus"] {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).await.unwrap();
+                    let length: usize = header
+                        .trim()
+                        .strip_prefix("Content-Length: ")
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    let mut blank = String::new();
+                    reader.read_line(&mut blank).await.unwrap();
+                    let mut data = vec![0; length];
+                    reader.read_exact(&mut data).await.unwrap();
+                    let request: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                    assert_eq!(request["method"], expected);
+                    let payload = if expected == "status.get" {
+                        json!({"version": EXPECTED_RUNTIME_VERSION, "protocolVersion":copilot_sdk::SDK_PROTOCOL_VERSION})
+                    } else {
+                        json!({"isAuthenticated":true,"authType":auth_type,"host":"github.com"})
+                    };
+                    let encoded = serde_json::to_vec(
+                        &json!({"jsonrpc":"2.0","id":request["id"],"result":payload}),
+                    )
                     .unwrap();
-                let mut blank = String::new();
-                reader.read_line(&mut blank).await.unwrap();
-                let mut data = vec![0; length];
-                reader.read_exact(&mut data).await.unwrap();
-                let request: serde_json::Value = serde_json::from_slice(&data).unwrap();
-                assert_eq!(request["method"], expected);
-                let payload = if expected == "status.get" {
-                    json!({"version": EXPECTED_RUNTIME_VERSION, "protocolVersion":copilot_sdk::SDK_PROTOCOL_VERSION})
-                } else {
-                    json!({"isAuthenticated":true,"authType":"env","host":"github.com"})
-                };
-                let encoded = serde_json::to_vec(
-                    &json!({"jsonrpc":"2.0","id":request["id"],"result":payload}),
-                )
-                .unwrap();
-                server_write
-                    .write_all(format!("Content-Length: {}\r\n\r\n", encoded.len()).as_bytes())
-                    .await
-                    .unwrap();
-                server_write.write_all(&encoded).await.unwrap();
-            }
-        });
-        assert_eq!(
-            run(&client, "synthetic-model", "{}", "JSON only").await,
-            Err(Failure::Refused)
-        );
-        server.await.unwrap();
+                    server_write
+                        .write_all(format!("Content-Length: {}\r\n\r\n", encoded.len()).as_bytes())
+                        .await
+                        .unwrap();
+                    server_write.write_all(&encoded).await.unwrap();
+                }
+            });
+            assert_eq!(
+                run(&client, "synthetic-model", "{}", "JSON only").await,
+                Err(Failure::Refused)
+            );
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]
