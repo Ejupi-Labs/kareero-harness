@@ -102,6 +102,13 @@ def select_account(terminal):
     terminal.send(b"1")
 
 
+def check_present(executable, canaries):
+    with Terminal(executable, "check", canaries) as terminal:
+        select_account(terminal)
+        terminal.expect("Password available in the system credential store.")
+        terminal.wait()
+
+
 def manage(executable):
     canaries = [secrets.token_urlsafe(24).encode("ascii") for _ in range(2)]
     try:
@@ -112,8 +119,8 @@ def manage(executable):
             terminal.expect("Password available in the system credential store.")
             terminal.wait()
 
+        check_present(executable, canaries)
         for verb, status in (
-            ("check", "Password available in the system credential store."),
             ("disable", "Local sign-in disabled."),
             ("enable", "Local sign-in enabled."),
             ("replace", "Password available in the system credential store."),
@@ -126,6 +133,8 @@ def manage(executable):
                 terminal.expect(status)
                 terminal.wait()
 
+        # A check reports cleanup pending unless the retired password is absent.
+        check_present(executable, canaries)
         for answer in (b"no", b"yes"):
             with Terminal(executable, "remove", canaries) as terminal:
                 select_account(terminal)
@@ -134,6 +143,8 @@ def manage(executable):
                 if answer == b"yes":
                     terminal.expect("Local sign-in removed.")
                 terminal.wait()
+            if answer == b"no":
+                check_present(executable, canaries)
         with Terminal(executable, "list", canaries) as terminal:
             terminal.expect("Search by site")
             terminal.send(b"")
@@ -161,10 +172,44 @@ def manage(executable):
         raise
 
 
+def verify_source(root, expected):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+
+    if expected != git("rev-parse", "HEAD") or git("status", "--porcelain"):
+        raise RuntimeError("qualification needs a clean checkout of the exact source pin")
+
+
+def verify_macos(executable, target):
+    from macos_keychain import CustodyError, disposable_keychain
+
+    lifecycle = "not run"
+    try:
+        with disposable_keychain(target):
+            try:
+                manage(executable)
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                lifecycle = "failed"
+            else:
+                lifecycle = "passed"
+    except CustodyError as error:
+        print(f"Portal terminal lifecycle {lifecycle}.", file=sys.stderr)
+        raise SystemExit(f"Temporary Keychain custody failed. {error}.") from None
+    except OSError:
+        raise SystemExit("Temporary Keychain custody unavailable.") from None
+
+    print("Temporary Keychain preferences restored and temporary file removed.")
+    if lifecycle != "passed":
+        raise SystemExit(f"Portal terminal lifecycle {lifecycle}.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target-dir", type=Path, required=True,
                         help="external Cargo build directory")
+    parser.add_argument("--expected-commit", help="full commit ID of the clean checkout")
+    parser.add_argument("--disposable-macos-session", action="store_true",
+                        help="allow temporary changes to a disposable user's Keychain preferences")
     args = parser.parse_args()
     if not sys.platform.startswith("linux") and sys.platform != "darwin":
         raise RuntimeError("this verifier needs Linux or macOS")
@@ -172,6 +217,10 @@ def main():
     target = args.target_dir.resolve()
     if target.is_relative_to(root) or not (root / "dist/index.html").is_file():
         raise RuntimeError("use an external target directory and build the frontend first")
+    if sys.platform == "darwin" and not (args.disposable_macos_session and args.expected_commit):
+        parser.error("macOS requires --expected-commit and --disposable-macos-session")
+    if args.expected_commit:
+        verify_source(root, args.expected_commit)
     identifier = "com.ejupilabs.kareero.portal-qualification." + str(uuid.uuid4())
     build_env = dict(os.environ, TAURI_CONFIG=json.dumps({"identifier": identifier}))
     subprocess.run(
@@ -179,7 +228,11 @@ def main():
          "--target-dir", str(target), "--bin", "kareero-cli", "--features", "owned-portal-qualification"],
         cwd=root, env=build_env, check=True,
     )
-    manage(target / "debug/kareero-cli")
+    executable = target / "debug/kareero-cli"
+    if sys.platform == "darwin":
+        verify_macos(executable, target)
+    else:
+        manage(executable)
     print("Portal terminal lifecycle passed with protected input and isolated OS storage.")
 
 
