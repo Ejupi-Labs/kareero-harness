@@ -245,6 +245,15 @@ struct RunDue {
     version: u8,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SavedPosting {
+    version: u8,
+    campaign_id: Uuid,
+    operation_id: Uuid,
+    verification_id: Uuid,
+}
+
 #[derive(Clone, Copy)]
 pub enum Command {
     Review,

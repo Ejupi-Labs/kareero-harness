@@ -60,7 +60,7 @@ pub(crate) struct Control {
     action: Action,
 }
 
-pub(super) fn change(root: &Path, input: Control, at: i64) -> Result<Value> {
+pub(super) fn change(root: &Path, input: Control, _: i64) -> Result<Value> {
     ids(input.version, &[input.request_id, input.campaign_id])?;
     if input.expected_revision < 1 || input.expected_control_revision < 0 {
         return Err(Error::InvalidRequest);
