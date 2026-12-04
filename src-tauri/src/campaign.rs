@@ -9,6 +9,7 @@ mod verify;
 use provider_connections::{
     config::{CatalogState, ProviderStore},
     discovery::{self, DiscoveryRequest, RejectionReason},
+    discovery_diagnostics::ResponseDiagnostic,
     vault::SystemVault,
 };
 use rusqlite::{
@@ -80,8 +81,18 @@ struct Evidence {
     usage: Option<Usage>,
     #[serde(default)]
     rejection: Option<Rejection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    discovery_diagnostic: Option<ResponseDiagnostic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lead_rejection: Option<LeadRejection>,
     #[serde(default)]
     postings: Vec<verify::Receipt>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LeadRejection {
+    CampaignScopeOrLimit,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -605,6 +616,7 @@ fn status(root: &Path, input: Status, at: i64) -> Result<Value> {
                     Ok(
                         json!({"operationId":id,"revision":revision,"startedAt":at,"status":scope,
                     "leads":evidence.leads,"model":evidence.model,"usage":evidence.usage,"rejection":evidence.rejection,
+                    "discoveryDiagnostic":evidence.discovery_diagnostic,"leadRejection":evidence.lead_rejection,
                     "postings":evidence.postings.iter().map(verify::Receipt::view).collect::<Vec<_>>()}),
                     )
                 })
@@ -733,6 +745,7 @@ fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
             leads,
             model,
             usage,
+            diagnostic,
         } if leads.len() <= usize::from(claim.plan.max_candidates)
             && leads.iter().all(|lead| {
                 lead_is_valid(lead, &claim.plan) && unique.insert(lead.source_url.clone())
@@ -748,13 +761,26 @@ fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
                         output_tokens: usage.output_tokens,
                         total_tokens: usage.total_tokens,
                     }),
+                    discovery_diagnostic: Some(diagnostic),
                     ..Evidence::default()
                 },
             )
         }
-        DiscoveryResult::Completed { .. } | DiscoveryResult::InvalidResponse => {
-            ("invalid_response", Evidence::default())
-        }
+        DiscoveryResult::Completed { diagnostic, .. } => (
+            "invalid_response",
+            Evidence {
+                discovery_diagnostic: Some(diagnostic),
+                lead_rejection: Some(LeadRejection::CampaignScopeOrLimit),
+                ..Evidence::default()
+            },
+        ),
+        DiscoveryResult::InvalidResponse { diagnostic } => (
+            "invalid_response",
+            Evidence {
+                discovery_diagnostic: Some(diagnostic),
+                ..Evidence::default()
+            },
+        ),
         DiscoveryResult::NotDispatched => ("unavailable", Evidence::default()),
         DiscoveryResult::Rejected { reason } => (
             "unavailable",
@@ -784,7 +810,8 @@ fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
     Ok(
         json!({"version":1,"status":display_status,"campaignId":claim.campaign,
         "revision":claim.revision,"operationId":claim.id,"leads":evidence.leads,
-        "model":evidence.model,"usage":evidence.usage,"rejection":evidence.rejection}),
+        "model":evidence.model,"usage":evidence.usage,"rejection":evidence.rejection,
+        "discoveryDiagnostic":evidence.discovery_diagnostic,"leadRejection":evidence.lead_rejection}),
     )
 }
 

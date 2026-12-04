@@ -1,4 +1,5 @@
 use super::*;
+use provider_connections::discovery_diagnostics as diagnostics;
 use std::cell::Cell;
 
 fn completed(leads: Vec<Lead>) -> DiscoveryResult {
@@ -10,6 +11,16 @@ fn completed(leads: Vec<Lead>) -> DiscoveryResult {
             output_tokens: 3,
             total_tokens: 10,
         }),
+        diagnostic: ResponseDiagnostic {
+            provider_status: diagnostics::ProviderStatus::Completed,
+            model_relation: diagnostics::ModelRelation::Exact,
+            counts: diagnostics::Counts {
+                web_calls: 1,
+                web_completed: 1,
+                ..diagnostics::Counts::default()
+            },
+            ..ResponseDiagnostic::default()
+        },
     }
 }
 
@@ -98,6 +109,7 @@ fn separate_goal_queries_use_the_same_claim_and_receipt_path() {
         assert_eq!(first["leads"].as_array().unwrap().len(), 1);
         assert_eq!(first["model"], "fixture-model");
         assert_eq!(first["usage"]["totalTokens"], 10);
+        assert_eq!(first["discoveryDiagnostic"]["counts"]["webCompleted"], 1);
         let second = run_due(
             dir.path(),
             RunDue { version: 1 },
@@ -240,6 +252,12 @@ fn stale_binding_and_foreign_leads_cannot_be_accepted() {
         .unwrap();
         assert_eq!(attempt["campaignId"], a.to_string());
         assert_eq!(attempt["status"], "invalid_response");
+        assert_eq!(attempt["leadRejection"], "campaign_scope_or_limit");
+        assert_eq!(
+            attempt["discoveryDiagnostic"]["providerStatus"],
+            "completed"
+        );
+        assert_eq!(attempt["leads"], json!([]));
         assert_eq!(attempt["leads"], json!([]));
     });
 }
@@ -482,6 +500,140 @@ fn command_path_binds_the_actual_goal_and_catalog_before_one_discovery() {
             result["operationId"]
         );
     });
+}
+
+#[test]
+fn incomplete_discovery_persists_observations_without_admitting_leads_or_retrying() {
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let at = now();
+        let mut plan = review_input(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "fixture",
+            "jobs.example.com",
+            at,
+        );
+        plan.max_runs = 1;
+        let campaign = authorize_plan(dir.path(), plan, at);
+        let attempt = run_due(
+            dir.path(),
+            RunDue { version: 1 },
+            || at,
+            accept,
+            |_| {
+                std::future::ready(DiscoveryResult::InvalidResponse {
+                    diagnostic: ResponseDiagnostic {
+                        reason: Some(diagnostics::InvalidReason::ProviderStatus),
+                        provider_status: diagnostics::ProviderStatus::Incomplete,
+                        incomplete_reason: diagnostics::IncompleteReason::MaxOutputTokens,
+                        model_relation: diagnostics::ModelRelation::KnownAlias,
+                        usage_state: diagnostics::UsageState::Valid,
+                        usage: Some(diagnostics::Usage {
+                            input_tokens: 42,
+                            output_tokens: 2048,
+                            total_tokens: 2090,
+                        }),
+                        counts: diagnostics::Counts {
+                            web_calls: 1,
+                            web_completed: 1,
+                            citation: 1,
+                            ..diagnostics::Counts::default()
+                        },
+                        ..ResponseDiagnostic::default()
+                    },
+                })
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(attempt["status"], "invalid_response");
+        assert_eq!(attempt["leads"], json!([]));
+        assert!(attempt["model"].is_null());
+        assert!(attempt["usage"].is_null());
+        let evidence = &attempt["discoveryDiagnostic"];
+        assert_eq!(evidence["reason"], "provider_status");
+        assert_eq!(evidence["providerStatus"], "incomplete");
+        assert_eq!(evidence["incompleteReason"], "max_output_tokens");
+        assert_eq!(evidence["modelRelation"], "known_alias");
+        assert_eq!(evidence["counts"]["webCompleted"], 1);
+        assert_eq!(evidence["usage"]["totalTokens"], 2090);
+
+        let input = format!(r#"{{"version":1,"campaignId":"{campaign}"}}"#);
+        let reopened = execute(dir.path(), Command::Status, input.as_bytes(), |_| async {
+            panic!("a stored receipt must not dispatch")
+        })
+        .await
+        .unwrap();
+        let campaign = &reopened["campaigns"][0];
+        assert_eq!(campaign["used"], 1);
+        assert_eq!(campaign["status"], "budget_exhausted");
+        let saved = &campaign["attempts"][0];
+        for field in [
+            "operationId",
+            "status",
+            "leads",
+            "model",
+            "usage",
+            "rejection",
+            "discoveryDiagnostic",
+            "leadRejection",
+        ] {
+            assert_eq!(saved[field], attempt[field], "{field}");
+        }
+        assert!(claim(dir.path(), at + 900).unwrap().is_none());
+    });
+}
+
+#[test]
+fn legacy_invalid_response_keeps_its_original_outcome_without_inferred_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let campaign = authorize_plan(
+        dir.path(),
+        review_input(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "fixture",
+            "jobs.example.com",
+            10,
+        ),
+        10,
+    );
+    let work = claim(dir.path(), 10).unwrap().unwrap();
+    let id = work.id;
+    {
+        let db = open(dir.path(), false).unwrap().unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE attempts SET status='invalid_response', evidence=?2 WHERE id=?1",
+                params![
+                    id.to_string(),
+                    r#"{"leads":[],"model":null,"usage":null,"rejection":null,"postings":[]}"#
+                ],
+            )
+            .unwrap(),
+            1
+        );
+    }
+
+    let view = status(
+        dir.path(),
+        Status {
+            version: 1,
+            campaign_id: Some(campaign),
+            ..Status::default()
+        },
+        10,
+    )
+    .unwrap();
+    assert_eq!(view["campaigns"][0]["used"], 1);
+    let saved = &view["campaigns"][0]["attempts"][0];
+    assert_eq!(saved["operationId"], id.to_string());
+    assert_eq!(saved["status"], "invalid_response");
+    assert_eq!(saved["leads"], json!([]));
+    assert_eq!(saved.get("discoveryDiagnostic"), Some(&Value::Null));
+    assert_eq!(saved.get("leadRejection"), Some(&Value::Null));
+    assert!(claim(dir.path(), 10).unwrap().is_none());
 }
 
 #[test]
