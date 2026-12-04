@@ -173,62 +173,111 @@ pub async fn list_models() -> Result<Vec<ReportedModel>> {
     .map_err(|_| Failure::Timeout)?
     .map_err(|_| Failure::Unavailable)?;
     let mut guard = ClientGuard::new(client);
-    let result =
-        tokio::time::timeout(Duration::from_secs(30), async {
-            verify_client(&guard.client).await?;
-            let models = guard
-                .client
-                .list_models()
-                .await
-                .map_err(|_| Failure::Unavailable)?;
-            if models.len() > 512 {
-                return Err(Failure::Unavailable);
-            }
-            let mut result = Vec::new();
-            for model in models {
-                if model.policy.as_ref().is_some_and(|policy| {
-                    policy.state != copilot_sdk::rpc::ModelPolicyState::Enabled
-                }) {
-                    continue;
-                }
-                let id = model.id;
-                let label = model.name;
-                if !crate::config::valid_model(&id)
-                    || id.eq_ignore_ascii_case("auto")
-                    || id.eq_ignore_ascii_case("fusion")
-                    || !id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-                    || label.trim().is_empty()
-                    || label.len() > 128
-                    || label.chars().any(char::is_control)
-                {
-                    continue;
-                }
-                if result.iter().any(|entry: &ReportedModel| entry.id == id) {
-                    return Err(Failure::Unavailable);
-                }
-                result.push(ReportedModel {
-                    id,
-                    label,
-                    source: "reported",
-                });
-                if result.len() > 128 {
-                    return Err(Failure::Unavailable);
-                }
-            }
-            Ok(result)
-        })
+    let result = tokio::time::timeout(Duration::from_secs(30), models_for_client(&guard.client))
         .await
         .unwrap_or(Err(Failure::Timeout));
     guard.stop().await;
     result
 }
 
+async fn models_for_client(client: &Client) -> Result<Vec<ReportedModel>> {
+    verify_client(client).await?;
+    let models = client
+        .list_models()
+        .await
+        .map_err(|_| Failure::Unavailable)?;
+    if models.len() > 512 {
+        return Err(Failure::Unavailable);
+    }
+    let mut result = Vec::new();
+    for model in models {
+        if model
+            .policy
+            .as_ref()
+            .is_some_and(|policy| policy.state != copilot_sdk::rpc::ModelPolicyState::Enabled)
+        {
+            continue;
+        }
+        let id = model.id;
+        let label = model.name;
+        if !crate::config::valid_model(&id)
+            || id.eq_ignore_ascii_case("auto")
+            || id.eq_ignore_ascii_case("fusion")
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            || label.trim().is_empty()
+            || label.len() > 128
+            || label.chars().any(char::is_control)
+        {
+            continue;
+        }
+        if result.iter().any(|entry: &ReportedModel| entry.id == id) {
+            return Err(Failure::Unavailable);
+        }
+        result.push(ReportedModel {
+            id,
+            label,
+            source: "reported",
+        });
+        if result.len() > 128 {
+            return Err(Failure::Unavailable);
+        }
+    }
+    Ok(result)
+}
+
+// Only session and OS settings needed to locate the official CLI, GitHub CLI,
+// and its user-managed credential service cross into the isolated child.
+const RUNTIME_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SYSTEMROOT",
+    "WINDIR",
+    "SYSTEMDRIVE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "COMSPEC",
+    "PATHEXT",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "GH_CONFIG_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "USER",
+    "LOGNAME",
+    "USERNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+];
+
+fn runtime_environment(
+    base: &Path,
+    read: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut environment: Vec<_> = RUNTIME_ENV
+        .iter()
+        .filter_map(|name| read(name).map(|value| (std::ffi::OsString::from(*name), value)))
+        .collect();
+    for name in ["TEMP", "TMP", "TMPDIR"] {
+        environment.push((name.into(), base.as_os_str().to_owned()));
+    }
+    for name in ["XDG_CACHE_HOME", "COPILOT_CACHE_HOME"] {
+        environment.push((name.into(), base.join("cache").into_os_string()));
+    }
+    environment
+}
+
 fn options(executable: &Path, base: &Path) -> ClientOptions {
+    let environment = runtime_environment(base, |name| std::env::var_os(name));
     let process = SpawnedProcessOptions::new()
         .with_program(executable.to_path_buf())
         .with_working_directory(base)
+        .with_env(environment)
         .with_env_remove([
             "GH_TOKEN",
             "GITHUB_TOKEN",
@@ -269,7 +318,7 @@ async fn verify_client(client: &Client) -> Result<VerifiedAuthentication> {
         .await
         .map_err(|_| Failure::Unavailable)?;
     if !auth.is_authenticated
-        || !matches!(auth.auth_type.as_deref(), Some("user" | "gh-cli"))
+        || auth.auth_type.as_deref() != Some("gh-cli")
         || !matches!(
             auth.host.as_deref(),
             Some("github.com" | "https://github.com")
@@ -277,16 +326,11 @@ async fn verify_client(client: &Client) -> Result<VerifiedAuthentication> {
     {
         return Err(Failure::Refused);
     }
-    let method = match auth.auth_type.as_deref() {
-        Some("user") => "user",
-        Some("gh-cli") => "ghCli",
-        _ => return Err(Failure::Refused),
-    };
     let label = auth.login.filter(|value| {
         !value.is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
     });
     Ok(VerifiedAuthentication {
-        method,
+        method: "ghCli",
         account_label: label,
         runtime_version: EXPECTED_RUNTIME_VERSION,
     })
@@ -532,6 +576,35 @@ mod tests {
         let Some(RuntimeConnection::SpawnedStdio(process)) = options.runtime else {
             panic!("expected private stdio process")
         };
+        let environment = process.env.as_ref().expect("environment must be explicit");
+        assert!(environment.iter().all(|(name, _)| {
+            RUNTIME_ENV
+                .iter()
+                .any(|allowed| name == std::ffi::OsStr::new(allowed))
+                || [
+                    "TEMP",
+                    "TMP",
+                    "TMPDIR",
+                    "XDG_CACHE_HOME",
+                    "COPILOT_CACHE_HOME",
+                ]
+                .iter()
+                .any(|owned| name == std::ffi::OsStr::new(owned))
+        }));
+        for forbidden in [
+            "COPILOT_PROVIDER_BASE_URL",
+            "COPILOT_PROVIDER_API_KEY_COMMAND",
+            "COPILOT_PROVIDERS_CONFIG",
+            "COPILOT_ALLOW_ALL",
+            "COPILOT_GH_HOST",
+            "GH_TOKEN",
+        ] {
+            assert!(
+                !environment
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case(forbidden))
+            );
+        }
         for name in [
             "GITHUB_COPILOT_API_TOKEN",
             "COPILOT_API_URL",
@@ -544,6 +617,54 @@ mod tests {
         }
         assert!(options.github.token.is_none());
         assert_eq!(options.github.use_logged_in_user, Some(true));
+    }
+
+    #[test]
+    fn runtime_environment_selects_session_variables_without_reading_provider_secrets() {
+        let requested = std::cell::RefCell::new(Vec::new());
+        let directory = tempfile::tempdir().unwrap();
+        let environment = runtime_environment(directory.path(), |name| {
+            requested.borrow_mut().push(name.to_owned());
+            match name {
+                "PATH" => Some("synthetic-path".into()),
+                "GH_CONFIG_DIR" => Some("synthetic-gh-config".into()),
+                "DBUS_SESSION_BUS_ADDRESS" => Some("synthetic-session".into()),
+                _ => None,
+            }
+        });
+        assert_eq!(environment.len(), 8);
+        assert!(
+            environment
+                .iter()
+                .any(|(name, value)| name == "GH_CONFIG_DIR" && value == "synthetic-gh-config")
+        );
+        for name in ["TEMP", "TMP", "TMPDIR"] {
+            assert!(
+                environment
+                    .iter()
+                    .any(|(key, value)| key == name && value == directory.path().as_os_str())
+            );
+        }
+        for name in ["XDG_CACHE_HOME", "COPILOT_CACHE_HOME"] {
+            assert!(
+                environment.iter().any(|(key, value)| key == name
+                    && value == directory.path().join("cache").as_os_str())
+            );
+        }
+        for forbidden in [
+            "GH_TOKEN",
+            "COPILOT_GITHUB_TOKEN",
+            "COPILOT_PROVIDER_BASE_URL",
+            "COPILOT_PROVIDER_API_KEY_COMMAND",
+            "COPILOT_PROVIDERS_CONFIG",
+        ] {
+            assert!(
+                !requested
+                    .borrow()
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(forbidden))
+            );
+        }
     }
 
     #[test]
@@ -562,56 +683,138 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reported_environment_auth_never_reaches_a_model_turn() {
-        let directory = tempfile::tempdir().unwrap();
-        let (client_io, server_io) = tokio::io::duplex(8192);
-        let (client_read, client_write) = tokio::io::split(client_io);
-        let (server_read, mut server_write) = tokio::io::split(server_io);
-        let client = Client::from_streams(
-            ClientMode::Empty,
-            client_read,
-            client_write,
-            directory.path().to_owned(),
-        )
-        .unwrap();
-        let server = tokio::spawn(async move {
-            let mut reader = BufReader::new(server_read);
-            for expected in ["status.get", "auth.getStatus"] {
-                let mut header = String::new();
-                reader.read_line(&mut header).await.unwrap();
-                let length: usize = header
-                    .trim()
-                    .strip_prefix("Content-Length: ")
-                    .unwrap()
-                    .parse()
-                    .unwrap();
-                let mut blank = String::new();
-                reader.read_line(&mut blank).await.unwrap();
-                let mut data = vec![0; length];
-                reader.read_exact(&mut data).await.unwrap();
-                let request: serde_json::Value = serde_json::from_slice(&data).unwrap();
-                assert_eq!(request["method"], expected);
-                let payload = if expected == "status.get" {
-                    json!({"version": EXPECTED_RUNTIME_VERSION, "protocolVersion":copilot_sdk::SDK_PROTOCOL_VERSION})
+    async fn model_discovery_checks_actual_sdk_authentication_before_catalog() {
+        // This peer models the documented GitHub CLI route; it is not a real account.
+        for (authenticated, auth_type, host, permitted) in [
+            (true, "gh-cli", "github.com", true),
+            (false, "gh-cli", "github.com", false),
+            (true, "env", "github.com", false),
+            (true, "user", "github.com", false),
+            (true, "gh-cli", "example.invalid", false),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let (client_io, server_io) = tokio::io::duplex(8192);
+            let (client_read, client_write) = tokio::io::split(client_io);
+            let (server_read, mut server_write) = tokio::io::split(server_io);
+            let client = Client::from_streams(
+                ClientMode::Empty,
+                client_read,
+                client_write,
+                directory.path().to_owned(),
+            )
+            .unwrap();
+            let server = tokio::spawn(async move {
+                let mut reader = BufReader::new(server_read);
+                let expected = if permitted {
+                    vec!["status.get", "auth.getStatus", "models.list"]
                 } else {
-                    json!({"isAuthenticated":true,"authType":"env","host":"github.com"})
+                    vec!["status.get", "auth.getStatus"]
                 };
-                let encoded = serde_json::to_vec(
-                    &json!({"jsonrpc":"2.0","id":request["id"],"result":payload}),
-                )
-                .unwrap();
-                server_write
-                    .write_all(format!("Content-Length: {}\r\n\r\n", encoded.len()).as_bytes())
-                    .await
+                for method in expected {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).await.unwrap();
+                    let length: usize = header
+                        .trim()
+                        .strip_prefix("Content-Length: ")
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    let mut blank = String::new();
+                    reader.read_line(&mut blank).await.unwrap();
+                    let mut data = vec![0; length];
+                    reader.read_exact(&mut data).await.unwrap();
+                    let request: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                    assert_eq!(request["method"], method);
+                    let result = match method {
+                        "status.get" => {
+                            json!({"version": EXPECTED_RUNTIME_VERSION, "protocolVersion":copilot_sdk::SDK_PROTOCOL_VERSION})
+                        }
+                        "auth.getStatus" => {
+                            json!({"isAuthenticated":authenticated,"authType":auth_type,"host":host,"login":"synthetic-user"})
+                        }
+                        "models.list" => {
+                            json!({"models":[{"id":"synthetic-model","name":"Synthetic model","capabilities":{}}]})
+                        }
+                        _ => unreachable!(),
+                    };
+                    let reply = serde_json::to_vec(
+                        &json!({"jsonrpc":"2.0","id":request["id"],"result":result}),
+                    )
                     .unwrap();
-                server_write.write_all(&encoded).await.unwrap();
+                    server_write
+                        .write_all(format!("Content-Length: {}\r\n\r\n", reply.len()).as_bytes())
+                        .await
+                        .unwrap();
+                    server_write.write_all(&reply).await.unwrap();
+                }
+            });
+            let result = tokio::time::timeout(Duration::from_secs(5), models_for_client(&client))
+                .await
+                .unwrap();
+            if permitted {
+                let models = result.unwrap();
+                assert_eq!(models.len(), 1);
+                assert_eq!(models[0].id, "synthetic-model");
+            } else {
+                assert!(matches!(result, Err(Failure::Refused)));
             }
-        });
-        assert_eq!(
-            run(&client, "synthetic-model", "{}", "JSON only").await,
-            Err(Failure::Refused)
-        );
-        server.await.unwrap();
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn undocumented_auth_never_reaches_a_model_turn() {
+        for auth_type in ["env", "user"] {
+            let directory = tempfile::tempdir().unwrap();
+            let (client_io, server_io) = tokio::io::duplex(8192);
+            let (client_read, client_write) = tokio::io::split(client_io);
+            let (server_read, mut server_write) = tokio::io::split(server_io);
+            let client = Client::from_streams(
+                ClientMode::Empty,
+                client_read,
+                client_write,
+                directory.path().to_owned(),
+            )
+            .unwrap();
+            let server = tokio::spawn(async move {
+                let mut reader = BufReader::new(server_read);
+                for expected in ["status.get", "auth.getStatus"] {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).await.unwrap();
+                    let length: usize = header
+                        .trim()
+                        .strip_prefix("Content-Length: ")
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    let mut blank = String::new();
+                    reader.read_line(&mut blank).await.unwrap();
+                    let mut data = vec![0; length];
+                    reader.read_exact(&mut data).await.unwrap();
+                    let request: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                    assert_eq!(request["method"], expected);
+                    let payload = if expected == "status.get" {
+                        json!({"version": EXPECTED_RUNTIME_VERSION, "protocolVersion":copilot_sdk::SDK_PROTOCOL_VERSION})
+                    } else {
+                        json!({"isAuthenticated":true,"authType":auth_type,"host":"github.com"})
+                    };
+                    let encoded = serde_json::to_vec(
+                        &json!({"jsonrpc":"2.0","id":request["id"],"result":payload}),
+                    )
+                    .unwrap();
+                    server_write
+                        .write_all(format!("Content-Length: {}\r\n\r\n", encoded.len()).as_bytes())
+                        .await
+                        .unwrap();
+                    server_write.write_all(&encoded).await.unwrap();
+                }
+            });
+            assert_eq!(
+                run(&client, "synthetic-model", "{}", "JSON only").await,
+                Err(Failure::Refused)
+            );
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -654,7 +857,7 @@ mod tests {
                         json!({"version": EXPECTED_RUNTIME_VERSION, "protocolVersion":copilot_sdk::SDK_PROTOCOL_VERSION})
                     }
                     "auth.getStatus" => {
-                        json!({"isAuthenticated":true,"authType":"gh-cli","host":"github.com"})
+                        json!({"isAuthenticated":true,"authType":"gh-cli","host":"github.com","login":"synthetic-user"})
                     }
                     "session.create" => {
                         json!({"sessionId":request["params"]["sessionId"],"workspacePath":"."})

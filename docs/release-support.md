@@ -17,7 +17,11 @@ A historical check applies to its recorded build. A release must cite the exact 
 
 The observations below use the application source at `6d5ab9f82c295ea286f0691b6e0643a9821450a4`. Fourteen of the fifteen required qualification steps passed on their recorded artifacts. The useful local model reply remains incomplete. The optional installed standard-user window check remains unmeasured. [Public candidate revision](https://github.com/Ejupi-Labs/kareero-harness/commit/6d5ab9f82c295ea286f0691b6e0643a9821450a4)
 
-The product code and tests at main revision `f4f800285c2fe66688eaaca80286b5d821f7a0a1` match the measured source. The Git diff contains only the README, the terminal-connection specification and the terminal user guide. The observations remain pinned to the revision that was built and run. [Main revision](https://github.com/Ejupi-Labs/kareero-harness/commit/f4f800285c2fe66688eaaca80286b5d821f7a0a1)
+The product code and tests at main revision `f4f800285c2fe66688eaaca80286b5d821f7a0a1` match the measured source. The Git diff contains only the README, the terminal-connection specification and the terminal user guide. The observations remain pinned to the revision that was built and run. [Earlier main revision](https://github.com/Ejupi-Labs/kareero-harness/commit/f4f800285c2fe66688eaaca80286b5d821f7a0a1)
+
+### Copilot adapter update
+
+Main revision `da3dbc3693c03fc759b08e211aea2c867a408f2b` changes the Copilot adapter to require the authenticated GitHub CLI channel for `github.com`. The official ARM64 CLI invoked a synthetic `gh` in two isolated offline runtime homes. The invalid synthetic token left the runtime signed out. The adapter checks used synthetic identities and transport. Authenticated subscription use and billing remain unverified. The candidate journey and package observations retain their original executable revisions. [Copilot adapter change and verification](https://github.com/Ejupi-Labs/kareero-harness/pull/18)
 
 ### Career journeys and controlled applications
 
