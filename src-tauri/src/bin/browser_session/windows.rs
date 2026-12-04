@@ -415,7 +415,7 @@ fn drive_retained(installed: &Installed) -> io::Result<()> {
     let registration = installed.registration()?.ok_or_else(invalid)?;
     let input = read_start_request()?;
     let receipt = match retained_browser::admit(&installed.data, input).map_err(|_| invalid())? {
-        Admission::Existing(receipt) => receipt,
+        Admission::Existing(receipt) => *receipt,
         Admission::Ready(lease) => {
             let observed = observe_retained(installed, &registration, &lease);
             let observation = match &observed {
@@ -491,7 +491,7 @@ fn drive_automatic(installed: &Installed) -> io::Result<()> {
     let registration = installed.registration()?.ok_or_else(invalid)?;
     let input = read_start_request()?;
     let receipt = match automatic::admit(&installed.data, input).map_err(|_| invalid())? {
-        Admission::Existing(receipt) => receipt,
+        Admission::Existing(receipt) => *receipt,
         Admission::Ready(lease) => {
             let mut observed = observe_automatic(installed, &registration, &lease);
             let report = match &mut observed {
