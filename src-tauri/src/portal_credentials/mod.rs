@@ -1,11 +1,15 @@
 mod commands;
+mod inventory;
 mod store;
+#[cfg(any(unix, test))]
+pub mod terminal;
 mod types;
 
 pub(crate) use commands::*;
+use inventory::InventoryRequest;
 use provider_connections::{Failure as DeviceFailure, vault::DeviceKeychain};
 use std::path::PathBuf;
-use store::{CAPACITY, Entry, Store};
+use store::{Entry, Store};
 use types::*;
 pub use types::{
     Credential, Decision, Failure, Identity, LocalStatus, Policy, Realm, RegistrationStatus, Result,
@@ -64,11 +68,22 @@ impl Vault {
         Ok(Self { profile, keychain })
     }
 
-    fn inventory(&self) -> Result<Inventory> {
-        let entries = Store::open(&self.profile, false)?
-            .map(|store| store.inventory())
+    fn inventory(&self, request: InventoryRequest) -> Result<Inventory> {
+        let page = request.validate()?;
+        let mut entries = Store::open(&self.profile, false)?
+            .map(|store| store.inventory(&page))
             .transpose()?
             .unwrap_or_default();
+        let has_next = entries.len() > page.size as usize;
+        if has_next {
+            entries.pop();
+        }
+        let next_cursor = if has_next {
+            let last = entries.last().ok_or(Failure::Unavailable)?;
+            Some(page.next_cursor(last.identity.clone())?)
+        } else {
+            None
+        };
         Ok(Inventory {
             entries: entries
                 .into_iter()
@@ -76,6 +91,8 @@ impl Vault {
                 .collect(),
             native_entry: cfg!(windows),
             local_preparation: cfg!(windows),
+            terminal_entry: cfg!(unix),
+            next_cursor,
         })
     }
 
@@ -102,7 +119,7 @@ impl Vault {
         let identity = identity.canonical()?;
         let mut store = self.writable()?;
         store.fresh_mutation(mutation)?;
-        if store.count()? >= CAPACITY as u32 || store.contains(&identity)? {
+        if store.contains(&identity)? {
             return Err(Failure::Conflict);
         }
         store.take_prompt(mutation)?;

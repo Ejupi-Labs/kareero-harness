@@ -1,3 +1,4 @@
+use super::inventory::PageRequest;
 use super::types::*;
 use crate::store_file::{StoreFile, directory_exists};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -9,7 +10,6 @@ use std::time::Duration;
 
 const DATABASE: &str = "credentials.sqlite3";
 const LEASE: &str = "credentials.lock";
-pub const CAPACITY: usize = 128;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -254,18 +254,38 @@ impl Store {
         self.file.recheck().map_err(|_| Failure::Unavailable)
     }
 
-    pub fn inventory(&self) -> Result<Vec<Entry>> {
+    pub fn inventory(&self, page: &PageRequest) -> Result<Vec<Entry>> {
         self.recheck()?;
-        let mut query = self
-            .database
-            .prepare("SELECT body FROM credentials ORDER BY origin, realm, account LIMIT 129")?;
+        self.database.create_scalar_function(
+            "portal_contains",
+            2,
+            rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            |args| {
+                let value = args.get::<String>(0)?;
+                let term = args.get::<String>(1)?;
+                Ok(value.to_lowercase().contains(&term))
+            },
+        )?;
+        let after = page.after.as_ref();
+        let mut query = self.database.prepare(
+            "SELECT body FROM credentials
+             WHERE (?1='' OR portal_contains(origin,?1) OR portal_contains(realm,?1) OR portal_contains(account,?1))
+               AND (?2 IS NULL OR (origin, realm, account) > (?2, ?3, ?4))
+             ORDER BY origin, realm, account LIMIT ?5",
+        )?;
         let rows = query
-            .query_map([], |row| row.get(0))?
+            .query_map(
+                params![
+                    page.search,
+                    after.map(|identity| identity.origin.as_str()),
+                    after.map(|identity| identity.realm.key()),
+                    after.map(|identity| identity.account.as_str()),
+                    page.size + 1
+                ],
+                |row| row.get(0),
+            )?
             .map(|row| Entry::decode(row?))
             .collect::<Result<Vec<_>>>()?;
-        if rows.len() > CAPACITY {
-            return Err(Failure::Unavailable);
-        }
         self.recheck()?;
         Ok(rows)
     }
@@ -299,12 +319,6 @@ impl Store {
             )
             .optional()?;
         Ok(result.is_some())
-    }
-
-    pub fn count(&self) -> Result<u32> {
-        self.database
-            .query_row("SELECT count(*) FROM credentials", [], |row| row.get(0))
-            .map_err(Into::into)
     }
 
     pub fn fresh_mutation(&self, mutation: &str) -> Result<()> {

@@ -64,6 +64,10 @@ export function createPortalCredentialSettings(options: {
   let busy = false;
   let feedback = '';
   let editor: Editor | null = null;
+  let search = '';
+  let searchDraft = '';
+  let cursor: string | null = null;
+  let previous: (string | null)[] = [];
 
   function button(label: string, action: string, id = '', secondary = false, disabled = busy) {
     return '<button type="button" class="button ' + (secondary ? 'button-secondary' : 'button-primary')
@@ -153,8 +157,8 @@ export function createPortalCredentialSettings(options: {
         : ' · ' + registrationLabel[row.registrationStatus]) + '</p>'
       + '<p class="supporting">Agent access: ' + (mode === 'custom' ? 'Custom choices' : decisionLabel[mode]) + '</p>'
       + '<div class="actions portal-row-actions">' + button('Check status', 'check', id, true)
-      + (pending ? '' : button('Replace password', 'replace', id, true,
-        busy || inventory?.nativeEntry !== true || row.registrationStatus !== 'none')
+      + (pending || inventory?.nativeEntry !== true ? '' : button('Replace password', 'replace', id, true,
+        busy || (row.registrationStatus !== 'none' && row.registrationStatus !== 'confirmed'))
         + button(row.enabled ? 'Disable' : 'Enable', 'enable', id, true)
         + button('Agent access', 'policy', id, true)
         + button('Remove', 'remove', id, true)) + '</div></li>';
@@ -179,18 +183,36 @@ export function createPortalCredentialSettings(options: {
       + escape(busy ? 'Working…' : feedback) + '</p>'
       + (editor ? renderEditor() : '')
       + (inventory ? (!inventory.nativeEntry
-        ? '<p class="supporting">Secure password entry is unavailable on this device.</p>' : '')
+        ? inventory.terminalEntry
+          ? '<p class="supporting">Manage local sign-ins in Terminal with <code>kareero-cli portal-passwords</code> followed by <code>add</code>, <code>replace</code>, <code>check</code>, <code>disable</code>, <code>enable</code> or <code>remove</code>.</p>'
+          : '<p class="supporting">Secure password entry is unavailable on this device.</p>' : '')
+        + '<form class="portal-search" data-portal-search><label class="field">Search portal accounts'
+        + '<input type="search" name="portalSearch" data-portal-focus="search" maxlength="128" value="'
+        + escape(searchDraft) + '"' + (busy ? ' disabled' : '') + '></label>'
+        + '<button type="submit" class="button button-secondary"' + (busy ? ' disabled' : '') + '>Search</button></form>'
+        + (previous.length || inventory.nextCursor
+          ? '<nav class="actions portal-pagination" aria-label="Portal account pages">'
+            + button('Previous page', 'previous', '', true, busy || !previous.length)
+            + button('Next page', 'next', '', true, busy || !inventory.nextCursor)
+            + '</nav>' : '')
         + (inventory.entries.length ? '<ul class="portal-rows">' + inventory.entries.map(renderRow).join('') + '</ul>'
-          : '<p class="supporting">No portal sign-ins have been saved.</p>') : '')
+          : '<p class="supporting">' + (search ? 'No accounts match your search.'
+            : cursor ? 'No entries remain on this page.' : 'No portal sign-ins have been saved.') + '</p>') : '')
       + '</section>';
     if (focusKey) focus(focusKey);
   }
 
   function update(rowId: string, row: PortalCredential | null) {
     if (!inventory) return;
-    const entries = inventory.entries.filter(item => item.credentialRef !== rowId);
-    if (row) entries.push(row);
-    inventory = { ...inventory, entries: entries.sort((a, b) => a.identity.origin.localeCompare(b.identity.origin)) };
+    const entries = inventory.entries.flatMap(item => item.credentialRef !== rowId ? [item] : row ? [row] : []);
+    inventory = { ...inventory, entries };
+  }
+
+  async function createThenRefresh(action: () => Promise<PortalCredential>) {
+    const request = { search, cursor };
+    const saved = await action();
+    const page = await service.list(request).catch(() => null);
+    return { saved, page };
   }
 
   async function run<T>(
@@ -213,7 +235,7 @@ export function createPortalCredentialSettings(options: {
       if (reason === 'uncertain') {
         editor = null;
         try {
-          const latest = await service.list();
+          const latest = await service.list({ search, cursor });
           if (owner !== generation) return;
           inventory = latest;
         } catch {
@@ -233,11 +255,16 @@ export function createPortalCredentialSettings(options: {
   function mutation(row: PortalCredential) {
     return { ...target(row), mutationId: makeId() };
   }
-  function refresh(initial = false) {
-    void run(service.list, data => {
+  function navigate(query: string, after: string | null, history: (string | null)[], initial = false) {
+    void run(() => service.list({ search: query, cursor: after }), data => {
       inventory = data;
+      search = query;
+      searchDraft = query;
+      cursor = after;
+      previous = history;
       editor = null;
-      return initial ? '' : 'Portal passwords refreshed.';
+      return initial ? '' : data.entries.length ? `Showing page ${history.length + 1}.`
+        : query ? 'No accounts match your search.' : 'No entries on this page.';
     }, initial ? 'heading' : 'feedback');
   }
 
@@ -253,7 +280,9 @@ export function createPortalCredentialSettings(options: {
     }
     if (busy) return;
     const row = inventory?.entries.find(entry => entry.credentialRef === control.dataset.ref);
-    if (action === 'refresh') refresh();
+    if (action === 'refresh') navigate(search, cursor, previous);
+    if (action === 'next' && inventory?.nextCursor) navigate(search, inventory.nextCursor, [...previous, cursor]);
+    if (action === 'previous' && previous.length) navigate(search, previous.at(-1) ?? null, previous.slice(0, -1));
     if (action === 'cancel') {
       const target = editor?.kind === 'policy' || editor?.kind === 'remove'
         ? editor.kind + '-' + editor.row.credentialRef : editor?.kind === 'review' ? 'prepare' : editor?.kind ?? 'heading';
@@ -302,7 +331,8 @@ export function createPortalCredentialSettings(options: {
     }
     if (action === 'confirm-stage' && editor?.kind === 'review') {
       const { reviewId } = editor.receipt;
-      void run(() => service.stage({ reviewId }), saved => {
+      void run(() => createThenRefresh(() => service.stage({ reviewId })), ({ saved, page }) => {
+        if (page) inventory = page;
         update(saved.credentialRef, saved);
         editor = null;
         return 'Registration password prepared on this device.';
@@ -311,7 +341,16 @@ export function createPortalCredentialSettings(options: {
   }
 
   function submit(event: SubmitEvent) {
-    if (!(event.target instanceof HTMLFormElement) || !event.target.matches('[data-portal-form]')) return;
+    if (!(event.target instanceof HTMLFormElement)) return;
+    if (event.target.matches('[data-portal-search]')) {
+      event.preventDefault();
+      if (!busy) {
+        searchDraft = String(new FormData(event.target).get('portalSearch') ?? '');
+        navigate(searchDraft.trim(), null, []);
+      }
+      return;
+    }
+    if (!event.target.matches('[data-portal-form]')) return;
     event.preventDefault();
     if (busy || !editor || (editor.kind !== 'add' && editor.kind !== 'prepare')) return;
     const fields = new FormData(event.target);
@@ -329,11 +368,18 @@ export function createPortalCredentialSettings(options: {
         return 'Review the exact portal account.';
       }, 'editor');
     } else {
-      void run(() => service.add({ identity, mutationId: makeId() }), saved => {
+      void run(() => createThenRefresh(() => service.add({ identity, mutationId: makeId() })), ({ saved, page }) => {
+        if (page) inventory = page;
         update(saved.credentialRef, saved);
         editor = null;
         return 'Portal sign-in saved on this device.';
       });
+    }
+  }
+
+  function input(event: Event) {
+    if (event.target instanceof HTMLInputElement && event.target.name === 'portalSearch') {
+      searchDraft = event.target.value;
     }
   }
 
@@ -371,11 +417,16 @@ export function createPortalCredentialSettings(options: {
     host?.removeEventListener('click', click);
     host?.removeEventListener('submit', submit);
     host?.removeEventListener('change', change);
+    host?.removeEventListener('input', input);
     host = null;
     inventory = null;
     editor = null;
     feedback = '';
     busy = false;
+    search = '';
+    searchDraft = '';
+    cursor = null;
+    previous = [];
   }
 
   return {
@@ -385,7 +436,8 @@ export function createPortalCredentialSettings(options: {
       host.addEventListener('click', click);
       host.addEventListener('submit', submit);
       host.addEventListener('change', change);
-      refresh(true);
+      host.addEventListener('input', input);
+      navigate('', null, [], true);
     },
     unmount,
     dispose: unmount,

@@ -1,4 +1,4 @@
-use super::{Vault, types::*};
+use super::{InventoryRequest, Vault, types::*};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -191,9 +191,12 @@ pub(crate) struct Stage {
 }
 
 #[tauri::command]
-pub(crate) async fn portal_credentials_list(window: WebviewWindow) -> Result<Inventory> {
+pub(crate) async fn portal_credentials_list(
+    window: WebviewWindow,
+    input: Option<InventoryRequest>,
+) -> Result<Inventory> {
     let vault = vault(&window)?;
-    local(move || vault.inventory()).await
+    local(move || vault.inventory(input.unwrap_or_default())).await
 }
 
 #[tauri::command]
@@ -305,11 +308,8 @@ pub(crate) async fn portal_credentials_review_preparation(
     reviews: State<'_, PreparationReviews>,
     input: Prepare,
 ) -> Result<ReviewReceipt> {
-    let vault = vault(&window)?;
+    let _vault = vault(&window)?;
     foreground(&window)?;
-    if !local(move || Ok(vault.inventory()?.local_preparation)).await? {
-        return Err(Failure::Unsupported);
-    }
     reviews.review(window.label().to_owned(), input.identity, input.policy)
 }
 

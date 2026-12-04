@@ -15,7 +15,7 @@ const row: PortalCredential = {
   writePending: false,
 };
 
-const wait = async () => { await Promise.resolve(); await Promise.resolve(); };
+const wait = () => new Promise(resolve => setTimeout(resolve, 0));
 const find = <T extends HTMLElement>(parent: ParentNode, selector: string) => {
   const match = parent.querySelector<T>(selector);
   if (!match) throw new Error('Expected portal control ' + selector);
@@ -26,7 +26,9 @@ function screen(overrides: Partial<PortalCredentialService> = {}) {
   const host = document.createElement('main');
   document.body.append(host);
   const service: PortalCredentialService = {
-    list: vi.fn(async () => ({ entries: [row], nativeEntry: true, localPreparation: true })),
+    list: vi.fn(async () => ({
+      entries: [row], nativeEntry: true, localPreparation: true, terminalEntry: false, nextCursor: null,
+    })),
     check: vi.fn(async () => row),
     add: vi.fn(async () => row),
     replace: vi.fn(async () => ({ ...row, credentialRevision: 2 })),
@@ -119,5 +121,52 @@ describe('portal password Settings', () => {
     settle(row);
     await wait();
     expect(host.textContent).toBe('');
+  });
+
+  it('navigates bounded pages and resets the cursor on search', async () => {
+    const second = { ...row, credentialRef: 'next', identity: { ...row.identity, account: 'Second page account' } };
+    const { host, service } = screen({
+      list: vi.fn(async input => ({
+        entries: input?.search ? [] : input?.cursor ? [second] : [row],
+        nativeEntry: true, localPreparation: true, terminalEntry: false,
+        nextCursor: input?.search || input?.cursor ? null : 'cursor-two',
+      })),
+    });
+    await wait();
+    click(host, 'next');
+    await wait();
+    expect(service.list).toHaveBeenLastCalledWith({ search: '', cursor: 'cursor-two' });
+    expect(host.textContent).toContain('Second page account');
+    click(host, 'previous');
+    await wait();
+    expect(service.list).toHaveBeenLastCalledWith({ search: '', cursor: null });
+    click(host, 'next');
+    await wait();
+    find<HTMLInputElement>(host, '[name=portalSearch]').value = 'No match';
+    find<HTMLFormElement>(host, '[data-portal-search]').requestSubmit();
+    await wait();
+    expect(service.list).toHaveBeenLastCalledWith({ search: 'No match', cursor: null });
+    expect(host.textContent).toContain('No accounts match your search.');
+    expect(host.querySelector('[data-portal-action=previous]')).toBeNull();
+    expect(host.querySelector('[data-portal-action=next]')).toBeNull();
+  });
+
+  it('refreshes the bounded current page after add without inserting into filtered results', async () => {
+    const { host, service } = screen({
+      list: vi.fn(async input => ({
+        entries: input?.search ? [] : [row],
+        nativeEntry: true, localPreparation: true, terminalEntry: false, nextCursor: null,
+      })),
+    });
+    await wait();
+    find<HTMLInputElement>(host, '[name=portalSearch]').value = 'not this account';
+    find<HTMLFormElement>(host, '[data-portal-search]').requestSubmit();
+    await wait();
+    click(host, 'add');
+    fillIdentity(host);
+    await wait();
+    expect(service.list).toHaveBeenLastCalledWith({ search: 'not this account', cursor: null });
+    expect(host.querySelector('.portal-row')).toBeNull();
+    expect(host.textContent).toContain('Portal sign-in saved on this device.');
   });
 });

@@ -30,6 +30,147 @@ fn synthetic_identity(site: &str, tenant: &str) -> Identity {
     }
 }
 
+pub(super) fn seed_catalog(vault: &Vault, entries: usize) {
+    let mut store = vault.writable().unwrap();
+    for index in 0..entries {
+        let mut identity = synthetic_identity("careers", "north");
+        identity.account = format!("Équipe {index:03}");
+        let row = Entry {
+            id: fresh(),
+            identity,
+            revision: 1,
+            enabled: true,
+            policy: Policy::uniform(Decision::Manual),
+            registration: RegistrationStatus::None,
+            attempt_ref: None,
+            slot: Some(fresh()),
+            pending_slot: None,
+            retired_slot: None,
+            removed: false,
+        };
+        store.save(&row, None).unwrap();
+    }
+}
+
+#[test]
+fn inventory_reopens_all_entries_and_resumes_after_a_removed_anchor() {
+    use std::collections::BTreeSet;
+
+    let temp = tempfile::tempdir().unwrap();
+    let open = || Vault {
+        profile: temp.path().to_owned(),
+        keychain: DeviceKeychain::portal_credentials(),
+    };
+    seed_catalog(&open(), 132);
+    let reopened = open();
+    let mut seen = BTreeSet::new();
+    let mut cursor = None;
+    loop {
+        let page = reopened
+            .inventory(InventoryRequest {
+                search: "éQUIPE".into(),
+                cursor: cursor.take(),
+                page_size: Some(50),
+            })
+            .unwrap();
+        assert!(page.entries.len() <= 50);
+        for row in page.entries {
+            assert!(seen.insert(row.credential_ref));
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 132);
+    let first = reopened
+        .inventory(InventoryRequest {
+            page_size: Some(2),
+            ..Default::default()
+        })
+        .unwrap();
+    let anchor = first.entries.last().unwrap();
+    reopened
+        .writable()
+        .unwrap()
+        .remove(&anchor.credential_ref)
+        .unwrap();
+    let cursor = first.next_cursor.unwrap();
+    let next = reopened
+        .inventory(InventoryRequest {
+            cursor: Some(cursor.clone()),
+            page_size: Some(2),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(next.entries[0].identity.account, "Équipe 002");
+    for invalid in [
+        InventoryRequest {
+            cursor: Some(cursor),
+            search: "other".into(),
+            ..Default::default()
+        },
+        InventoryRequest {
+            cursor: Some("invalid!".into()),
+            ..Default::default()
+        },
+        InventoryRequest {
+            page_size: Some(51),
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            reopened.inventory(invalid),
+            Err(Failure::InvalidInput)
+        ));
+    }
+}
+
+#[test]
+#[ignore = "writes only a synthetic credential to the real isolated OS store"]
+fn manual_save_can_add_a_129th_account_and_read_it_after_reopen() {
+    let owned = OwnedRun::new();
+    let vault = owned.vault();
+    seed_catalog(&vault, 128);
+    let mut identity = synthetic_identity("careers", "north");
+    identity.account = "New synthetic account".into();
+    let row = vault
+        .new_entry(
+            identity.clone(),
+            &fresh(),
+            Policy::uniform(Decision::Manual),
+            None,
+            |_| generate(),
+        )
+        .unwrap();
+    drop(vault);
+    let reopened = owned.vault();
+    let result = reopened
+        .inventory(InventoryRequest {
+            search: "new synthetic".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(result.entries.len(), 1);
+    assert_eq!(result.entries[0].identity, identity);
+    let slot = owned.entry(&row.credential_ref).slot.unwrap();
+    assert_eq!(
+        reopened
+            .check(&row.credential_ref, row.credential_revision)
+            .unwrap()
+            .unwrap()
+            .local_status,
+        LocalStatus::Present
+    );
+    assert!(
+        reopened
+            .remove(&row.credential_ref, row.credential_revision, &fresh())
+            .unwrap()
+            .is_none()
+    );
+    assert!(entry_secret(&reopened.keychain, &slot).unwrap().is_none());
+}
+
 #[test]
 fn shared_identity_vectors() {
     let contract: IdentityVectors = serde_json::from_str(include_str!(
@@ -63,7 +204,13 @@ fn opening_settings_is_read_only() {
         profile: temp.path().to_owned(),
         keychain: DeviceKeychain::portal_credentials(),
     };
-    assert!(vault.inventory().unwrap().entries.is_empty());
+    assert!(
+        vault
+            .inventory(InventoryRequest::default())
+            .unwrap()
+            .entries
+            .is_empty()
+    );
     assert!(!temp.path().join("portal-credentials").exists());
     assert!(matches!(
         read_policy(temp.path(), &fresh(), 1),
@@ -88,7 +235,13 @@ fn cancelling_entry_consumes_the_prompt_without_saving_a_credential() {
         )),
         Err(Failure::Cancelled)
     ));
-    assert!(vault.inventory().unwrap().entries.is_empty());
+    assert!(
+        vault
+            .inventory(InventoryRequest::default())
+            .unwrap()
+            .entries
+            .is_empty()
+    );
     assert!(matches!(
         vault.new_entry(account, &mutation, manual, None, |_| panic!(
             "cancelled prompt replayed"
@@ -131,10 +284,15 @@ impl OwnedRun {
 impl Drop for OwnedRun {
     fn drop(&mut self) {
         let vault = self.vault();
-        if let Ok(Some(store)) = Store::open(&vault.profile, false)
-            && let Ok(rows) = store.inventory()
-        {
-            for row in rows {
+        let Ok(Some(store)) = Store::open(&vault.profile, false) else {
+            return;
+        };
+        let mut request = InventoryRequest::default();
+        while let Ok(page) = vault.inventory(request) {
+            for entry in page.entries {
+                let Ok(Some(row)) = store.by_id(&entry.credential_ref) else {
+                    continue;
+                };
                 for slot in [row.slot, row.pending_slot, row.retired_slot]
                     .into_iter()
                     .flatten()
@@ -142,6 +300,13 @@ impl Drop for OwnedRun {
                     let _ = vault.keychain.remove(&slot);
                 }
             }
+            let Some(cursor) = page.next_cursor else {
+                break;
+            };
+            request = InventoryRequest {
+                cursor: Some(cursor),
+                ..Default::default()
+            };
         }
     }
 }
@@ -276,7 +441,13 @@ fn owned_system_store_lifecycle_and_recovery() {
             .is_none()
     );
     assert!(entry_secret(&reopened.keychain, &slot).unwrap().is_none());
-    assert!(reopened.inventory().unwrap().entries.is_empty());
+    assert!(
+        reopened
+            .inventory(InventoryRequest::default())
+            .unwrap()
+            .entries
+            .is_empty()
+    );
 }
 
 #[test]
@@ -308,7 +479,13 @@ fn owned_system_store_recovers_written_slot_without_replacing_it() {
     drop(vault);
 
     let reopened = run.vault();
-    assert!(reopened.inventory().unwrap().entries[0].write_pending);
+    assert!(
+        reopened
+            .inventory(InventoryRequest::default())
+            .unwrap()
+            .entries[0]
+            .write_pending
+    );
     let recovered = reopened.check(&row.id, row.revision).unwrap().unwrap();
     assert_eq!(recovered.registration_status, RegistrationStatus::Proposed);
     let exact = run.entry(&row.id);

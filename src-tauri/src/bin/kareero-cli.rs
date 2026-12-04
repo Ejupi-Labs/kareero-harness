@@ -62,6 +62,10 @@ fn main() -> ExitCode {
             "Kareero CLI {}\n\nUsage: kareero-cli setup draft-goal\nRead a versioned JSON goal draft from standard input. Review it in the Kareero desktop app before saving.\n\nkareero-cli campaign review|authorize|run-due|status|verify-lead\nUse versioned JSON on stdin to review a plan, authorize a reviewed plan, run one due search, read its saved result, or verify one retained citation.\nWith campaign status, set includeChoices to true to find goal and model connection IDs.\nUse --version to show the CLI version.",
             env!("CARGO_PKG_VERSION")
         );
+        #[cfg(unix)]
+        println!(
+            "Manage local portal passwords with kareero-cli portal-passwords <list|add|replace|check|disable|enable|remove>."
+        );
         return ExitCode::SUCCESS;
     }
     if arguments == ["--version"] {
@@ -73,6 +77,13 @@ fn main() -> ExitCode {
         .is_some_and(|argument| argument == "campaign")
     {
         return run_campaign(&arguments);
+    }
+    #[cfg(unix)]
+    if arguments
+        .first()
+        .is_some_and(|arg| arg == "portal-passwords")
+    {
+        return portal_passwords(&arguments[1..]);
     }
     let result = (|| {
         if arguments != ["setup", "draft-goal"] {
@@ -102,4 +113,24 @@ fn main() -> ExitCode {
         }
     };
     write_reply(exit, reply)
+}
+
+#[cfg(unix)]
+fn portal_passwords(arguments: &[OsString]) -> ExitCode {
+    use kareero_lib::portal_credentials::{Failure, terminal};
+
+    let result = (|| {
+        let [action] = arguments else {
+            return Err(Failure::InvalidInput);
+        };
+        let profile = profile().ok_or(Failure::Unavailable)?;
+        terminal::run(profile, action.to_str().ok_or(Failure::InvalidInput)?)
+    })();
+    match result {
+        Ok(()) | Err(Failure::Cancelled) => ExitCode::SUCCESS,
+        Err(failure) => {
+            eprintln!("{}", terminal::failure_message(failure));
+            ExitCode::FAILURE
+        }
+    }
 }
