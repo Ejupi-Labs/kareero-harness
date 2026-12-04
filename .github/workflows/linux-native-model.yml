@@ -1,0 +1,40 @@
+name: Linux ARM64 native model qualification
+
+on:
+  push:
+    branches: [verify/linux-arm64-qwen-native]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-arm64-qwen-native
+  cancel-in-progress: false
+
+jobs:
+  native-model:
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.run_attempt == 1
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 55
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      RUSTUP_TOOLCHAIN: 1.96.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential curl pkg-config \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf \
+            iproute2 tini
+          rustup toolchain install 1.96.0 --profile minimal
+      - name: Verify the observation seams
+        run: python3 -B -m unittest discover -s tests/linux-guided-model -p '*_test.py'
+      - name: Observe one native guided search and cold read
+        run: bash tests/linux-native-model/qualify.sh
