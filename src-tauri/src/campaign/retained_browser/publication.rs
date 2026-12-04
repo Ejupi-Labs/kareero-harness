@@ -61,7 +61,9 @@ impl Field {
     }
 
     fn valid(&self, blocks: &[String], max: usize, semantics: &[SemanticField]) -> bool {
-        bounded_text(&self.value, max) && self.source.valid(&self.value, blocks, semantics)
+        self.value.len() <= max
+            && bounded_text(&self.value, max)
+            && self.source.valid(&self.value, blocks, semantics)
     }
 }
 
@@ -227,7 +229,8 @@ impl Publication {
                 .is_none_or(|identity| identity.valid(blocks))
             && self.channels.len() <= 4
             && self.channels.iter().all(|channel| {
-                bounded_text(&channel.label, 150)
+                channel.label.len() <= 150
+                    && bounded_text(&channel.label, 150)
                     && channel.source.valid(&channel.label, blocks, &[])
                     && match channel.kind {
                         ChannelKind::ApplicationLink => {
@@ -443,6 +446,14 @@ mod tests {
         let complete_without_identity: Publication = serde_json::from_value(structural).unwrap();
         assert!(complete_without_identity.valid());
         assert!(complete_without_identity.complete());
+
+        let mut oversized_title = value.clone();
+        let title = "é".repeat(101);
+        oversized_title["title"]["value"] = json!(title);
+        oversized_title["title"]["source"]["end"] = json!(title.len());
+        oversized_title["blocks"][0] = json!(title);
+        let invalid: Publication = serde_json::from_value(oversized_title).unwrap();
+        assert!(!invalid.valid());
 
         let mut complete = value;
         let description = "é".repeat(2048);
