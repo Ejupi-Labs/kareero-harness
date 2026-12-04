@@ -157,7 +157,7 @@ fn response_format(route: &ProviderRoute, reply_only: bool) -> Value {
     }
 }
 
-fn matches_model(route: &ProviderRoute, requested: &str, returned: &str) -> bool {
+pub(crate) fn matches_model(route: &ProviderRoute, requested: &str, returned: &str) -> bool {
     returned == requested
         || (matches!(route, ProviderRoute::OpenAiApi { .. })
             && matches!(
@@ -168,7 +168,7 @@ fn matches_model(route: &ProviderRoute, requested: &str, returned: &str) -> bool
             ))
 }
 
-fn client() -> Result<Client> {
+pub(crate) fn client() -> Result<Client> {
     Client::builder()
         .tls_backend_native()
         .http1_only()
