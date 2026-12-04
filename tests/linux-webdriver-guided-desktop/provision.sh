@@ -27,7 +27,7 @@ cleanup() {
 }
 trap cleanup EXIT
 chmod 0755 "$work"
-mkdir "$work/lists"
+mkdir "$work/lists" "$work/conf.d"
 cat > "$work/ubuntu.sources" <<'SOURCES'
 Types: deb
 URIs: https://archive.ubuntu.com/ubuntu
@@ -43,11 +43,25 @@ Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 SOURCES
 chmod 0644 "$work/ubuntu.sources"
 
-apt=(sudo -n env DEBIAN_FRONTEND=noninteractive apt-get
-  -o "Dir::Etc::sourcelist=$work/ubuntu.sources" -o Dir::Etc::sourceparts=-
-  -o "Dir::State::lists=$work/lists" -o Acquire::Languages=none -o Acquire::Retries=1
-  -o Acquire::https::Timeout=15 -o Acquire::https::AllowRedirect=false
-  -o APT::Update::Error-Mode=any)
+# APT_CONFIG is read before the runner's apt.conf.d fragments or main configuration.
+cat > "$work/apt.conf" <<APT
+Dir::Etc::Parts "$work/conf.d";
+Dir::Etc::Main "/dev/null";
+Dir::Etc::sourcelist "$work/ubuntu.sources";
+Dir::Etc::sourceparts "-";
+Dir::State::lists "$work/lists";
+Acquire::Languages "none";
+Acquire::Retries "1";
+Acquire::https::Timeout "15";
+Acquire::https::AllowRedirect "false";
+Acquire::AllowInsecureRepositories "false";
+Acquire::AllowDowngradeToInsecureRepositories "false";
+APT::Get::AllowUnauthenticated "false";
+APT::Update::Error-Mode "any";
+APT
+chmod 0644 "$work/apt.conf"
+
+apt=(sudo -n env DEBIAN_FRONTEND=noninteractive "APT_CONFIG=$work/apt.conf" apt-get)
 
 "${apt[@]}" update
 "${apt[@]}" -y --no-install-recommends "${acquire[@]}" install build-essential curl pkg-config \
