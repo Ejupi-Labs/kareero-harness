@@ -36,6 +36,7 @@ reqwest = { version = "=0.13.5", default-features = false }
 regex = "1"
 listing-inbox = { path = "crates/listing-inbox" }
 dirs = "6"
+dom_query = "=0.27.0"
 getrandom = "=0.4.3"
 panta-source = { path = "crates/panta-source" }
 provider-connections = { path = "crates/provider-connections" }

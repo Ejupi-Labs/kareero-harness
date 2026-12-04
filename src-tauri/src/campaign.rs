@@ -2,8 +2,10 @@ use crate::{
     goal_store::GoalStore,
     provider_connection_commands::CATALOG,
     store_file::{StoreFile, directory_exists},
+    vacancy_assessment::matching::MatchingPlan,
 };
 pub use provider_connections::discovery::{DiscoveryOutcome as DiscoveryResult, Lead};
+pub(crate) mod matching;
 mod verify;
 
 use provider_connections::{
@@ -67,6 +69,8 @@ pub struct Plan {
     pub interval_minutes: u16,
     pub max_runs: u8,
     pub expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) matching: Option<MatchingPlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_budget: Option<SearchBudget>,
 }
@@ -208,6 +212,7 @@ struct Review {
     interval_minutes: u16,
     max_runs: u8,
     expires_at: i64,
+    matching: Option<MatchingPlan>,
     search_budget: Option<SearchBudget>,
 }
 
@@ -244,6 +249,11 @@ pub enum Command {
     RunDue,
     Status,
     VerifyLead,
+    Assess,
+    AssessSemantic,
+    Assessment,
+    Eligibility,
+    AdoptVacancy,
 }
 
 impl Command {
@@ -254,6 +264,11 @@ impl Command {
             "run-due" => Some(Self::RunDue),
             "status" => Some(Self::Status),
             "verify-lead" => Some(Self::VerifyLead),
+            "assess" => Some(Self::Assess),
+            "assess-semantic" => Some(Self::AssessSemantic),
+            "assessment" => Some(Self::Assessment),
+            "eligibility" => Some(Self::Eligibility),
+            "adopt-vacancy" => Some(Self::AdoptVacancy),
             _ => None,
         }
     }
@@ -426,6 +441,10 @@ fn plan(input: Review) -> Result<(Uuid, Uuid, i64, Plan)> {
         || !(1..=20).contains(&input.max_candidates)
         || !(1..=1440).contains(&input.interval_minutes)
         || !(1..=64).contains(&input.max_runs)
+        || input
+            .matching
+            .as_ref()
+            .is_some_and(|matching| !matching.validate())
         || !input.search_budget.unwrap_or_default().valid()
     {
         return Err(Error::InvalidRequest);
@@ -444,6 +463,7 @@ fn plan(input: Review) -> Result<(Uuid, Uuid, i64, Plan)> {
             interval_minutes: input.interval_minutes,
             max_runs: input.max_runs,
             expires_at: input.expires_at,
+            matching: input.matching,
             search_budget: input.search_budget,
         },
     ))
@@ -467,6 +487,11 @@ fn binding(root: &Path, plan: &Plan) -> Result<()> {
         return Err(Error::ConnectionUnavailable);
     }
     Ok(())
+}
+
+fn review_binding(root: &Path, plan: &Plan) -> Result<()> {
+    binding(root, plan)?;
+    matching::check_model(root, plan)
 }
 
 fn replay(tx: &Transaction<'_>, id: Uuid, wanted: &str) -> Result<Option<Value>> {
@@ -976,6 +1001,24 @@ pub async fn production_discovery(root: &Path, work: Discovery) -> DiscoveryResu
     .await
 }
 
+/// Hold the campaign snapshot while a native consumer binds its own packet or claim.
+pub(crate) fn with_eligible_vacancy<T>(
+    root: &Path,
+    campaign_id: Uuid,
+    assessment_id: Uuid,
+    use_eligibility: impl FnOnce(
+        &crate::vacancy_assessment::matching::Eligibility,
+        &crate::vacancy_assessment::official_observation::OfficialObservation,
+    ) -> Result<T>,
+) -> Result<T> {
+    ids(1, &[campaign_id, assessment_id])?;
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    let (eligibility, observation) =
+        matching::eligible_source(root, &tx, campaign_id, assessment_id, now())?;
+    use_eligibility(&eligibility, &observation)
+}
+
 /// Run the same closed request from an installed CLI or a native caller.
 pub async fn execute<F>(
     root: &Path,
@@ -988,10 +1031,15 @@ where
 {
     let at = now();
     match command {
-        Command::Review => review(root, read(input)?, at, binding),
-        Command::Authorize => authorize(root, read(input)?, at, binding),
+        Command::Review => review(root, read(input)?, at, review_binding),
+        Command::Authorize => authorize(root, read(input)?, at, review_binding),
         Command::RunDue => run_due(root, read(input)?, now, binding, discover).await,
         Command::Status => status(root, read(input)?, at),
+        Command::Assess => matching::assess(root, read(input)?, at),
+        Command::AssessSemantic => matching::production_assessment(root, read(input)?, now).await,
+        Command::Assessment => matching::get(root, read(input)?),
+        Command::Eligibility => matching::handoff(root, read(input)?),
+        Command::AdoptVacancy => matching::adopt(root, read(input)?),
         Command::VerifyLead => {
             verify::execute(
                 root,

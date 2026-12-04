@@ -130,11 +130,15 @@ pub fn context(dir: &Path, input: GetInput) -> Result<PacketContext, VacancyErro
     })
 }
 fn current_source(dir: &Path, s: &Selection) -> Result<EvidenceSource, VacancyError> {
-    assessment_store::choices(dir, scope(&s.goal_id, &s.vacancy_id))?
+    let source = assessment_store::choices(dir, scope(&s.goal_id, &s.vacancy_id))?
         .into_iter()
         .find(|p| p.selection == *s)
         .map(|p| p.source)
-        .ok_or(error("stale_evidence"))
+        .ok_or(error("stale_evidence"))?;
+    if source.official_source.is_some() {
+        return Err(error("campaign_packet_required"));
+    }
+    Ok(source)
 }
 fn confirmed_facts(dir: &Path, draft: &PacketDraft) -> Result<Vec<ProfileFact>, VacancyError> {
     if draft.facts.len() > 32 {

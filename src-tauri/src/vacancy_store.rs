@@ -1,6 +1,8 @@
 use crate::vacancies::{
-    Lead, ObservationState, PreviousObservation, SavedVacancy, VacancyError, stamp,
+    Lead, ObservationState, OfficialVacancySource, PreviousObservation, SavedVacancy, Source,
+    VacancyError, stamp,
 };
+use crate::vacancy_assessment::official_observation::OfficialObservation;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,6 +14,7 @@ use std::{
 };
 use time::OffsetDateTime;
 const APPLICATION_ID: i64 = 0x4b565343;
+const OFFICIAL_PROVIDER: &str = "official_campaign";
 const SCHEMA: &str = "CREATE TABLE vacancies(
     goal_id TEXT NOT NULL,
     provider TEXT NOT NULL,
@@ -44,14 +47,27 @@ impl From<rusqlite::Error> for VacancyError {
 }
 fn decode(json: String, goal: &str, id: &str) -> Result<SavedVacancy, VacancyError> {
     let saved: SavedVacancy = serde_json::from_str(&json).map_err(|_| VacancyError::store())?;
-    if saved.provider != panta_source::INDEX_NAME
-        || saved.goal_id != goal
-        || saved.vacancy_id != id
-        || VacancyStore::id(goal, &saved.lead.listing_id) != id
-    {
+    let source_matches = match (saved.provider.as_str(), &saved.official_source) {
+        (panta_source::INDEX_NAME, None) => VacancyStore::id(goal, &saved.lead.listing_id) == id,
+        (OFFICIAL_PROVIDER, Some(source)) => official_listing_key(source).is_some_and(|key| {
+            key == saved.lead.listing_id
+                && VacancyStore::typed_id(goal, OFFICIAL_PROVIDER, &key) == id
+        }),
+        _ => false,
+    };
+    if saved.goal_id != goal || saved.vacancy_id != id || !source_matches {
         return Err(VacancyError::store());
     }
     Ok(saved)
+}
+
+fn official_listing_key(source: &OfficialVacancySource) -> Option<String> {
+    if source.authority.is_empty() || source.tenant.is_empty() || source.posting_id.is_empty() {
+        return None;
+    }
+    let bytes =
+        serde_json::to_vec(&(&source.authority, &source.tenant, &source.posting_id)).ok()?;
+    Some(format!("{:x}", Sha256::digest(bytes)))
 }
 
 pub(crate) fn open_private_database(
@@ -187,8 +203,12 @@ impl VacancyStore {
         Ok(Some(db))
     }
     pub fn id(goal: &str, listing: &str) -> String {
+        Self::typed_id(goal, panta_source::INDEX_NAME, listing)
+    }
+
+    fn typed_id(goal: &str, provider: &str, listing: &str) -> String {
         let mut sha = Sha256::new();
-        for field in [goal, panta_source::INDEX_NAME, listing] {
+        for field in [goal, provider, listing] {
             sha.update((field.len() as u64).to_be_bytes());
             sha.update(field.as_bytes());
         }
@@ -230,6 +250,107 @@ impl VacancyStore {
         })
         .collect()
     }
+    pub(crate) fn adopt_official(
+        &self,
+        goal: &str,
+        observation: &OfficialObservation,
+    ) -> Result<SavedVacancy, VacancyError> {
+        crate::goals::validate_id(goal).map_err(|_| VacancyError::new("invalid_selection"))?;
+        if !observation.validate() {
+            return Err(VacancyError::new("invalid_selection"));
+        }
+        let source = OfficialVacancySource {
+            authority: observation.identity.authority.clone(),
+            tenant: observation.identity.tenant.clone(),
+            posting_id: observation.identity.posting_id.clone(),
+            verification_id: observation.verification_id,
+            response_sha256: observation.response_sha256.clone(),
+            content_sha256: observation.content_sha256.clone(),
+            text_sha256: observation.text_sha256.clone(),
+        };
+        let listing =
+            official_listing_key(&source).ok_or(VacancyError::new("invalid_selection"))?;
+        let vacancy = Self::typed_id(goal, OFFICIAL_PROVIDER, &listing);
+        let when = OffsetDateTime::from_unix_timestamp(observation.observed_at)
+            .map_err(|_| VacancyError::store())?;
+        let ns = i64::try_from(when.unix_timestamp_nanos()).map_err(|_| VacancyError::store())?;
+        let at = stamp(when)?;
+        let mut db = self.connection(true)?.ok_or_else(VacancyError::store)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous: Option<(i64, String)> = tx.query_row(
+            "SELECT checked_ns,record FROM vacancies WHERE goal_id=?1 AND provider=?2 AND listing_id=?3",
+            params![goal,OFFICIAL_PROVIDER,listing], |row| Ok((row.get(0)?,row.get(1)?))
+        ).optional()?;
+        let previous_observation = if let Some((checked, record)) = previous {
+            let saved = decode(record, goal, &vacancy)?;
+            if saved.official_source.as_ref() == Some(&source) {
+                return Ok(saved);
+            }
+            if checked >= ns {
+                return Err(VacancyError::new("stale_evidence"));
+            }
+            Some(PreviousObservation {
+                lead: saved.lead,
+                observed_at: saved.observed_at,
+            })
+        } else {
+            None
+        };
+        let reference = Source {
+            posting_id: Some(source.posting_id.clone()),
+            source_id: Some(source.tenant.clone()),
+            source_name: Some(source.authority.clone()),
+            source_kind: Some("official".into()),
+            source_url: Some(observation.source_url.clone()),
+            open_key: None,
+            link_status: "verified".into(),
+            availability: "open".into(),
+            freshness: None,
+            observed_open_at: Some(at.clone()),
+            verified_open_at: Some(at.clone()),
+            last_seen_at: Some(at.clone()),
+            published_at: None,
+            active: None,
+            source_enabled: None,
+        };
+        let saved = SavedVacancy {
+            goal_id: goal.into(),
+            vacancy_id: vacancy,
+            provider: OFFICIAL_PROVIDER.into(),
+            lead: Lead {
+                listing_id: listing,
+                title: observation.title.clone(),
+                employer: observation.organization.clone(),
+                location_class: "unknown".into(),
+                location_text: observation.location.clone(),
+                employment_type: None,
+                job_url: Some(observation.source_url.clone()),
+                job_open_key: None,
+                active_in_index: None,
+                sources: vec![reference],
+                matched_location: None,
+                countries: Vec::new(),
+            },
+            observed_at: at.clone(),
+            last_checked_at: at,
+            state: if previous_observation.is_some() {
+                ObservationState::Changed
+            } else {
+                ObservationState::Observed
+            },
+            last_check_error_code: None,
+            previous_observation,
+            official_source: Some(source),
+        };
+        let record = serde_json::to_string(&saved).map_err(|_| VacancyError::store())?;
+        tx.execute(
+            "INSERT INTO vacancies VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(goal_id,provider,listing_id) DO UPDATE SET checked_ns=excluded.checked_ns,record=excluded.record",
+            params![goal,OFFICIAL_PROVIDER,saved.lead.listing_id,saved.vacancy_id,ns,record],
+        )?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
     /// Non-selected results only update a vacancy the person already kept.
     pub fn observe(
         &self,
@@ -315,6 +436,7 @@ impl VacancyStore {
                     },
                     last_check_error_code: None,
                     previous_observation: None,
+                    official_source: None,
                 }
             }
             None => return Ok(None),
@@ -329,5 +451,87 @@ impl VacancyStore {
         )?;
         tx.commit()?;
         Ok(Some(updated))
+    }
+}
+
+#[cfg(test)]
+mod official_tests {
+    use super::*;
+    use provider_connections::greenhouse::PostingObservation;
+    use uuid::Uuid;
+
+    fn observation(id: &str, at: i64, title: &str) -> OfficialObservation {
+        OfficialObservation::from_greenhouse(
+            Uuid::new_v4(),
+            at,
+            &PostingObservation {
+                source_url: format!("https://boards.greenhouse.io/fixture/jobs/{id}"),
+                api_url: format!("https://boards-api.greenhouse.io/v1/boards/fixture/jobs/{id}"),
+                tenant: "fixture".into(),
+                posting_id: id.into(),
+                title: title.into(),
+                company_name: None,
+                location: None,
+                content: "<p>Public fixture requirements.</p>".into(),
+                response_sha256: "f".repeat(64),
+                contact_hints: Vec::new(),
+                reported_posting_url: None,
+            },
+        )
+    }
+
+    #[test]
+    fn adoption_reuses_identity_across_reopen_and_never_uses_the_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let goal = Uuid::new_v4().to_string();
+        let first = observation("1", 100, "Same fixture title");
+        let store = VacancyStore::new(dir.path());
+        let stored = store.adopt_official(&goal, &first).unwrap();
+        let distinct = store
+            .adopt_official(&goal, &observation("2", 101, "Same fixture title"))
+            .unwrap();
+        assert_ne!(stored.vacancy_id, distinct.vacancy_id);
+
+        let mut next = observation("1", 110, "Updated fixture title");
+        next.source_url = "https://job-boards.greenhouse.io/fixture/jobs/1".into();
+        let reopened = VacancyStore::new(dir.path());
+        let latest = reopened.adopt_official(&goal, &next).unwrap();
+        assert_eq!(latest.vacancy_id, stored.vacancy_id);
+        assert_eq!(latest.state, ObservationState::Changed);
+        assert_eq!(
+            reopened.adopt_official(&goal, &first).unwrap_err().code,
+            "stale_evidence"
+        );
+        assert_eq!(
+            reopened.get(&goal, &stored.vacancy_id).unwrap().unwrap(),
+            latest
+        );
+        assert_eq!(reopened.list(&goal).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn concurrent_adoption_keeps_one_durable_vacancy() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let goal = Uuid::new_v4().to_string();
+        let first = observation("1", 100, "Fixture posting");
+        VacancyStore::new(root).connection(true).unwrap();
+        let (first_id, second_id) = std::thread::scope(|scope| {
+            let one = scope.spawn(|| {
+                VacancyStore::new(root)
+                    .adopt_official(&goal, &first)
+                    .unwrap()
+                    .vacancy_id
+            });
+            let two = scope.spawn(|| {
+                VacancyStore::new(root)
+                    .adopt_official(&goal, &first)
+                    .unwrap()
+                    .vacancy_id
+            });
+            (one.join().unwrap(), two.join().unwrap())
+        });
+        assert_eq!(first_id, second_id);
+        assert_eq!(VacancyStore::new(root).list(&goal).unwrap().len(), 1);
     }
 }

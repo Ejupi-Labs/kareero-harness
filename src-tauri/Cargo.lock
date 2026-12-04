@@ -2294,6 +2294,7 @@ dependencies = [
  "base64 0.22.1",
  "controlled-portal",
  "dirs",
+ "dom_query",
  "getrandom 0.4.3",
  "http-body-util",
  "hyper",
