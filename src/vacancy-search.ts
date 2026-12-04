@@ -19,8 +19,8 @@ const geography: Record<string, string> = {
   not_ch: 'Outside the Swiss scope', unknown: 'Workplace unknown',
 };
 const fieldNames: Record<string, string> = {
-  q: 'Role terms', limit: 'Results per page', canton: 'Canton', location_class: 'Work location',
-  contract_type: 'Contract type', offset: 'Starting offset', id: 'Panta listing ID',
+  q: 'Role terms', limit: 'Results per page', region: 'Canton',
+  engagement: 'Engagement', offset: 'Starting offset', id: 'Panta listing ID',
 };
 const errors: Record<string, string> = {
   validation: 'Check the terms and filters. Use generic role words and leave personal details out.',
@@ -64,6 +64,8 @@ export function mountVacancySearch(
   let screen: Screen = agent?.initial ?? 'home';
   let brief = emptyBrief();
   let review: VacancyReview | null = null;
+  let reviewLocation: SwissLocation | null = null;
+  let lastSearchLocation: SwissLocation | null = null;
   let result: VacancyResult | null = null;
   let lastRequest: VacancyReview | null = null;
   let returned: Observed[] = [];
@@ -168,6 +170,8 @@ export function mountVacancySearch(
       }
       busy = '';
       review = next;
+      reviewLocation = request.operation === 'search' ? request.location
+        : next.operation === 'detail' ? null : lastSearchLocation;
       screen = 'review';
     } catch (e) {
       if (!at(seq)) return;
@@ -188,6 +192,7 @@ export function mountVacancySearch(
       if (!at(seq)) return;
       result = next;
       lastRequest = grant;
+      if (grant.operation === 'search') lastSearchLocation = reviewLocation;
       if (next.status !== 'failed') {
         if (grant.operation === 'search') returned = [];
         for (const lead of next.leads) {
@@ -300,9 +305,13 @@ export function mountVacancySearch(
   function drawReview(parent: HTMLElement, current: VacancyReview) {
     parent.append(el('p', 'Only the fields below will go to Panta. Your goal and career profile stay on this device. Panta can see ordinary connection details such as your IP address.'));
     parent.append(facts(current.fields.map(({ name, value }) => {
-      const display = name === 'location_class' ? geography[value] : name === 'canton' ? cantons[value] : undefined;
+      const display = name === 'region' ? cantons[value] : undefined;
       return [fieldNames[name] ?? name, display ? display + ' (' + value + ')' : value];
     })));
+    if (current.operation !== 'detail' && reviewLocation) {
+      parent.append(el('p', 'Applied locally, not sent to Panta: work location — '
+        + geography[reviewLocation] + ' (' + reviewLocation + '). Listings without sufficient workplace evidence remain unresolved.'));
+    }
     const label = current.retry ? 'Retry with Panta' : labels[current.operation];
     parent.append(actions(action(label, () => void confirm(), true), action('Edit search', () => go('brief')),
       action('Keep working locally', () => localHome('Request dismissed. No fields were sent.'))));

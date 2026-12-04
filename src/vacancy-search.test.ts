@@ -17,8 +17,8 @@ const lead: Vacancy = {
   matchedLocation: { canton: 'BS', basis: 'observation', sourceId: 'original-32', sourceJobId: 'posting-1', sourceUrl: null, locationText: 'Basel' },
 };
 const brief: ReadRequest = { operation: 'search', goalId: goal, terms: 'environmental', canton: 'BS', location: 'physical_ch', internshipOnly: true };
-const fields = [{ name: 'q', value: 'environmental' }, { name: 'canton', value: 'BS' }, { name: 'contract_type', value: 'internship' },
-  { name: 'location_class', value: 'physical_ch' }, { name: 'limit', value: '5' }];
+const fields = [{ name: 'q', value: 'environmental' }, { name: 'region', value: 'BS' },
+  { name: 'engagement', value: 'internship' }, { name: 'limit', value: '5' }];
 const review = { goalId: goal, reviewId: 'review:1', provider: 'Panta', operation: 'search', retry: false, fields };
 const page: VacancyResult = { goalId: goal, readId: 'review:1', status: 'matches', receivedAt: at, leads: [lead],
   hasMore: true, canReadNext: true, canReadDetail: true, canRetry: false, errorCode: null, retryAfterMs: null,
@@ -115,10 +115,27 @@ describe('Swiss vacancy review and local goal references', () => {
     for (const value of ['Panta', 'environmental', 'Basel-Stadt (BS)', 'physical_ch', 'internship', '5']) {
       expect(view.root.textContent).toContain(value);
     }
+    expect(view.root.querySelector('dl')?.textContent).not.toContain('physical_ch');
+    expect(view.root.textContent).toContain('Applied locally, not sent to Panta: work location');
+    expect(view.root.textContent).toContain('Listings without sufficient workplace evidence remain unresolved');
     expect(document.activeElement?.textContent).toBe('Review your Panta request');
     view.button('Keep working locally').click();
     await flush();
     expect(calls(view, 'dismiss_vacancy_read')).toEqual([['dismiss_vacancy_read', { input: { goalId: goal, reviewId: 'review:1' } }]]);
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(0);
+  });
+
+  it('dismisses an obsolete initial provider preview before any provider read', async () => {
+    const view = setup();
+    view.replies.prepare_vacancy_read = { ...review, fields: [
+      { name: 'q', value: 'environmental' }, { name: 'limit', value: '5' },
+      { name: 'canton', value: 'BS' }, { name: 'location_class', value: 'physical_ch' },
+      { name: 'contract_type', value: 'internship' },
+    ] };
+    enter(view); await flush();
+    expect(view.root.textContent).toContain('could not verify');
+    expect(view.root.textContent).not.toContain('Search with Panta');
+    expect(calls(view, 'dismiss_vacancy_read')).toHaveLength(1);
     expect(calls(view, 'confirm_vacancy_read')).toHaveLength(0);
   });
 
@@ -205,12 +222,25 @@ describe('Swiss vacancy review and local goal references', () => {
     view.replies.prepare_vacancy_read = { ...review, reviewId: 'review:2', operation: 'next_page', fields: [...fields, { name: 'offset', value: '5' }] };
     view.button('Review next page').click(); await flush();
     expect(view.root.textContent).toContain('Starting offset5');
+    expect(view.root.textContent).toContain('Applied locally, not sent to Panta: work location');
     expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
     view.replies.confirm_vacancy_read = { ...page, readId: 'review:2', duplicates: 1, canReadNext: false, canReadDetail: false, hasMore: false };
     view.button('Read next page with Panta').click(); await flush();
     expect(view.root.querySelectorAll('article')).toHaveLength(1);
     expect(view.root.textContent).toContain('1 duplicates');
     expect(view.root.textContent).not.toContain('Review next page');
+  });
+
+  it('refuses obsolete continuation fields without confirming a second read', async () => {
+    const view = setup(); await search(view);
+    view.replies.prepare_vacancy_read = { ...review, reviewId: 'review:2', operation: 'next_page', fields: [
+      { name: 'q', value: 'environmental' }, { name: 'limit', value: '5' },
+      { name: 'canton', value: 'BS' }, { name: 'offset', value: '5' },
+    ] };
+    view.button('Review next page').click(); await flush();
+    expect(view.root.textContent).toContain('could not verify');
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+    expect(calls(view, 'dismiss_vacancy_read').at(-1)?.[1]).toEqual({ input: { goalId: goal, reviewId: 'review:2' } });
   });
 
   it('rejects another read from the same goal after consent', async () => {
@@ -262,6 +292,7 @@ describe('Swiss vacancy review and local goal references', () => {
     expect(view.root.textContent).toContain(new Date(until).toISOString());
     view.replies.prepare_vacancy_read = { ...review, retry: true, reviewId: 'retry:1' };
     view.button('Review retry').click(); await flush();
+    expect(view.root.textContent).toContain('Applied locally, not sent to Panta: work location');
     expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
     expect(calls(view, 'prepare_vacancy_read').at(-1)?.[1]).toEqual({ input: { goalId: goal, fromReadId: 'review:1', operation: 'retry' } });
     view.button('Edit search').click();

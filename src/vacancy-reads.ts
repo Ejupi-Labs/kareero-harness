@@ -85,9 +85,8 @@ export function sameFields(left: ReviewField[], right: ReviewField[]): boolean {
 }
 export function briefFields(brief: VacancyBrief): ReviewField[] {
   const values = [{ name: 'q', value: brief.terms }, { name: 'limit', value: '5' }];
-  if (brief.canton) values.push({ name: 'canton', value: brief.canton });
-  if (brief.location) values.push({ name: 'location_class', value: brief.location });
-  if (brief.internshipOnly) values.push({ name: 'contract_type', value: 'internship' });
+  if (brief.canton) values.push({ name: 'region', value: brief.canton });
+  if (brief.internshipOnly) values.push({ name: 'engagement', value: 'internship' });
   return values;
 }
 function validReview(v: unknown, request: ReadRequest): v is VacancyReview {
@@ -99,7 +98,7 @@ function validReview(v: unknown, request: ReadRequest): v is VacancyReview {
   if (new Set(fields.map(f => f.name)).size !== fields.length) return false;
   if (request.operation === 'search') return sameFields(fields, briefFields(request));
   if (request.operation === 'detail') return sameFields(fields, [{ name: 'id', value: request.listingId }]);
-  return fields.every(f => ['q','limit','canton','location_class','contract_type','offset','id'].includes(f.name));
+  return fields.every(f => ['q','limit','region','engagement','offset','id'].includes(f.name));
 }
 function validResult(v: unknown, goalId: string): v is VacancyResult {
   if (!object(v) || v.goalId !== goalId || !text(v.readId, 512) || !timestamp(v.receivedAt)
