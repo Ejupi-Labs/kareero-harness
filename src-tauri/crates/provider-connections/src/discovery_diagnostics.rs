@@ -78,6 +78,7 @@ pub enum InvalidReason {
     EnvelopeMissing,
     ModelIdentity,
     Usage,
+    UsageLimit,
     OutputMissing,
     ToolIncomplete,
     ToolCount,

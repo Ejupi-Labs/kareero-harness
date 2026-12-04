@@ -40,6 +40,7 @@ fn review_input(goal: Uuid, campaign: Uuid, terms: &str, host: &str, at: i64) ->
         interval_minutes: 15,
         max_runs: 2,
         expires_at: at + 3600,
+        search_budget: None,
     }
 }
 
@@ -60,6 +61,155 @@ fn authorize_plan(root: &Path, input: Review, at: i64) -> Uuid {
     let receipt = authorize(root, input, at, accept).unwrap();
     assert_eq!(receipt["status"], "authorized");
     campaign
+}
+
+#[test]
+fn legacy_review_bytes_and_digest_still_authorize_default_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let campaign = Uuid::new_v4();
+    let input = review_input(Uuid::new_v4(), campaign, "fixture", "jobs.example.com", 10);
+    let goal = input.goal_id;
+    let connection = input.connection_id;
+    let generation = input.connection_generation;
+    let request = input.request_id;
+    let legacy_plan = format!(
+        r#"{{"goalId":"{goal}","connectionId":"{connection}","connectionGeneration":"{generation}","query":"fixture","allowedDomains":["jobs.example.com"],"maxCandidates":2,"intervalMinutes":15,"maxRuns":2,"expiresAt":3610}}"#
+    );
+    let wire = format!(r#"["review","{campaign}",0,{legacy_plan}]"#);
+    let reviewed = format!("{:x}", Sha256::digest(wire.as_bytes()));
+    let old_receipt = json!({"version":1,"status":"review","campaignId":campaign,
+        "revision":0,"reviewDigest":reviewed,"plan":serde_json::from_str::<Value>(&legacy_plan).unwrap()});
+    {
+        let db = open(dir.path(), true).unwrap().unwrap();
+        db.execute(
+            "INSERT INTO reviews VALUES(?1,?2,0,?3)",
+            params![reviewed, campaign.to_string(), legacy_plan],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO requests VALUES(?1,?2,?3)",
+            params![request.to_string(), reviewed, old_receipt.to_string()],
+        )
+        .unwrap();
+    }
+    let replayed = review(dir.path(), input, 10, |_, _| {
+        panic!("a replay must not rebind")
+    })
+    .unwrap();
+    assert_eq!(replayed, old_receipt);
+    authorize(
+        dir.path(),
+        Authorize {
+            version: 1,
+            request_id: Uuid::new_v4(),
+            campaign_id: campaign,
+            expected_revision: 0,
+            review_digest: reviewed,
+        },
+        10,
+        accept,
+    )
+    .unwrap();
+    assert_eq!(
+        claim(dir.path(), 10)
+            .unwrap()
+            .unwrap()
+            .plan
+            .effective_search_budget(),
+        SearchBudget::default()
+    );
+}
+
+#[test]
+fn explicit_request_limits_are_shown_and_bound_to_the_exact_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let campaign = Uuid::new_v4();
+    let original = review_input(Uuid::new_v4(), campaign, "fixture", "jobs.example.com", 10);
+    let mut updated = review_input(
+        original.goal_id,
+        campaign,
+        "fixture",
+        "jobs.example.com",
+        10,
+    );
+    updated.connection_id = original.connection_id;
+    updated.connection_generation = original.connection_generation;
+    let before = review(dir.path(), original, 10, accept).unwrap();
+    assert_eq!(
+        before["effectiveSearchBudget"],
+        json!({"maxWebCalls":1,"maxOutputTokens":2048})
+    );
+    let budget = SearchBudget {
+        max_web_calls: 3,
+        max_output_tokens: 8192,
+    };
+    updated.search_budget = Some(budget);
+    let after = review(dir.path(), updated, 10, accept).unwrap();
+    assert_ne!(before["reviewDigest"], after["reviewDigest"]);
+    assert_eq!(
+        after["effectiveSearchBudget"],
+        json!({"maxWebCalls":3,"maxOutputTokens":8192})
+    );
+    authorize(
+        dir.path(),
+        Authorize {
+            version: 1,
+            request_id: Uuid::new_v4(),
+            campaign_id: campaign,
+            expected_revision: 0,
+            review_digest: after["reviewDigest"].as_str().unwrap().to_owned(),
+        },
+        10,
+        accept,
+    )
+    .unwrap();
+    assert_eq!(
+        claim(dir.path(), 10)
+            .unwrap()
+            .unwrap()
+            .plan
+            .effective_search_budget(),
+        budget
+    );
+    assert_eq!(
+        authorize(
+            dir.path(),
+            Authorize {
+                version: 1,
+                request_id: Uuid::new_v4(),
+                campaign_id: campaign,
+                expected_revision: 0,
+                review_digest: before["reviewDigest"].as_str().unwrap().to_owned(),
+            },
+            10,
+            accept
+        ),
+        Err(Error::StaleRevision)
+    );
+}
+
+#[test]
+fn invalid_search_budget_is_refused_before_review_or_store_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut input = review_input(
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        "fixture",
+        "jobs.example.com",
+        10,
+    );
+    input.search_budget = Some(SearchBudget {
+        max_web_calls: 9,
+        max_output_tokens: 2048,
+    });
+    assert_eq!(
+        review(dir.path(), input, 10, |_, _| panic!(
+            "invalid budget must not bind"
+        )),
+        Err(Error::InvalidRequest)
+    );
+    assert!(!dir.path().join(FILE).exists());
+    assert!(serde_json::from_value::<SearchBudget>(json!({"maxWebCalls":2})).is_err());
 }
 
 #[test]
