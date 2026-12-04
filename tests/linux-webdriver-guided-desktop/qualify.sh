@@ -198,7 +198,7 @@ run_scope() {
   local kind=$1
   shift
   local profile="$scope/$kind"
-  mkdir -m 0700 "$profile" "$profile"/{h,d,c,k,s,r}
+  mkdir -m 0700 "$profile" "$profile"/{h,d,c,k,s}
   sudo -n unshare --net --pid --fork --kill-child --mount-proc --ipc --mount --propagation private \
     /bin/bash "$verifier/scope.sh" "$profile" "$(id -u)" "$(id -g)" "$verifier" "$assets" "$@"
 }
