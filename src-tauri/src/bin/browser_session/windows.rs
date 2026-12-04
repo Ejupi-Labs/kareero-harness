@@ -582,11 +582,12 @@ fn relay(installed: &Installed, origin: &str) -> io::Result<()> {
     }
     let mut browser = io::stdin().lock();
     let mut output = io::stdout().lock();
-    let hello @ Frame::Hello {
+    let hello = read_frame(&mut browser)?;
+    let Frame::Hello {
         version: 1,
-        origin: ref page_origin,
-        ref url,
-    } = read_frame(&mut browser)?
+        origin: page_origin,
+        url,
+    } = &hello
     else {
         return Err(invalid());
     };
