@@ -13,6 +13,7 @@ fn completed(leads: Vec<Lead>) -> DiscoveryResult {
         }),
         diagnostic: ResponseDiagnostic {
             provider_status: diagnostics::ProviderStatus::Completed,
+            envelope_state: Some(diagnostics::EnvelopeState::Consistent),
             model_relation: diagnostics::ModelRelation::Exact,
             counts: diagnostics::Counts {
                 web_calls: 1,

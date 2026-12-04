@@ -97,6 +97,8 @@ fn valid_domain(domain: &str) -> bool {
             .iter()
             .all(|label| label.bytes().all(|b| b.is_ascii_digit()))
         && !matches!(labels.last(), Some(&"local" | &"localhost" | &"internal"))
+        && domain != "home.arpa"
+        && !domain.ends_with(".home.arpa")
 }
 
 impl DiscoveryRequest {
@@ -171,6 +173,16 @@ fn parse_response(
     };
     if data["status"] != "completed" {
         return invalid(InvalidReason::ProviderStatus);
+    }
+    if data
+        .get("incomplete_details")
+        .is_some_and(|value| !value.is_null())
+        || data.get("error").is_some_and(|value| !value.is_null())
+    {
+        return invalid(InvalidReason::EnvelopeConflict);
+    }
+    if data.get("incomplete_details").is_none() || data.get("error").is_none() {
+        return invalid(InvalidReason::EnvelopeMissing);
     }
     let Some(model) = data["model"]
         .as_str()
@@ -249,6 +261,9 @@ fn parse_response(
                             || start >= end
                             || end > scalar_len
                         {
+                            return invalid(InvalidReason::Citation);
+                        }
+                        if !allowed_url(url, &[]) {
                             return invalid(InvalidReason::Citation);
                         }
                         if allowed_url(url, &request.allowed_domains)
@@ -460,7 +475,7 @@ mod tests {
     }
 
     fn response() -> Value {
-        json!({"status":"completed", "model":"gpt-6.2-sol", "usage":{"input_tokens":20,"output_tokens":10,"total_tokens":30}, "output":[
+        json!({"status":"completed", "error":null, "incomplete_details":null, "model":"gpt-6.2-sol", "usage":{"input_tokens":20,"output_tokens":10,"total_tokens":30}, "output":[
             {"type":"web_search_call","status":"completed"},
             {"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Synthetic vacancy", "annotations":[
                 {"type":"url_citation","url":"https://jobs.example.org/fixture","title":"Synthetic posting","start_index":0,"end_index":9}
@@ -703,6 +718,112 @@ mod tests {
                 diagnostic.counts.citation
             ),
             (1, 1, 1, 1)
+        );
+    }
+
+    #[test]
+    fn contradictory_or_missing_envelopes_never_admit_leads() {
+        use crate::discovery_diagnostics::EnvelopeState;
+        let (connection, _, request) = setup();
+        let parse = |value: &Value| {
+            parse_response(
+                value.to_string().as_bytes(),
+                &request,
+                &connection.route,
+                "gpt-6.2-sol",
+            )
+        };
+        let DiscoveryOutcome::Completed { diagnostic, .. } = parse(&response()) else {
+            panic!("expected completion")
+        };
+        assert_eq!(diagnostic.envelope_state, Some(EnvelopeState::Consistent));
+        assert!(diagnostic.envelope_allows_source_read());
+        let mut contradictory = diagnostic.clone();
+        contradictory.incomplete_reason =
+            crate::discovery_diagnostics::IncompleteReason::MaxOutputTokens;
+        assert!(!contradictory.envelope_allows_source_read());
+        let mut contradictory = diagnostic.clone();
+        contradictory.provider_error_present = true;
+        assert!(!contradictory.envelope_allows_source_read());
+        let mut contradictory = diagnostic.clone();
+        contradictory.counts.malformed_urls = 1;
+        assert!(!contradictory.envelope_allows_source_read());
+        let mut old = serde_json::to_value(&diagnostic).unwrap();
+        old.as_object_mut().unwrap().remove("envelopeState");
+        let old: ResponseDiagnostic = serde_json::from_value(old).unwrap();
+        assert_eq!(old.envelope_state, None);
+        assert!(!old.envelope_allows_source_read());
+        let mut incomplete = response();
+        incomplete["incomplete_details"] = json!({"reason":"max_output_tokens"});
+        let DiscoveryOutcome::InvalidResponse { diagnostic } = parse(&incomplete) else {
+            panic!("expected rejection")
+        };
+        assert_eq!(diagnostic.reason, Some(InvalidReason::EnvelopeConflict));
+        assert_eq!(diagnostic.envelope_state, Some(EnvelopeState::Conflict));
+        assert!(!diagnostic.envelope_allows_source_read());
+        incomplete.as_object_mut().unwrap().remove("error");
+        assert!(
+            matches!(parse(&incomplete), DiscoveryOutcome::InvalidResponse { diagnostic } if diagnostic.reason == Some(InvalidReason::EnvelopeConflict) && diagnostic.envelope_state == Some(EnvelopeState::Conflict))
+        );
+        let mut error = response();
+        error["error"] = json!({"message":"PRIVATE_ERROR"});
+        assert!(
+            matches!(parse(&error), DiscoveryOutcome::InvalidResponse { diagnostic } if diagnostic.reason == Some(InvalidReason::EnvelopeConflict) && !diagnostic.envelope_allows_source_read())
+        );
+        let mut missing = response();
+        missing
+            .as_object_mut()
+            .unwrap()
+            .remove("incomplete_details");
+        assert!(
+            matches!(parse(&missing), DiscoveryOutcome::InvalidResponse { diagnostic } if diagnostic.reason == Some(InvalidReason::EnvelopeMissing) && diagnostic.envelope_state == Some(EnvelopeState::MissingFields) && !diagnostic.envelope_allows_source_read())
+        );
+    }
+
+    #[test]
+    fn malformed_citation_invalidates_entire_response_but_outside_scope_is_counted() {
+        let (connection, _, request) = setup();
+        let parse = |value: &Value| {
+            parse_response(
+                value.to_string().as_bytes(),
+                &request,
+                &connection.route,
+                "gpt-6.2-sol",
+            )
+        };
+        let extra = |url: &str| json!({"type":"url_citation","url":url,"title":"Synthetic","start_index":0,"end_index":2});
+        let mut malformed = response();
+        malformed["output"][1]["content"][0]["annotations"]
+            .as_array_mut()
+            .unwrap()
+            .push(extra("not a url"));
+        assert!(
+            matches!(parse(&malformed), DiscoveryOutcome::InvalidResponse { diagnostic } if diagnostic.reason == Some(InvalidReason::Citation) && diagnostic.counts.malformed_urls == 1)
+        );
+        let mut malformed_only = response();
+        for unsafe_uri in [
+            "http://example.org/posting",
+            "https://127.0.0.1/posting",
+            "https://printer.home.arpa/posting",
+        ] {
+            malformed_only["output"][1]["content"][0]["annotations"] = json!([extra(unsafe_uri)]);
+            assert!(
+                matches!(parse(&malformed_only), DiscoveryOutcome::InvalidResponse { diagnostic } if diagnostic.reason == Some(InvalidReason::Citation) && diagnostic.counts.malformed_urls == 1)
+            );
+        }
+        let mut outside = response();
+        outside["output"][1]["content"][0]["annotations"]
+            .as_array_mut()
+            .unwrap()
+            .push(extra("https://other.invalid/posting"));
+        assert!(
+            matches!(parse(&outside), DiscoveryOutcome::Completed { leads, diagnostic, .. } if leads.len() == 1 && diagnostic.counts.outside_scope == 1 && diagnostic.counts.malformed_urls == 0)
+        );
+        let mut outside_only = response();
+        outside_only["output"][1]["content"][0]["annotations"] =
+            json!([extra("https://other.invalid/posting")]);
+        assert!(
+            matches!(parse(&outside_only), DiscoveryOutcome::Completed { leads, diagnostic, .. } if leads.is_empty() && diagnostic.counts.outside_scope == 1 && diagnostic.counts.malformed_urls == 0)
         );
     }
 

@@ -248,44 +248,55 @@ mod tests {
 
             for (diagnostic, reason) in [
                 (
-                    ResponseDiagnostic {
+                    Some(ResponseDiagnostic {
                         provider_status: ProviderStatus::Completed,
                         incomplete_reason: IncompleteReason::MaxOutputTokens,
                         ..ResponseDiagnostic::default()
-                    },
+                    }),
                     "response_envelope",
                 ),
                 (
-                    ResponseDiagnostic {
+                    Some(ResponseDiagnostic {
                         provider_status: ProviderStatus::Completed,
                         provider_error_present: true,
                         ..ResponseDiagnostic::default()
-                    },
+                    }),
                     "response_envelope",
                 ),
                 (
-                    ResponseDiagnostic {
+                    Some(ResponseDiagnostic {
                         provider_status: ProviderStatus::Completed,
                         counts: provider_connections::discovery_diagnostics::Counts {
                             malformed_urls: 1,
                             ..Default::default()
                         },
                         ..ResponseDiagnostic::default()
-                    },
+                    }),
                     "citation",
                 ),
+                (
+                    Some(ResponseDiagnostic {
+                        provider_status: ProviderStatus::Completed,
+                        ..ResponseDiagnostic::default()
+                    }),
+                    "envelope_unverified",
+                ),
+                (None, "envelope_unverified"),
             ] {
                 let campaign = Uuid::new_v4();
                 let operation = Uuid::new_v4();
-                let original = wire(&Evidence {
+                let mut archived = json!(Evidence {
                     leads: vec![Lead {
                         source_url: source.into(),
                         title: "Fixture lead".into(),
                     }],
-                    discovery_diagnostic: Some(diagnostic),
+                    discovery_diagnostic: diagnostic,
                     ..Evidence::default()
-                })
-                .unwrap();
+                });
+                if let Some(record) = archived["discoveryDiagnostic"].as_object_mut() {
+                    record.remove("envelopeState");
+                }
+                let original = archived.to_string();
                 {
                     let db = open(root, true).unwrap().unwrap();
                     db.execute(
@@ -380,6 +391,11 @@ mod tests {
                             source_url: source.into(),
                             title: "Fixture lead".into()
                         }],
+                        discovery_diagnostic: Some(ResponseDiagnostic {
+                            provider_status: ProviderStatus::Completed,
+                            envelope_state: Some(EnvelopeState::Consistent),
+                            ..ResponseDiagnostic::default()
+                        }),
                         ..Evidence::default()
                     })
                     .unwrap()

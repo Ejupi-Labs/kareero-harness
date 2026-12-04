@@ -9,7 +9,7 @@ mod verify;
 use provider_connections::{
     config::{CatalogState, ProviderStore},
     discovery::{self, DiscoveryRequest, RejectionReason},
-    discovery_diagnostics::{IncompleteReason, ProviderStatus, ResponseDiagnostic},
+    discovery_diagnostics::{EnvelopeState, IncompleteReason, ProviderStatus, ResponseDiagnostic},
     vault::SystemVault,
 };
 use rusqlite::{
@@ -94,19 +94,22 @@ struct Evidence {
 enum LeadRejection {
     CampaignScopeOrLimit,
     ResponseEnvelope,
+    EnvelopeUnverified,
     Citation,
 }
 
 impl Evidence {
     fn prior_response_rejection(&self) -> Option<LeadRejection> {
-        self.discovery_diagnostic
-            .as_ref()
-            .and_then(response_rejection)
+        response_rejection(self.discovery_diagnostic.as_ref())
     }
 }
 
-fn response_rejection(diagnostic: &ResponseDiagnostic) -> Option<LeadRejection> {
+fn response_rejection(diagnostic: Option<&ResponseDiagnostic>) -> Option<LeadRejection> {
+    let Some(diagnostic) = diagnostic else {
+        return Some(LeadRejection::EnvelopeUnverified);
+    };
     if diagnostic.provider_status != ProviderStatus::Completed
+        || diagnostic.envelope_state == Some(EnvelopeState::Conflict)
         || diagnostic.provider_error_present
         || diagnostic.incomplete_reason != IncompleteReason::Missing
     {
@@ -115,7 +118,7 @@ fn response_rejection(diagnostic: &ResponseDiagnostic) -> Option<LeadRejection> 
     if diagnostic.counts.malformed_urls > 0 {
         return Some(LeadRejection::Citation);
     }
-    None
+    (!diagnostic.envelope_allows_source_read()).then_some(LeadRejection::EnvelopeUnverified)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -775,7 +778,7 @@ fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
             usage,
             diagnostic,
         } => {
-            let rejection = response_rejection(&diagnostic).or_else(|| {
+            let rejection = response_rejection(Some(&diagnostic)).or_else(|| {
                 let mut unique = std::collections::BTreeSet::new();
                 let valid = leads.len() <= usize::from(claim.plan.max_candidates)
                     && leads.iter().all(|lead| {
