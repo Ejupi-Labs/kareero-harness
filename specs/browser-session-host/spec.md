@@ -40,3 +40,5 @@ The approved credential is confined to the admitted delivery, in memory, and exc
 4. Qualify application and registration effects on a controlled fixture before enabling a real portal. Require positive receiver counts and a matching packet, normal cold recovery and an acknowledgement-loss test with one effect and no retry. A drop in either profile or connection is a result to record. Keep a portal that requires unsupported controls or account proof blocked until that operation is verified.
 
 The original inbox remains usable if the worker, browser, or new host is unavailable. The specification provides no additional Safari runtime scope.
+
+The future fill uses the reviewed vault contract at Harness commit 0eaf53b280384117ac8f09cb5ff04bf4bebe8930. Evaluate the shared [secret-free qualification vectors](credential-vectors.json) in both repositories. Test password bytes must be generated in memory under controlled qualification and omitted from diagnostics.
