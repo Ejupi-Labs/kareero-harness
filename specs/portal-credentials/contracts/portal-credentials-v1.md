@@ -17,11 +17,13 @@ This contract accompanies [the draft spec](../spec.md). The feature owner, integ
 
 ## Settings commands
 
+The [inventory and Unix terminal contract](inventory-and-terminal.md) defines the bounded inventory page and the installed local management route.
+
 Use the bundled main window's named Tauri permission and explicit native command registration. The strict input shapes below use camel case. `expectedRevision` always refers to the displayed revision. `mutationId` is an opaque caller-generated correlation ID for one exact user action. A repeated ID may report the same outcome, and cannot acquire a second native prompt or change another account.
 
 | Command | Request | Result |
 | --- | --- | --- |
-| `portal_credentials_list` | Empty | Inventory of `{credentialRef, credentialRevision, identity, enabled, localStatus, registrationStatus, lastSignInStatus, policy}` and native capability flags. No keychain probe for each row, no prompt or external request. |
+| `portal_credentials_list` | Optional `{search, cursor, pageSize}` under `input` | One page of `{credentialRef, credentialRevision, identity, enabled, localStatus, registrationStatus, lastSignInStatus, policy}`, a nullable `nextCursor` and native capability flags. No keychain probe for each row, prompt or external request. |
 | `portal_credentials_check` | `{credentialRef, expectedRevision}` | Reconciled local status for this entry or its pending mutation, the last remote state, and available next actions. No portal action. |
 | `portal_credentials_add` | `{identity, mutationId}` | Start the native secure-entry interaction for this exact identity, then return the new inventory row or bounded refusal. Initial policy is manual. |
 | `portal_credentials_replace` | `{credentialRef, expectedRevision, mutationId}` | Prompt for a new password at the same identity and return the committed revision or bounded refusal. |

@@ -32,6 +32,13 @@ export interface PortalInventory {
   entries: PortalCredential[];
   nativeEntry: boolean;
   localPreparation: boolean;
+  terminalEntry: boolean;
+  nextCursor: string | null;
+}
+export interface PortalInventoryRequest {
+  search?: string;
+  cursor?: string | null;
+  pageSize?: number;
 }
 export interface PreparationReview {
   reviewId: string;
@@ -43,7 +50,7 @@ export interface PreparationReview {
 type Target = { credentialRef: string; expectedRevision: number };
 type Mutation = Target & { mutationId: string };
 export interface PortalCredentialService {
-  list(): Promise<PortalInventory>;
+  list(input?: PortalInventoryRequest): Promise<PortalInventory>;
   check(input: Target): Promise<PortalCredential | null>;
   add(input: { identity: PortalIdentity; mutationId: string }): Promise<PortalCredential>;
   replace(input: Mutation): Promise<PortalCredential>;
@@ -61,7 +68,7 @@ export function portalPolicy(decision: Decision): PortalPolicy {
 
 export function createNativePortalCredentialService(call: typeof invoke = invoke): PortalCredentialService {
   return {
-    list: () => call('portal_credentials_list'),
+    list: input => call('portal_credentials_list', { input }),
     check: input => call('portal_credentials_check', { input }),
     add: input => call('portal_credentials_add', { input }),
     replace: input => call('portal_credentials_replace', { input }),

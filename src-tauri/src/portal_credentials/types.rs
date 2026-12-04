@@ -214,6 +214,8 @@ pub struct Inventory {
     pub entries: Vec<Credential>,
     pub native_entry: bool,
     pub local_preparation: bool,
+    pub terminal_entry: bool,
+    pub next_cursor: Option<String>,
 }
 
 pub fn validate_secret(bytes: &[u8]) -> Result<()> {

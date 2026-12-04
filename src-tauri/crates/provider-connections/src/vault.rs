@@ -262,6 +262,18 @@ pub fn prompt_secret<V: Vault>(_: &V, _: SecretPurpose) -> Result<SecretRef> {
     Err(Failure::Unsupported)
 }
 
+#[cfg(unix)]
+pub fn prompt_terminal_portal_password() -> Result<Zeroizing<String>> {
+    use std::io::IsTerminal;
+
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return Err(Failure::Unsupported);
+    }
+    rpassword::prompt_password("Portal password (input hidden): ")
+        .map(Zeroizing::new)
+        .map_err(|_| Failure::Unavailable)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

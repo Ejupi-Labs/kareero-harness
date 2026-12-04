@@ -41,7 +41,7 @@ getrandom = "=0.4.3"
 panta-source = { path = "crates/panta-source" }
 provider-connections = { path = "crates/provider-connections" }
 tauri = { version = "=2.11.5", features = [] }
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled", "functions"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 uuid = { version = "1", features = ["v4"] }
