@@ -23,7 +23,7 @@ On Linux ARM64, Chrome delivered one reviewed synthetic Odoo listing. The same r
 
 On Windows ARM64, first internship retained the title after a failed save, saved it on one retry, and retained the confirmed Project fact, its source and the original empty search after reopening. The two controlled Gmail cases and first internship used the same executable with separate profiles. The accepted and response-loss cases each used the reviewed packet and two exact attachments, with zero submissions before approval and one POST after a durable claim. The accepted case retained its original receipt. The response-loss case retained the same uncertain attempt. Checking and reopening made no extra POST.
 
-Career change retained confirmed Employment and both directions across reopening. The Windows search entered the connector once and saved one result. It recorded **Stop waiting** after the outcome. A separate Linux ARM64 attempt started a search, but its observer timed out before it established the Stop timing or the saved outcome.
+Career change retained confirmed Employment and both directions across reopening. The Windows search entered the connector once and saved one result. It recorded **Stop waiting** after the outcome. An initial Linux ARM64 observer did not establish the order of events. A separate, instrumented Linux ARM64 search saved one result and its observer timed out. The final ledger contained no Stop event. Stopping while a search is pending remains unverified.
 
 ### Local model reply
 
