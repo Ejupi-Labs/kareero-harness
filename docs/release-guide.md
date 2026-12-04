@@ -1,6 +1,6 @@
 # Get started with Kareero
 
-Use a release archive for your operating system and CPU when one is available. You can also build from source with the Node.js, Rust and Tauri prerequisites in the README. [Releases](https://github.com/Ejupi-Labs/kareero-harness/releases) · [Run from source](../README.md#run-from-source)
+Build and run Kareero from source using the Node.js, Rust and Tauri prerequisites in the README. If Releases has an archive for your operating system and CPU, you can use the installation instructions below. [Run from source](../README.md#run-from-source) · [Releases](https://github.com/Ejupi-Labs/kareero-harness/releases)
 
 ## Install and recover
 
@@ -32,6 +32,15 @@ Kareero finds the native Copilot executable on the PATH inherited by the app. It
 
 For a local server, **Find available models** reads `/v1/models`. For OpenAI, check your API project’s model list and the official page for your chosen model. Discovery shows reported model identifiers. A successful agent response exercises Chat Completions with a strict JSON Schema. If the project and the model page both list a dated snapshot, enter that exact identifier to avoid depending on an unmapped alias. Authenticated OpenAI requests and API billing remain unverified. [OpenAI model catalog](https://developers.openai.com/api/docs/models)
 
+On Linux or macOS, build the OpenAI terminal helper separately if you run Kareero from source. From the repository root, run the following in the same user session as the app.
+
+```sh
+cargo build --manifest-path src-tauri/Cargo.toml --locked --release -p provider-connections --bin kareero-connection-secret
+helper="$PWD/src-tauri/target/release/kareero-connection-secret"
+```
+
+Use this `helper` path and the `store` value for your platform from the terminal guide. If you run Kareero with a custom Linux `XDG_DATA_HOME`, use that same data home for `store`. Then run `add-openai` as shown in the terminal guide and refresh **Settings → Connections**. [Terminal setup and removal](../tools/distribution/terminal-connection.md)
+
 Start from a saved goal and choose **Open agent session**. Enter what you want the agent to do in **Instruction for this goal** and choose a **Model connection**. To search the goal’s saved vacancies first, select **Search saved vacancies before asking the model** and review the search terms. Choose **Review model request** to inspect the destination and the data it will receive, then choose **Ask the agent**. For a live Swiss search, authorize the external request separately. Save its result to the original goal before choosing **Use in agent session** on that saved result.
 
 Use **Disconnect** on a saved row and **Confirm local disconnect** to disable that connection on the device. Manage Copilot access in GitHub and OpenAI key revocation in your OpenAI API project. For a terminal-configured OpenAI connection, the same helper can disconnect it using its current connection ID and generation. If a Settings change stays unconfirmed, use **Check previous action** and review the refreshed inventory before acknowledging the outcome. [Terminal disconnect and recovery commands](../tools/distribution/terminal-connection.md)
@@ -44,7 +53,7 @@ Kareero stores the Gmail refresh token in the system credential store. Start Kar
 
 Kareero requests identity and `gmail.send`. [Gmail scopes](https://developers.google.com/workspace/gmail/api/auth/scopes)
 
-1. In the goal’s agent session, go to **Opportunities** and choose the **Use** button for the saved vacancy. Under **Application materials**, choose **Open application packet**.
+1. In the goal’s agent session, go to **Opportunities**. If the vacancy is missing, choose **Search saved vacancies** first. Choose the **Use** button for the vacancy, then choose **Open application packet** under **Application materials**.
 2. Select the confirmed facts to include and review your wording. Choose **Review CV and cover letter**, inspect both documents, then choose **Save reviewed version** and **Use this version in agent session**.
 3. Under **Applications**, choose your connected **Gmail account**, enter the **Recipient email**, **Subject** and **Message**, then choose **Review application**. Verify the account, recipient, message and both attachments. Choose **Approve this application** to grant permission for that attempt, then **Send approved application**.
 
