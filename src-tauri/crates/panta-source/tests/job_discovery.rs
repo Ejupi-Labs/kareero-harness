@@ -45,7 +45,7 @@ fn three_briefs_expose_only_the_intended_query_and_filters() {
         .unwrap()
         .first_page_url()
         .as_str(),
-        "https://withpanta.com/api/v1/jobs?q=research+coordinator&limit=5&canton=BS&location_class=physical_ch"
+        "https://withpanta.com/api/v1/jobs?q=research+coordinator&limit=5&region=BS"
     );
     assert_eq!(
         ReviewedBrief::new(
@@ -57,11 +57,11 @@ fn three_briefs_expose_only_the_intended_query_and_filters() {
         .unwrap()
         .first_page_url()
         .as_str(),
-        "https://withpanta.com/api/v1/jobs?q=service+delivery&limit=5&location_class=remote_ch_eligible"
+        "https://withpanta.com/api/v1/jobs?q=service+delivery&limit=5"
     );
     assert_eq!(
         brief().first_page_url().as_str(),
-        "https://withpanta.com/api/v1/jobs?q=environmental&limit=5&location_class=physical_ch&contract_type=internship"
+        "https://withpanta.com/api/v1/jobs?q=environmental&limit=5&engagement=internship"
     );
     let terms = ReviewedBrief::new("Développeur C++", None, None, false).unwrap();
     assert_eq!(
@@ -187,7 +187,7 @@ fn checks_canton_at_the_cited_posting_and_keeps_that_source_separate() {
     let mut headquarters = posting("wrong");
     headquarters["headquarters_canton"] = json!("BS");
     let result = read(&search, &page(vec![matched, headquarters])).unwrap();
-    assert_eq!((result.leads.len(), result.excluded), (1, 1));
+    assert_eq!((result.leads.len(), result.unresolved), (1, 1));
     let lead = &result.leads[0];
     assert_eq!(lead.source.source_id.as_deref(), Some("lab-board"));
     assert_eq!(
@@ -219,7 +219,10 @@ fn remote_work_alone_and_multi_country_are_not_swiss_remote_eligibility() {
         rows.push(job);
     }
     let result = read(&search, &page(rows)).unwrap();
-    assert_eq!((result.leads.len(), result.excluded), (1, 4));
+    assert_eq!(
+        (result.leads.len(), result.excluded, result.unresolved),
+        (1, 3, 1)
+    );
     assert_eq!(result.leads[0].id(), "remote_ch_eligible");
 }
 

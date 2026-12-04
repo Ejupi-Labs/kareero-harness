@@ -16,16 +16,6 @@ pub enum SwissLocation {
     MultiCountry,
 }
 
-impl SwissLocation {
-    pub(crate) fn parameter(self) -> &'static str {
-        match self {
-            Self::Physical => "physical_ch",
-            Self::RemoteEligible => "remote_ch_eligible",
-            Self::MultiCountry => "multi_country_ch",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BriefError {
     RoleTerms,
@@ -98,13 +88,10 @@ impl ReviewedBrief {
             .append_pair("q", &self.terms)
             .append_pair("limit", &PAGE_SIZE.to_string());
         if let Some(code) = &self.canton {
-            pairs.append_pair("canton", code);
-        }
-        if let Some(location) = self.location {
-            pairs.append_pair("location_class", location.parameter());
+            pairs.append_pair("region", code);
         }
         if self.internship_only {
-            pairs.append_pair("contract_type", "internship");
+            pairs.append_pair("engagement", "internship");
         }
         if offset != 0 {
             pairs.append_pair("offset", &offset.to_string());

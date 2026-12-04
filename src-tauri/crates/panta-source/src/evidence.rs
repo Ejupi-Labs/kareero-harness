@@ -117,22 +117,58 @@ pub struct JobLead {
     pub advertised_employment_type: Option<String>,
     pub source: PostingEvidence,
 }
+
+pub(crate) enum BriefMatch {
+    Matches,
+    Excluded,
+    Unknown,
+}
+
 impl JobLead {
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    pub(crate) fn matches(&self, brief: &ReviewedBrief) -> bool {
-        let LocationClass::Swiss(location) = self.location else {
-            return false;
-        };
-        self.source.source_enabled == Some(true)
-            && brief.location.is_none_or(|requested| requested == location)
-            && brief.canton.as_ref().is_none_or(|code| {
-                self.matched_location
-                    .as_ref()
-                    .is_some_and(|ev| ev.canton == *code)
-            })
+    pub(crate) fn matches(&self, brief: &ReviewedBrief) -> BriefMatch {
+        let mut unknown = false;
+        match self.source.source_enabled {
+            Some(false) => return BriefMatch::Excluded,
+            None => unknown = true,
+            Some(true) => {}
+        }
+        match self.location {
+            LocationClass::Swiss(location) => {
+                if brief
+                    .location
+                    .is_some_and(|requested| requested != location)
+                {
+                    return BriefMatch::Excluded;
+                }
+            }
+            LocationClass::OutsideSwitzerland => return BriefMatch::Excluded,
+            LocationClass::Ambiguous | LocationClass::Unknown => unknown = true,
+        }
+        if let Some(code) = &brief.canton {
+            match &self.matched_location {
+                Some(evidence) if evidence.canton != *code => return BriefMatch::Excluded,
+                Some(evidence) if matches!(&evidence.source_url, SourceLink::Https(_)) => {}
+                Some(_) => unknown = true,
+                None => unknown = true,
+            }
+        }
+        if brief.internship_only
+            && !self
+                .advertised_employment_type
+                .as_deref()
+                .is_some_and(|value| value.eq_ignore_ascii_case("internship"))
+        {
+            unknown = true;
+        }
+        if unknown {
+            BriefMatch::Unknown
+        } else {
+            BriefMatch::Matches
+        }
     }
 }
 

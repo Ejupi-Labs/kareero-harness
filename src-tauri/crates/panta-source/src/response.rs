@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use time::OffsetDateTime;
 use url::Url;
 
-use crate::evidence::{DetailBody, JobDetail, JobLead, SearchJob, timestamp};
+use crate::evidence::{BriefMatch, DetailBody, JobDetail, JobLead, SearchJob, timestamp};
 use crate::request::{MAX_OFFSET, PAGE_SIZE, ReviewedBrief};
 
 /// Transport must also cap bytes while reading the body.
@@ -255,9 +255,16 @@ impl ReviewedBrief {
                 result.unresolved += 1;
                 continue;
             };
-            if !lead.matches(self) {
-                result.excluded += 1;
-                continue;
+            match lead.matches(self) {
+                BriefMatch::Excluded => {
+                    result.excluded += 1;
+                    continue;
+                }
+                BriefMatch::Unknown => {
+                    result.unresolved += 1;
+                    continue;
+                }
+                BriefMatch::Matches => {}
             }
             if !seen.insert(lead.id().to_owned()) {
                 result.duplicates += 1;
