@@ -35,10 +35,10 @@ def request(native=None, *, extra=False):
     if extra:
         context["profileFact"] = ev.FACT
     return ev.canonical({
-        "model": ev.ALIAS, "stream": False,
-        "response_format": {"type": "json_schema", "json_schema": {"schema": {"required": ["reply"]}}},
-        "messages": [{"role": "system", "content": "Use the supplied data."},
-                     {"role": "user", "content": ev.canonical({"instruction": "Answer", "context": context}).decode()}],
+        "model": ev.ALIAS, "stream": False, "max_tokens": 1024,
+        "response_format": ev.REPLY_FORMAT,
+        "messages": [{"role": "system", "content": ev.SEARCH_SYSTEM},
+                     {"role": "user", "content": ev.canonical({"instruction": ev.SEARCH_SYSTEM, "context": context}).decode()}],
     })
 
 
@@ -93,6 +93,23 @@ class EvidenceTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             ev.request_result(request(extra=True), LISTING)
 
+    def test_request_refuses_extra_messages_and_drifted_system_schema_or_budget(self):
+        edited = ev.json_bytes(request())
+        edited["messages"].insert(1, {"role": "assistant", "content": ev.FACT})
+        with self.assertRaises((AssertionError, ValueError)):
+            ev.request_result(ev.canonical(edited), LISTING)
+        edited = ev.json_bytes(request())
+        edited["messages"][0]["content"] = "Different system instruction"
+        with self.assertRaises(AssertionError):
+            ev.request_result(ev.canonical(edited), LISTING)
+        edited = ev.json_bytes(request())
+        for field, value in (("max_tokens", 4096), ("stream", True), ("temperature", 1.0)):
+            with self.assertRaises(AssertionError):
+                ev.request_result(ev.canonical({**edited, field: value}), LISTING)
+        edited["response_format"]["json_schema"]["schema"]["properties"]["reply"]["maxLength"] = 1024
+        with self.assertRaises(AssertionError):
+            ev.request_result(ev.canonical(edited), LISTING)
+
     def test_backing_ledger_must_be_running_and_identical(self):
         with tempfile.TemporaryDirectory() as tmp:
             profile = Path(tmp)
@@ -145,14 +162,15 @@ class EvidenceTest(unittest.TestCase):
                         for _ in range(2):
                             conn = HTTPConnection("127.0.0.1", ev.PORT, timeout=4)
                             try:
-                                conn.request("POST", run.POST_PATHS[0], body=request())
+                                conn.request("POST", run.POST_PATH, body=request(),
+                                             headers={"Content-Type": "application/json"})
                                 reply = conn.getresponse()
                                 got.append((reply.status, reply.read()))
                             finally:
                                 conn.close()
                     self.assertEqual(got[0], (200, raw_reply))
                     self.assertEqual(got[1][0], 502)
-                    self.assertEqual(raw_requests, [(run.POST_PATHS[0], request())])
+                    self.assertEqual(raw_requests, [(run.POST_PATH, request())])
                     self.assertEqual(observed.reply, REPLY)
                 finally:
                     server.shutdown()

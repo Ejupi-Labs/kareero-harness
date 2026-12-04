@@ -27,6 +27,19 @@ PROVIDER = "Browser"
 OBSERVED = "2026-12-01T10:15:30.000Z"
 INSTRUCTION = ("Using only the saved search result, write one line: match count | full title | "
                "provider | observedAt. Copy the full title, provider and observedAt exactly.")
+SEARCH_SYSTEM = ("Summarize the observed saved-vacancy search. Use the supplied matchCount and exact titles. "
+                 "If matchesMayBeLimited is true, report the count as at least that many. No profile facts were shared. "
+                 "For questions about the person's fit, say that facts were not shared and point to the saved "
+                 "assessment or its review. Use only the supplied data. Return JSON with a reply string.")
+REPLY_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "goal_agent_reply",
+        "strict": True,
+        "schema": {"type": "object", "additionalProperties": False, "required": ["reply"],
+                   "properties": {"reply": {"type": "string", "maxLength": 384}}},
+    },
+}
 ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
 FIXTURE = {
     "schemaVersion": 1,
@@ -181,16 +194,16 @@ def matches_reply(reply):
 
 def request_result(body, listing):
     request = json_bytes(body)
-    assert request["model"] == ALIAS and request.get("stream", False) is False
-    schema = request["response_format"]
-    assert schema["type"] == "json_schema" and schema["json_schema"]["schema"]["required"] == ["reply"]
-    text = request["messages"][-1]["content"]
-    content, separator, question = text.partition("\n")
-    assert not separator or question == "What did the work find for the user?"
-    user = json_bytes(content)
-    if set(user) == {"instruction", "context"}:
-        assert isinstance(user["instruction"], str)
-        user = user["context"]
+    assert set(request) == {"model", "stream", "messages", "response_format", "max_tokens"}
+    assert request["model"] == ALIAS and request["stream"] is False
+    assert canonical(request["response_format"]) == canonical(REPLY_FORMAT)
+    assert type(request["max_tokens"]) is int and request["max_tokens"] == 1024
+    [system, message] = request["messages"]
+    assert system == {"role": "system", "content": SEARCH_SYSTEM}
+    assert set(message) == {"role", "content"} and message["role"] == "user"
+    wrapped = json_bytes(message["content"])
+    assert set(wrapped) == {"instruction", "context"} and wrapped["instruction"] == SEARCH_SYSTEM
+    user = wrapped["context"]
     assert set(user) == {"originalRequest", "results"} and user["originalRequest"] == INSTRUCTION
     [result] = user["results"]
     native_result(result, listing)
@@ -200,7 +213,7 @@ def request_result(body, listing):
 def response_reply(raw):
     [choice] = json_bytes(raw)["choices"]
     message = choice["message"]
-    assert choice["finish_reason"] == "stop" and not message.get("tool_calls")
+    assert choice["finish_reason"] == "stop" and not message.get("tool_calls") and not message.get("refusal")
     reply = json_bytes(message["content"])
     assert set(reply) == {"reply"} and isinstance(reply["reply"], str) and reply["reply"].strip()
     return reply["reply"].strip()

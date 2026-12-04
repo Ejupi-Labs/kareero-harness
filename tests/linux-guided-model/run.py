@@ -20,7 +20,7 @@ from evidence import (ALIAS, BACKEND_PORT, MODEL_SHA, PORT, REVISION, TREE, cano
 RUNTIME_SHA = "cc646b1a1a03787ffa881695f78bdaea8c4031567042f37654e2fa8d7213ec65"
 LIMIT = 512 * 1024
 GET_PATHS = ("/v1/models", "/v1/models?autoload=false", "/props?autoload=false")
-POST_PATHS = ("/v1/chat/completions", "/v1/chat/completions?autoload=false")
+POST_PATH = "/v1/chat/completions"
 
 
 def command(*args):
@@ -172,7 +172,9 @@ def relay(observation):
             try:
                 assert self.client_address[0] == "127.0.0.1"
                 if self.command == "POST":
-                    assert self.path in POST_PATHS and not self.headers.get("Transfer-Encoding")
+                    assert self.path == POST_PATH and not self.headers.get("Transfer-Encoding")
+                    assert not self.headers.get("Authorization")
+                    assert self.headers.get_content_type() == "application/json"
                     [length] = self.headers.get_all("Content-Length", [])
                     length = int(length)
                     assert 0 < length <= LIMIT
