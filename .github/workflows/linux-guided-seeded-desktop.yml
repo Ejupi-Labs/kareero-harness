@@ -1,0 +1,45 @@
+name: Linux ARM64 seeded desktop model qualification
+
+on:
+  push:
+    branches: [verify/linux-arm64-qwen-seeded-desktop]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: linux-arm64-qwen-seeded-desktop
+  cancel-in-progress: false
+
+jobs:
+  seeded-desktop:
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.run_attempt == 1
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 55
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the reviewed native model result
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tests/linux-guided-model/native_gate.py --record "$RUNNER_TEMP/kareero-native-oracle.json"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Install desktop observation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential curl pkg-config \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf \
+            libgl1-mesa-dri xvfb xauth xdotool x11-utils dbus-x11 bubblewrap xdg-dbus-proxy \
+            openbox iproute2 tini libglib2.0-bin gsettings-desktop-schemas at-spi2-core python3-gi gir1.2-atspi-2.0
+          rustup toolchain install 1.96.0 --profile minimal
+      - name: Verify the observation seams
+        run: python3 -B -m unittest discover -s tests/linux-guided-model -p '*_test.py'
+      - name: Observe the seeded desktop and one real local turn
+        run: bash tests/linux-guided-model/qualify.sh "$RUNNER_TEMP/kareero-native-oracle.json"

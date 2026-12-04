@@ -10,7 +10,7 @@ from pathlib import Path
 import socket
 import sqlite3
 import subprocess as sp
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 import time
 
 from evidence import (ALIAS, BACKEND_PORT, MODEL_SHA, PORT, REVISION, TREE, canonical, check_fragment,
@@ -141,14 +141,19 @@ class Observation:
         self.goal = goal
         self.listing = listing
         self.attempts = 0
+        self.forwarded = 0
+        self.post_lock = Lock()
         self.request = None
         self.result = None
         self.reply = None
         self.response = None
 
+    def enter_post(self):
+        with self.post_lock:
+            self.attempts += 1
+            return self.attempts == 1
+
     def admit(self, raw):
-        self.attempts += 1
-        assert self.attempts == 1
         result = request_result(raw, self.listing)
         pre = saved_turn(self.profile, self.goal, self.listing)
         assert pre["status"] == "running" and not pre["reply"] and pre["resultDigest"] == result
@@ -169,23 +174,26 @@ def relay(observation):
             pass
 
         def handle_request(self):
+            is_post = self.command == "POST"
+            first = observation.enter_post() if is_post else False
             try:
                 assert self.client_address[0] == "127.0.0.1"
-                if self.command == "POST":
-                    assert self.path == POST_PATH and not self.headers.get("Transfer-Encoding")
-                    assert not self.headers.get("Authorization")
-                    assert self.headers.get_content_type() == "application/json"
+                if is_post:
+                    assert not self.headers.get("Transfer-Encoding")
                     [length] = self.headers.get_all("Content-Length", [])
                     length = int(length)
                     assert 0 < length <= LIMIT
                     body = self.rfile.read(length)
                     assert len(body) == length
+                    assert first and self.path == POST_PATH and not self.headers.get("Authorization")
+                    assert self.headers.get_content_type() == "application/json"
                     observation.admit(body)
+                    observation.forwarded += 1
                 else:
                     assert self.path in GET_PATHS
                     body = None
                 status, raw = forward(self.command, self.path, body)
-                if self.command == "POST":
+                if is_post:
                     observation.record(status, raw)
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
@@ -275,7 +283,7 @@ def install_desktop(package, home, data):
 
 
 def observe(args, report):
-    from desktop import Desktop, GuidedScene
+    from desktop import AX, Desktop, GuidedScene
 
     def phase(value):
         report["phase"] = value
@@ -286,12 +294,32 @@ def observe(args, report):
     report["loopbackOnly"] = True
     home, data, config = (Path(os.environ[name]) for name in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"))
     profile = data / "com.ejupilabs.kareero"
+    seeded = args.seed_probe is not None
+    if seeded:
+        assert not profile.exists()
     phase("INSTALL")
     launcher, executable, elf_sha, manifest = install_desktop(args.package, home, data)
     report["elfSha256"] = elf_sha
     report["runtimeElfSha256"] = native_elf(args.server)
-    phase("FIXTURE")
-    listing = seed_listing(launcher.parent, profile, config, manifest)
+    if seeded:
+        from seeded_preflight import open_saved_goal, seed_profile
+
+        phase("SEEDED_PREFLIGHT_BIND")
+        preflight = json_bytes(args.seeded_preflight.read_bytes())
+        assert preflight["schema"] == "linux-guided-seeded-preflight-v1"
+        assert (preflight["revision"], preflight["tree"]) == (REVISION, TREE)
+        assert (preflight["outcome"], preflight["scopeExit"], preflight["phase"]) == ("PASS", "ZERO", "COMPLETE")
+        assert preflight["syntheticTransport"] is preflight["normalClose"] is preflight["listenersClosed"] is True
+        assert preflight["goalAndAgentOpened"] is preflight["seededContext"] is preflight["loopbackOnly"] is True
+        for field in ("postCount", "relayAttempts", "forwardedPosts"):
+            assert type(preflight[field]) is int and preflight[field] == 1
+        assert preflight["elfSha256"] == elf_sha
+        assert preflight["seedElfSha256"] == native_elf(args.seed_probe)
+        phase("SEED")
+        seeded_goal, listing, seeded_fact = seed_profile(args.seed_probe, profile)
+    else:
+        phase("FIXTURE")
+        listing = seed_listing(launcher.parent, profile, config, manifest)
     report["fixtureSha256"] = listing[2]
     phase("DISPLAY")
     with display(args.scope):
@@ -300,22 +328,29 @@ def observe(args, report):
         try:
             first_window.bind()
             scene = GuidedScene(first_window, phase)
-            scene.bind_fixture()
+            if seeded:
+                open_saved_goal(first_window, AX.Role.HEADING, AX.Role.PUSH_BUTTON, phase)
+            else:
+                scene.bind_fixture()
             phase("SAVED_CONTEXT")
             goal, fact = saved_context(profile, listing)
+            if seeded:
+                assert (goal, fact) == (seeded_goal, seeded_fact)
+                report["availableKiBWithDesktop"] = available_kib()
             observed = Observation(profile, goal, listing)
             phase("WORKER")
             with worker(args.server, args.model), relay(observed):
-                phase("CONNECTION")
-                scene.configure()
-                phase("SESSION_OPEN")
-                scene.open_session()
+                if not seeded:
+                    phase("CONNECTION")
+                    scene.configure()
+                    phase("SESSION_OPEN")
+                    scene.open_session()
                 scene.submit()
                 phase("TURN")
                 first = terminal(profile, goal, listing, 90)
                 assert first["status"] in ("complete", "disconnected", "model_unavailable", "model_output_invalid")
                 report["turnStatus"] = first["status"].upper()
-                assert observed.attempts == 1 and observed.result == first["resultDigest"]
+                assert observed.attempts == observed.forwarded == 1 and observed.result == first["resultDigest"]
                 assert listeners() == {f"127.0.0.1:{PORT}", f"127.0.0.1:{BACKEND_PORT}"}
                 report.update(requestSha256=observed.request, resultSha256=observed.result)
                 if first["reply"]:
@@ -328,14 +363,17 @@ def observe(args, report):
         finally:
             first_window.reclaim()
         phase("WORKER_CLOSE")
-        assert not listeners() and observed.attempts == 1
+        assert not listeners() and observed.attempts == observed.forwarded == 1
         report["workerClosed"] = True
         phase("COLD_REOPEN")
         cold_window = Desktop(launcher, executable, elf_sha)
         try:
             cold_window.bind()
             cold_scene = GuidedScene(cold_window, phase)
-            cold_scene.open_session()
+            if seeded:
+                open_saved_goal(cold_window, AX.Role.HEADING, AX.Role.PUSH_BUTTON, lambda step: phase(f"COLD_{step}"))
+            else:
+                cold_scene.open_session()
             final = saved_turn(profile, goal, listing)
             assert first == final and not listeners() and saved_context(profile, listing) == (goal, fact)
             cold_scene.observe(final["reply"])
@@ -343,7 +381,7 @@ def observe(args, report):
             cold_window.close()
         finally:
             cold_window.reclaim()
-        assert observed.attempts == 1 and not listeners()
+        assert observed.attempts == observed.forwarded == 1 and not listeners()
         phase("DISPLAY_CLOSE")
     report["normalClose"] = True
     phase("CHECKER")
@@ -361,7 +399,11 @@ def main():
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--outer", type=int, required=True)
+    parser.add_argument("--seed-probe", type=Path)
+    parser.add_argument("--seeded-preflight", type=Path)
     args = parser.parse_args()
+    if (args.seed_probe is None) != (args.seeded_preflight is None):
+        parser.error("The seeded observation requires both the seeder and the preflight receipt.")
     report = {"schema": "linux-guided-model-v1", "revision": REVISION, "tree": TREE,
               "modelSha256": MODEL_SHA, "runtimeArchiveSha256": RUNTIME_SHA,
               "outcome": "INCOMPLETE", "phase": "START",

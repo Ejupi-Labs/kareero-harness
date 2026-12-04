@@ -26,7 +26,7 @@ def result():
     return {
         "kind": "search_saved_vacancies", "terms": ev.TERMS, "matchCount": 1, "matchesMayBeLimited": False,
         "vacancies": [{"id": "browser:" + ":".join(LISTING), "title": ev.TITLE,
-                       "provider": ev.PROVIDER, "observedAt": ev.OBSERVED}],
+                       "employer": None, "provider": ev.PROVIDER, "observedAt": ev.OBSERVED}],
     }
 
 
@@ -85,13 +85,20 @@ class EvidenceTest(unittest.TestCase):
     def test_request_must_preserve_exact_result_and_exclude_optional_context(self):
         self.assertEqual(ev.request_result(request(), LISTING), ev.digest(result()))
         for key, invalid in (("id", "other"), ("title", ev.TERMS),
-                             ("provider", "Other"), ("observedAt", "2026-12-01")):
+                             ("provider", "Other"), ("observedAt", "2026-12-01"),
+                             ("employer", "Another employer"), ("extra", True)):
             native = result()
             native["vacancies"][0][key] = invalid
             with self.assertRaises(AssertionError):
                 ev.request_result(request(native), LISTING)
         with self.assertRaises(AssertionError):
             ev.request_result(request(extra=True), LISTING)
+        with self.assertRaises(AssertionError):
+            ev.request_result(request({**result(), "supplement": "extra"}), LISTING)
+        native = result()
+        del native["vacancies"][0]["employer"]
+        with self.assertRaises(AssertionError):
+            ev.request_result(request(native), LISTING)
 
     def test_request_refuses_extra_messages_and_drifted_system_schema_or_budget(self):
         edited = ev.json_bytes(request())
@@ -119,19 +126,22 @@ class EvidenceTest(unittest.TestCase):
     def test_backing_ledger_must_be_running_and_identical(self):
         with tempfile.TemporaryDirectory() as tmp:
             profile = Path(tmp)
-            for status, sent in (("complete", result()), ("running", {**result(), "supplement": "different"})):
+            extra = {**result(), "supplement": "extra"}
+            for status, saved, sent in (("complete", result(), result()), ("running", extra, extra),
+                                        ("running", extra, result())):
                 observed = run.Observation(profile, GOAL, LISTING)
-                write_state(profile, result(), status=status)
+                write_state(profile, saved, status=status)
+                self.assertTrue(observed.enter_post())
                 with self.assertRaises(AssertionError):
                     observed.admit(request(sent))
                 self.assertIsNone(observed.request)
             write_state(profile, result())
             observed = run.Observation(profile, GOAL, LISTING)
+            self.assertTrue(observed.enter_post())
             observed.admit(request())
             self.assertEqual(observed.request, hashlib.sha256(request()).hexdigest())
             self.assertEqual(observed.result, ev.digest(result()))
-            with self.assertRaises(AssertionError):
-                observed.admit(request())
+            self.assertFalse(observed.enter_post())
             with closing(sqlite3.connect(profile / "provider-connections.sqlite3")) as db, db:
                 db.execute("UPDATE provider_connections SET active=0")
             with self.assertRaises(AssertionError):
@@ -161,21 +171,32 @@ class EvidenceTest(unittest.TestCase):
             # The real relay observes an isolated ephemeral synthetic backend in this seam.
             with patch.object(run, "BACKEND_PORT", port), patch.object(run, "listeners", return_value={
                             f"127.0.0.1:{port}", f"127.0.0.1:{ev.PORT}"}):
-                observed = run.Observation(profile, GOAL, LISTING)
                 try:
-                    with run.relay(observed):
+                    def send(paths, observed):
                         got = []
-                        for _ in range(2):
-                            conn = HTTPConnection("127.0.0.1", ev.PORT, timeout=4)
-                            try:
-                                conn.request("POST", run.POST_PATH, body=request(),
-                                             headers={"Content-Type": "application/json"})
-                                reply = conn.getresponse()
-                                got.append((reply.status, reply.read()))
-                            finally:
-                                conn.close()
+                        with run.relay(observed):
+                            for path in paths:
+                                with closing(HTTPConnection("127.0.0.1", ev.PORT, timeout=4)) as conn:
+                                    conn.request("POST", path, body=request(),
+                                                 headers={"Content-Type": "application/json"})
+                                    reply = conn.getresponse()
+                                    got.append((reply.status, reply.read()))
+                        return got
+
+                    refused = run.Observation(profile, GOAL, LISTING)
+                    results = send(["/wrong", run.POST_PATH], refused)
+                    self.assertEqual([status for status, _ in results], [502, 502])
+                    self.assertEqual(refused.attempts, 2)
+                    self.assertEqual(refused.forwarded, 0)
+                    self.assertIsNone(refused.request)
+                    self.assertEqual(raw_requests, [])
+
+                    observed = run.Observation(profile, GOAL, LISTING)
+                    got = send([run.POST_PATH, run.POST_PATH], observed)
                     self.assertEqual(got[0], (200, raw_reply))
                     self.assertEqual(got[1][0], 502)
+                    self.assertEqual(observed.attempts, 2)
+                    self.assertEqual(observed.forwarded, 1)
                     self.assertEqual(raw_requests, [(run.POST_PATH, request())])
                     self.assertEqual(observed.reply, REPLY)
                 finally:

@@ -14,15 +14,24 @@ scope=$(mktemp -d /tmp/kg.XXXXXXXX)
 phase=START
 
 finish() {
-  local result=$?
+  local result=$? receipt=
   trap - EXIT
-  if [[ -s "$scope/result.json" ]]; then
-    cat "$scope/result.json"
+  if [[ -s "$scope/result.json" ]] && ! receipt=$(cat "$scope/result.json"); then
+    phase=RECEIPT
+    receipt=
+    result=1
+  fi
+  if ! rm -rf -- "$scope" || [[ -e "$scope" ]]; then
+    phase=CLEANUP
+    receipt=
+    result=1
+  fi
+  if [[ -n "$receipt" ]]; then
+    printf '%s\n' "$receipt"
   else
     printf '{"schema":"linux-guided-model-v1","outcome":"INCOMPLETE","phase":"%s","revision":"%s","tree":"%s"}\n' \
       "$phase" "$revision" "$tree"
   fi
-  rm -rf -- "$scope"
   exit "$result"
 }
 trap finish EXIT
@@ -33,6 +42,17 @@ verifier=$(realpath "$(dirname "$0")")
 root=$(git -C "$verifier" rev-parse --show-toplevel)
 [[ $(git -C "$root" rev-parse HEAD) == "${GITHUB_SHA:?}" ]]
 [[ -z $(git -C "$root" status --porcelain --untracked-files=all) ]]
+seeded=no
+if [[ ${GITHUB_REF:-} == refs/heads/verify/linux-arm64-qwen-seeded-desktop ]]; then
+  phase=NATIVE_ORACLE
+  [[ $# == 1 ]]
+  oracle_sha=$(python3 -B "$verifier/native_gate.py" --check "$1")
+  [[ "$oracle_sha" =~ ^[a-f0-9]{64}$ ]]
+  seeded=yes
+else
+  [[ $# == 0 ]]
+  oracle_sha=
+fi
 
 disk_at_least() {
   local available
@@ -66,6 +86,20 @@ python3 -B "$scope/source/tools/distribution/package_unix.py" \
   --product "$scope/source" --output "$scope/distribution" >"$scope/build.log" 2>&1
 mapfile -t packages < <(find "$scope/distribution" -maxdepth 1 -type f -name 'Kareero-*-linux-aarch64-*.tar.gz')
 [[ ${#packages[@]} == 1 ]]
+if [[ "$seeded" == yes ]]; then
+  phase=BUILD_SEED
+  git clone --shared --no-checkout -- "$scope/source" "$scope/seed-source" >/dev/null
+  git -C "$scope/seed-source" checkout --detach "$revision" >/dev/null
+  [[ $(git -C "$scope/seed-source" rev-parse 'HEAD^{tree}') == "$tree" ]]
+  python3 -B "$root/tests/linux-native-model/stage.py" "$scope/seed-source"
+  (
+    cd "$scope/seed-source"
+    npm ci --no-audit --no-fund
+    npm run build
+    cargo build --manifest-path src-tauri/Cargo.toml --release --locked --bin kareero-native-guided-qualification
+  ) >"$scope/build-seed.log" 2>&1
+  install -m 0500 -- "$scope/build/release/kareero-native-guided-qualification" "$scope/seed"
+fi
 rm -rf -- "$scope/build"
 unset CARGO_TARGET_DIR
 [[ -z $(git -C "$scope/source" status --porcelain --untracked-files=all) ]]
@@ -75,6 +109,17 @@ package_sha=${package_sha%% *}
 tar --extract --gzip --no-same-owner --strip-components=1 --directory "$scope/package" --file "${packages[0]}"
 [[ -f "$scope/package/release.json" ]]
 disk_at_least 3100000
+if [[ "$seeded" == yes ]]; then
+  phase=SEEDED_PREFLIGHT
+  seed_sha=$(sha256sum -- "$scope/seed")
+  seed_sha=${seed_sha%% *}
+  if ! bash "$verifier/seeded-preflight.sh" "$scope/source" "${packages[0]}" "$package_sha" \
+      "$scope/seed" "$seed_sha" >"$scope/seeded-preflight.json"; then
+    cat "$scope/seeded-preflight.json"
+    exit 1
+  fi
+  cat "$scope/seeded-preflight.json"
+fi
 
 phase=DOWNLOAD
 model_base="https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/$model_revision"
@@ -101,6 +146,10 @@ if sudo -n unshare --net --pid --fork --kill-child --mount-proc --ipc --mount --
     bash -euc '
       ip link set lo up
       ip -6 addr flush dev lo
+      driver_args=()
+      if [[ "$8" == yes ]]; then
+        driver_args=(--seed-probe "$3/seed" --seeded-preflight "$3/seeded-preflight.json")
+      fi
       exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
         --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
         env -i HOME="$3/home" XDG_DATA_HOME="$3/data" XDG_CONFIG_HOME="$3/config" \
@@ -108,8 +157,8 @@ if sudo -n unshare --net --pid --fork --kill-child --mount-proc --ipc --mount --
         PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 \
         LD_LIBRARY_PATH="$6" PYTHONDONTWRITEBYTECODE=1 \
         tini -- dbus-run-session -- /usr/bin/python3 -B "$4/run.py" --scope "$3" --source "$3/source" \
-        --package "$3/package" --server "$5" --model "$3/model.gguf" --outer "$7"
-    ' -- "$(id -u)" "$(id -g)" "$scope" "$verifier" "${servers[0]}" "$(dirname "${servers[0]}")" "$outer" \
+        --package "$3/package" --server "$5" --model "$3/model.gguf" --outer "$7" "${driver_args[@]}"
+    ' -- "$(id -u)" "$(id -g)" "$scope" "$verifier" "${servers[0]}" "$(dirname "${servers[0]}")" "$outer" "$seeded" \
     >"$scope/scope.log" 2>&1; then
   status=0
 else
@@ -119,7 +168,7 @@ if ! occupied=$(ss -H -ltn '( sport = :39372 or sport = :39373 )') || [[ -n "$oc
   status=1
 fi
 if [[ -f "$scope/result.json" ]]; then
-  if python3 -B - "$scope/result.json" "$package_sha" "$status" <<'PY'
+  if python3 -B - "$scope/result.json" "$package_sha" "$status" "$oracle_sha" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -128,6 +177,8 @@ path = Path(sys.argv[1])
 result = json.loads(path.read_bytes())
 result["archiveSha256"] = sys.argv[2]
 result["scopeExit"] = "ZERO" if sys.argv[3] == "0" else "NONZERO"
+if sys.argv[4]:
+    result["nativeOracleSha256"] = sys.argv[4]
 if sys.argv[3] != "0" and result["outcome"] == "PASS":
     result["phase"] = "SCOPE_EXIT"
     result["outcome"] = "INCOMPLETE"

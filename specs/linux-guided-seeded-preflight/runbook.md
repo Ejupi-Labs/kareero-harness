@@ -42,4 +42,8 @@ bash "$verifier/tests/linux-guided-model/seeded-preflight.sh" \
 
 Require `PASS`, one POST, normal app closure, closed listeners and zero scope exit. A failure at `SAVED_GOAL_VISIBLE`, `SAVED_GOAL_OPEN`, `GOAL_DETAIL_VISIBLE` or `AGENT_OPEN` distinguishes the navigation boundary. Later stages identify review, transport, rendering or cleanup. Keep the receipt on the test owner’s storage.
 
-For a separately selected real turn, keep the same runner and installed ELF. Require the exact native Qwen3 4B receipt to pass the reply oracle first. Start a new equally seeded profile after the synthetic scope settles. Recheck the memory gate with the ordinary app open. Use the unchanged model, one Ask, matching result and reply digests, and a cold reopen after shutting down the worker. The preflight reports only the synthetic transport outcome.
+## Combined hosted qualification
+
+After the exact native Qwen3 4B job passes its reply oracle and the desktop carrier is reviewed, select only the first attempt at `verify/linux-arm64-qwen-seeded-desktop`. The job binds the positive native receipt to its exact run and attempt, then builds the ordinary app and the seeder. The synthetic preflight runs first on that same machine and must pass with the exact installed ELF. Its model response is synthetic.
+
+The real turn starts in a new equally seeded profile after the synthetic scope settles. It rechecks the ELF and memory with the ordinary app open. It uses the unchanged model, one Ask, matching result and reply digests and a cold reopen after shutting down the worker. A failed gate leaves the real phase unstarted. Only the real arm can supply the desktop model qualification receipt.

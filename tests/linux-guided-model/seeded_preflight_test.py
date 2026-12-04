@@ -19,22 +19,23 @@ class SeededPreflightTest(unittest.TestCase):
         calls = Mock()
         calls.attach_mock(window, "window")
         calls.attach_mock(phase, "phase")
-        preflight.open_saved_goal(window, "heading", phase)
+        preflight.open_saved_goal(window, "heading", "button", phase)
         self.assertEqual([(call[0], call[1]) for call in calls.mock_calls], [
             ("phase", ("SAVED_GOAL_VISIBLE",)), ("window.see", (ev.GOAL, ("heading",))),
             ("phase", ("SAVED_GOAL_OPEN",)), ("window.click", ("Open goal",)),
             ("phase", ("GOAL_DETAIL_VISIBLE",)), ("window.see", (ev.GOAL, ("heading",))),
+            ("window.see", ("Open agent session", ("button",))),
             ("phase", ("AGENT_OPEN",)), ("window.click", ("Open agent session",)),
             ("phase", ("AGENT_VISIBLE",)), ("window.see", ("Agent session", ("heading",))),
         ])
 
     def test_missing_or_changed_goal_cannot_open_an_agent(self):
-        for effects, clicks in (([RuntimeError], 0), ([None, RuntimeError], 1)):
+        for effects, clicks in (([RuntimeError], 0), ([None, RuntimeError], 1), ([None, None, RuntimeError], 1)):
             with self.subTest(clicks=clicks):
                 window = Mock()
                 window.see.side_effect = effects
                 with self.assertRaises(RuntimeError):
-                    preflight.open_saved_goal(window, "heading", Mock())
+                    preflight.open_saved_goal(window, "heading", "button", Mock())
                 self.assertEqual(window.click.call_count, clicks)
 
     def test_fixture_refuses_reused_profile_before_invoking_its_writer(self):
@@ -55,19 +56,21 @@ class SeededPreflightTest(unittest.TestCase):
             return listener
 
         with patch.object(preflight, "HTTPServer", side_effect=listen):
-            with preflight.synthetic_backend(LISTING) as observed:
-                body = request()
-                with closing(HTTPConnection(*addresses[0], timeout=3)) as client:
-                    client.request("POST", run.POST_PATH, request(extra=True))
-                    self.assertEqual(client.getresponse().status, 400)
-                self.assertEqual(observed, [])
-                with closing(HTTPConnection(*addresses[0], timeout=3)) as client:
+            def post(body):
+                with closing(HTTPConnection(*addresses[-1], timeout=3)) as client:
                     client.request("POST", run.POST_PATH, body)
                     reply = client.getresponse()
-                    self.assertEqual(reply.status, 200)
-                    self.assertEqual(ev.response_reply(reply.read()), preflight.CONTROL_REPLY)
-                with closing(HTTPConnection(*addresses[0], timeout=3)) as client:
-                    client.request("POST", run.POST_PATH, body)
-                    self.assertEqual(client.getresponse().status, 409)
+                    return reply.status, reply.read()
+
+            body = request()
+            with preflight.synthetic_backend(LISTING) as refused:
+                self.assertEqual(post(request(extra=True))[0], 400)
+                self.assertEqual(post(body)[0], 409)
+                self.assertEqual(refused, [])
+            with preflight.synthetic_backend(LISTING) as observed:
+                status, reply = post(body)
+                self.assertEqual(status, 200)
+                self.assertEqual(ev.response_reply(reply), preflight.CONTROL_REPLY)
+                self.assertEqual(post(body)[0], 409)
                 self.assertEqual(observed, [ev.sha(body)])
-                self.assertFalse(ev.matches_reply(preflight.CONTROL_REPLY))
+            self.assertFalse(ev.matches_reply(preflight.CONTROL_REPLY))

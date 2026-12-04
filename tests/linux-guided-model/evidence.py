@@ -144,11 +144,11 @@ def saved_context(profile, listing):
 
 
 def native_result(result, listing):
-    assert result["kind"] == "search_saved_vacancies" and result["terms"] == TERMS
-    assert type(result["matchCount"]) is int and result["matchCount"] == 1 and result["matchesMayBeLimited"] is False
-    [vacancy] = result["vacancies"]
-    assert vacancy["id"] == "browser:" + ":".join(listing)
-    assert [vacancy[field] for field in ("title", "provider", "observedAt")] == [TITLE, PROVIDER, OBSERVED]
+    vacancy = {"id": "browser:" + ":".join(listing), "title": TITLE, "employer": FIXTURE["employer"],
+               "provider": PROVIDER, "observedAt": OBSERVED}
+    expected = {"kind": "search_saved_vacancies", "terms": TERMS, "matchCount": 1,
+                "matchesMayBeLimited": False, "vacancies": [vacancy]}
+    assert canonical(result) == canonical(expected)
     return vacancy["id"]
 
 

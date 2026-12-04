@@ -15,13 +15,14 @@ import run
 CONTROL_REPLY = "Synthetic transport control."
 
 
-def open_saved_goal(window, heading, phase):
+def open_saved_goal(window, heading, button, phase):
     phase("SAVED_GOAL_VISIBLE")
     window.see(ev.GOAL, (heading,))
     phase("SAVED_GOAL_OPEN")
     window.click("Open goal")
     phase("GOAL_DETAIL_VISIBLE")
     window.see(ev.GOAL, (heading,))
+    window.see("Open agent session", (button,))
     phase("AGENT_OPEN")
     window.click("Open agent session")
     phase("AGENT_VISIBLE")
@@ -52,6 +53,7 @@ def seed_profile(probe, profile):
 @contextmanager
 def synthetic_backend(listing):
     requests = []
+    entered = 0
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, _format, *_args):
@@ -76,13 +78,15 @@ def synthetic_backend(listing):
             self.send_json({"data": [{"id": ev.ALIAS, "name": ev.ALIAS}]})
 
         def do_POST(self):
+            nonlocal entered
+            entered += 1
             try:
                 [length] = self.headers.get_all("Content-Length", [])
                 length = int(length)
                 assert 0 < length <= run.LIMIT
                 raw = self.rfile.read(length)
                 assert len(raw) == length
-                if self.path != run.POST_PATH or requests:
+                if self.path != run.POST_PATH or entered != 1:
                     self.send_error(409)
                     return
                 ev.request_result(raw, listing)
@@ -133,7 +137,7 @@ def observe(args, report):
         window = Desktop(launcher, executable, elf_sha)
         try:
             window.bind()
-            open_saved_goal(window, AX.Role.HEADING, phase)
+            open_saved_goal(window, AX.Role.HEADING, AX.Role.PUSH_BUTTON, phase)
             scene = GuidedScene(window, phase)
             report["goalAndAgentOpened"] = True
             report["availableKiBWithDesktop"] = run.available_kib()
@@ -145,7 +149,7 @@ def observe(args, report):
                     phase("FIRST_POST")
                     first = run.terminal(profile, goal, listing, 25)
                     assert first["status"] == "complete" and first["reply"] == observed.reply == CONTROL_REPLY
-                    assert observed.attempts == 1 and upstream == [observed.request]
+                    assert observed.attempts == observed.forwarded == 1 and upstream == [observed.request]
                     assert first["resultDigest"] == observed.result
                     assert ev.saved_context(profile, listing) == (goal, fact_digest)
                     phase("VISIBLE_RESULT")
@@ -155,10 +159,11 @@ def observe(args, report):
                     report["normalClose"] = True
             finally:
                 if upstream is not None:
-                    report.update(relayAttempts=observed.attempts, postCount=len(upstream))
+                    report.update(relayAttempts=observed.attempts, forwardedPosts=observed.forwarded,
+                                  postCount=len(upstream))
                     if observed.request and upstream == [observed.request]:
                         report.update(requestSha256=observed.request, resultSha256=observed.result)
-            assert observed.attempts == 1 and upstream == [observed.request]
+            assert observed.attempts == observed.forwarded == 1 and upstream == [observed.request]
         finally:
             if window.child.poll() is None and window.xid is not None:
                 with suppress(Exception):

@@ -20,15 +20,24 @@ scope=$(mktemp -d /tmp/kgs.XXXXXXXX)
 phase=ARCHIVE
 
 finish() {
-  local result=$?
+  local result=$? receipt=
   trap - EXIT
-  if [[ -s "$scope/result.json" ]]; then
-    cat "$scope/result.json"
+  if [[ -s "$scope/result.json" ]] && ! receipt=$(cat "$scope/result.json"); then
+    phase=RECEIPT
+    receipt=
+    result=1
+  fi
+  if ! rm -rf -- "$scope" || [[ -e "$scope" ]]; then
+    phase=CLEANUP
+    receipt=
+    result=1
+  fi
+  if [[ -n "$receipt" ]]; then
+    printf '%s\n' "$receipt"
   else
     printf '{"schema":"linux-guided-seeded-preflight-v1","outcome":"INCOMPLETE","phase":"%s","revision":"%s","tree":"%s","syntheticTransport":true}\n' \
       "$phase" "$revision" "$tree"
   fi
-  rm -rf -- "$scope"
   exit "$result"
 }
 trap finish EXIT
