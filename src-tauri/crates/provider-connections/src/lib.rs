@@ -7,6 +7,7 @@ pub mod copilot;
 pub mod discovery;
 pub mod generation;
 pub mod gmail;
+pub mod greenhouse;
 pub mod oauth;
 pub mod vault;
 
