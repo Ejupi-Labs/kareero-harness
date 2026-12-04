@@ -5,6 +5,9 @@ version = "0.1.0"
 description = "A local career goal app"
 edition = "2024"
 
+[features]
+owned-portal-qualification = ["provider-connections/owned-portal-keychain"]
+
 [workspace]
 members = ["crates/listing-inbox", "crates/controlled-portal", "crates/windows-distribution", "crates/provider-connections"]
 exclude = ["crates/panta-source"]
@@ -30,8 +33,10 @@ tokio = { version = "1", features = ["net", "time"] }
 controlled-portal = { path = "crates/controlled-portal" }
 zeroize = "1"
 reqwest = { version = "=0.13.5", default-features = false }
+regex = "1"
 listing-inbox = { path = "crates/listing-inbox" }
 dirs = "6"
+getrandom = "=0.4.3"
 panta-source = { path = "crates/panta-source" }
 provider-connections = { path = "crates/provider-connections" }
 tauri = { version = "=2.11.5", features = [] }
@@ -44,13 +49,15 @@ sha2 = "=0.10.9"
 webbrowser = { version = "=1.2.8", features = ["hardened"] }
 zip = { version = "=9.9.0", default-features = false }
 tempfile = "3"
+url = "2"
 
 [dev-dependencies]
 controlled-portal = { path = "crates/controlled-portal", features = ["owned-vault-test"] }
 panta-source = { path = "crates/panta-source", features = ["fixture-responses"] }
+provider-connections = { path = "crates/provider-connections", features = ["owned-portal-keychain"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }

@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "origins": [
+    { "input": "HTTPS://CAREERS.EXAMPLE.TEST:443/", "canonical": "https://careers.example.test" },
+    { "input": "https://careers.example.test:8443", "canonical": "https://careers.example.test:8443" },
+    { "input": "https://bücher.example.test", "canonical": "https://xn--bcher-kva.example.test" },
+    { "input": "https://careers.example.test/jobs", "canonical": null },
+    { "input": "https://careers.example.test/?tenant=one", "canonical": null },
+    { "input": "https://careers.example.test/#anchor", "canonical": null },
+    { "input": "https://careers.example.test@other.example.test", "canonical": null },
+    { "input": "https://%63areers.example.test", "canonical": null },
+    { "input": "https://careers.example.test:0443", "canonical": null },
+    { "input": "https://careers.example.test:0", "canonical": null },
+    { "input": "https://careers.example.test.", "canonical": null },
+    { "input": "https://careers。example.test", "canonical": null },
+    { "input": "https://127.0.0.1", "canonical": null },
+    { "input": "https://localhost", "canonical": null },
+    { "input": "http://careers.example.test", "canonical": null },
+    { "input": " https://careers.example.test", "canonical": null },
+    { "input": "https://careers.example.test\\", "canonical": null }
+  ],
+  "identities": [
+    {
+      "expected": { "origin": "https://careers.example.test", "realm": { "kind": "tenant", "key": "north" }, "account": "Candidate" },
+      "observed": { "origin": "https://CAREERS.example.test:443", "realm": { "kind": "tenant", "key": "north" }, "account": "Candidate" },
+      "match": true
+    },
+    {
+      "expected": { "origin": "https://careers.example.test", "realm": { "kind": "tenant", "key": "north" }, "account": "Candidate" },
+      "observed": { "origin": "https://other.example.test", "realm": { "kind": "tenant", "key": "north" }, "account": "Candidate" },
+      "match": false
+    },
+    {
+      "expected": { "origin": "https://careers.example.test", "realm": { "kind": "tenant", "key": "north" }, "account": "Candidate" },
+      "observed": { "origin": "https://careers.example.test", "realm": { "kind": "tenant", "key": "south" }, "account": "Candidate" },
+      "match": false
+    },
+    {
+      "expected": { "origin": "https://careers.example.test", "realm": { "kind": "tenant", "key": "north" }, "account": "Candidate" },
+      "observed": { "origin": "https://careers.example.test", "realm": { "kind": "tenant", "key": "north" }, "account": "candidate" },
+      "match": false
+    },
+    {
+      "expected": { "origin": "https://careers.example.test", "realm": { "kind": "single" }, "account": "Candidate" },
+      "observed": { "origin": "https://careers.example.test:8443", "realm": { "kind": "single" }, "account": "Candidate" },
+      "match": false
+    }
+  ]
+}
