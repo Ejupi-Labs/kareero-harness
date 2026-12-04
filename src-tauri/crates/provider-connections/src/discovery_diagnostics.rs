@@ -62,6 +62,12 @@ pub enum UsageState {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum PartialReason {
+    UnfinishedSearchItems,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EnvelopeState {
     Consistent,
     Conflict,
@@ -107,6 +113,8 @@ pub struct Counts {
     pub other_items: u16,
     pub web_calls: u16,
     pub web_completed: u16,
+    #[serde(default)]
+    pub web_completed_search: u16,
     pub web_incomplete: u16,
     pub web_in_progress: u16,
     pub web_searching: u16,
@@ -152,6 +160,14 @@ pub struct ResponseDiagnostic {
     pub tier: Tier,
     pub usage_state: UsageState,
     pub usage: Option<Usage>,
+    /// Provider-reported billable searches, not a tool-item or cost count.
+    #[serde(default)]
+    pub web_search_billing_state: UsageState,
+    #[serde(default)]
+    pub web_search_billable_requests: Option<u64>,
+    /// Set only after the new partial-result validation has completed.
+    #[serde(default)]
+    pub partial_reason: Option<PartialReason>,
     pub counts: Counts,
     pub provider_error_present: bool,
     /// None means an older diagnostic did not record envelope consistency.
@@ -178,12 +194,57 @@ impl ResponseDiagnostic {
     /// Only an envelope gate; the caller must also validate the receipt,
     /// authority, lead and approved source before any source read.
     pub fn envelope_allows_source_read(&self) -> bool {
+        self.partial_reason.is_none() && self.consistent_envelope()
+    }
+
+    fn consistent_envelope(&self) -> bool {
         self.provider_status == ProviderStatus::Completed
             && self.envelope_state == Some(EnvelopeState::Consistent)
             && self.incomplete_reason == IncompleteReason::Missing
             && !self.provider_error_present
             && self.counts.malformed_urls == 0
             && self.reason.is_none()
+    }
+
+    /// The caller must additionally validate the persisted partial outcome,
+    /// original reviewed budget, retained lead and source authorization.
+    pub fn partial_allows_source_read(&self, reason: PartialReason, max_web_calls: u8) -> bool {
+        self.consistent_envelope()
+            && self.partial_reason == Some(reason)
+            && (1..=8).contains(&max_web_calls)
+            && (1..=u16::from(max_web_calls)).contains(&self.counts.web_completed)
+            && self.counts.web_completed_search > 0
+            && self.counts.web_completed_search <= self.counts.web_completed
+            && self.counts.web_completed_search <= self.counts.web_action_search
+            && self.counts.web_searching > 0
+            && self.counts.web_incomplete == self.counts.web_searching
+            && self
+                .counts
+                .web_completed
+                .checked_add(self.counts.web_searching)
+                == Some(self.counts.web_calls)
+            && self.counts.assistant_messages == 1
+            && self.counts.other_messages == 0
+            && self.counts.message_completed == 1
+            && self.counts.message_other_status == 0
+            && self.counts.malformed_citations == 0
+            && self.counts.offset_invalid == 0
+            && self.counts.citation == self.counts.offset_scalar_valid
+            && self.counts.refusals == 0
+            && self.counts.output_text > 0
+            && matches!(
+                self.model_relation,
+                ModelRelation::Exact | ModelRelation::KnownAlias
+            )
+            && self.usage_state != UsageState::Invalid
+            && self.web_search_billing_state != UsageState::Invalid
+            && matches!(
+                (
+                    self.web_search_billing_state,
+                    self.web_search_billable_requests
+                ),
+                (UsageState::Missing, None) | (UsageState::Valid, Some(_))
+            )
     }
 }
 
@@ -271,6 +332,19 @@ pub(crate) fn project(
             _ => d.usage_state = UsageState::Invalid,
         }
     }
+    if let Some(usage) = data.get("tool_usage").filter(|v| !v.is_null()) {
+        if !usage.is_object() {
+            d.web_search_billing_state = UsageState::Invalid;
+        } else if let Some(web) = usage.get("web_search").filter(|v| !v.is_null()) {
+            match web.get("num_requests").and_then(Value::as_u64) {
+                Some(count) => {
+                    d.web_search_billing_state = UsageState::Valid;
+                    d.web_search_billable_requests = Some(count);
+                }
+                None => d.web_search_billing_state = UsageState::Invalid,
+            }
+        }
+    }
     if let Some(items) = data["output"].as_array() {
         for item in items {
             bump(&mut d.counts.items);
@@ -290,7 +364,12 @@ pub(crate) fn project(
                         _ => bump(&mut d.counts.web_action_other),
                     }
                     match item["status"].as_str() {
-                        Some("completed") => bump(&mut d.counts.web_completed),
+                        Some("completed") => {
+                            bump(&mut d.counts.web_completed);
+                            if item["action"]["type"] == "search" {
+                                bump(&mut d.counts.web_completed_search);
+                            }
+                        }
                         status => {
                             bump(&mut d.counts.web_incomplete);
                             match status {
