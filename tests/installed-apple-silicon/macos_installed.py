@@ -127,7 +127,7 @@ def verify_secure_entry(app, stage, verifier):
     check(verifier.is_file() and not verifier.is_symlink(), "Installed helper verifier unavailable.")
     profile = stage / "secure-profile"
     profile.mkdir(mode=0o700)
-    functional = None
+    functional = {"phase": "KEYCHAIN_SETUP", "result": "UNAVAILABLE"}
     cleanup = "RESTORED_AND_REMOVED"
     receipt = None
     try:
@@ -146,6 +146,8 @@ def verify_secure_entry(app, stage, verifier):
                     if not (isinstance(receipt, dict) and set(receipt) == {"system", *facts} and
                             receipt["system"] == "darwin" and all(receipt[name] is True for name in facts)):
                         functional = {"phase": "VERIFIER_RECEIPT", "result": "INVALID"}
+                    else:
+                        functional = {"phase": "VERIFIER", "result": "PASS"}
             except subprocess.TimeoutExpired:
                 functional = {"phase": "VERIFIER", "result": "TIMEOUT"}
             except (OSError, subprocess.SubprocessError, ValueError, UnicodeError):
@@ -157,7 +159,7 @@ def verify_secure_entry(app, stage, verifier):
                    {"RESTORE_UNAVAILABLE", "IDENTITY_UNVERIFIED", "DELETE_UNAVAILABLE"} else "CLEANUP_UNAVAILABLE")
     except Exception:
         cleanup = "SETUP_UNAVAILABLE"
-    if functional or cleanup != "RESTORED_AND_REMOVED":
+    if functional["result"] != "PASS" or cleanup != "RESTORED_AND_REMOVED":
         raise SecureEntryError(functional, cleanup) from None
     return receipt
 

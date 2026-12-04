@@ -106,7 +106,7 @@ class SecureEntryTests(unittest.TestCase):
                     CompletedProcess([], 0, json.dumps(receipt).encode(), b"private-output")):
                 with self.assertRaises(installed.SecureEntryError) as error:
                     installed.verify_secure_entry(app, stage, verifier)
-            self.assertIsNone(error.exception.functional)
+            self.assertEqual(error.exception.functional, {"phase": "VERIFIER", "result": "PASS"})
             self.assertEqual(error.exception.cleanup, "RESTORE_UNAVAILABLE")
 
     def test_receipt_requires_the_installed_app_and_all_qualified_facts(self):
