@@ -23,3 +23,5 @@ bash tests/linux-webdriver-guided-desktop/display.sh \
 ```
 
 A complete record requires the interface PASS with zero model POSTs and the subsequent display handback. Only the closed receipt and artifact identities are suitable for publication. The store, surrounding logs and any private debugging trace stay with the operator. This procedure uses no model and selects no hosted job.
+
+The separate hosted carrier builds that package once. It first runs the interface procedure in its own scope. Only an exact admitted receipt enables the pinned model download and the live run, in a fresh scope with the same installed ELF and a new fixture identity. The live phase uses the ordinary model controls and the existing request, durable result and release-checker contract. A local controlled transport is solely a driver calibration. The workflow retains no uploaded artifacts.

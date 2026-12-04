@@ -189,6 +189,55 @@ class Window:
         self.prove()
         self.call("POST", f"/element/{element}/click", {})
 
+    def type_text(self, selector, content):
+        element = self.element(selector)
+        path = f"/element/{element}"
+        assert self.call("GET", path + "/property/value") == ""
+        self.prove()
+        self.call("POST", path + "/value", {"text": content})
+        assert self.call("GET", path + "/property/value") == content
+
+    def choose_model(self, label):
+        select = "#agent-model"
+        script = """const control = document.querySelector('#agent-model');
+return {labels: [...control.options].map(item => item.textContent), selected: control.selectedIndex};"""
+
+        def choices():
+            self.prove()
+            value = self.dom(script)
+            return value if len(value["labels"]) > 1 else None
+
+        choice = wait_for(choices)
+        assert len(choice["labels"]) == 2 and choice["labels"][1] == label and choice["selected"] == 0
+        path = f"/element/{self.element(select)}"
+        self.prove()
+        self.call("POST", path + "/value", {"text": "\ue010"})
+        assert self.dom(script) == {**choice, "selected": 1}
+
+    def show(self, selector, label):
+        element = self.element(selector, label)
+        reference = {ELEMENT: element}
+        script = """const [node, label] = arguments;
+if (!node.isConnected || node.textContent.trim() !== label) return 'CHANGED';
+const box = node.getBoundingClientRect();
+if (box.top < 0) return 'ABOVE';
+if (box.bottom > innerHeight) return 'BELOW';
+if (box.width <= 0 || box.height <= 0 || box.left < 0 || box.right > innerWidth) return 'WITHHELD';
+const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+return (top === node || node.contains(top)) ? 'VISIBLE' : 'WITHHELD';"""
+        for _ in range(9):
+            self.prove()
+            position = self.dom(script, (reference, label))
+            if position == "VISIBLE":
+                return
+            assert position in {"ABOVE", "BELOW"}
+            key = "\ue00e" if position == "ABOVE" else "\ue00f"
+            self.prove()
+            self.call("POST", "/actions", {"actions": [{"type": "key", "id": "scroll",
+                "actions": [{"type": "keyDown", "value": key}, {"type": "keyUp", "value": key}]}]})
+            time.sleep(0.2)
+        raise RuntimeError("visible result unavailable")
+
     def close(self):
         self.prove()
         command("xdotool", "key", "--clearmodifiers", "Alt+F4")
@@ -227,7 +276,8 @@ def refuse_model_requests():
 
 
 @contextmanager
-def session(args, report, data):
+def session(args, report, data, other_listeners=()):
+    other_listeners = set(other_listeners)
     native = args.native.resolve(strict=True)
     env = dict(os.environ, TAURI_AUTOMATION="true", TAURI_WEBVIEW_AUTOMATION="true")
     if args.driver:
@@ -244,16 +294,22 @@ def session(args, report, data):
 
     def ready():
         assert child.poll() is None
-        with suppress(ConnectionRefusedError):
-            return request(4444, "GET", "/status")
+        # The intermediary can bind before its native driver accepts connections.
+        with suppress(OSError):
+            if args.driver:
+                status = request(4445, "GET", "/status", timeout=0.6)
+                if not isinstance(status, dict) or status.get("ready") is not True:
+                    return False
+            status = request(4444, "GET", "/status", timeout=0.6)
+            return isinstance(status, dict) and status.get("ready") is True
 
     try:
         wait_for(ready, 10)
         values = run.listeners()
-        expected = {f"127.0.0.1:{ev.PORT}", "127.0.0.1:4444"}
+        expected = other_listeners | {"127.0.0.1:4444"}
         if args.driver:
             expected.add("127.0.0.1:4445")
-        assert values <= expected and "127.0.0.1:4444" in values
+        assert values == expected
         report["phase"] = "WEBDRIVER_SESSION"
         created = request(4444, "POST", "/session", {"capabilities": {"alwaysMatch": capabilities}}, 35)
         report["phase"] = "OWNED_WINDOW"
@@ -267,7 +323,7 @@ def session(args, report, data):
                 window.call("DELETE", "")
     finally:
         assert run.stop(child)
-        assert run.listeners() == {f"127.0.0.1:{ev.PORT}"}
+        assert run.listeners() == other_listeners
 
 
 def accessibility(world):
@@ -316,58 +372,79 @@ def prove_store(profile, identity):
             assert counts == [0, 0, 0]
 
 
-def observe(args, report):
-    run.check_network(args.outer)
-    assert not run.listeners()
-    data = Path(os.environ["XDG_DATA_HOME"]).resolve(strict=True)
-    profile = data / "com.ejupilabs.kareero"
+def bind_artifacts(args, report):
     report["phase"] = "INSTALL_IDENTITY"
     args.app = args.app.resolve(strict=True)
     report["appSha256"] = elf_digest(args.app)
     assert report["appSha256"] == args.app_sha
     assert elf_digest(args.native) == args.native_sha and elf_digest(args.seed) == args.seed_sha
+    report.update(nativeSha256=args.native_sha, seedSha256=args.seed_sha)
     if args.driver:
         assert elf_digest(args.driver) == args.driver_sha
+        report["driverSha256"] = args.driver_sha
+
+
+def open_goal(window, report, sample_ax=False):
+    report["phase"] = "TODAY_VISIBLE"
+    window.element("h1", "Today")
+    report["phase"] = "SAVED_GOAL_VISIBLE"
+    try:
+        window.element("article.saved-goal h3", ev.GOAL)
+    except RuntimeError:
+        report["savedDom"] = window.dom(SAVED_STATE, (ev.GOAL,))
+        raise
+    report["savedDom"] = "GOAL_PRESENT"
+    if sample_ax:
+        report["ax"] = accessibility(window)
+    report["phase"] = "SAVED_GOAL_OPEN"
+    window.click("article.saved-goal button", "Open goal")
+    window.element("h1", ev.GOAL)
+    report["phase"] = "AGENT_OPEN"
+    window.click("button", "Open agent session")
+    window.element(".agent-session h1", "Agent session")
+    window.element(".agent-session p.intro", ev.GOAL)
+
+
+def prove_webkit(window, report, expected):
+    report["phase"] = "WEBKIT_BINDING"
+    library = window.webkit()
+    if expected:
+        assert library == expected
+    report["webkitLibrarySha256"] = library
+
+
+def guided_control(window):
+    window.element("label.agent-check", "Search saved vacancies before asking the model")
+    window.click("input[data-agent-focus=agent-search-first]")
+    window.element("#agent-model-search-terms")
+    window.element("button", "Review model request")
+
+
+def observe(args, report):
+    run.check_network(args.outer)
+    assert not run.listeners()
+    report["loopbackOnly"] = True
+    data = Path(os.environ["XDG_DATA_HOME"]).resolve(strict=True)
+    profile = data / "com.ejupilabs.kareero"
+    bind_artifacts(args, report)
     report["phase"] = "NATIVE_SEED"
     identity = seed_profile(args.seed, profile)
+    report["fixtureGoalSha256"] = ev.digest(identity[0])
     storage = profile / "goals.sqlite3"
     key = storage.stat().st_dev, storage.stat().st_ino
     prove_display()
     with refuse_model_requests() as posts:
-        with session(args, report, data) as window:
-            report["phase"] = "WEBKIT_BINDING"
-            report["webkitLibrarySha256"] = window.webkit()
-            if args.webkit_sha:
-                assert report["webkitLibrarySha256"] == args.webkit_sha
-            report["phase"] = "TODAY_VISIBLE"
-            window.element("h1", "Today")
-            report["phase"] = "SAVED_GOAL_VISIBLE"
-            try:
-                window.element("article.saved-goal h3", ev.GOAL)
-            except RuntimeError:
-                report["savedDom"] = window.dom(SAVED_STATE, (ev.GOAL,))
-                raise
-            report["savedDom"] = "GOAL_PRESENT"
-            if args.accessibility:
-                report["ax"] = accessibility(window)
-            report["phase"] = "SAVED_GOAL_OPEN"
-            window.click("article.saved-goal button", "Open goal")
-            window.element("h1", ev.GOAL)
-            report["phase"] = "AGENT_OPEN"
-            window.click("button", "Open agent session")
-            window.element(".agent-session h1", "Agent session")
-            window.element(".agent-session p.intro", ev.GOAL)
+        with session(args, report, data, {f"127.0.0.1:{ev.PORT}"}) as window:
+            prove_webkit(window, report, args.webkit_sha)
+            open_goal(window, report, args.accessibility)
             report["phase"] = "GUIDED_CONTROL"
-            window.element("label.agent-check", "Search saved vacancies before asking the model")
-            window.click("input[data-agent-focus=agent-search-first]")
-            window.element("#agent-model-search-terms")
-            window.element("button", "Review model request")
+            guided_control(window)
             report["guidedControl"] = True
             report["phase"] = "FIRST_CLOSE"
         prove_store(profile, identity)
         assert (storage.stat().st_dev, storage.stat().st_ino) == key
         report["normalClose"] = True
-        with session(args, report, data) as window:
+        with session(args, report, data, {f"127.0.0.1:{ev.PORT}"}) as window:
             assert window.webkit() == report["webkitLibrarySha256"]
             report["phase"] = "COLD_GOAL_VISIBLE"
             window.element("h1", "Today")
@@ -381,20 +458,28 @@ def observe(args, report):
     assert not run.listeners()
 
 
-def main():
-    parser = argparse.ArgumentParser()
+def artifact_arguments(parser):
     parser.add_argument("--outer", type=int, required=True)
     for artifact in ("app", "seed", "native", "driver"):
         parser.add_argument("--" + artifact, type=Path, required=artifact != "driver")
         parser.add_argument("--" + artifact + "-sha", required=artifact != "driver")
     parser.add_argument("--webkit-sha")
-    parser.add_argument("--accessibility", action="store_true")
-    args = parser.parse_args()
+
+
+def validate_arguments(parser, args):
     if args.driver and not (args.driver_sha and args.webkit_sha):
         parser.error("tauri-driver requires its executable and WebKit library digests")
     for digest in (args.app_sha, args.seed_sha, args.native_sha, args.driver_sha, args.webkit_sha):
         if digest is not None and not re.fullmatch(r"[a-f0-9]{64}", digest):
             parser.error("invalid SHA-256")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    artifact_arguments(parser)
+    parser.add_argument("--accessibility", action="store_true")
+    args = parser.parse_args()
+    validate_arguments(parser, args)
     report = {"schema": "linux-guided-webdriver-preflight-v1", "phase": "ISOLATION",
               "outcome": "INCOMPLETE", "architecture": os.uname().machine,
               "transport": "TAURI_DRIVER" if args.driver else "NATIVE_CONTROL",

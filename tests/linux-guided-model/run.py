@@ -73,7 +73,7 @@ def stop(child):
 
 
 @contextmanager
-def worker(server, model):
+def worker(server, model, *, library_path=None):
     for _ in range(5):
         assert available_kib() >= 4.65 * 1024 * 1024
         time.sleep(0.35)
@@ -85,7 +85,8 @@ def worker(server, model):
             "--timeout", "55", "--metrics", "--log-verbosity", "2", "--no-repack", "--batch-size",
             "256", "--ubatch-size", "128", "--chat-template-kwargs", '{"enable_thinking":false}',
             "--reasoning-budget", "0"]
-    child = sp.Popen(args, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    env = None if library_path is None else dict(os.environ, LD_LIBRARY_PATH=os.fspath(library_path))
+    child = sp.Popen(args, env=env, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     done = Event()
     pressure = Event()
 

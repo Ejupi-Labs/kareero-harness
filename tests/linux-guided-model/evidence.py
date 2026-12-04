@@ -168,7 +168,10 @@ def connection_identity(profile):
 
 def saved_turn(profile, goal, listing):
     with reader(profile / "goal-agent.sqlite3") as db:
-        [(state_goal, revision, encoded)] = db.execute("SELECT goal_id, revision, state FROM sessions")
+        rows = db.execute("SELECT goal_id, revision, state FROM sessions").fetchall()
+        if not rows:
+            raise FileNotFoundError("goal agent session has not been committed")
+        [(state_goal, revision, encoded)] = rows
         assert db.execute("SELECT count(*) FROM delivery_claims").fetchone() == (0,)
     state = json_bytes(encoded)
     [turn] = state["turns"]
@@ -221,7 +224,8 @@ def response_reply(raw):
     return reply["reply"].strip()
 
 
-def check_fragment(scope, source, executable, elf_sha, goal, fact, first, final):
+def check_fragment(scope, source, executable, elf_sha, goal, fact, first, final,
+                   *, desktop_key="linux-arm64-desktop"):
     artifact = {"path": str(executable), "sha256": elf_sha}
     assert file_sha(executable) == elf_sha
     receipts = {}
@@ -242,8 +246,8 @@ def check_fragment(scope, source, executable, elf_sha, goal, fact, first, final)
         receipts[step] = {"path": str(path), "sha256": file_sha(path)}
     matrix = scope / "matrix.json"
     matrix.write_bytes(canonical({"version": 1, "assembly": {"revision": REVISION, "tree": TREE},
-                                  "artifacts": {"linux-arm64-desktop": artifact}, "journeys": {"local-model": {
-                                      "desktop": "linux-arm64-desktop", "profile": "linux-guided-model", "receipts": receipts}}}))
+                                  "artifacts": {desktop_key: artifact}, "journeys": {"local-model": {
+                                      "desktop": desktop_key, "profile": "linux-guided-model", "receipts": receipts}}}))
     checked = subprocess.run([sys.executable, "-B", source / "tests/release-qualification/check.py", "--checkout",
                               source, "--matrix", matrix], capture_output=True, timeout=20)
     assert checked.returncode == 1 and not checked.stderr
