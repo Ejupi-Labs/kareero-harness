@@ -176,12 +176,17 @@ fn parse_response(
     let Some(output) = data["output"].as_array() else {
         return DiscoveryOutcome::InvalidResponse;
     };
-    let mut searched = false;
+    let mut search_calls = 0usize;
     let mut texts = 0usize;
     let mut leads: Vec<Lead> = Vec::new();
     for item in output {
         match item["type"].as_str() {
-            Some("web_search_call") if item["status"] == "completed" => searched = true,
+            Some("web_search_call") if item["status"] == "completed" => {
+                search_calls += 1;
+                if search_calls > 1 {
+                    return DiscoveryOutcome::InvalidResponse;
+                }
+            }
             Some("web_search_call") => return DiscoveryOutcome::InvalidResponse,
             Some("message") if item["role"] == "assistant" && item["status"] == "completed" => {
                 let Some(content) = item["content"].as_array() else {
@@ -234,7 +239,7 @@ fn parse_response(
             _ => return DiscoveryOutcome::InvalidResponse,
         }
     }
-    if !searched || texts == 0 {
+    if search_calls != 1 || texts == 0 {
         return DiscoveryOutcome::InvalidResponse;
     }
     DiscoveryOutcome::Completed {
@@ -296,7 +301,7 @@ where
     ) {
         return DiscoveryOutcome::NotDispatched;
     }
-    let Ok(secret_ref) = SecretRef::parse(&credential_ref) else {
+    let Ok(secret_ref) = SecretRef::parse(credential_ref) else {
         return DiscoveryOutcome::NotDispatched;
     };
     let Ok(secret) = vault.get(&secret_ref) else {
@@ -451,6 +456,12 @@ mod tests {
         sample["output"][0]["type"] = json!("reasoning");
         assert_eq!(parse(&sample), DiscoveryOutcome::InvalidResponse);
         let mut sample = response();
+        sample["output"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"web_search_call","status":"completed"}));
+        assert_eq!(parse(&sample), DiscoveryOutcome::InvalidResponse);
+        let mut sample = response();
         sample["model"] = json!("different-model");
         assert_eq!(parse(&sample), DiscoveryOutcome::InvalidResponse);
         let mut sample = response();
@@ -484,6 +495,12 @@ mod tests {
     #[tokio::test]
     async fn real_request_serialization_uses_vault_fixed_endpoint_and_required_search() {
         let (connection, vault, request) = setup();
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = ProviderStore::open(&directory.path().join("catalog.sqlite3")).unwrap();
+        store.save(&connection, None).unwrap();
+        let connection = store
+            .resolve(request.connection_id, request.connection_generation)
+            .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
