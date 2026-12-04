@@ -395,6 +395,13 @@ export function mountVacancySearch(
       detail: 'Selected listing checked.', failed: errorCopy(current.errorCode, current.retryAfterMs),
     };
     parent.append(el('p', disposition[current.status], current.status === 'failed' ? 'feedback' : 'intro'));
+    if (current.providerDiagnostic) {
+      const { bodyState, code, parameter } = current.providerDiagnostic;
+      const description = bodyState !== 'parsed' ? 'Panta’s error details were unavailable.'
+        : code === 'invalid_request' ? 'Panta reported an invalid request.'
+          : 'Panta did not provide a recognized error code.';
+      parent.append(el('p', description + (parameter === 'limit' ? ' Panta identified the result limit.' : ''), 'supporting'));
+    }
     parent.append(el('p', 'Received ' + current.receivedAt + (current.snapshotAt ? ' · Panta snapshot ' + current.snapshotAt : ' · Panta snapshot time unknown'), 'supporting'));
     const counts = (['loaded','excluded','unresolved','duplicates'] as const)
       .filter(field => current[field] !== null).map(field => current[field] + ' ' + field);

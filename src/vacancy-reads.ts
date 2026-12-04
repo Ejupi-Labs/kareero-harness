@@ -35,6 +35,12 @@ export interface VacancyResult {
   loaded: number | null; excluded: number | null; unresolved: number | null; duplicates: number | null;
   localUpdate: 'updated' | 'not_kept' | 'unconfirmed' | null;
   snapshotAt: string | null; interpretedTerms: string[]; queryChanged: boolean;
+  providerDiagnostic?: ProviderDiagnostic;
+}
+export interface ProviderDiagnostic {
+  bodyState: 'parsed' | 'missing' | 'malformed' | 'not_json' | 'too_large' | 'timed_out' | 'unavailable';
+  code: 'invalid_request' | 'other' | 'missing';
+  parameter: 'limit' | 'unknown';
 }
 export interface SavedVacancy {
   goalId: string; vacancyId: string; provider: 'Panta'; lead: Vacancy;
@@ -109,12 +115,20 @@ function validResult(v: unknown, goalId: string): v is VacancyResult {
     || !(v.localUpdate === null || oneOf(v.localUpdate,['updated','not_kept','unconfirmed']))
     || !(v.retryAfterMs === null || count(v.retryAfterMs) && v.retryAfterMs <= 8_640_000_000_000_000)
     || !maybeTime(v.snapshotAt) || !Array.isArray(v.interpretedTerms) || !v.interpretedTerms.every(t => text(t,200))) return false;
+  if (v.providerDiagnostic !== undefined && (!validDiagnostic(v.providerDiagnostic) || v.status !== 'failed' || v.errorCode !== 'invalid_brief')) return false;
   if (v.status === 'empty') return !v.hasMore && v.leads.length === 0 && v.loaded === 0 && v.unresolved === 0 && v.excluded === 0;
   if (v.status === 'detail') return v.leads.length === 1;
   if (v.status === 'failed') return v.leads.length === 0 && text(v.errorCode);
   if (![v.loaded,v.excluded,v.unresolved,v.duplicates].every(count)) return false;
   if (v.status === 'matches') return v.leads.length > 0;
   return true;
+}
+function validDiagnostic(v: unknown): v is ProviderDiagnostic {
+  if (!object(v) || Object.keys(v).sort().join(',') !== 'bodyState,code,parameter'
+    || !oneOf(v.bodyState, ['parsed','missing','malformed','not_json','too_large','timed_out','unavailable'])
+    || !oneOf(v.code, ['invalid_request','other','missing']) || !oneOf(v.parameter, ['limit','unknown'])) return false;
+  if (v.bodyState !== 'parsed') return v.code === 'missing' && v.parameter === 'unknown';
+  return v.parameter !== 'limit' || v.code === 'invalid_request';
 }
 export class VacancyError extends Error {
   constructor(public readonly code: string, public readonly retryAfterMs: number | null = null) { super(code); }

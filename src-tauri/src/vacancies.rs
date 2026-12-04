@@ -359,6 +359,8 @@ pub struct ReadOutcome {
     pub can_retry: bool,
     pub error_code: Option<&'static str>,
     pub provider_request_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_diagnostic: Option<panta_source::ErrorDiagnostic>,
     pub retry_after_ms: Option<i64>,
     pub loaded: Option<usize>,
     pub excluded: Option<usize>,
@@ -387,6 +389,7 @@ impl ReadOutcome {
             can_retry: false,
             error_code: None,
             provider_request_id: None,
+            provider_diagnostic: None,
             retry_after_ms: None,
             loaded: None,
             excluded: None,

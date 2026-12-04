@@ -167,6 +167,7 @@ pub struct ReadReceipt {
     pub consent_id: Uuid,
     pub brief_id: Uuid,
     pub provider_request_id: Option<String>,
+    pub error_diagnostic: Option<crate::ErrorDiagnostic>,
     pub outcome: Result<ReadData, ReadFailure>,
 }
 
@@ -268,8 +269,25 @@ impl PantaAccess {
         status: u16,
         content_type: Option<&str>,
         retry_after: Option<&str>,
-        body: Vec<u8>,
+        mut body: Vec<u8>,
     ) -> Result<ReadReceipt, AccessError> {
+        let error_diagnostic = if status == 400 {
+            let json = content_type
+                .and_then(|v| v.split(';').next())
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+            let value = if !json {
+                crate::ErrorDiagnostic::unavailable(crate::ErrorBodyState::NotJson)
+            } else if body.len() > 4096 {
+                crate::ErrorDiagnostic::unavailable(crate::ErrorBodyState::TooLarge)
+            } else {
+                crate::error_diagnostic::parse(&body)
+            };
+            body.fill(0);
+            body.clear();
+            Some(value)
+        } else {
+            None
+        };
         let reply = Reply {
             status,
             content_type: content_type.map(str::to_owned),
@@ -277,6 +295,7 @@ impl PantaAccess {
             request_id: None,
             received_at: OffsetDateTime::now_utc(),
             body,
+            error_diagnostic,
         };
         self.confirm_with(
             consent_id,
@@ -324,9 +343,13 @@ impl PantaAccess {
         // its waiter. Across abrupt process exit the persisted in-flight row
         // prevents a duplicate request or bypass of an unobserved provider hold.
         tokio::spawn(async move {
-            let (request_id, outcome) = match read(request.url.clone()).await {
-                Ok(reply) => (reply.request_id.clone(), request.decode(&reply)),
-                Err(failure) => (None, Err(failure)),
+            let (request_id, error_diagnostic, outcome) = match read(request.url.clone()).await {
+                Ok(reply) => (
+                    reply.request_id.clone(),
+                    reply.error_diagnostic,
+                    request.decode(&reply),
+                ),
+                Err(failure) => (None, None, Err(failure)),
             };
             let settlement = match &outcome {
                 Ok(_) => Settlement::Finished,
@@ -340,6 +363,7 @@ impl PantaAccess {
                 consent_id,
                 brief_id: request.brief,
                 provider_request_id: request_id,
+                error_diagnostic,
                 outcome,
             })
         })

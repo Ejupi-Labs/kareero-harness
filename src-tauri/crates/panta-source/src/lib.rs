@@ -1,5 +1,9 @@
 //! Consent-bound discovery and source evidence for the Swiss vacancy index.
 pub const INDEX_NAME: &str = "Panta";
+mod error_diagnostic;
+pub use error_diagnostic::{
+    BodyState as ErrorBodyState, ErrorCode as ProviderErrorCode, ErrorDiagnostic, ErrorParameter,
+};
 mod access;
 mod budget;
 mod evidence;

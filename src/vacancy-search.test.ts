@@ -300,6 +300,41 @@ describe('Swiss vacancy review and local goal references', () => {
     expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
   });
 
+  it('displays only the closed recognized provider diagnostic', async () => {
+    const view = setup();
+    view.replies.confirm_vacancy_read = { ...page, status: 'failed', errorCode: 'invalid_brief',
+      leads: [], hasMore: false, canReadNext: false, canReadDetail: false,
+      loaded: null, excluded: null, unresolved: null, duplicates: null,
+      providerDiagnostic: { bodyState: 'parsed', code: 'invalid_request', parameter: 'limit' } };
+    await search(view);
+    expect(view.root.textContent).toContain('Panta reported an invalid request. Panta identified the result limit.');
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+
+  it('shows no parameter for an unrecognized provider diagnostic', async () => {
+    const view = setup();
+    view.replies.confirm_vacancy_read = { ...page, status: 'failed', errorCode: 'invalid_brief',
+      leads: [], hasMore: false, canReadNext: false, canReadDetail: false,
+      loaded: null, excluded: null, unresolved: null, duplicates: null,
+      providerDiagnostic: { bodyState: 'parsed', code: 'other', parameter: 'unknown' } };
+    await search(view);
+    expect(view.root.textContent).toContain('Panta did not provide a recognized error code');
+    expect(view.root.textContent).not.toContain('identified the result limit');
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+
+  it('refuses a diagnostic with additional free-form provider content', async () => {
+    const view = setup();
+    view.replies.confirm_vacancy_read = { ...page, status: 'failed', errorCode: 'invalid_brief',
+      leads: [], hasMore: false, canReadNext: false, canReadDetail: false,
+      loaded: null, excluded: null, unresolved: null, duplicates: null,
+      providerDiagnostic: { bodyState: 'parsed', code: 'invalid_request', parameter: 'limit', message: 'synthetic secret' } };
+    await search(view);
+    expect(view.root.textContent).toContain('could not verify');
+    expect(view.root.textContent).not.toContain('synthetic secret');
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+
   it('enables a local retry review only when the absolute hold expires without dispatching', async () => {
     vi.useFakeTimers();
     try {

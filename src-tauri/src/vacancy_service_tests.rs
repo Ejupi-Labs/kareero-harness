@@ -156,6 +156,20 @@ fn missing_internship_evidence_remains_partial_at_service_boundary() {
     assert!(outcome.leads.is_empty());
     assert!(!outcome.can_read_detail);
 }
+
+#[test]
+fn provider_bad_request_exposes_only_closed_diagnostics() {
+    let fixture = Fixture::new();
+    let outcome = fixture.confirm(&fixture.prepare(FIRST), 400,
+        json!({"error":{"code":"invalid_request","message":"limit must be an integer.","request_id":"synthetic-request"}}));
+    assert_eq!(outcome.status, "failed");
+    assert_eq!(outcome.error_code, Some("invalid_brief"));
+    let wire = serde_json::to_value(outcome).unwrap();
+    assert_eq!(wire["providerDiagnostic"]["code"], "invalid_request");
+    assert_eq!(wire["providerDiagnostic"]["parameter"], "limit");
+    assert!(!wire.to_string().contains("limit must be an integer"));
+    assert!(!wire.to_string().contains("synthetic-request"));
+}
 fn detail(title: &str, active: bool) -> Value {
     json!({"job":{"id":"panta/1","title":title,"location_class":"physical_ch","active":active},
        "postings":[{"id":"lab1","source_id":"lab","source_url":"https://careers.example.org/water","availability":if active{"open"}else{"closed"},"active":active}], "countries":[]})

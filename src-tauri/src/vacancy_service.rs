@@ -313,6 +313,7 @@ impl VacancyService {
                     return Err(VacancyError::new("invalid_response"));
                 }
                 reply.provider_request_id = receipt.provider_request_id;
+                reply.provider_diagnostic = receipt.error_diagnostic;
                 match receipt.outcome {
                     Ok(ReadData::Page(p)) => {
                         let parsed = p.page();
