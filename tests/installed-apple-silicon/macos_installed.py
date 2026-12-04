@@ -28,7 +28,8 @@ class SecureEntryError(RuntimeError):
 
 
 def recover_after_secure_entry(failure, recovery):
-    if failure and failure.cleanup not in {"RESTORED_AND_REMOVED", "IDENTITY_UNVERIFIED", "DELETE_UNAVAILABLE"}:
+    if failure and (failure.functional["phase"] == "KEYCHAIN_SETUP" or
+                    failure.cleanup not in {"RESTORED_AND_REMOVED", "IDENTITY_UNVERIFIED", "DELETE_UNAVAILABLE"}):
         raise failure from None
     try:
         result = recovery()

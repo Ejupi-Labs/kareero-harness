@@ -13,9 +13,41 @@ from subprocess import CompletedProcess
 from unittest.mock import patch
 
 import macos_installed as installed
+import disposable_keychain as fixture
+from test_disposable_keychain import SecurityFixture
 
 
 class SecureEntryTests(unittest.TestCase):
+    def test_setup_failure_with_changed_keychain_withholds_rollback(self):
+        fake = SecurityFixture()
+        def security(*args):
+            if args[0] == "unlock-keychain":
+                target = Path(args[-1])
+                replacement = target.with_name("replacement")
+                replacement.touch()
+                replacement.replace(target)
+                raise RuntimeError("private-detail")
+            return fake(*args)
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            app, verifier = stage / "Kareero.app", stage / "verify.py"
+            helper = app / "Contents/MacOS/kareero-connection-secret"
+            helper.parent.mkdir(parents=True)
+            helper.touch()
+            verifier.touch()
+            calls = []
+            with patch.object(installed, "cmd", return_value=CompletedProcess([], 0, b"arm64\n")), patch.object(
+                    fixture, "security", side_effect=security), patch.object(installed.subprocess, "run") as child:
+                with self.assertRaises(installed.SecureEntryError) as error:
+                    installed.verify_secure_entry(app, stage, verifier)
+                self.assertEqual(error.exception.functional, {"phase": "KEYCHAIN_SETUP", "result": "UNAVAILABLE"})
+                self.assertEqual(error.exception.cleanup, "IDENTITY_UNVERIFIED")
+                with self.assertRaises(installed.SecureEntryError):
+                    installed.recover_after_secure_entry(error.exception, lambda: calls.append("rollback"))
+                self.assertEqual(error.exception.rollback, "NOT_ATTEMPTED")
+                self.assertEqual(calls, [])
+                child.assert_not_called()
+
     def test_workflow_selects_the_reviewed_verifier_not_candidate_copy(self):
         root = Path(__file__).resolve().parents[2]
         verifier = root / "tests/desktop-distribution/installed_connection_secret.py"
