@@ -98,6 +98,10 @@ pub fn inspect_history(bytes: Vec<u8>) -> Result<HistoryPreview, VacancyError> {
     if envelope.version != 1 || envelope.rows.is_empty() || envelope.rows.len() > MAX_ROWS {
         return Err(invalid());
     }
+    let columns: HashSet<_> = envelope.rows.iter().flat_map(|row| row.0.keys()).collect();
+    if columns.len() > 128 {
+        return Err(invalid());
+    }
     Ok(HistoryPreview {
         digest: hash(&bytes),
         bytes,
