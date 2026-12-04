@@ -71,14 +71,13 @@ fn canonical_origin(value: &str) -> Result<String> {
         return Err(Failure::InvalidInput);
     }
 
-    if let Some((_, port)) = authority.split_once(':') {
-        if port.starts_with('0')
+    if let Some((_, port)) = authority.split_once(':')
+        && (port.starts_with('0')
             || port.is_empty()
             || !port.bytes().all(|byte| byte.is_ascii_digit())
-            || port.parse::<u16>().is_err()
-        {
-            return Err(Failure::InvalidInput);
-        }
+            || port.parse::<u16>().is_err())
+    {
+        return Err(Failure::InvalidInput);
     }
 
     let url = Url::parse(&format!("https://{authority}")).map_err(|_| Failure::InvalidInput)?;
