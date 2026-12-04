@@ -42,9 +42,10 @@ function screen(overrides: Partial<PortalCredentialService> = {}) {
     stage: vi.fn(async () => ({ ...row, registrationStatus: 'proposed' as const })),
     ...overrides,
   };
-  const page = createPortalCredentialSettings({ service, onBack: vi.fn(), makeId: () => 'mutation' });
+  const announce = vi.fn();
+  const page = createPortalCredentialSettings({ service, announce, onBack: vi.fn(), makeId: () => 'mutation' });
   page.mount(host);
-  return { host, page, service };
+  return { host, page, service, announce };
 }
 const click = (host: HTMLElement, action: string) => find<HTMLButtonElement>(host, '[data-portal-action="' + action + '"]').click();
 const fillIdentity = (host: HTMLElement) => {
@@ -146,9 +147,58 @@ describe('portal password Settings', () => {
     find<HTMLFormElement>(host, '[data-portal-search]').requestSubmit();
     await wait();
     expect(service.list).toHaveBeenLastCalledWith({ search: 'No match', cursor: null });
-    expect(host.textContent).toContain('No accounts match your search.');
+    expect(find(host, '[role=status]').textContent).toBe('No accounts match your search.');
     expect(host.querySelector('[data-portal-action=previous]')).toBeNull();
     expect(host.querySelector('[data-portal-action=next]')).toBeNull();
+  });
+
+  it('announces an empty later search page when its last match was removed before Next', async () => {
+    const accounts = ['Alpine A', 'Alpine B', 'Alpine C'].map(account => ({
+      ...row, credentialRef: account, identity: { ...row.identity, account },
+    }));
+    const { host, service, announce } = screen({
+      list: vi.fn(async ({ search = '', cursor = null } = {}) => {
+        const matches = accounts.filter(entry => entry.identity.account.includes(search));
+        return {
+          entries: cursor ? matches.slice(2) : matches.slice(0, 2),
+          nextCursor: !cursor && matches.length > 2 ? 'after-second-account' : null,
+          nativeEntry: true, localPreparation: true, terminalEntry: false,
+        };
+      }),
+    });
+    await wait();
+    find<HTMLInputElement>(host, '[name=portalSearch]').value = 'Alpine';
+    find<HTMLFormElement>(host, '[data-portal-search]').requestSubmit();
+    await wait();
+    expect(host.querySelectorAll('.portal-row')).toHaveLength(2);
+    accounts.pop();
+
+    click(host, 'next');
+    await wait();
+    const request = { search: 'Alpine', cursor: 'after-second-account' };
+    const emptyPage = 'No accounts remain on this page. Go to the previous page or refresh.';
+    const status = find(host, '[role=status]');
+    expect(service.list).toHaveBeenLastCalledWith(request);
+    expect(status.textContent).toBe(emptyPage);
+    expect(announce).toHaveBeenLastCalledWith(emptyPage);
+    expect(document.activeElement).toBe(status);
+    expect(host.textContent).not.toContain('No accounts match your search.');
+    expect(host.querySelectorAll('.portal-row')).toHaveLength(0);
+    expect(find<HTMLButtonElement>(host, '[data-portal-action=previous]').disabled).toBe(false);
+    expect(find<HTMLButtonElement>(host, '[data-portal-action=next]').disabled).toBe(true);
+
+    click(host, 'refresh');
+    await wait();
+    expect(service.list).toHaveBeenLastCalledWith(request);
+    expect(find(host, '[role=status]').textContent).toBe(emptyPage);
+    click(host, 'previous');
+    await wait();
+    expect(service.list).toHaveBeenLastCalledWith({ search: 'Alpine', cursor: null });
+    expect(find<HTMLInputElement>(host, '[name=portalSearch]').value).toBe('Alpine');
+    expect(host.querySelectorAll('.portal-row')).toHaveLength(2);
+    expect(host.textContent).toContain('Alpine A');
+    expect(host.textContent).toContain('Alpine B');
+    expect(host.textContent).not.toContain('Alpine C');
   });
 
   it('refreshes the bounded current page after add without inserting into filtered results', async () => {

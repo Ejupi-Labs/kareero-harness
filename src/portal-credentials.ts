@@ -171,8 +171,15 @@ export function createPortalCredentialSettings(options: {
     element?.focus();
   }
 
+  function emptyInventoryMessage() {
+    if (cursor !== null) return 'No accounts remain on this page. Go to the previous page or refresh.';
+    return search ? 'No accounts match your search.' : 'No portal sign-ins have been saved.';
+  }
+
   function render(focusKey?: string) {
     if (!host) return;
+    const status = busy ? 'Working…' : feedback;
+    const emptyMessage = inventory && !inventory.entries.length ? emptyInventoryMessage() : '';
     host.innerHTML = '<section class="portal-settings" aria-labelledby="portal-credentials-heading">'
       + '<h1 id="portal-credentials-heading" tabindex="-1" data-portal-focus="heading">Portal passwords</h1>'
       + '<div class="actions form-actions">' + button('Back to Settings', 'back', '', true, false)
@@ -180,7 +187,7 @@ export function createPortalCredentialSettings(options: {
       + (inventory?.localPreparation ? button('Prepare a registration', 'prepare', '', true) : '')
       + button('Refresh', 'refresh', '', true) + '</div>'
       + '<p class="portal-feedback" role="status" tabindex="-1" data-portal-focus="feedback">'
-      + escape(busy ? 'Working…' : feedback) + '</p>'
+      + escape(status) + '</p>'
       + (editor ? renderEditor() : '')
       + (inventory ? (!inventory.nativeEntry
         ? inventory.terminalEntry
@@ -195,9 +202,8 @@ export function createPortalCredentialSettings(options: {
             + button('Previous page', 'previous', '', true, busy || !previous.length)
             + button('Next page', 'next', '', true, busy || !inventory.nextCursor)
             + '</nav>' : '')
-        + (inventory.entries.length ? '<ul class="portal-rows">' + inventory.entries.map(renderRow).join('') + '</ul>'
-          : '<p class="supporting">' + (search ? 'No accounts match your search.'
-            : cursor ? 'No entries remain on this page.' : 'No portal sign-ins have been saved.') + '</p>') : '')
+        + (inventory.entries.length ? '<ul class="portal-rows">' + inventory.entries.map(renderRow).join('') + '</ul>' : '')
+        + (emptyMessage && emptyMessage !== status ? '<p class="supporting">' + escape(emptyMessage) + '</p>' : '') : '')
       + '</section>';
     if (focusKey) focus(focusKey);
   }
@@ -264,7 +270,7 @@ export function createPortalCredentialSettings(options: {
       previous = history;
       editor = null;
       return initial ? '' : data.entries.length ? `Showing page ${history.length + 1}.`
-        : query ? 'No accounts match your search.' : 'No entries on this page.';
+        : emptyInventoryMessage();
     }, initial ? 'heading' : 'feedback');
   }
 
