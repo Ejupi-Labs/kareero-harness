@@ -537,6 +537,7 @@ fn incomplete_discovery_persists_observations_without_admitting_leads_or_retryin
                         counts: diagnostics::Counts {
                             web_calls: 1,
                             web_completed: 1,
+                            web_action_search: 1,
                             citation: 1,
                             ..diagnostics::Counts::default()
                         },
@@ -557,6 +558,9 @@ fn incomplete_discovery_persists_observations_without_admitting_leads_or_retryin
         assert_eq!(evidence["incompleteReason"], "max_output_tokens");
         assert_eq!(evidence["modelRelation"], "known_alias");
         assert_eq!(evidence["counts"]["webCompleted"], 1);
+        assert_eq!(evidence["counts"]["webActionSearch"], 1);
+        assert_eq!(evidence["counts"]["webActionOpenPage"], 0);
+        assert_eq!(evidence["counts"]["webActionFindInPage"], 0);
         assert_eq!(evidence["usage"]["totalTokens"], 2090);
 
         let input = format!(r#"{{"version":1,"campaignId":"{campaign}"}}"#);

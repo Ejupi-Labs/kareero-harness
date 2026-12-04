@@ -101,6 +101,16 @@ pub struct Counts {
     pub web_failed: u16,
     pub web_missing_status: u16,
     pub web_other_status: u16,
+    #[serde(default)]
+    pub web_action_search: u16,
+    #[serde(default)]
+    pub web_action_open_page: u16,
+    #[serde(default)]
+    pub web_action_find_in_page: u16,
+    #[serde(default)]
+    pub web_action_missing: u16,
+    #[serde(default)]
+    pub web_action_other: u16,
     pub assistant_messages: u16,
     pub other_messages: u16,
     pub message_completed: u16,
@@ -229,6 +239,17 @@ pub(crate) fn project(
                 Some("reasoning") => bump(&mut d.counts.reasoning),
                 Some("web_search_call") => {
                     bump(&mut d.counts.web_calls);
+                    match item["action"]["type"].as_str() {
+                        Some("search") => bump(&mut d.counts.web_action_search),
+                        Some("open_page") => bump(&mut d.counts.web_action_open_page),
+                        Some("find_in_page") => bump(&mut d.counts.web_action_find_in_page),
+                        None if item["action"].is_null()
+                            || (item["action"].is_object() && item["action"]["type"].is_null()) =>
+                        {
+                            bump(&mut d.counts.web_action_missing)
+                        }
+                        _ => bump(&mut d.counts.web_action_other),
+                    }
                     match item["status"].as_str() {
                         Some("completed") => bump(&mut d.counts.web_completed),
                         status => {

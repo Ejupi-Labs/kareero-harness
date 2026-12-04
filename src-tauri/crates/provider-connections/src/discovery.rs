@@ -706,6 +706,70 @@ mod tests {
         );
     }
 
+    #[test]
+    fn diagnostics_classify_web_actions_without_arguments_or_urls() {
+        let (connection, _, request) = setup();
+        for (kind, expected) in [
+            ("search", 0),
+            ("open_page", 1),
+            ("find_in_page", 2),
+            ("unexpected_private_action", 4),
+        ] {
+            let mut sample = response();
+            sample["output"][0]["action"] = json!({"type":kind,"query":"PRIVATE_QUERY","url":"https://private.example/path","pattern":"PRIVATE_PATTERN"});
+            let DiscoveryOutcome::Completed { diagnostic, .. } = parse_response(
+                sample.to_string().as_bytes(),
+                &request,
+                &connection.route,
+                "gpt-6.2-sol",
+            ) else {
+                panic!("expected completion")
+            };
+            let counts = &diagnostic.counts;
+            let values = [
+                counts.web_action_search,
+                counts.web_action_open_page,
+                counts.web_action_find_in_page,
+                counts.web_action_missing,
+                counts.web_action_other,
+            ];
+            assert_eq!(values.iter().sum::<u16>(), 1);
+            assert_eq!(values[expected], 1);
+            let wire = serde_json::to_string(&diagnostic).unwrap();
+            for private in [
+                "PRIVATE_QUERY",
+                "private.example",
+                "PRIVATE_PATTERN",
+                "unexpected_private_action",
+            ] {
+                assert!(!wire.contains(private));
+            }
+        }
+        let DiscoveryOutcome::Completed { diagnostic, .. } = parse_response(
+            response().to_string().as_bytes(),
+            &request,
+            &connection.route,
+            "gpt-6.2-sol",
+        ) else {
+            panic!("expected completion")
+        };
+        assert_eq!(diagnostic.counts.web_action_missing, 1);
+        let mut old = serde_json::to_value(&diagnostic).unwrap();
+        let counts = old["counts"].as_object_mut().unwrap();
+        for name in [
+            "webActionSearch",
+            "webActionOpenPage",
+            "webActionFindInPage",
+            "webActionMissing",
+            "webActionOther",
+        ] {
+            counts.remove(name);
+        }
+        let restored: ResponseDiagnostic = serde_json::from_value(old).unwrap();
+        assert_eq!(restored.counts.web_calls, 1);
+        assert_eq!(restored.counts.web_action_missing, 0);
+    }
+
     #[tokio::test]
     async fn real_request_serialization_uses_vault_fixed_endpoint_and_required_search() {
         let (mut connection, vault, request) = setup();
