@@ -22,6 +22,12 @@ The UI-owned service and native import/document-version modules provide the foll
 
 These operations are the first-slice requirement, not evidence that the present baseline already exposes them. Import/selection must work without the later document generator, photo, extra formats or remote model.
 
+## Native worker join, version 1
+
+The document module exposes a native-only verified-member lookup to the runtime owner. Its request is `{goalId, vacancySourceIdentity, packetVersionId, reviewDigest, members:[{fileVersionId, filename, contentDigest}]}`. All identities and the reviewed manifest must be resolved against authoritative native stores in the current owner scope before lookup. A filename is a display and delivery name, never a path. Each content digest is lowercase SHA-256 over the exact retained bytes. Reject empty, duplicated, mismatched, missing or unauthorized members and any change to the goal, listing, packet or review binding. A successful lookup returns native-owned bytes for exactly the requested members, in the reviewed order; it rechecks the digest and bounded length immediately before handing them to the owning connector. No bytes or private paths enter renderer events or the campaign ledger. This lookup does not itself grant external use or imply a handoff, receipt or successful delivery.
+
+The runtime owns authority, claim and registration. The document module owns immutable bytes and their verification. Approval of a file is distinct from approval of a template, fact, destination or other datum; a later derived version needs the applicable review or separately authorized delegation. Channel receipts are written only by the connector owner after an attributable handoff and identify the actual member digests; unavailable and uncertain outcomes remain distinct.
+
 ## Explicit import and preview
 
 - **Select**: the person chooses individual files or a supported archive through a native chooser. The runtime returns opaque handles, limited safe display metadata and capability/format availability. No recursive implicit crawl or unrelated file access.

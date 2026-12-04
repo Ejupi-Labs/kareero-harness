@@ -7,4 +7,4 @@
 5. Add existing-document choice, fact-grounded agent CV draft, editable letter, optional photo, and version-bound preview/export. Verify actual rendered artifacts and exact custody of sent or historical bytes with controlled connectors.
 6. Run focused unit and integration tests, then independent QA through the normal desktop at ordinary and minimum size, including keyboard/screen-reader, offline, failure/recovery and cold reopen. Report exact build and platform evidence. Do not equate synthetic UI or source inspection with a shipped capability.
 
-The order defines reviewable slices, not permission to implement before the specification is on main and the runtime interface is agreed. Product, browser and delivery work owned by other contributors remain outside this UI lane.
+The specification and each interface delta are versioned and available for review before the corresponding implementation. The reviewed slice can proceed before the specification reaches main. Product, browser and delivery work owned by other contributors remain outside this UI lane.
