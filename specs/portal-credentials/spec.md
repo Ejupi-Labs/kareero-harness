@@ -1,6 +1,6 @@
 # Portal password manager
 
-Draft v0.1 for coordination review. Harness baseline `b90dac44796d1f7a67fc56b5aca34a0032d36c43`. The [proposed ABI](contracts/portal-credentials-v1.md) and [implementation and verification plan](plan.md) are part of this draft.
+Reviewed design v0.2. Harness baseline `b90dac44796d1f7a67fc56b5aca34a0032d36c43`. The [ABI](contracts/portal-credentials-v1.md) and [implementation and verification plan](plan.md) accompany this design.
 
 ## Outcome and scope
 
@@ -30,7 +30,9 @@ Independently configurable actions are generating a candidate, staging it for re
 | Review each time | Permit local generation, staging and retention when the person approves the exact registration plan. Ask for each fill and activation, and for sign-in and reconciliation as needed. |
 | Scoped delegation | Permit the selected operations for one reviewed site, realm, account and campaign, with a named expiry, selected browser session and bounded use counts. The person can require review for any of the listed actions, including registration activation. |
 
-These are editable examples of effective settings, with no global grant implied by selecting a preset. Show the effective choices, exact scope, consumed limits, active mandates, expiry and revoke control. A policy edit, disable, removal or replacement fences the superseded revision. Revocation blocks new claims and drops unsent payloads. An action already released to the browser is accounted for using the same evidence and uncertainty rules. MFA, OTP, CAPTCHA, passkey, SSO, identity checks and unsupported embedded or redirected sign-in routes yield a typed checkpoint for normal browser interaction by the person. A fresh attachment and verified page observation are required for further automated credential use after a browser handoff.
+These are editable examples of effective settings, with no global grant implied by selecting a preset. The primary control offers Manual, Ask first and Allow within a mandate. One foreground review can authorize the listed steps for one exact sign-in or registration intent, including fill and activation when displayed together. The broker still checks each capability and claims each effect individually. The person can open advanced controls for exceptions. A changed target, new disclosure or expired review needs fresh consent. Show the effective choices, exact scope, consumed limits, active mandates, expiry and revoke control when the runtime provides them. A policy edit, disable, removal or replacement fences the superseded revision. Revocation blocks new claims and drops unsent payloads. An action already released to the browser is accounted for using the same evidence and uncertainty rules. MFA, OTP, CAPTCHA, passkey, SSO, identity checks and unsupported embedded or redirected sign-in routes yield a typed checkpoint for normal browser interaction by the person. A fresh attachment and verified page observation are required for further automated credential use after a browser handoff.
+
+The first desktop slice also lets the person review one exact registration preparation in Portal passwords. The native review grants local generation and staging together, is short-lived and single-use, and produces a proposed registration after staging. Selecting a policy alone does not grant those actions. The review identifies the portal, realm and account and states that preparation does not contact the portal. Browser disclosure, activation, real campaign mandate admission and the transition from proposed to pending require the separately paired runtime and Companion integration.
 
 ## Generated password and recovery
 
