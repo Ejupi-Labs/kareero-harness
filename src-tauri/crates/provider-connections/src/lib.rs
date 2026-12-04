@@ -4,6 +4,7 @@
 pub mod actions;
 pub mod config;
 pub mod copilot;
+pub mod discovery;
 pub mod generation;
 pub mod gmail;
 pub mod oauth;
