@@ -357,11 +357,6 @@ fn command(installed: &Installed, arguments: &[OsString]) -> io::Result<()> {
             println!("{}", json!({"status":"paired"}));
             Ok(())
         }
-        [verb] if verb == "unpair" => {
-            installed.unpair(None)?;
-            println!("{}", json!({"status":"unpaired"}));
-            Ok(())
-        }
         [verb, id] if verb == "unpair" => {
             installed.unpair(Some(id.to_str().ok_or_else(invalid)?))?;
             println!("{}", json!({"status":"unpaired"}));

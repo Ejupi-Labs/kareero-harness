@@ -79,7 +79,7 @@ fn main() -> ExitCode {
         );
         #[cfg(windows)]
         println!(
-            "Installed Companion: browser-session pair EXTENSION_ID | status | unpair | read-retained | read-approved."
+            "Installed Companion: browser-session pair EXTENSION_ID | status | unpair EXTENSION_ID | read-retained | read-approved."
         );
         return ExitCode::SUCCESS;
     }
