@@ -411,7 +411,22 @@ pub struct SavedVacancy {
     pub state: ObservationState,
     pub last_check_error_code: Option<String>,
     pub previous_observation: Option<PreviousObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub official_source: Option<OfficialVacancySource>,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfficialVacancySource {
+    pub authority: String,
+    pub tenant: String,
+    pub posting_id: String,
+    pub verification_id: uuid::Uuid,
+    pub response_sha256: String,
+    pub content_sha256: String,
+    pub text_sha256: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviousObservation {

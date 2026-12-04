@@ -1,4 +1,7 @@
 use super::*;
+use crate::vacancy_assessment::{
+    matching::AssessmentBinding, official_observation::OfficialObservation,
+};
 use provider_connections::greenhouse::{PostingObservation, VerifyOutcome, VerifyRequest};
 
 const API_HOST: &str = "boards-api.greenhouse.io";
@@ -46,6 +49,8 @@ pub(super) struct Receipt {
     source_url: String,
     state: State,
     posting: Option<Posting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation: Option<OfficialObservation>,
 }
 
 impl Receipt {
@@ -56,6 +61,72 @@ impl Receipt {
         };
         json!({"verificationId":self.id,"sourceUrl":self.source_url,"status":state,"posting":self.posting})
     }
+}
+
+pub(super) fn load_for_matching(
+    tx: &Transaction<'_>,
+    binding: &AssessmentBinding,
+) -> Result<Option<OfficialObservation>> {
+    let evidence: Option<String> = tx.query_row(
+        "SELECT evidence FROM attempts WHERE id=?1 AND campaign=?2 AND revision=?3 AND status='completed'",
+        params![binding.operation_id.to_string(), binding.campaign_id.to_string(), binding.revision],
+        |row| row.get(0),
+    ).optional().map_err(database_error)?;
+    let evidence: Evidence = stored(&evidence.ok_or(Error::ReviewUnavailable)?)?;
+    let response_rejection = evidence.prior_response_rejection();
+    let receipt = evidence
+        .postings
+        .into_iter()
+        .find(|receipt| receipt.id == binding.verification_id && receipt.state == State::Verified)
+        .ok_or(Error::ReviewUnavailable)?;
+    let posting = receipt.posting.ok_or(Error::StoreUnavailable)?;
+    let Some(observation) = receipt.observation else {
+        return Ok(None);
+    };
+    if response_rejection.is_some()
+        || !evidence
+            .leads
+            .iter()
+            .any(|lead| lead.source_url == receipt.source_url)
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    if observation.identity.authority != "greenhouse"
+        || observation.identity.tenant != posting.tenant
+        || observation.identity.posting_id != posting.posting_id
+        || observation.source_url != receipt.source_url
+        || observation.api_url != posting.api_url
+        || observation.observed_at != posting.observed_at
+        || observation.verification_id != binding.verification_id
+        || observation.title != posting.title
+        || observation.organization != posting.company_name
+        || observation.location != posting.location
+        || observation.response_sha256 != posting.response_sha256
+        || observation.content_sha256 != posting.content_sha256
+        || !observation.validate()
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    let superseded: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM attempts, json_each(attempts.evidence, '$.postings') AS receipts
+          WHERE attempts.status='completed'
+            AND json_extract(receipts.value, '$.state')='verified'
+            AND json_extract(receipts.value, '$.id')<>?1
+            AND json_extract(receipts.value, '$.posting.tenant')=?2
+            AND json_extract(receipts.value, '$.posting.postingId')=?3
+            AND (json_extract(receipts.value, '$.posting.observedAt')>?4
+              OR (json_extract(receipts.value, '$.posting.observedAt')=?4
+                AND json_extract(receipts.value, '$.posting.responseSha256')<>?5)))",
+        params![
+            binding.verification_id.to_string(), posting.tenant, posting.posting_id,
+            posting.observed_at, posting.response_sha256,
+        ],
+        |row| row.get(0),
+    ).map_err(database_error)?;
+    if superseded {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(Some(observation))
 }
 
 fn approved(input: &Input) -> Result<Option<VerifyRequest>> {
@@ -130,7 +201,12 @@ fn view(input: &Input, receipt: &Receipt) -> Value {
     reply
 }
 
-fn posting(source_url: &str, observation: PostingObservation, at: i64) -> Option<Posting> {
+fn posting(
+    verification_id: Uuid,
+    source_url: &str,
+    observation: PostingObservation,
+    at: i64,
+) -> Option<(Posting, Option<OfficialObservation>)> {
     if observation.source_url != source_url
         || observation.response_sha256.len() != 64
         || !observation
@@ -140,7 +216,8 @@ fn posting(source_url: &str, observation: PostingObservation, at: i64) -> Option
     {
         return None;
     }
-    Some(Posting {
+    let extracted = OfficialObservation::from_greenhouse(verification_id, at, &observation);
+    let summary = Posting {
         api_url: observation.api_url,
         tenant: observation.tenant,
         posting_id: observation.posting_id,
@@ -148,9 +225,10 @@ fn posting(source_url: &str, observation: PostingObservation, at: i64) -> Option
         company_name: observation.company_name,
         location: observation.location,
         response_sha256: observation.response_sha256,
-        content_sha256: format!("{:x}", Sha256::digest(observation.content.as_bytes())),
+        content_sha256: extracted.content_sha256.clone(),
         observed_at: at,
-    })
+    };
+    Some((summary, extracted.validate().then_some(extracted)))
 }
 
 pub(super) async fn execute<F>(
@@ -194,18 +272,19 @@ where
         source_url: input.source_url.clone(),
         state: State::Pending,
         posting: None,
+        observation: None,
     });
     update(tx, &input, &saved)?;
 
-    let (state, posting) = match verify(request).await {
-        VerifyOutcome::Verified(value) => match posting(&input.source_url, *value, clock()) {
-            Some(posting) => (State::Verified, Some(posting)),
-            None => (State::InvalidResponse, None),
+    let (state, posting, observation) = match verify(request).await {
+        VerifyOutcome::Verified(value) => match posting(id, &input.source_url, *value, clock()) {
+            Some((posting, observation)) => (State::Verified, Some(posting), observation),
+            None => (State::InvalidResponse, None, None),
         },
-        VerifyOutcome::Unsupported => (State::Unsupported, None),
-        VerifyOutcome::Refused => (State::Refused, None),
-        VerifyOutcome::Unavailable => (State::Unavailable, None),
-        VerifyOutcome::InvalidResponse => (State::InvalidResponse, None),
+        VerifyOutcome::Unsupported => (State::Unsupported, None, None),
+        VerifyOutcome::Refused => (State::Refused, None, None),
+        VerifyOutcome::Unavailable => (State::Unavailable, None, None),
+        VerifyOutcome::InvalidResponse => (State::InvalidResponse, None, None),
     };
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -218,6 +297,7 @@ where
         .ok_or(Error::StoreUnavailable)?;
     row.state = state;
     row.posting = posting;
+    row.observation = observation;
     let reply = view(&input, row);
     update(tx, &input, &saved)?;
     Ok(reply)
@@ -244,6 +324,7 @@ mod tests {
                 interval_minutes: 15,
                 max_runs: 1,
                 expires_at: 20,
+                matching: None,
                 search_budget: None,
             };
 
@@ -310,6 +391,7 @@ mod tests {
                             content_sha256: "e".repeat(64),
                             observed_at: 11,
                         }),
+                        observation: None,
                     }],
                     ..Evidence::default()
                 });
@@ -400,6 +482,7 @@ mod tests {
                 interval_minutes: 15,
                 max_runs: 1,
                 expires_at: 20,
+                matching: None,
                 search_budget: None,
             };
             let db = open(root, true).unwrap().unwrap();
@@ -464,9 +547,15 @@ mod tests {
                         title: "Fixture posting".into(),
                         company_name: None,
                         location: None,
-                        content: "<b>Private raw fixture content</b>".into(),
+                        content:
+                            "<b>Private raw fixture content</b><script>hidden-fixture</script>"
+                                .into(),
                         response_sha256: "d".repeat(64),
-                        contact_hints: Vec::new(),
+                        contact_hints: vec![provider_connections::greenhouse::ContactHint {
+                            email: "synthetic-contact@example.com".into(),
+                            start: 0,
+                            end: 1,
+                        }],
                         reported_posting_url: None,
                     })))
                 },
@@ -505,6 +594,34 @@ mod tests {
             assert_eq!(
                 stored["campaigns"][0]["attempts"][0]["historicalPostings"],
                 json!([])
+            );
+            assert!(!stored.to_string().contains("Private raw fixture content"));
+            let db = open(root, false).unwrap().unwrap();
+            let raw: String = db
+                .query_row(
+                    "SELECT evidence FROM attempts WHERE id=?1",
+                    [operation.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(!raw.contains("<b>"));
+            assert!(!raw.contains("hidden-fixture"));
+            assert!(!raw.contains("synthetic-contact@example.com"));
+            let saved: Evidence = super::super::stored(&raw).unwrap();
+            let observation = saved.postings[0].observation.as_ref().unwrap();
+            assert!(observation.validate());
+            assert_eq!(observation.text, "Private raw fixture content");
+            assert_eq!(
+                observation.verification_id.to_string(),
+                first["verificationId"]
+            );
+            assert_eq!(
+                observation.response_sha256,
+                first["posting"]["responseSha256"]
+            );
+            assert_eq!(
+                observation.content_sha256,
+                first["posting"]["contentSha256"]
             );
         });
     }

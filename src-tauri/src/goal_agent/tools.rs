@@ -194,14 +194,14 @@ pub(super) fn assess(
 pub(super) fn prepare(root: &Path, session: &mut Session, vacancy: &str) -> Result<()> {
     let choices = assessment_store::choices(root, scope(&session.goal_id, vacancy)?)
         .map_err(vacancy_error)?;
-    select(
-        root,
-        session,
-        &choices
-            .first()
-            .ok_or(AgentError::new("vacancy_not_found"))?
-            .source,
-    )?;
+    let source = &choices
+        .first()
+        .ok_or(AgentError::new("vacancy_not_found"))?
+        .source;
+    if source.official_source.is_some() {
+        return Err(AgentError::new("campaign_packet_required"));
+    }
+    select(root, session, source)?;
     if session
         .packet
         .as_ref()
@@ -278,6 +278,9 @@ pub(super) fn documents(
     }
     let docs = packet_export::version_documents(root, &id).map_err(vacancy_error)?;
     let reviewed = &docs.version.reviewed;
+    if reviewed.source.official_source.is_some() {
+        return Err(AgentError::new("campaign_packet_required"));
+    }
     if !assessment_store::choices(root, input)
         .map_err(vacancy_error)?
         .into_iter()

@@ -40,12 +40,227 @@ fn review_input(goal: Uuid, campaign: Uuid, terms: &str, host: &str, at: i64) ->
         interval_minutes: 15,
         max_runs: 2,
         expires_at: at + 3600,
+        matching: None,
         search_budget: None,
     }
 }
 
 fn accept(_: &Path, _: &Plan) -> Result<()> {
     Ok(())
+}
+
+#[test]
+fn verified_vacancy_assessment_reopens_and_guards_the_document_handoff() {
+    tauri::async_runtime::block_on(async {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let at = now();
+        let goal = Uuid::new_v4();
+        GoalStore::new(root)
+            .create_goal(crate::goals::CreateGoalInput {
+                id: goal.to_string(),
+                title: "Synthetic bakery goal".into(),
+                aim: None,
+            })
+            .unwrap();
+        let campaign_id = Uuid::new_v4();
+        let url = "https://boards.greenhouse.io/synthetic/jobs/42";
+        let mut review = review_input(
+            goal,
+            campaign_id,
+            "part-time bakery",
+            "boards.greenhouse.io",
+            at,
+        );
+        review.matching = Some(stored(&json!({
+            "criteria":[{
+              "key":"hours","label":"Weekly hours","mode":"required",
+              "rule":{"kind":"offer","phrases":[{"kind":"capture","prefix":"Weekly hours: ","suffix":""}],
+              "accepted":"18 to 22 hours","values":{"kind":"number","unit":"hours","rangeSeparator":" to "}}
+            }],
+            "selectedFacts":[],"unknownEvidence":"ask","coverage":{
+              "headings":["Requirements"],"obligationMarkers":["must"],
+              "contextSentences":[],"noRequirementsSentences":["None"]
+            },
+            "semantic":{"connectionId":Uuid::new_v4(),"connectionGeneration":Uuid::new_v4(),
+              "permission":"review","criteria":["hours"],"maxInterpretations":1}
+        }).to_string()).unwrap());
+        authorize_plan(root, review, at);
+        let attempt = run_due(
+            root,
+            RunDue { version: 1 },
+            || at,
+            accept,
+            |_| async {
+                completed(vec![Lead {
+                    source_url: url.into(),
+                    title: "Synthetic bakery posting".into(),
+                }])
+            },
+        )
+        .await
+        .unwrap();
+        let operation_id = attempt["operationId"].as_str().unwrap();
+        let verify_input = stored(
+            &json!({
+                "version":1,"campaignId":campaign_id,"operationId":operation_id,"sourceUrl":url,
+                "allowedHosts":["boards.greenhouse.io","boards-api.greenhouse.io"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let verification = verify::execute(
+            root,
+            verify_input,
+            || at,
+            |_| async {
+                provider_connections::greenhouse::VerifyOutcome::Verified(Box::new(
+                    provider_connections::greenhouse::PostingObservation {
+                        source_url: url.into(),
+                        api_url: "https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/42"
+                            .into(),
+                        tenant: "synthetic".into(),
+                        posting_id: "42".into(),
+                        title: "Synthetic bakery posting".into(),
+                        company_name: None,
+                        location: None,
+                        content: "<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p>"
+                            .into(),
+                        response_sha256: "f".repeat(64),
+                        contact_hints: Vec::new(),
+                        reported_posting_url: None,
+                    },
+                ))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(verification["status"], "verified");
+        let id = Uuid::new_v4();
+        let request = json!({
+            "version":1,"campaignId":campaign_id,"requestId":id,"expectedRevision":1,
+            "operationId":operation_id,"verificationId":verification["verificationId"]
+        });
+        async fn local(root: &Path, name: &str, input: Value) -> Result<Value> {
+            execute(
+                root,
+                Command::from_name(name).unwrap(),
+                input.to_string().as_bytes(),
+                |_| async { panic!("matching unexpectedly entered discovery") },
+            )
+            .await
+        }
+        let decision = local(root, "assess", request.clone()).await.unwrap();
+        assert_eq!(decision["assessment"]["status"], "eligible");
+        assert_eq!(
+            local(root, "assess", request.clone()).await.unwrap(),
+            decision
+        );
+        let get = json!({"version":1,"campaignId":campaign_id,"assessmentId":id});
+        assert_eq!(
+            local(root, "assessment", get.clone()).await.unwrap(),
+            decision
+        );
+        assert_eq!(
+            local(root, "eligibility", get.clone()).await.unwrap()["eligibility"]["goalId"],
+            goal.to_string()
+        );
+        let adopted = local(root, "adopt-vacancy", get.clone()).await.unwrap();
+        let vacancy_id = adopted["vacancyId"].as_str().unwrap();
+        assert_eq!(adopted["selection"]["vacancyId"], vacancy_id);
+        assert_eq!(adopted["selection"]["goalId"], goal.to_string());
+        assert_eq!(
+            adopted["eligibility"]["vacancySourceIdentity"]["tenant"],
+            "synthetic"
+        );
+        assert_eq!(
+            local(root, "adopt-vacancy", get.clone()).await.unwrap(),
+            adopted
+        );
+        let selection = stored(&adopted["selection"].to_string()).unwrap();
+        let legacy_draft = crate::application_packet::PacketDraft {
+            selection,
+            base_version: 0,
+            name: String::new(),
+            contact: String::new(),
+            narrative: String::new(),
+            narrative_approved: false,
+            facts: Vec::new(),
+        };
+        let denied = crate::application_packet::PacketReviews::default()
+            .preview(root, legacy_draft)
+            .err()
+            .unwrap();
+        assert_eq!(denied.code, "campaign_packet_required");
+        assert_eq!(
+            decision["assessment"]["findings"][0]["citations"][0]["quote"],
+            "Weekly hours: 20 hours"
+        );
+        let semantic_id = Uuid::new_v4();
+        let mut semantic_request = request.clone();
+        semantic_request["requestId"] = json!(semantic_id);
+        let interpret = || stored::<matching::Assess>(&semantic_request.to_string()).unwrap();
+        let calls = Cell::new(0);
+        let dispatch_count = &calls;
+        let timed_out = matching::assess_semantic(
+            root,
+            interpret(),
+            || at,
+            |_| Ok(()),
+            |_, data| async move {
+                dispatch_count.set(dispatch_count.get() + 1);
+                assert!(data["passages"].is_array());
+                Err(provider_connections::Failure::Timeout)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(timed_out["semanticState"], "uncertain");
+        let replayed = matching::assess_semantic(
+            root,
+            interpret(),
+            || at,
+            |_| Ok(()),
+            |_, _| std::future::ready(Err(provider_connections::Failure::Timeout)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(timed_out, replayed);
+        assert_eq!(calls.get(), 1);
+        let get_semantic = json!({"version":1,"campaignId":campaign_id,"assessmentId":semantic_id});
+        assert_eq!(
+            local(root, "assessment", get_semantic.clone())
+                .await
+                .unwrap(),
+            timed_out
+        );
+        assert_eq!(
+            local(root, "eligibility", get_semantic).await,
+            Err(Error::ReviewUnavailable)
+        );
+        let mut changed_request = request;
+        changed_request["expectedRevision"] = json!(2);
+        assert_eq!(
+            local(root, "assess", changed_request).await,
+            Err(Error::RequestConflict)
+        );
+        let db = open(root, false).unwrap().unwrap();
+        db.execute(
+            "UPDATE campaigns SET revision=2 WHERE id=?1",
+            [campaign_id.to_string()],
+        )
+        .unwrap();
+        drop(db);
+        assert_eq!(
+            local(root, "eligibility", get.clone()).await,
+            Err(Error::StaleRevision)
+        );
+        assert_eq!(
+            local(root, "adopt-vacancy", get.clone()).await,
+            Err(Error::StaleRevision)
+        );
+        assert_eq!(local(root, "assessment", get).await.unwrap(), decision);
+    });
 }
 
 fn authorize_plan(root: &Path, input: Review, at: i64) -> Uuid {
@@ -427,6 +642,7 @@ fn request_identity_is_replayable_but_cannot_be_repurposed() {
     let same = || Review {
         query: input.query.clone(),
         allowed_domains: input.allowed_domains.clone(),
+        matching: input.matching.clone(),
         ..input
     };
     let shown = review(dir.path(), same(), 10, accept).unwrap();

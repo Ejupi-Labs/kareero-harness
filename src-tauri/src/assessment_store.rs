@@ -76,6 +76,7 @@ fn browser_choice(
         reference_state: "attached".into(),
         advertised_type: None,
         browser_observation: Some(item),
+        official_source: None,
     };
     let selection = Selection {
         goal_id: goal.into(),
@@ -115,6 +116,7 @@ fn choice(
         observed_at: saved.observed_at.clone(),
         last_checked_at: Some(saved.last_checked_at.clone()),
         browser_observation: None,
+        official_source: saved.official_source.clone(),
         reference_state: serde_json::to_value(saved.state)
             .map_err(|_| VacancyError::store())?
             .as_str()

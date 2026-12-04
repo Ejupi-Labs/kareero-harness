@@ -1,0 +1,466 @@
+use super::*;
+use crate::{
+    assessment_store,
+    profile_fact_store::ProfileFactStore,
+    profile_facts::ProfileFact,
+    vacancies::GetInput,
+    vacancy_assessment::{
+        Selection,
+        matching::{
+            AssessmentBinding, Decision, Eligibility, EvaluationError, ProposedQuote, evaluate,
+            semantic::{self, Policy, ReviewInput},
+        },
+        official_observation::OfficialObservation,
+    },
+    vacancy_store::VacancyStore,
+};
+use provider_connections::{
+    Failure,
+    config::{ProviderConnection, ProviderRoute},
+    generation::{self, ModelTurn},
+};
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Assess {
+    version: u8,
+    request_id: Uuid,
+    campaign_id: Uuid,
+    expected_revision: i64,
+    operation_id: Uuid,
+    verification_id: Uuid,
+    #[serde(default)]
+    proposed_quotes: Vec<ProposedQuote>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Get {
+    version: u8,
+    campaign_id: Uuid,
+    assessment_id: Uuid,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReceiptKind {
+    VacancyAssessment,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AdoptedVacancy {
+    pub vacancy_id: String,
+    pub selection: Selection,
+    pub eligibility: Eligibility,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Receipt {
+    version: u8,
+    kind: ReceiptKind,
+    assessment: Decision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    semantic_state: Option<SemanticState>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SemanticState {
+    Uncertain,
+    Completed,
+    Unavailable,
+    Refused,
+    Stale,
+}
+
+struct Work {
+    receipt: Receipt,
+    source: Option<OfficialObservation>,
+    facts: Vec<ProfileFact>,
+}
+
+fn active_plan(tx: &Transaction<'_>, campaign_id: Uuid, revision: i64, at: i64) -> Result<Plan> {
+    let active: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT revision,plan FROM campaigns WHERE id=?1",
+            [campaign_id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(database_error)?;
+    let (active_revision, json) = active.ok_or(Error::ReviewUnavailable)?;
+    if active_revision != revision {
+        return Err(Error::StaleRevision);
+    }
+    let plan: Plan = stored(&json)?;
+    if plan.expires_at <= at || plan.matching.is_none() {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(plan)
+}
+
+fn selected_snapshot(root: &Path) -> Result<Vec<ProfileFact>> {
+    ProfileFactStore::new(root)
+        .list()
+        .map_err(|_| Error::StoreUnavailable)
+}
+
+fn read_receipt(tx: &Transaction<'_>, campaign_id: Uuid, assessment_id: Uuid) -> Result<Receipt> {
+    let json: Option<String> = tx
+        .query_row(
+            "SELECT receipt FROM requests WHERE id=?1",
+            [assessment_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(database_error)?;
+    let receipt: Receipt = serde_json::from_str(&json.ok_or(Error::ReviewUnavailable)?)
+        .map_err(|_| Error::ReviewUnavailable)?;
+    if receipt.version != 1
+        || receipt.assessment.binding.campaign_id != campaign_id
+        || receipt.assessment.assessment_id != assessment_id
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(receipt)
+}
+
+fn validate(input: &Assess) -> Result<()> {
+    ids(
+        input.version,
+        &[
+            input.request_id,
+            input.campaign_id,
+            input.operation_id,
+            input.verification_id,
+        ],
+    )
+}
+
+fn prepare(root: &Path, tx: &Transaction<'_>, input: &Assess, at: i64) -> Result<Work> {
+    let active = active_plan(tx, input.campaign_id, input.expected_revision, at)?;
+    GoalStore::new(root)
+        .get_existing_goal(&active.goal_id.to_string())
+        .map_err(|_| Error::GoalUnavailable)?;
+    let plan = active.matching.as_ref().ok_or(Error::ReviewUnavailable)?;
+    let binding = AssessmentBinding {
+        campaign_id: input.campaign_id,
+        revision: input.expected_revision,
+        goal_id: active.goal_id,
+        operation_id: input.operation_id,
+        verification_id: input.verification_id,
+    };
+    let source = verify::load_for_matching(tx, &binding)?;
+    let facts = selected_snapshot(root)?;
+    let assessment = evaluate(
+        input.request_id,
+        binding,
+        plan,
+        source.as_ref(),
+        &facts,
+        &input.proposed_quotes,
+    )
+    .map_err(|error| match error {
+        EvaluationError::InvalidProposal => Error::InvalidRequest,
+        EvaluationError::InvalidPlan | EvaluationError::InvalidObservation => {
+            Error::StoreUnavailable
+        }
+    })?;
+    let receipt = Receipt {
+        version: 1,
+        kind: ReceiptKind::VacancyAssessment,
+        assessment,
+        semantic_state: None,
+    };
+    Ok(Work {
+        receipt,
+        source,
+        facts,
+    })
+}
+
+fn view(receipt: &Receipt) -> Result<Value> {
+    serde_json::to_value(receipt).map_err(|_| Error::StoreUnavailable)
+}
+
+pub(crate) fn assess(root: &Path, input: Assess, at: i64) -> Result<Value> {
+    validate(&input)?;
+    let hash = digest(&("assess_vacancy", &input))?;
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database_error)?;
+    if let Some(prior) = replay(&tx, input.request_id, &hash)? {
+        return Ok(prior);
+    }
+    let work = prepare(root, &tx, &input, at)?;
+    record(tx, input.request_id, &hash, view(&work.receipt)?)
+}
+
+fn semantic_connection(root: &Path, policy: &Policy) -> Result<ProviderConnection> {
+    let store =
+        ProviderStore::open(&root.join(CATALOG)).map_err(|_| Error::ConnectionUnavailable)?;
+    let connection = store
+        .resolve(policy.connection_id, policy.connection_generation)
+        .map_err(|_| Error::ConnectionUnavailable)?;
+    if matches!(
+        &connection.route,
+        ProviderRoute::OpenAiApi { .. } | ProviderRoute::LocalServer { .. }
+    ) {
+        Ok(connection)
+    } else {
+        Err(Error::ConnectionUnavailable)
+    }
+}
+
+pub(super) fn check_model(root: &Path, plan: &Plan) -> Result<()> {
+    if let Some(policy) = plan
+        .matching
+        .as_ref()
+        .and_then(|plan| plan.semantic.as_ref())
+    {
+        semantic_connection(root, policy)?;
+    }
+    Ok(())
+}
+
+fn debit_available(tx: &Transaction<'_>, input: &Assess, quota: u8) -> Result<()> {
+    let (total, already): (i64, i64) = tx.query_row(
+        "SELECT count(*), coalesce(sum(json_extract(receipt, '$.assessment.binding.verificationId')=?3),0)
+         FROM requests WHERE json_extract(receipt, '$.semanticState') IS NOT NULL
+          AND json_extract(receipt, '$.assessment.binding.campaignId')=?1
+          AND json_extract(receipt, '$.assessment.binding.revision')=?2",
+        params![input.campaign_id.to_string(), input.expected_revision, input.verification_id.to_string()],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ).map_err(database_error)?;
+    if total >= i64::from(quota) || already != 0 {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(())
+}
+
+pub(super) async fn production_assessment(
+    root: &Path,
+    input: Assess,
+    clock: impl Fn() -> i64,
+) -> Result<Value> {
+    assess_semantic(
+        root,
+        input,
+        clock,
+        |policy| semantic_connection(root, policy),
+        |connection, context| async move {
+            generation::generate_assessment(
+                &connection,
+                &ModelTurn {
+                    instruction: semantic::INSTRUCTION.into(),
+                    context,
+                },
+                &SystemVault::default(),
+            )
+            .await
+        },
+    )
+    .await
+}
+
+pub(super) async fn assess_semantic<C, F>(
+    root: &Path,
+    input: Assess,
+    clock: impl Fn() -> i64,
+    connect: impl Fn(&Policy) -> Result<C>,
+    generate: impl FnOnce(C, Value) -> F,
+) -> Result<Value>
+where
+    F: Future<Output = std::result::Result<String, Failure>>,
+{
+    validate(&input)?;
+    let hash = digest(&("semantic_vacancy_assessment", &input))?;
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database_error)?;
+    if let Some(prior) = replay(&tx, input.request_id, &hash)? {
+        return Ok(prior);
+    }
+    let mut work = prepare(root, &tx, &input, clock())?;
+    let policy = work
+        .receipt
+        .assessment
+        .plan
+        .semantic
+        .clone()
+        .ok_or(Error::ReviewUnavailable)?;
+    let source = work.source.as_ref().ok_or(Error::ReviewUnavailable)?;
+    let stage = ReviewInput::new(&work.receipt.assessment.plan, source, &work.facts)
+        .ok_or(Error::ReviewUnavailable)?;
+    let context = stage.context();
+    if wire(&context)?.len() > 30 * 1024 {
+        return Err(Error::InvalidRequest);
+    }
+    let connection = connect(&policy)?;
+    debit_available(&tx, &input, policy.max_interpretations)?;
+    work.receipt.semantic_state = Some(SemanticState::Uncertain);
+    record(tx, input.request_id, &hash, view(&work.receipt)?)?;
+    let model = generate(connection, context).await;
+    let proposal = model
+        .as_ref()
+        .ok()
+        .and_then(|body| stage.attribute(input.request_id, body));
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database_error)?;
+    let fresh = prepare(root, &tx, &input, clock()).is_ok_and(|fresh| {
+        fresh.receipt.assessment.plan == work.receipt.assessment.plan
+            && fresh.source.as_ref() == Some(source)
+            && ReviewInput::new(&fresh.receipt.assessment.plan, source, &fresh.facts).is_some()
+    }) && connect(&policy).is_ok();
+    let state = match (fresh, model, proposal) {
+        (false, _, _) => SemanticState::Stale,
+        (true, Ok(_), Some(proposal)) => {
+            work.receipt.assessment = semantic::merge(work.receipt.assessment, proposal, &policy);
+            SemanticState::Completed
+        }
+        (true, Err(Failure::Unavailable | Failure::Timeout | Failure::Disconnected), _) => {
+            SemanticState::Uncertain
+        }
+        (
+            true,
+            Err(Failure::NotConfigured | Failure::Unsupported | Failure::VaultUnavailable),
+            _,
+        ) => SemanticState::Unavailable,
+        (true, _, _) => SemanticState::Refused,
+    };
+    work.receipt.semantic_state = Some(state);
+    let result = view(&work.receipt)?;
+    if tx.execute(
+        "UPDATE requests SET receipt=?3 WHERE id=?1 AND digest=?2 AND json_extract(receipt,'$.semanticState')='uncertain'",
+        params![input.request_id.to_string(), hash, wire(&result)?],
+    ).map_err(database_error)? != 1 {
+        return Err(Error::StoreUnavailable);
+    }
+    tx.commit().map_err(database_error)?;
+    Ok(result)
+}
+
+pub(crate) fn get(root: &Path, input: Get) -> Result<Value> {
+    ids(input.version, &[input.campaign_id, input.assessment_id])?;
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    let receipt = read_receipt(&tx, input.campaign_id, input.assessment_id)?;
+    view(&receipt)
+}
+
+pub(crate) fn handoff(root: &Path, input: Get) -> Result<Value> {
+    ids(input.version, &[input.campaign_id, input.assessment_id])?;
+    let handoff = eligible_for_packet(root, input.campaign_id, input.assessment_id)?;
+    Ok(json!({"version":1,"status":"eligible","eligibility":handoff}))
+}
+
+pub(crate) fn adopt(root: &Path, input: Get) -> Result<Value> {
+    ids(input.version, &[input.campaign_id, input.assessment_id])?;
+    let vacancy = adopt_for_packet(root, input.campaign_id, input.assessment_id)?;
+    Ok(
+        json!({"version":1,"status":"adopted","vacancyId":vacancy.vacancy_id,
+        "selection":vacancy.selection,"eligibility":vacancy.eligibility}),
+    )
+}
+
+/// Hold the campaign snapshot while the normal vacancy store adopts its
+/// strong source identity and resolves the exact source revision.
+pub(crate) fn adopt_for_packet(
+    root: &Path,
+    campaign_id: Uuid,
+    assessment_id: Uuid,
+) -> Result<AdoptedVacancy> {
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    let (eligibility, observation) = eligible_source(root, &tx, campaign_id, assessment_id, now())?;
+    let goal_id = eligibility.goal_id.to_string();
+    let saved = VacancyStore::new(root)
+        .adopt_official(&goal_id, &observation)
+        .map_err(|error| {
+            if error.code == "stale_evidence" {
+                Error::ReviewUnavailable
+            } else {
+                Error::StoreUnavailable
+            }
+        })?;
+    let choices = assessment_store::choices(
+        root,
+        GetInput {
+            goal_id,
+            vacancy_id: saved.vacancy_id.clone(),
+        },
+    )
+    .map_err(|_| Error::StoreUnavailable)?;
+    let [choice] = choices.as_slice() else {
+        return Err(Error::StoreUnavailable);
+    };
+    if choice.source.official_source.as_ref() != saved.official_source.as_ref() {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(AdoptedVacancy {
+        vacancy_id: saved.vacancy_id,
+        selection: choice.selection.clone(),
+        eligibility,
+    })
+}
+
+pub(crate) fn eligible_for_packet(
+    root: &Path,
+    campaign_id: Uuid,
+    assessment_id: Uuid,
+) -> Result<Eligibility> {
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    eligible(root, &tx, campaign_id, assessment_id, now())
+}
+
+/// Call inside the claim's campaign transaction. The caller still checks its
+/// expected packet, destination, history and mandate before any external action.
+pub(crate) fn eligible(
+    root: &Path,
+    tx: &Transaction<'_>,
+    campaign_id: Uuid,
+    assessment_id: Uuid,
+    at: i64,
+) -> Result<Eligibility> {
+    eligible_source(root, tx, campaign_id, assessment_id, at).map(|(eligibility, _)| eligibility)
+}
+
+fn eligible_source(
+    root: &Path,
+    tx: &Transaction<'_>,
+    campaign_id: Uuid,
+    assessment_id: Uuid,
+    at: i64,
+) -> Result<(Eligibility, OfficialObservation)> {
+    let receipt = read_receipt(tx, campaign_id, assessment_id)?;
+    if receipt
+        .semantic_state
+        .is_some_and(|state| state != SemanticState::Completed)
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    let saved = receipt.assessment;
+    let active = active_plan(tx, campaign_id, saved.binding.revision, at)?;
+    if active.goal_id != saved.binding.goal_id {
+        return Err(Error::ReviewUnavailable);
+    }
+    GoalStore::new(root)
+        .get_existing_goal(&active.goal_id.to_string())
+        .map_err(|_| Error::GoalUnavailable)?;
+    let plan = active.matching.as_ref().ok_or(Error::ReviewUnavailable)?;
+    if receipt.semantic_state == Some(SemanticState::Completed) {
+        check_model(root, &active)?;
+    }
+    let latest = verify::load_for_matching(tx, &saved.binding)?.ok_or(Error::ReviewUnavailable)?;
+    let facts = selected_snapshot(root)?;
+    let eligibility = saved
+        .eligible(&saved.binding, active.expires_at, at, plan, &latest, &facts)
+        .ok_or(Error::ReviewUnavailable)?;
+    Ok((eligibility, latest))
+}

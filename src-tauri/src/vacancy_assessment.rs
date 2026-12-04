@@ -1,5 +1,8 @@
-use crate::vacancies::{Source, VacancyError};
+use crate::vacancies::{OfficialVacancySource, Source, VacancyError};
 use serde::{Deserialize, Serialize};
+
+pub(crate) mod matching;
+pub(crate) mod official_observation;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -40,6 +43,8 @@ pub struct EvidenceSource {
     // Omit this field for pre-existing Panta snapshot revisions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_observation: Option<listing_inbox::SavedListing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub official_source: Option<OfficialVacancySource>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
