@@ -5,7 +5,7 @@ import { createCareerDocuments, type DocumentService, type InspectedDocument } f
 const token = '123e4567-e89b-42d3-a456-426614174000';
 const operation = '123e4567-e89b-42d3-a456-426614174001';
 const version = '123e4567-e89b-42d3-a456-426614174002';
-const sample: InspectedDocument = { token, filename: 'source.txt', format: 'text', contentDigest: 'a'.repeat(64), byteLength: 9, text: '<em>text</em>' };
+const sample: InspectedDocument = { token, filename: 'source.txt', format: 'text', contentDigest: 'a'.repeat(64), byteLength: 13, text: '<em>text</em>', duplicate: { outcome: 'none' } };
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 let root: HTMLElement;
 let controller: ReturnType<typeof createCareerDocuments>;
@@ -42,6 +42,12 @@ describe('career document import', () => {
     const api = setup(); api.save.mockResolvedValue({ outcome: 'saved', document: { fileVersionId: version, filename: 'other.txt', format: 'text', contentDigest: sample.contentDigest, byteLength: sample.byteLength, interpretation: 'narrative', parentVersionId: null } });
     button('choose').click(); await flush(); button('import').click(); await flush();
     expect(root.textContent).toContain('not confirmed'); expect(button('check')).toBeTruthy(); expect(button('choose').getAttribute('aria-disabled')).toBe('true');
+  });
+  it('discloses an exact duplicate or an unavailable duplicate check before import', async () => {
+    const api = setup(); api.choose.mockResolvedValueOnce({ outcome: 'inspected', document: { ...sample, duplicate: { outcome: 'match', fileVersionId: version, filename: 'earlier.txt' } } });
+    button('choose').click(); await flush(); expect(root.textContent).toContain('same bytes are already saved as earlier.txt'); expect(api.save).not.toHaveBeenCalled();
+    api.choose.mockResolvedValueOnce({ outcome: 'inspected', document: { ...sample, duplicate: { outcome: 'unavailable' } } }); button('choose').click(); await flush();
+    expect(root.textContent).toContain('duplicate check is unavailable'); expect(root.textContent).not.toContain('No identical source was found');
   });
   it('lets a person repeat a timed-out check without replaying the import', async () => {
     vi.useFakeTimers(); const api = setup(); api.save.mockResolvedValue({ outcome: 'unavailable' }); api.checkImport.mockImplementation(() => new Promise(() => {}));

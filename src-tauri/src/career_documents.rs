@@ -11,7 +11,7 @@ use std::{
     io::Cursor,
     path::{Path, PathBuf},
 };
-use uuid::Uuid;
+use uuid::{Uuid, Variant};
 
 const APP: i64 = 0x4b444f43;
 const SCHEMA: &str = "CREATE TABLE document_versions(operation TEXT PRIMARY KEY NOT NULL,token TEXT NOT NULL,version_id TEXT NOT NULL UNIQUE,filename TEXT NOT NULL,format TEXT NOT NULL,interpretation TEXT NOT NULL,digest TEXT NOT NULL,byte_length INTEGER NOT NULL,bytes BLOB NOT NULL,duplicate_of TEXT,parent_version_id TEXT) STRICT";
@@ -19,6 +19,30 @@ const DOCUMENT_LIMIT: usize = 16 * 1024 * 1024;
 const TEXT_LIMIT: usize = 256 * 1024;
 const MEMBER_LIMIT: usize = 32;
 const TOTAL_MEMBER_LIMIT: usize = 64 * 1024 * 1024;
+type StoredRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    u32,
+    Vec<u8>,
+    Option<String>,
+    Option<String>,
+);
+type CheckedRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    u32,
+    Option<Vec<u8>>,
+    Option<String>,
+    Option<String>,
+);
 
 fn refused() -> VacancyError {
     VacancyError::new("document_invalid")
@@ -30,8 +54,11 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn valid_uuid(id: &str) -> bool {
-    Uuid::parse_str(id)
-        .is_ok_and(|value| value.get_version_num() == 4 && value.hyphenated().to_string() == id)
+    Uuid::parse_str(id).is_ok_and(|value| {
+        value.get_version_num() == 4
+            && value.get_variant() == Variant::RFC4122
+            && value.hyphenated().to_string() == id
+    })
 }
 fn valid_filename(name: &str) -> bool {
     !name.is_empty()
@@ -186,6 +213,12 @@ pub struct StoredDocument {
     pub duplicate_of: Option<String>,
     pub parent_version_id: Option<String>,
 }
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateMatch {
+    pub file_version_id: String,
+    pub filename: String,
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentList {
@@ -227,6 +260,33 @@ impl DocumentStore {
         tx.commit()?;
         Ok(Some(db))
     }
+    /// An exact comparison, not a digest-only inference; does not create storage.
+    pub fn find_duplicate(
+        &self,
+        inspection: &InspectedDocument,
+    ) -> Result<Option<DuplicateMatch>, VacancyError> {
+        if digest(&inspection.bytes) != inspection.metadata.content_digest
+            || inspection.bytes.len() != inspection.metadata.byte_length
+        {
+            return Err(conflict());
+        }
+        let Some(db) = self.connection(false)? else {
+            return Ok(None);
+        };
+        let found: Option<(String, String)> = db.query_row("SELECT version_id,filename FROM document_versions WHERE digest=? AND byte_length=? AND bytes=? ORDER BY rowid LIMIT 1", params![inspection.metadata.content_digest, inspection.bytes.len() as u32, inspection.bytes], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        match found {
+            None => Ok(None),
+            Some((file_version_id, filename))
+                if valid_uuid(&file_version_id) && valid_filename(&filename) =>
+            {
+                Ok(Some(DuplicateMatch {
+                    file_version_id,
+                    filename,
+                }))
+            }
+            _ => Err(conflict()),
+        }
+    }
     pub fn import(
         &self,
         inspection: &InspectedDocument,
@@ -248,7 +308,7 @@ impl DocumentStore {
         }
         let mut db = self.connection(true)?.ok_or_else(VacancyError::store)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let existing: Option<(String, String, String, String, String, String, u32, Vec<u8>, Option<String>, Option<String>)> = tx.query_row(
+        let existing: Option<StoredRow> = tx.query_row(
             "SELECT token,version_id,filename,format,interpretation,digest,byte_length,bytes,duplicate_of,parent_version_id FROM document_versions WHERE operation=?", [operation],
             |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?))).optional()?;
         if let Some((
@@ -275,10 +335,10 @@ impl DocumentStore {
             {
                 return Err(conflict());
             }
-            if let Some(other) = &duplicate_of {
-                if !valid_uuid(other) || other == &id || !duplicate_matches(&tx, &id, other)? {
-                    return Err(conflict());
-                }
+            if let Some(other) = &duplicate_of
+                && (!valid_uuid(other) || other == &id || !duplicate_matches(&tx, &id, other)?)
+            {
+                return Err(conflict());
             }
             return Ok(StoredDocument {
                 file_version_id: id,
@@ -329,7 +389,7 @@ impl DocumentStore {
         let Some(db) = self.connection(false)? else {
             return Ok(None);
         };
-        let row: Option<(String, String, String, String, String, String, u32, Option<Vec<u8>>, Option<String>, Option<String>)> = db.query_row(
+        let row: Option<CheckedRow> = db.query_row(
             "SELECT token,version_id,filename,format,interpretation,digest,byte_length,CASE WHEN length(bytes)<=? THEN bytes ELSE NULL END,duplicate_of,parent_version_id FROM document_versions WHERE operation=?",
             params![DOCUMENT_LIMIT as u32, operation],
             |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?)),
@@ -372,10 +432,10 @@ impl DocumentStore {
                 return Err(conflict());
             }
         }
-        if let Some(other) = &duplicate_of {
-            if !duplicate_matches(&db, &id, other)? {
-                return Err(conflict());
-            }
+        if let Some(other) = &duplicate_of
+            && !duplicate_matches(&db, &id, other)?
+        {
+            return Err(conflict());
         }
         Ok(Some(StoredDocument {
             file_version_id: id,
@@ -597,6 +657,7 @@ mod tests {
         assert!(inspect("sample.docx", b"not a zip".to_vec()).is_err());
         assert!(inspect("sample.txt", vec![0xff]).is_err());
         assert!(inspect("sample.txt", vec![b'a'; TEXT_LIMIT + 1]).is_err());
+        assert!(!valid_uuid("123e4567-e89b-42d3-0456-426614174000"));
         assert!(!dir.path().join("career-documents.sqlite3").exists());
     }
     #[test]
@@ -631,6 +692,7 @@ mod tests {
     fn snapshot_import_is_idempotent_and_rejects_changed_input() {
         let (_dir, store) = setup();
         let inspected = inspect("sample.pdf", b"%PDF-1.7\nsynthetic".to_vec()).unwrap();
+        assert!(store.find_duplicate(&inspected).unwrap().is_none());
         let operation = Uuid::new_v4().to_string();
         let first = store
             .import(
@@ -653,6 +715,13 @@ mod tests {
             )
             .unwrap();
         assert_eq!(first, again);
+        assert_eq!(
+            store.find_duplicate(&inspected).unwrap(),
+            Some(DuplicateMatch {
+                file_version_id: first.file_version_id.clone(),
+                filename: first.filename.clone()
+            })
+        );
         assert_eq!(
             store
                 .check_import(

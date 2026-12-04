@@ -6,8 +6,9 @@ export type InspectedDocument = {
   contentDigest: string;
   byteLength: number;
   text?: string;
+  duplicate: { outcome: 'match'; fileVersionId: string; filename: string } | { outcome: 'none' | 'unavailable' };
 };
-export type SavedDocument = Omit<InspectedDocument, 'token' | 'text' | 'format'> & {
+export type SavedDocument = Omit<InspectedDocument, 'token' | 'text' | 'format' | 'duplicate'> & {
   fileVersionId: string;
   format: InspectedDocument['format'] | 'history_json';
   interpretation: DocumentInterpretation | 'history';
@@ -28,7 +29,9 @@ function validDocument(value: InspectedDocument): boolean {
   if (!value || !uuid(value.token) || !hash(value.contentDigest) || typeof value.filename !== 'string' || !value.filename || value.filename.length > 255 || /[\u0000-\u001f\\/:]/u.test(value.filename)) return false;
   if (!['pdf', 'docx', 'text', 'markdown'].includes(value.format) || !Number.isSafeInteger(value.byteLength) || value.byteLength <= 0) return false;
   if (value.byteLength > (value.format === 'text' || value.format === 'markdown' ? 256 * 1024 : 16 * 1024 * 1024)) return false;
-  return value.text === undefined || ((value.format === 'text' || value.format === 'markdown') && typeof value.text === 'string' && value.text.length <= 256 * 1024);
+  if (!value.duplicate || (value.duplicate.outcome !== 'none' && value.duplicate.outcome !== 'unavailable' && (value.duplicate.outcome !== 'match' || !uuid(value.duplicate.fileVersionId) || typeof value.duplicate.filename !== 'string' || !value.duplicate.filename || value.duplicate.filename.length > 255 || /[\u0000-\u001f\\/:]/u.test(value.duplicate.filename)))) return false;
+  if (value.format === 'text' || value.format === 'markdown') return typeof value.text === 'string' && new TextEncoder().encode(value.text).length === value.byteLength;
+  return value.text === undefined;
 }
 function matches(saved: SavedDocument, selected: InspectedDocument, request: ImportRequest): boolean {
   return validSaved(saved) && saved.filename === selected.filename && saved.format === selected.format && saved.contentDigest === request.contentDigest && saved.byteLength === selected.byteLength && saved.interpretation === request.interpretation && saved.parentVersionId === request.parentVersionId;
@@ -36,7 +39,7 @@ function matches(saved: SavedDocument, selected: InspectedDocument, request: Imp
 function validSaved(value: SavedDocument): boolean {
   if (!value || !uuid(value.fileVersionId)) return false;
   const history = value.format === 'history_json';
-  const validMetadata = history ? typeof value.filename === 'string' && !!value.filename && value.filename.length <= 255 && !/[\u0000-\u001f\\/:]/u.test(value.filename) && hash(value.contentDigest) && Number.isSafeInteger(value.byteLength) && value.byteLength > 0 && value.byteLength <= 1024 * 1024 : validDocument({ token: '00000000-0000-4000-8000-000000000000', filename: value.filename, format: value.format as InspectedDocument['format'], contentDigest: value.contentDigest, byteLength: value.byteLength });
+  const validMetadata = typeof value.filename === 'string' && !!value.filename && value.filename.length <= 255 && !/[\u0000-\u001f\\/:]/u.test(value.filename) && hash(value.contentDigest) && Number.isSafeInteger(value.byteLength) && value.byteLength > 0 && value.byteLength <= (history ? 1024 * 1024 : ['text', 'markdown'].includes(value.format) ? 256 * 1024 : 16 * 1024 * 1024);
   return validMetadata &&
     ((['pdf', 'docx'].includes(value.format) && value.interpretation === 'document') || (['text', 'markdown'].includes(value.format) && ['narrative', 'fact_candidate'].includes(value.interpretation)) || (history && value.interpretation === 'history')) &&
     (value.duplicateOf == null || (uuid(value.duplicateOf) && value.duplicateOf !== value.fileVersionId)) &&
@@ -71,6 +74,7 @@ export function createCareerDocuments(options: Options) {
     if (selected) {
       const review = doc.createElement('section'); const h = doc.createElement('h2'); h.textContent = 'Review selected file'; review.append(h);
       const meta = doc.createElement('p'); meta.textContent = `${selected.filename} · ${selected.format.toUpperCase()} · ${selected.byteLength} bytes`; review.append(meta);
+      const duplicate = doc.createElement('p'); duplicate.textContent = selected.duplicate.outcome === 'match' ? `The same bytes are already saved as ${selected.duplicate.filename}. You can still import a separate version.` : selected.duplicate.outcome === 'unavailable' ? 'The duplicate check is unavailable.' : 'No identical source was found.'; review.append(duplicate);
       if (selected.text !== undefined) { const pre = doc.createElement('pre'); pre.className = 'profile-text'; pre.textContent = selected.text; review.append(pre); }
       if (selected.format === 'text' || selected.format === 'markdown') {
         const label = doc.createElement('label'); label.textContent = 'Use this text as';

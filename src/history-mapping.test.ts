@@ -28,6 +28,11 @@ describe('historical mapping review', () => {
     const api = setup(); api.preview.mockImplementation(async (_source, mapping) => fixture({ ...mapping, outcome: 'source' })); selectOutcome(); button('preview').click(); await flush();
     expect(root.textContent).toContain('could not be verified'); expect(api.stage).not.toHaveBeenCalled();
   });
+  it('accepts native reordering of the same outcome values', async () => {
+    const api = setup(); api.preview.mockImplementation(async (_source, mapping) => fixture({ ...mapping, reportedValues: [...mapping.reportedValues].reverse() })); selectOutcome();
+    const values = root.querySelector<HTMLTextAreaElement>('[data-history-focus="reportedValues"]')!; values.value = 'sent\napplied'; values.dispatchEvent(new Event('input'));
+    button('preview').click(); await flush(); expect(root.querySelector('input[type=checkbox]')).toBeTruthy();
+  });
   it('checks a timed-out staging request without dispatching it twice', async () => {
     vi.useFakeTimers(); const api = setup(); api.stage.mockImplementation(() => new Promise(() => {})); selectOutcome(); button('preview').click(); await flush(); root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click(); button('stage').click(); await vi.advanceTimersByTimeAsync(20);
     button('check').click(); await flush(); expect(api.stage).toHaveBeenCalledTimes(1); expect(api.check.mock.calls[0][0]).toEqual(api.stage.mock.calls[0][0]); expect(root.textContent).toContain('not confirmed');
