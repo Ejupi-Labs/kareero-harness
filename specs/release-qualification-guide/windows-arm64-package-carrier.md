@@ -24,3 +24,11 @@ The operator supplies the full commit ID and its published same-repository branc
 After review, use the existing hosted desktop workflow and select the ref that contains the reviewed carrier. Supply `package_revision` and `package_branch`. The latter defaults to `main`. The product branch must point at the reviewed commit at checkout time.
 
 The artifact is named `kareero-windows-arm64-<source-revision>-<run-attempt>`. Download it using the run ID and artifact name, check the ZIP against `archive.sha256`, and compare the receipt and `release.json` against the requested full commit. Keep the original ZIP intact for delivery.
+
+## Replay a verified archive
+
+The `archive-browser` manual mode selects one Windows ARM64 job in the same workflow. Supply the official successful package run ID, its artifact ID, the full product revision and the independently read SHA-256 of the inner product ZIP. Before download, confirm that GitHub associates the named artifact with that successful standard carrier run in the official repository. Download only that artifact ID with read-only Actions permission.
+
+Check the four downloaded files and compare the exact inner ZIP hash with the dispatch digest before preparing the browser. Check out the reviewed public QA and read-only Companion revisions separately. Prepare the pinned Chrome for Testing distribution and locked Puppeteer tree under runner temporary storage. The QA checkout verifies the installer and manifest again, compiles its fixture-only libtest and runs the normal installed browser vector. The application and CLI binaries come from the original verified archive throughout.
+
+The replay preserves the existing package and ordinary desktop modes. It reports its own outcome with the package run ID, artifact ID, product revision and ZIP hash. Browser evidence, temporary TLS trust and seeded data belong to the isolated QA run.
