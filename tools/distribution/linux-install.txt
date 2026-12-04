@@ -4,6 +4,17 @@ Extract the archive in your own directory. Verify the archive's published SHA-25
 
 Run ./linux_install.py install as the ordinary user who will use Kareero. Choose Kareero in the desktop Applications menu. From a terminal use ~/.local/bin/kareero or ~/.local/bin/kareero-cli. Include ~/.local/bin in your PATH to use either name without the directory. Use ~/.local/bin/kareero-distribution status for the installed paths and revision.
 
+For OpenAI API-key entry, use ~/.local/bin/kareero-connection-secret from a terminal in your own desktop session with an unlocked Secret Service. Use the same XDG_DATA_HOME as the app.
+
+  store="${XDG_DATA_HOME:-$HOME/.local/share}/com.ejupilabs.kareero/provider-connections.sqlite3"
+  ~/.local/bin/kareero-connection-secret add-openai --store "$store" --model MODEL_ID
+
+Enter the key at the hidden prompt. Keep the connection ID and generation from the result for disconnection.
+
+  ~/.local/bin/kareero-connection-secret disconnect --store "$store" --id CONNECTION_ID --generation GENERATION
+
+When rolling back to a release produced without the terminal helper, the helper entry no longer resolves to an executable. The connection catalog stays with the current user across program changes.
+
 The CLI stages a goal for review in the app. It accepts a JSON request on standard input with version 1, a fresh UUID requestId, a title and an optional aim:
   ~/.local/bin/kareero-cli setup draft-goal
 
@@ -17,6 +28,6 @@ For the separately selected Kareero Listing Inbox add-on in regular desktop Fire
   ~/.local/bin/kareero-distribution unpair --browser firefox
 One browser can own this profile's receiver at a time. Disconnect it before explicitly pairing a different browser.
 
-Close Kareero before updating. Extract the newer archive and run its ./linux_install.py install. The desktop and CLI will open the selected release and continue to use your current app data. An existing browser pairing retains its registered receiver. To switch it to the newer one, unpair the browser and explicitly pair it again.
+Close Kareero before updating. Keep the newer archive and its published SHA-256. After verifying the checksum, extract the archive and run its ./linux_install.py install. The desktop and CLI will open the selected release and continue to use your current app data. An existing browser pairing retains its registered receiver. To switch it to the newer one, unpair the browser and explicitly pair it again.
 
-To recover the previous program after a failed update run ~/.local/bin/kareero-distribution rollback, then status. If the installed management script itself is damaged, use ./linux_install.py rollback from a fresh verified archive. Rollback switches program files and keeps the existing app profile. It does not undo a change you made to a goal.
+To recover the previous program after a failed update run ~/.local/bin/kareero-distribution rollback, then status. After a clean rollback to a release without the terminal helper, you can return to the retained newer release. Check the newer archive against its original published SHA-256, extract a fresh copy, and run ./linux_install.py rollback from that directory. The extracted manager verifies the retained release before selecting it. You can also use this installer if the active management script is unavailable and the previous release is intact. Program switches preserve the app profile and credentials.

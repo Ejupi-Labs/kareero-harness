@@ -1,10 +1,12 @@
 """Regression checks for the native package builder's paired executable inputs."""
 import contextlib
+import hashlib
 import json
 from pathlib import Path
 import plistlib
 import shutil
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -58,10 +60,10 @@ class DesktopBuildTests(unittest.TestCase):
                     self.assertEqual(archive.call_args.args[1], target_dir / "release")
                     self.assertEqual(archive.call_args.args[4], overlay.get("version", base["version"]))
                     if system == "linux":
-                        self.assertEqual(cargo_bins, ["kareero-listing-host"])
+                        self.assertEqual(cargo_bins, ["kareero-connection-secret", "kareero-listing-host"])
                         self.assertIn("--no-bundle", tauri)
                     else:
-                        self.assertEqual(cargo_bins, [])
+                        self.assertEqual(cargo_bins, ["kareero-connection-secret"])
                         self.assertEqual(tauri[tauri.index("--bundles") + 1], "app")
                         self.assertIn("--no-sign", tauri)
                         self.assertEqual(archive.call_args.args[5], overlay.get("identifier", base["identifier"]))
@@ -73,6 +75,42 @@ class DesktopBuildTests(unittest.TestCase):
         self.assert_builds_pair("darwin", "macos", "arm64")
 
 
+class LinuxArchiveTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for name in ("kareero", "kareero-cli", "kareero-listing-host", "kareero-connection-secret"):
+            (self.root / name).write_bytes(b"\x7fELF\x02\x01" + b"\x00" * 12 + b"\x3e\x00" + name.encode())
+
+    def archive(self):
+        with patch.object(package.platform, "machine", return_value="x86_64"):
+            return package.linux_archive(ROOT, self.root, self.root, "a" * 40, "0.1.0")
+
+    def test_archive_records_the_exact_executable_helper(self):
+        archive = self.archive()
+        with tarfile.open(archive, "r:gz") as tar:
+            base = archive.name[:-7]
+            member = tar.getmember(f"{base}/kareero-connection-secret")
+            payload = tar.extractfile(member).read()
+            manifest = json.load(tar.extractfile(f"{base}/release.json"))
+        self.assertEqual(member.mode, 0o755)
+        self.assertEqual(payload, (self.root / "kareero-connection-secret").read_bytes())
+        self.assertEqual(manifest["format"], 2)
+        self.assertEqual(manifest["files"]["kareero-connection-secret"],
+                         {"sha256": hashlib.sha256(payload).hexdigest(), "bytes": len(payload)})
+
+    def test_wrong_architecture_helper_is_rejected(self):
+        (self.root / "kareero-connection-secret").write_bytes(b"\x7fELF\x02\x01" + b"\x00" * 12 + b"\xb7\x00")
+        with self.assertRaisesRegex(ValueError, "kareero-connection-secret must be a native"):
+            self.archive()
+
+    def test_missing_helper_is_rejected(self):
+        (self.root / "kareero-connection-secret").unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.archive()
+
+
 class MacBundleTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -82,7 +120,7 @@ class MacBundleTests(unittest.TestCase):
         self.src = self.programs / "bundle/macos/Kareero.app/Contents"
         self.mac = self.src / "MacOS"
         self.mac.mkdir(parents=True)
-        for name in ("kareero", "kareero-cli"):
+        for name in ("kareero", "kareero-cli", "kareero-connection-secret"):
             (self.programs / name).write_bytes(("paired " + name).encode())
         shutil.copyfile(self.programs / "kareero", self.mac / "kareero")
         self.info = {"CFBundleIdentifier": "com.ejupilabs.kareero", "CFBundleShortVersionString": "0.1.0", "CFBundleExecutable": "kareero"}
@@ -111,9 +149,12 @@ class MacBundleTests(unittest.TestCase):
         self.assertEqual((bundle / "Contents/MacOS/kareero").read_bytes(), (self.programs / "kareero").read_bytes())
         cli = bundle / "Contents/MacOS/kareero-cli"
         self.assertEqual(cli.read_bytes(), (self.programs / "kareero-cli").read_bytes())
+        helper = bundle / "Contents/MacOS/kareero-connection-secret"
+        self.assertEqual(helper.read_bytes(), (self.programs / "kareero-connection-secret").read_bytes())
         self.assertEqual((bundle / "Contents/Resources/Kareero-artwork-notice.txt").read_bytes(),
                          (ROOT / "src/assets/NOTICE.md").read_bytes())
         self.assertEqual(self.signatures, [["--force", "--sign", "-", "--timestamp=none", cli],
+                                           ["--force", "--sign", "-", "--timestamp=none", helper],
                                            ["--force", "--sign", "-", "--timestamp=none", bundle],
                                            ["--verify", "--deep", "--strict", bundle]])
 
@@ -127,6 +168,12 @@ class MacBundleTests(unittest.TestCase):
     def test_stale_bundled_cli_is_rejected_before_signing(self):
         (self.mac / "kareero-cli").write_bytes(b"stale build")
         with self.assertRaisesRegex(ValueError, "kareero-cli does not match"):
+            self.assemble()
+        self.assertEqual(self.signatures, [])
+
+    def test_stale_bundled_secret_helper_is_rejected_before_signing(self):
+        (self.mac / "kareero-connection-secret").write_bytes(b"stale build")
+        with self.assertRaisesRegex(ValueError, "kareero-connection-secret does not match"):
             self.assemble()
         self.assertEqual(self.signatures, [])
 
