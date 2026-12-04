@@ -451,8 +451,9 @@ mod tests {
                             assistant_messages: 2,
                             message_completed: 2,
                             output_text: 2,
-                            citation: 1,
-                            offset_scalar_valid: 1,
+                            citation: 2,
+                            offset_scalar_valid: 2,
+                            malformed_urls: 1,
                             ..Counts::default()
                         },
                         ..ResponseDiagnostic::default()
@@ -461,6 +462,8 @@ mod tests {
             )
             .unwrap();
             assert_eq!(result["status"], "partial");
+            assert!(result["leadRejection"].is_null());
+            assert_eq!(result["discoveryDiagnostic"]["counts"]["malformedUrls"], 1);
             assert_eq!(result["partialReason"], "unfinished_search_items");
             assert_eq!(result["admittedSearchBudget"]["maxWebCalls"], 4);
 

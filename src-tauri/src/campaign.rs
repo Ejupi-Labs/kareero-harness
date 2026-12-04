@@ -146,7 +146,7 @@ fn response_rejection(
     {
         return Some(LeadRejection::ResponseEnvelope);
     }
-    if diagnostic.counts.malformed_urls > 0 {
+    if partial.is_none() && diagnostic.counts.malformed_urls > 0 {
         return Some(LeadRejection::Citation);
     }
     let allowed = match partial {
