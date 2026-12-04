@@ -66,7 +66,7 @@ export function createPortalCredentialSettings(options: {
   let editor: Editor | null = null;
 
   function button(label: string, action: string, id = '', secondary = false, disabled = busy) {
-    return '<button type="button" class="' + (secondary ? 'secondary' : 'primary')
+    return '<button type="button" class="button ' + (secondary ? 'button-secondary' : 'button-primary')
       + '" data-portal-action="' + action + '" data-ref="' + escape(id)
       + '" data-portal-focus="' + action + (id ? '-' + escape(id) : '') + '"'
       + (disabled ? ' disabled' : '') + '>' + label + '</button>';
@@ -138,7 +138,7 @@ export function createPortalCredentialSettings(options: {
           + '<option value="delegable"' + (editor.decision === 'delegable' ? ' selected' : '')
           + '>Allow within a mandate</option></select></label>'
         : '')
-      + '</fieldset><div class="actions form-actions"><button type="submit" class="primary"'
+      + '</fieldset><div class="actions form-actions"><button type="submit" class="button button-primary"'
       + (busy ? ' disabled' : '') + '>' + (preparing ? 'Review preparation' : 'Enter password')
       + '</button>' + cancel + '</div></form>';
   }
