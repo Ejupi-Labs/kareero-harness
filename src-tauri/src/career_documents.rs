@@ -1,0 +1,766 @@
+//! Private custody for explicitly selected, inert source documents.
+//!
+//! This module neither selects files nor authorizes external use. The caller must
+//! resolve the private profile and obtain bytes through a native choice.
+use crate::{vacancies::VacancyError, vacancy_store::open_private_database};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    io::Cursor,
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+const APP: i64 = 0x4b444f43;
+const SCHEMA: &str = "CREATE TABLE document_versions(operation TEXT PRIMARY KEY NOT NULL,token TEXT NOT NULL,version_id TEXT NOT NULL UNIQUE,filename TEXT NOT NULL,format TEXT NOT NULL,interpretation TEXT NOT NULL,digest TEXT NOT NULL,byte_length INTEGER NOT NULL,bytes BLOB NOT NULL,duplicate_of TEXT,parent_version_id TEXT) STRICT";
+const DOCUMENT_LIMIT: usize = 16 * 1024 * 1024;
+const TEXT_LIMIT: usize = 256 * 1024;
+const MEMBER_LIMIT: usize = 32;
+const TOTAL_MEMBER_LIMIT: usize = 64 * 1024 * 1024;
+
+fn refused() -> VacancyError {
+    VacancyError::new("document_invalid")
+}
+fn conflict() -> VacancyError {
+    VacancyError::new("document_conflict")
+}
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn valid_uuid(id: &str) -> bool {
+    Uuid::parse_str(id)
+        .is_ok_and(|value| value.get_version_num() == 4 && value.hyphenated().to_string() == id)
+}
+fn valid_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name != "."
+        && name != ".."
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+}
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn duplicate_matches(
+    db: &rusqlite::Connection,
+    id: &str,
+    duplicate: &str,
+) -> Result<bool, VacancyError> {
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM document_versions a JOIN document_versions b ON b.version_id=? WHERE a.version_id=? AND a.digest=b.digest AND a.byte_length=b.byte_length AND a.bytes=b.bytes)", params![duplicate, id], |r| r.get(0))?)
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentMetadata {
+    pub token: String,
+    pub filename: String,
+    pub format: String,
+    pub content_digest: String,
+    pub byte_length: usize,
+}
+
+/// Owns the exact snapshot inspected, not a path that can change afterwards.
+pub struct InspectedDocument {
+    metadata: DocumentMetadata,
+    bytes: Vec<u8>,
+}
+impl InspectedDocument {
+    pub fn metadata(&self) -> &DocumentMetadata {
+        &self.metadata
+    }
+    pub fn text(&self) -> Option<&str> {
+        matches!(self.metadata.format.as_str(), "text" | "markdown")
+            .then(|| std::str::from_utf8(&self.bytes).ok())
+            .flatten()
+    }
+}
+
+pub fn inspect(filename: &str, bytes: Vec<u8>) -> Result<InspectedDocument, VacancyError> {
+    if !valid_filename(filename) {
+        return Err(refused());
+    }
+    let lower = filename.to_ascii_lowercase();
+    let format = if lower.ends_with(".pdf") {
+        if bytes.len() > DOCUMENT_LIMIT || !bytes.starts_with(b"%PDF-") {
+            return Err(refused());
+        }
+        "pdf"
+    } else if lower.ends_with(".docx") {
+        if bytes.len() > DOCUMENT_LIMIT {
+            return Err(refused());
+        }
+        let mut archive = zip::ZipArchive::new(Cursor::new(&bytes)).map_err(|_| refused())?;
+        if archive.len() > 4096 {
+            return Err(refused());
+        }
+        let mut content_types = false;
+        let mut document = false;
+        for index in 0..archive.len() {
+            let file = archive.by_index(index).map_err(|_| refused())?;
+            let name = file.name().map_err(|_| refused())?;
+            if name.contains('\\')
+                || name.starts_with('/')
+                || name.split('/').any(|p| p == "..")
+                || name.to_ascii_lowercase().contains("vbaproject")
+            {
+                return Err(refused());
+            }
+            content_types |= name == "[Content_Types].xml";
+            document |= name == "word/document.xml";
+        }
+        if !content_types || !document {
+            return Err(refused());
+        }
+        "docx"
+    } else if lower.ends_with(".txt") || lower.ends_with(".md") {
+        if bytes.len() > TEXT_LIMIT || bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
+            return Err(refused());
+        }
+        if lower.ends_with(".md") {
+            "markdown"
+        } else {
+            "text"
+        }
+    } else {
+        return Err(VacancyError::new("document_unsupported"));
+    };
+    if bytes.is_empty() {
+        return Err(refused());
+    }
+    Ok(InspectedDocument {
+        metadata: DocumentMetadata {
+            token: Uuid::new_v4().to_string(),
+            filename: filename.to_owned(),
+            format: format.to_owned(),
+            content_digest: digest(&bytes),
+            byte_length: bytes.len(),
+        },
+        bytes,
+    })
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredDocument {
+    pub file_version_id: String,
+    pub filename: String,
+    pub format: String,
+    pub interpretation: String,
+    pub content_digest: String,
+    pub byte_length: u32,
+    pub duplicate_of: Option<String>,
+    pub parent_version_id: Option<String>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentList {
+    pub documents: Vec<StoredDocument>,
+    pub has_more: bool,
+}
+#[derive(Clone)]
+pub struct DocumentStore(PathBuf);
+impl DocumentStore {
+    pub fn new(private_profile: &Path) -> Self {
+        Self(private_profile.join("career-documents.sqlite3"))
+    }
+    fn connection(&self, create: bool) -> Result<Option<rusqlite::Connection>, VacancyError> {
+        let Some(mut db) = open_private_database(&self.0, create)? else {
+            return Ok(None);
+        };
+        let tx = db.transaction_with_behavior(if create {
+            TransactionBehavior::Immediate
+        } else {
+            TransactionBehavior::Deferred
+        })?;
+        let (app, version, count): (i64, i64, i64) = tx.query_row("SELECT application_id,user_version,(SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL) FROM pragma_application_id,pragma_user_version", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        if create && (app, version, count) == (0, 0, 0) {
+            tx.execute(SCHEMA, [])?;
+            tx.pragma_update(None, "application_id", APP)?;
+            tx.pragma_update(None, "user_version", 1)?;
+        } else {
+            let schema: Option<String> = tx
+                .query_row(
+                    "SELECT sql FROM sqlite_schema WHERE name='document_versions'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if (app, version, count) != (APP, 1, 1) || schema.as_deref() != Some(SCHEMA) {
+                return Err(VacancyError::store());
+            }
+        }
+        tx.commit()?;
+        Ok(Some(db))
+    }
+    pub fn import(
+        &self,
+        inspection: &InspectedDocument,
+        token: &str,
+        expected_digest: &str,
+        interpretation: &str,
+        parent_version_id: Option<&str>,
+        operation: &str,
+    ) -> Result<StoredDocument, VacancyError> {
+        if !valid_uuid(operation)
+            || token != inspection.metadata.token
+            || expected_digest != inspection.metadata.content_digest
+            || digest(&inspection.bytes) != expected_digest
+            || inspection.bytes.len() != inspection.metadata.byte_length
+            || parent_version_id.is_some_and(|id| !valid_uuid(id))
+            || !matches!(
+                (inspection.metadata.format.as_str(), interpretation),
+                ("pdf" | "docx", "document")
+                    | ("text" | "markdown", "narrative" | "fact_candidate")
+            )
+        {
+            return Err(refused());
+        }
+        let mut db = self.connection(true)?.ok_or_else(VacancyError::store)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<(String, String, String, String, String, String, u32, Vec<u8>, Option<String>, Option<String>)> = tx.query_row(
+            "SELECT token,version_id,filename,format,interpretation,digest,byte_length,bytes,duplicate_of,parent_version_id FROM document_versions WHERE operation=?", [operation],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?))).optional()?;
+        if let Some((
+            old_token,
+            id,
+            filename,
+            format,
+            old_role,
+            old_digest,
+            length,
+            bytes,
+            duplicate_of,
+            parent,
+        )) = existing
+        {
+            if old_token != token
+                || filename != inspection.metadata.filename
+                || format != inspection.metadata.format
+                || old_role != interpretation
+                || old_digest != expected_digest
+                || length as usize != bytes.len()
+                || bytes != inspection.bytes
+                || parent.as_deref() != parent_version_id
+            {
+                return Err(conflict());
+            }
+            if let Some(other) = &duplicate_of {
+                if !valid_uuid(other) || other == &id || !duplicate_matches(&tx, &id, other)? {
+                    return Err(conflict());
+                }
+            }
+            return Ok(StoredDocument {
+                file_version_id: id,
+                filename,
+                format,
+                interpretation: old_role,
+                content_digest: old_digest,
+                byte_length: length,
+                duplicate_of,
+                parent_version_id: parent,
+            });
+        }
+        if let Some(parent) = parent_version_id {
+            let eligible: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM document_versions WHERE version_id=? AND format=? AND interpretation=?)", params![parent, inspection.metadata.format, interpretation], |r| r.get(0))?;
+            if !eligible {
+                return Err(conflict());
+            }
+        }
+        let duplicate_of: Option<String> = tx.query_row("SELECT version_id FROM document_versions WHERE digest=? AND byte_length=? AND bytes=? ORDER BY rowid LIMIT 1", params![expected_digest, inspection.bytes.len() as u32, inspection.bytes], |r| r.get(0)).optional()?;
+        if duplicate_of.as_deref().is_some_and(|id| !valid_uuid(id)) {
+            return Err(conflict());
+        }
+        let result = StoredDocument {
+            file_version_id: Uuid::new_v4().to_string(),
+            filename: inspection.metadata.filename.clone(),
+            format: inspection.metadata.format.clone(),
+            interpretation: interpretation.to_owned(),
+            content_digest: expected_digest.to_owned(),
+            byte_length: inspection.bytes.len() as u32,
+            duplicate_of,
+            parent_version_id: parent_version_id.map(str::to_owned),
+        };
+        tx.execute("INSERT INTO document_versions(operation,token,version_id,filename,format,interpretation,digest,byte_length,bytes,duplicate_of,parent_version_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            params![operation, token, result.file_version_id, result.filename, result.format, result.interpretation, result.content_digest, result.byte_length, inspection.bytes, result.duplicate_of, result.parent_version_id])?;
+        tx.commit()?;
+        Ok(result)
+    }
+    /// Read the exact operation after a lost response; this never starts an import.
+    pub fn check_import(
+        &self,
+        operation: &str,
+        token: &str,
+        expected_digest: &str,
+    ) -> Result<Option<StoredDocument>, VacancyError> {
+        if !valid_uuid(operation) || !valid_uuid(token) || !valid_digest(expected_digest) {
+            return Err(refused());
+        }
+        let Some(db) = self.connection(false)? else {
+            return Ok(None);
+        };
+        let row: Option<(String, String, String, String, String, String, u32, Option<Vec<u8>>, Option<String>, Option<String>)> = db.query_row(
+            "SELECT token,version_id,filename,format,interpretation,digest,byte_length,CASE WHEN length(bytes)<=? THEN bytes ELSE NULL END,duplicate_of,parent_version_id FROM document_versions WHERE operation=?",
+            params![DOCUMENT_LIMIT as u32, operation],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?)),
+        ).optional()?;
+        let Some((
+            stored_token,
+            id,
+            filename,
+            format,
+            interpretation,
+            stored_digest,
+            length,
+            bytes,
+            duplicate_of,
+            parent_version_id,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let bytes = bytes.ok_or_else(conflict)?;
+        if stored_token != token
+            || stored_digest != expected_digest
+            || !valid_uuid(&id)
+            || !valid_filename(&filename)
+            || length as usize != bytes.len()
+            || digest(&bytes) != stored_digest
+            || duplicate_of
+                .as_deref()
+                .is_some_and(|value| !valid_uuid(value) || value == id)
+            || parent_version_id
+                .as_deref()
+                .is_some_and(|value| !valid_uuid(value) || value == id)
+            || !matches!(
+                (format.as_str(), interpretation.as_str()),
+                ("pdf" | "docx", "document")
+                    | ("text" | "markdown", "narrative" | "fact_candidate")
+            )
+        {
+            return Err(conflict());
+        }
+        if let Some(parent) = &parent_version_id {
+            let valid: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM document_versions WHERE version_id=? AND format=? AND interpretation=?)", params![parent, format, interpretation], |r| r.get(0))?;
+            if !valid {
+                return Err(conflict());
+            }
+        }
+        if let Some(other) = &duplicate_of {
+            if !duplicate_matches(&db, &id, other)? {
+                return Err(conflict());
+            }
+        }
+        Ok(Some(StoredDocument {
+            file_version_id: id,
+            filename,
+            format,
+            interpretation,
+            content_digest: stored_digest,
+            byte_length: length,
+            duplicate_of,
+            parent_version_id,
+        }))
+    }
+    /// Metadata is informational; byte custody is checked again on use.
+    pub fn list_documents(&self) -> Result<DocumentList, VacancyError> {
+        let Some(db) = self.connection(false)? else {
+            return Ok(DocumentList {
+                documents: Vec::new(),
+                has_more: false,
+            });
+        };
+        let mut stmt = db.prepare("SELECT version_id,filename,format,interpretation,digest,byte_length,duplicate_of,length(bytes),parent_version_id FROM document_versions ORDER BY rowid DESC LIMIT 101")?;
+        let mut rows = stmt.query([])?;
+        let mut documents = Vec::new();
+        while let Some(row) = rows.next()? {
+            let entry = StoredDocument {
+                file_version_id: row.get(0)?,
+                filename: row.get(1)?,
+                format: row.get(2)?,
+                interpretation: row.get(3)?,
+                content_digest: row.get(4)?,
+                byte_length: row.get(5)?,
+                duplicate_of: row.get(6)?,
+                parent_version_id: row.get(8)?,
+            };
+            let actual: u32 = row.get(7)?;
+            if !valid_uuid(&entry.file_version_id)
+                || !valid_filename(&entry.filename)
+                || !valid_digest(&entry.content_digest)
+                || entry.byte_length == 0
+                || entry.byte_length != actual
+                || actual as usize > DOCUMENT_LIMIT
+                || (matches!(entry.format.as_str(), "text" | "markdown")
+                    && actual as usize > TEXT_LIMIT)
+                || entry
+                    .duplicate_of
+                    .as_deref()
+                    .is_some_and(|id| !valid_uuid(id) || id == entry.file_version_id)
+                || entry
+                    .parent_version_id
+                    .as_deref()
+                    .is_some_and(|id| !valid_uuid(id) || id == entry.file_version_id)
+                || !matches!(
+                    (entry.format.as_str(), entry.interpretation.as_str()),
+                    ("pdf" | "docx", "document")
+                        | ("text" | "markdown", "narrative" | "fact_candidate")
+                )
+            {
+                return Err(conflict());
+            }
+            if let Some(duplicate) = &entry.duplicate_of {
+                let equal = duplicate_matches(&db, &entry.file_version_id, duplicate)?;
+                if !equal {
+                    return Err(conflict());
+                }
+            }
+            if let Some(parent) = &entry.parent_version_id {
+                let valid: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM document_versions WHERE version_id=? AND format=? AND interpretation=?)", params![parent, entry.format, entry.interpretation], |r| r.get(0))?;
+                if !valid {
+                    return Err(conflict());
+                }
+            }
+            documents.push(entry);
+        }
+        let has_more = documents.len() > 100;
+        documents.truncate(100);
+        Ok(DocumentList {
+            documents,
+            has_more,
+        })
+    }
+    /// The caller must first authorize the exact manifest against its own native stores.
+    pub fn read_verified_members(
+        &self,
+        members: &[DocumentMember],
+    ) -> Result<Vec<VerifiedMember>, VacancyError> {
+        if members.is_empty() || members.len() > MEMBER_LIMIT {
+            return Err(refused());
+        }
+        let mut seen = HashSet::new();
+        if members.iter().any(|m| {
+            !valid_uuid(&m.file_version_id)
+                || !valid_filename(&m.filename)
+                || !valid_digest(&m.content_digest)
+                || !seen.insert(&m.file_version_id)
+        }) {
+            return Err(refused());
+        }
+        let mut db = self.connection(false)?.ok_or_else(VacancyError::store)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
+        let mut verified = Vec::with_capacity(members.len());
+        let mut total = 0usize;
+        for member in members {
+            let row: Option<(String,String,u32,Vec<u8>)> = tx.query_row("SELECT filename,digest,byte_length,bytes FROM document_versions WHERE version_id=? AND length(bytes)<=? AND interpretation='document' AND format IN ('pdf','docx')", params![member.file_version_id, DOCUMENT_LIMIT as u32], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+            let (name, expected, length, bytes) = row.ok_or_else(conflict)?;
+            if name != member.filename
+                || expected != member.content_digest
+                || length as usize != bytes.len()
+                || length as usize > DOCUMENT_LIMIT
+                || digest(&bytes) != expected
+            {
+                return Err(conflict());
+            }
+            total = total.checked_add(length as usize).ok_or_else(refused)?;
+            if total > TOTAL_MEMBER_LIMIT {
+                return Err(refused());
+            }
+            verified.push(VerifiedMember {
+                member: member.clone(),
+                bytes,
+            });
+        }
+        tx.commit()?;
+        Ok(verified)
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentMember {
+    pub file_version_id: String,
+    pub filename: String,
+    pub content_digest: String,
+}
+pub struct VerifiedMember {
+    pub member: DocumentMember,
+    pub bytes: Vec<u8>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup() -> (tempfile::TempDir, DocumentStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocumentStore::new(dir.path());
+        (dir, store)
+    }
+    fn import(store: &DocumentStore, filename: &str, bytes: &[u8]) -> StoredDocument {
+        let item = inspect(filename, bytes.to_vec()).unwrap();
+        store
+            .import(
+                &item,
+                &item.metadata.token,
+                &item.metadata.content_digest,
+                if matches!(item.metadata.format.as_str(), "text" | "markdown") {
+                    "narrative"
+                } else {
+                    "document"
+                },
+                None,
+                &Uuid::new_v4().to_string(),
+            )
+            .unwrap()
+    }
+    fn member(item: &StoredDocument) -> DocumentMember {
+        DocumentMember {
+            file_version_id: item.file_version_id.clone(),
+            filename: item.filename.clone(),
+            content_digest: item.content_digest.clone(),
+        }
+    }
+    #[test]
+    fn inspection_refuses_unsupported_and_does_not_create_storage() {
+        let (dir, _) = setup();
+        assert_eq!(
+            inspect("file.exe", vec![1]).err().unwrap().code,
+            "document_unsupported"
+        );
+        assert!(inspect("../sample.pdf", b"%PDF-1.7".to_vec()).is_err());
+        assert!(inspect("sample.pdf", b"not a pdf".to_vec()).is_err());
+        assert!(inspect("sample.docx", b"not a zip".to_vec()).is_err());
+        assert!(inspect("sample.txt", vec![0xff]).is_err());
+        assert!(inspect("sample.txt", vec![b'a'; TEXT_LIMIT + 1]).is_err());
+        assert!(!dir.path().join("career-documents.sqlite3").exists());
+    }
+    #[test]
+    fn docx_snapshot_is_retained_exactly_and_unsafe_names_are_refused() {
+        use std::io::Write;
+        fn archive(names: &[&str]) -> Vec<u8> {
+            let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for name in names {
+                writer
+                    .start_file(*name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(b"synthetic").unwrap();
+            }
+            writer.finish().unwrap().into_inner()
+        }
+        let (_dir, store) = setup();
+        let bytes = archive(&["[Content_Types].xml", "word/document.xml"]);
+        let saved = import(&store, "sample.docx", &bytes);
+        assert_eq!(
+            store.read_verified_members(&[member(&saved)]).unwrap()[0].bytes,
+            bytes
+        );
+        assert!(
+            inspect(
+                "sample.docx",
+                archive(&["[Content_Types].xml", "word/document.xml", "../outside"])
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn snapshot_import_is_idempotent_and_rejects_changed_input() {
+        let (_dir, store) = setup();
+        let inspected = inspect("sample.pdf", b"%PDF-1.7\nsynthetic".to_vec()).unwrap();
+        let operation = Uuid::new_v4().to_string();
+        let first = store
+            .import(
+                &inspected,
+                &inspected.metadata.token,
+                &inspected.metadata.content_digest,
+                "document",
+                None,
+                &operation,
+            )
+            .unwrap();
+        let again = store
+            .import(
+                &inspected,
+                &inspected.metadata.token,
+                &inspected.metadata.content_digest,
+                "document",
+                None,
+                &operation,
+            )
+            .unwrap();
+        assert_eq!(first, again);
+        assert_eq!(
+            store
+                .check_import(
+                    &operation,
+                    &inspected.metadata.token,
+                    &inspected.metadata.content_digest
+                )
+                .unwrap(),
+            Some(first)
+        );
+        assert!(
+            store
+                .check_import(
+                    &operation,
+                    &Uuid::new_v4().to_string(),
+                    &inspected.metadata.content_digest
+                )
+                .is_err()
+        );
+        let another = inspect("sample.pdf", b"%PDF-1.7\nother".to_vec()).unwrap();
+        assert_eq!(
+            store
+                .import(
+                    &another,
+                    &another.metadata.token,
+                    &another.metadata.content_digest,
+                    "document",
+                    None,
+                    &operation
+                )
+                .unwrap_err()
+                .code,
+            "document_conflict"
+        );
+        assert!(
+            store
+                .import(
+                    &inspected,
+                    &inspected.metadata.token,
+                    &"0".repeat(64),
+                    "document",
+                    None,
+                    &Uuid::new_v4().to_string()
+                )
+                .is_err()
+        );
+    }
+    #[test]
+    fn verified_members_are_exact_ordered_and_all_or_nothing() {
+        let (_dir, store) = setup();
+        let a = import(&store, "first.pdf", b"%PDF-1.7\nfirst");
+        let b = import(&store, "second.pdf", b"%PDF-1.7\nsecond");
+        let verified = store
+            .read_verified_members(&[member(&b), member(&a)])
+            .unwrap();
+        assert_eq!(verified[0].bytes, b"%PDF-1.7\nsecond");
+        assert_eq!(verified[1].member.file_version_id, a.file_version_id);
+        assert!(
+            store
+                .read_verified_members(&[member(&a), member(&a)])
+                .is_err()
+        );
+        let mut wrong = member(&b);
+        wrong.content_digest = "0".repeat(64);
+        assert!(store.read_verified_members(&[member(&a), wrong]).is_err());
+    }
+    #[test]
+    fn tampered_stored_bytes_are_never_returned() {
+        let (dir, store) = setup();
+        let a = import(&store, "first.pdf", b"%PDF-1.7\nfirst");
+        let db = rusqlite::Connection::open(dir.path().join("career-documents.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE document_versions SET bytes=?",
+            [b"%PDF-1.7\nother".as_slice()],
+        )
+        .unwrap();
+        assert!(store.read_verified_members(&[member(&a)]).is_err());
+    }
+    #[test]
+    fn text_is_only_an_unconfirmed_candidate_and_versions_remain_distinct() {
+        let (_dir, store) = setup();
+        let text = inspect("source.md", b"Synthetic experience".to_vec()).unwrap();
+        assert_eq!(text.text(), Some("Synthetic experience"));
+        let first = store
+            .import(
+                &text,
+                &text.metadata.token,
+                &text.metadata.content_digest,
+                "narrative",
+                None,
+                &Uuid::new_v4().to_string(),
+            )
+            .unwrap();
+        let second = store
+            .import(
+                &text,
+                &text.metadata.token,
+                &text.metadata.content_digest,
+                "fact_candidate",
+                None,
+                &Uuid::new_v4().to_string(),
+            )
+            .unwrap();
+        assert_ne!(first.file_version_id, second.file_version_id);
+        assert_eq!(first.content_digest, second.content_digest);
+        assert_ne!(first.interpretation, second.interpretation);
+        assert_eq!(
+            second.duplicate_of.as_deref(),
+            Some(first.file_version_id.as_str())
+        );
+        let list = store.list_documents().unwrap();
+        assert_eq!(list.documents, vec![second, first.clone()]);
+        assert!(!list.has_more);
+        assert!(store.read_verified_members(&[member(&first)]).is_err());
+    }
+    #[test]
+    fn parent_is_explicit_scoped_and_part_of_idempotent_request() {
+        let (_dir, store) = setup();
+        let first = import(&store, "first.pdf", b"%PDF-1.7\nfirst");
+        let next = inspect("next.pdf", b"%PDF-1.7\nnext".to_vec()).unwrap();
+        let operation = Uuid::new_v4().to_string();
+        let saved = store
+            .import(
+                &next,
+                &next.metadata.token,
+                &next.metadata.content_digest,
+                "document",
+                Some(&first.file_version_id),
+                &operation,
+            )
+            .unwrap();
+        assert_eq!(
+            saved.parent_version_id.as_deref(),
+            Some(first.file_version_id.as_str())
+        );
+        assert!(
+            store
+                .import(
+                    &next,
+                    &next.metadata.token,
+                    &next.metadata.content_digest,
+                    "document",
+                    None,
+                    &operation
+                )
+                .is_err()
+        );
+        assert!(
+            store
+                .import(
+                    &next,
+                    &next.metadata.token,
+                    &next.metadata.content_digest,
+                    "document",
+                    Some(&Uuid::new_v4().to_string()),
+                    &Uuid::new_v4().to_string()
+                )
+                .is_err()
+        );
+        assert_eq!(
+            store
+                .check_import(
+                    &operation,
+                    &next.metadata.token,
+                    &next.metadata.content_digest
+                )
+                .unwrap(),
+            Some(saved)
+        );
+    }
+}
