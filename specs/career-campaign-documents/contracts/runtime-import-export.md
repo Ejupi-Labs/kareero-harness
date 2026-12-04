@@ -50,6 +50,8 @@ Outcome mapping explicitly names which source strings mean `reported` and which 
 
 History JSON is selected as a distinct source type, inspected with the history parser, and saved using format `history_json` and interpretation `history`. It shares immutable source custody and duplicate detection, but it is never returned as a document-packet attachment. Its row previews do not constitute a durable campaign import; the runtime owns the reviewed staging and match decisions.
 
+Native `inspect_history(bytes)` checks the bounded envelope and exposes its digest, row count and available columns without a write. Native `map_saved_history(store, fileVersionId, contentDigest, mapping)` rereads that exact retained history source, checks its digest, and returns a read-only batch containing the same source identity and mapped row references. The runtime validates and stages any accepted rows separately. An absent, changed or wrong-kind source refuses the whole mapping.
+
 ## Explicit import and preview
 
 - **Select**: the person chooses individual files or a supported archive through a native chooser. The runtime returns opaque handles, limited safe display metadata and capability/format availability. No recursive implicit crawl or unrelated file access.
