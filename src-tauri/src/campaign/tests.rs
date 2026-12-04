@@ -180,7 +180,8 @@ fn absent_status_creates_nothing_and_malformed_requests_are_refused() {
             dir.path(),
             Status {
                 version: 1,
-                campaign_id: None
+                campaign_id: None,
+                ..Status::default()
             },
             10
         )
