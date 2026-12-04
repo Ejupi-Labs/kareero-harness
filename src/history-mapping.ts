@@ -24,6 +24,7 @@ function sameRequest(a: HistoryRequest, b: HistoryRequest) {
 
 /** Review of a source already saved by native custody; no picker or worker authority. */
 export function createHistoryMapping(options: Options) {
+  const source = structuredClone(options.source);
   let host: HTMLElement | null = null, disposed = false, busy = false, checking = false, epoch = 0;
   let mapping = empty(), preview: HistoryPreview | null = null, pending: HistoryRequest | null = null, notice = '', completed = false;
   let checked = new Set<string>(); let timer: ReturnType<typeof setTimeout> | null = null;
@@ -35,15 +36,15 @@ export function createHistoryMapping(options: Options) {
     const active = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement.dataset.historyFocus : undefined;
     root.replaceChildren(); const section = doc.createElement('section'); section.className = 'profile';
     const heading = doc.createElement('h1'); heading.textContent = 'Review application history'; heading.tabIndex = -1; heading.dataset.historyFocus = 'heading'; section.append(heading);
-    const intro = doc.createElement('p'); intro.textContent = `Source: ${options.source.filename}. Map its columns before reviewing records. A source claim is not a receipt.`; section.append(intro);
+    const intro = doc.createElement('p'); intro.textContent = `Source: ${source.filename}. Map its columns before reviewing records. A source claim is not a receipt.`; section.append(intro);
     const button = (label: string, key: string, run: () => void, unavailable = false) => { const b = doc.createElement('button'); b.type = 'button'; b.className = 'button button-secondary'; b.textContent = label; b.dataset.historyFocus = key; if (unavailable) b.setAttribute('aria-disabled', 'true'); b.onclick = () => { if (!unavailable) run(); }; return b; };
-    if (!validSource(options.source)) { const error = doc.createElement('p'); error.textContent = 'This source could not be verified. Return and choose it again.'; section.append(error); }
+    if (!validSource(source)) { const error = doc.createElement('p'); error.textContent = 'This source could not be verified. Return and choose it again.'; section.append(error); }
     else if (!preview && !completed) {
       for (const [key, labelText] of fields) {
         const label = doc.createElement('label'); label.className = 'field'; label.textContent = labelText;
         const select = doc.createElement('select'); select.dataset.historyFocus = key; select.disabled = busy || !!pending;
         const none = doc.createElement('option'); none.value = ''; none.textContent = key === 'outcome' ? 'Choose a column' : 'Not present'; select.append(none);
-        for (const column of options.source.columns) { const choice = doc.createElement('option'); choice.value = column; choice.textContent = column; select.append(choice); }
+        for (const column of source.columns) { const choice = doc.createElement('option'); choice.value = column; choice.textContent = column; select.append(choice); }
         select.value = mapping[key] ?? ''; select.onchange = () => { if (!busy && !pending) mapping = { ...mapping, [key]: select.value || (key === 'outcome' ? '' : null) }; }; label.append(select); section.append(label);
       }
       for (const [key, title] of [['reportedValues', 'Source values meaning reported'], ['uncertainValues', 'Source values meaning uncertain']] as const) {
@@ -62,15 +63,15 @@ export function createHistoryMapping(options: Options) {
     const target = active || force ? focus ?? active : undefined; if (target) root.querySelector<HTMLElement>(`[data-history-focus="${target}"]`)?.focus();
   }
   async function readPreview() {
-    if (disposed || busy || pending || !validSource(options.source)) return;
+    if (disposed || busy || pending || !validSource(source)) return;
     const names = fields.map(([key]) => mapping[key]).filter((value): value is string => !!value);
     const values = [...mapping.reportedValues, ...mapping.uncertainValues];
     if (!mapping.outcome || new Set(names).size !== names.length || values.length > 64 || new Set(values).size !== values.length || values.some(value => !safe(value, 128))) { notice = 'Choose an outcome column and distinct columns and values.'; render('preview'); announce(notice); return; }
     const input = structuredClone(mapping), current = ++epoch; busy = true; notice = 'Reading mapped records…'; render();
     const timeout = setTimeout(() => { if (disposed || current !== epoch || !busy || pending) return; epoch++; busy = false; notice = 'The preview is unavailable. Try reviewing the mapping again.'; render('preview'); announce(notice); }, options.deadlineMs ?? 10_000);
-    let result: HistoryPreview | null = null; try { result = await options.service.preview(options.source, input); } catch { /* fixed failure below */ }
+    let result: HistoryPreview | null = null; try { result = await options.service.preview(structuredClone(source), structuredClone(input)); } catch { /* fixed failure below */ }
     clearTimeout(timeout); if (disposed || current !== epoch) return; busy = false;
-    if (result && validPreview(result, options.source, input)) { preview = result; checked.clear(); notice = ''; render('stage'); }
+    if (result && validPreview(result, source, input)) { preview = structuredClone(result); checked.clear(); notice = ''; render('stage'); }
     else { notice = 'The mapped records could not be verified. Review the mapping and try again.'; render('preview'); announce(notice); }
   }
   function settle(result: HistoryResult) {
@@ -86,13 +87,13 @@ export function createHistoryMapping(options: Options) {
     const request = { operationId, fileVersionId: preview.fileVersionId, contentDigest: preview.contentDigest, mappingDigest: preview.mappingDigest, previewToken: preview.previewToken, acceptedRowIds: preview.rows.filter(row => checked.has(row.rowId)).map(row => row.rowId) };
     pending = request; busy = true; notice = 'Staging selected records…'; render(); announce(notice);
     timer = setTimeout(() => { if (pending !== request || disposed || !busy) return; busy = false; notice = 'Staging is not confirmed. Check this same request before proceeding.'; render('check'); announce(notice); }, options.deadlineMs ?? 10_000);
-    let result: HistoryResult; try { result = await options.service.stage(request); } catch { result = { outcome: 'unavailable' }; }
+    let result: HistoryResult; try { result = await options.service.stage(structuredClone(request)); } catch { result = { outcome: 'unavailable' }; }
     if (disposed || pending !== request) return; if (timer) clearTimeout(timer); timer = null; busy = false; settle(result);
   }
   async function check() {
     if (disposed || !pending || busy || checking) return; const request = pending, current = ++epoch; checking = true; render();
     const timeout = setTimeout(() => { if (pending !== request || epoch !== current || disposed || !checking) return; checking = false; epoch++; notice = 'The check is unavailable. You can check the same request again.'; render('check'); announce(notice); }, options.deadlineMs ?? 10_000);
-    let result: HistoryResult; try { result = await options.service.check(request); } catch { result = { outcome: 'unavailable' }; }
+    let result: HistoryResult; try { result = await options.service.check(structuredClone(request)); } catch { result = { outcome: 'unavailable' }; }
     clearTimeout(timeout); if (disposed || pending !== request || current !== epoch) return; checking = false; settle(result);
   }
   return { mount(target: HTMLElement) { if (!disposed) { host = target; render('heading', true); } }, unmount() { host?.replaceChildren(); host = null; }, dispose() { disposed = true; epoch++; if (timer) clearTimeout(timer); host?.replaceChildren(); host = null; } };

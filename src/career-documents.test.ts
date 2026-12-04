@@ -61,6 +61,11 @@ describe('career document import', () => {
     button('choose').click(); controller.unmount(); const elsewhere = document.createElement('button'); document.body.append(elsewhere); elsewhere.focus();
     finish({ outcome: 'inspected', document: sample }); await flush(); expect(document.activeElement).toBe(elsewhere);
   });
+  it('pins the inspected source if a service later mutates its response object', async () => {
+    const api = setup(); const inspected = structuredClone(sample); api.choose.mockResolvedValueOnce({ outcome: 'inspected', document: inspected });
+    button('choose').click(); await flush(); inspected.contentDigest = 'f'.repeat(64); button('import').click(); await flush();
+    expect(api.save.mock.calls[0][0].contentDigest).toBe(sample.contentDigest);
+  });
   it('distinguishes an unavailable library from a positively empty one', async () => {
     const api = setup(); api.list.mockResolvedValueOnce({ outcome: 'unavailable' }); controller.unmount(); controller.mount(root); await flush();
     expect(root.textContent).toContain('could not be refreshed'); expect(root.textContent).not.toContain('No saved sources yet');

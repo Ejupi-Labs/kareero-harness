@@ -37,4 +37,9 @@ describe('historical mapping review', () => {
     vi.useFakeTimers(); const api = setup(); api.stage.mockImplementation(() => new Promise(() => {})); selectOutcome(); button('preview').click(); await flush(); root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click(); button('stage').click(); await vi.advanceTimersByTimeAsync(20);
     button('check').click(); await flush(); expect(api.stage).toHaveBeenCalledTimes(1); expect(api.check.mock.calls[0][0]).toEqual(api.stage.mock.calls[0][0]); expect(root.textContent).toContain('not confirmed');
   });
+  it('keeps the originally mounted source if the caller mutates its object', async () => {
+    const local = structuredClone(source); const preview = vi.fn<HistoryService['preview']>(async (_source, mapping) => fixture(mapping));
+    controller = createHistoryMapping({ source: local, service: { preview, stage: vi.fn<HistoryService['stage']>(), check: vi.fn<HistoryService['check']>() }, onBack: vi.fn() }); controller.mount(root);
+    local.contentDigest = 'f'.repeat(64); selectOutcome(); button('preview').click(); await flush(); expect(preview.mock.calls[0][0].contentDigest).toBe(source.contentDigest);
+  });
 });

@@ -111,7 +111,7 @@ export function createCareerDocuments(options: Options) {
     if (disposed || current !== listEpoch) return;
     if (response?.outcome === 'available' && Array.isArray(response.documents) && response.documents.length <= 100 && response.documents.every(validSaved) && new Set(response.documents.map(item => item.fileVersionId)).size === response.documents.length && (response.nextBefore === null || (response.documents.length === 100 && response.nextBefore === response.documents[response.documents.length - 1].fileVersionId)) && (!before || !response.documents.some(item => library.some(existing => existing.fileVersionId === item.fileVersionId)))) {
       const combined = before ? [...library, ...response.documents] : response.documents;
-      library = saved && !combined.some(item => item.fileVersionId === saved!.fileVersionId) ? [saved, ...combined] : combined; nextBefore = response.nextBefore; libraryState = 'available';
+      library = structuredClone(saved && !combined.some(item => item.fileVersionId === saved!.fileVersionId) ? [saved, ...combined] : combined); nextBefore = response.nextBefore; libraryState = 'available';
     } else { libraryState = 'unavailable'; }
     render();
   }
@@ -123,13 +123,13 @@ export function createCareerDocuments(options: Options) {
     if (disposed || current !== epoch) return;
     choosing = false;
     if (response?.outcome === 'inspected' && validDocument(response.document)) {
-      selected = response.document; saved = null; parentVersionId = null; interpretation = ['text', 'markdown'].includes(selected.format) ? 'narrative' : 'document'; message = ''; render('import');
+      selected = structuredClone(response.document); saved = null; parentVersionId = null; interpretation = ['text', 'markdown'].includes(selected.format) ? 'narrative' : 'document'; message = ''; render('import');
     } else { message = response?.outcome === 'cancelled' ? 'No file selected.' : response?.outcome === 'unsupported' ? 'This file format is not supported.' : 'The file could not be inspected. Try choosing it again.'; render('choose'); announce(message); }
   }
   function settle(result: { outcome: string; document?: SavedDocument }) {
     if (!pending || !selected) return;
     if (result?.outcome === 'saved' && result.document && matches(result.document, selected, pending)) {
-      saved = result.document; pending = null; message = 'Imported and saved on this device. Nothing has been sent.';
+      saved = structuredClone(result.document); pending = null; message = 'Imported and saved on this device. Nothing has been sent.';
       library = [saved, ...library.filter(item => item.fileVersionId !== saved!.fileVersionId)]; void load();
     } else if (result?.outcome === 'conflict') message = 'This import conflicts with the original request. Check the same import before proceeding.';
     else message = 'The import is not confirmed. Check the same request before starting another.';
@@ -143,7 +143,7 @@ export function createCareerDocuments(options: Options) {
     pending = request; waiting = true; message = 'Importing on this device…'; render(); announce(message);
     timer = setTimeout(() => { if (pending !== request || disposed || !waiting) return; waiting = false; message = 'The import is not confirmed. Check the same request before starting another.'; render('check'); announce(message); }, options.deadlineMs ?? 10_000);
     let result: Awaited<ReturnType<DocumentService['import']>>;
-    try { result = await options.service.import(request); } catch { result = { outcome: 'unavailable' }; }
+    try { result = await options.service.import(structuredClone(request)); } catch { result = { outcome: 'unavailable' }; }
     if (disposed || pending !== request) return; if (timer) clearTimeout(timer); timer = null; waiting = false; settle(result);
   }
   async function check() {
@@ -151,7 +151,7 @@ export function createCareerDocuments(options: Options) {
     const request = pending, current = ++checkEpoch; checking = true; render();
     const timeout = setTimeout(() => { if (pending !== request || current !== checkEpoch || disposed || !checking) return; checking = false; checkEpoch++; message = 'The check is unavailable. You can check the same request again.'; render('check'); announce(message); }, options.deadlineMs ?? 10_000);
     let result: Awaited<ReturnType<DocumentService['checkImport']>>;
-    try { result = await options.service.checkImport(request); } catch { result = { outcome: 'unavailable' }; }
+    try { result = await options.service.checkImport(structuredClone(request)); } catch { result = { outcome: 'unavailable' }; }
     clearTimeout(timeout); if (disposed || pending !== request || current !== checkEpoch) return; checking = false; settle(result);
   }
   return {

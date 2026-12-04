@@ -115,6 +115,22 @@ impl InspectedDocument {
             .then(|| std::str::from_utf8(&self.bytes).ok())
             .flatten()
     }
+    /// Rebind an explicit CLI inspection after re-reading the same exact bytes.
+    pub fn bind_inspection(
+        mut self,
+        token: &str,
+        expected_digest: &str,
+    ) -> Result<Self, VacancyError> {
+        if !valid_uuid(token)
+            || !valid_digest(expected_digest)
+            || self.metadata.content_digest != expected_digest
+            || digest(&self.bytes) != expected_digest
+        {
+            return Err(conflict());
+        }
+        self.metadata.token = token.to_owned();
+        Ok(self)
+    }
 }
 
 pub fn inspect(filename: &str, bytes: Vec<u8>) -> Result<InspectedDocument, VacancyError> {
