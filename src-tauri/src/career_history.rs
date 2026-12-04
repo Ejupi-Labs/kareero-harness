@@ -121,6 +121,12 @@ pub struct HistoryMapping {
     pub outcome: String,
     pub reported_values: Vec<String>,
     pub uncertain_values: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub application_values: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contact_values: Vec<String>,
 }
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -133,6 +139,7 @@ pub struct HistoryRow {
     pub channel: Option<String>,
     pub date: Option<String>,
     pub outcome: &'static str,
+    pub record_kind: &'static str,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -158,6 +165,8 @@ pub fn map_saved_history(
     let mut canonical = mapping.clone();
     canonical.reported_values.sort();
     canonical.uncertain_values.sort();
+    canonical.application_values.sort();
+    canonical.contact_values.sort();
     let serialized = serde_json::to_vec(&canonical).map_err(|_| invalid())?;
     let mut digest = Sha256::new();
     digest.update(b"kareero-history-mapping-v1\0");
@@ -180,6 +189,7 @@ pub fn map_history(
         &mapping.destination,
         &mapping.channel,
         &mapping.date,
+        &mapping.record_kind,
     ];
     let mut used = HashSet::new();
     if mapping.outcome.is_empty()
@@ -212,6 +222,24 @@ pub fn map_history(
             return Err(invalid());
         }
     }
+    if mapping.record_kind.is_none()
+        && (!mapping.application_values.is_empty() || !mapping.contact_values.is_empty())
+    {
+        return Err(invalid());
+    }
+    let mut kinds = HashSet::new();
+    if mapping.application_values.len() + mapping.contact_values.len() > 64 {
+        return Err(invalid());
+    }
+    for value in mapping
+        .application_values
+        .iter()
+        .chain(&mapping.contact_values)
+    {
+        if value.is_empty() || value.len() > 128 || !kinds.insert(value) {
+            return Err(invalid());
+        }
+    }
     let get = |row: &StrictRow, key: &Option<String>| {
         key.as_ref()
             .and_then(|k| row.0.get(k))
@@ -238,6 +266,13 @@ pub fn map_history(
                 Some(v) if mapping.uncertain_values.iter().any(|x| x == v) => "uncertain",
                 Some(_) => "review_required",
             };
+            let kind = get(row, &mapping.record_kind);
+            let record_kind = match kind.as_deref() {
+                None => "unknown",
+                Some(v) if mapping.application_values.iter().any(|x| x == v) => "application",
+                Some(v) if mapping.contact_values.iter().any(|x| x == v) => "contact",
+                Some(_) => "review_required",
+            };
             HistoryRow {
                 row_id: format!("{:x}", h.finalize()),
                 source_authority: get(row, &mapping.source_authority),
@@ -247,6 +282,7 @@ pub fn map_history(
                 channel: get(row, &mapping.channel),
                 date: get(row, &mapping.date),
                 outcome,
+                record_kind,
             }
         })
         .collect())
@@ -266,6 +302,9 @@ mod tests {
             outcome: "status".into(),
             reported_values: vec!["sent".into()],
             uncertain_values: vec!["waiting".into()],
+            record_kind: None,
+            application_values: vec![],
+            contact_values: vec![],
         }
     }
     #[test]
@@ -308,6 +347,28 @@ mod tests {
         let mut bad = mapping();
         bad.uncertain_values.push("sent".into());
         assert!(map_history(&preview, &bad).is_err());
+    }
+    #[test]
+    fn contact_is_not_promoted_and_old_mapping_serialization_is_unchanged() {
+        let old = mapping();
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"sourceAuthority":"source","postingId":"posting","advertisedUrl":null,"destination":null,"channel":null,"date":null,"outcome":"status","reportedValues":["sent"],"uncertainValues":["waiting"]}"#
+        );
+        let preview = inspect_history(br#"{"version":1,"rows":[{"source":"x","posting":"y","status":"sent","kind":"message"}]}"#.to_vec()).unwrap();
+        assert_eq!(
+            map_history(&preview, &old).unwrap()[0].record_kind,
+            "unknown"
+        );
+        let mut mapped = mapping();
+        mapped.record_kind = Some("kind".into());
+        mapped.application_values.push("applied".into());
+        mapped.contact_values.push("message".into());
+        let result = map_history(&preview, &mapped).unwrap();
+        assert_eq!(result[0].record_kind, "contact");
+        assert_eq!(result[0].outcome, "reported");
+        mapped.application_values.push("message".into());
+        assert!(map_history(&preview, &mapped).is_err());
     }
     #[test]
     fn mapped_batch_is_bound_to_retained_source_and_refuses_wrong_digest() {

@@ -50,6 +50,10 @@ pub struct HistoryDraftReceipt {
     pub uncertain: usize,
     pub unknown: usize,
     pub review_required: usize,
+    pub applications: usize,
+    pub contacts: usize,
+    pub unknown_kind: usize,
+    pub review_kind: usize,
     pub rows: Vec<HistoryDraftRow>,
     pub state: &'static str,
 }
@@ -58,6 +62,7 @@ pub struct HistoryDraftReceipt {
 pub struct HistoryDraftRow {
     pub row_id: String,
     pub outcome: &'static str,
+    pub record_kind: &'static str,
 }
 pub struct HistoryDraftStore(PathBuf);
 impl HistoryDraftStore {
@@ -132,6 +137,10 @@ impl HistoryDraftStore {
             uncertain: 0,
             unknown: 0,
             review_required: 0,
+            applications: 0,
+            contacts: 0,
+            unknown_kind: 0,
+            review_kind: 0,
             rows: Vec::new(),
             state: "draft_only",
         };
@@ -147,9 +156,17 @@ impl HistoryDraftStore {
                 "review_required" => receipt.review_required += 1,
                 _ => return Err(conflict()),
             }
+            match row.record_kind {
+                "application" => receipt.applications += 1,
+                "contact" => receipt.contacts += 1,
+                "unknown" => receipt.unknown_kind += 1,
+                "review_required" => receipt.review_kind += 1,
+                _ => return Err(conflict()),
+            }
             receipt.rows.push(HistoryDraftRow {
                 row_id: row.row_id.clone(),
                 outcome: row.outcome,
+                record_kind: row.record_kind,
             });
         }
         Ok(receipt)
@@ -158,6 +175,8 @@ impl HistoryDraftStore {
         let receipt = self.receipt(&input)?;
         input.mapping.reported_values.sort();
         input.mapping.uncertain_values.sort();
+        input.mapping.application_values.sort();
+        input.mapping.contact_values.sort();
         let mapping = serde_json::to_string(&input.mapping).map_err(|_| invalid())?;
         let accepted = serde_json::to_string(&input.accepted_row_ids).map_err(|_| invalid())?;
         let mut db = self.connection(true)?.ok_or_else(VacancyError::store)?;
@@ -236,6 +255,9 @@ mod tests {
             outcome: "status".into(),
             reported_values: vec!["sent".into()],
             uncertain_values: vec!["waiting".into()],
+            record_kind: None,
+            application_values: vec![],
+            contact_values: vec![],
         };
         let batch = map_saved_history(
             &docs,

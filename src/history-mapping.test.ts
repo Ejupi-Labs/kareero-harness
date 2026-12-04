@@ -4,7 +4,7 @@ import { createHistoryMapping, type HistoryMapping, type HistoryPreview, type Hi
 const source: HistorySource = { fileVersionId: '123e4567-e89b-42d3-a456-426614174000', contentDigest: 'a'.repeat(64), filename: 'history.json', columns: ['source', 'status'], rowCount: 1 };
 const operation = '123e4567-e89b-42d3-a456-426614174001';
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
-const fixture = (mapping: HistoryMapping): HistoryPreview => ({ fileVersionId: source.fileVersionId, contentDigest: source.contentDigest, mapping, mappingDigest: 'b'.repeat(64), previewToken: 'opaque-token', rows: [{ rowId: 'c'.repeat(64), sourceAuthority: '<script>text</script>', postingId: null, advertisedUrl: null, destination: null, channel: null, date: null, outcome: 'reported' }] });
+const fixture = (mapping: HistoryMapping): HistoryPreview => ({ fileVersionId: source.fileVersionId, contentDigest: source.contentDigest, mapping, mappingDigest: 'b'.repeat(64), previewToken: 'opaque-token', rows: [{ rowId: 'c'.repeat(64), sourceAuthority: '<script>text</script>', postingId: null, advertisedUrl: null, destination: null, channel: null, date: null, outcome: 'reported', recordKind: 'unknown' }] });
 let root: HTMLElement, controller: ReturnType<typeof createHistoryMapping>;
 function button(key: string) { const result = root.querySelector<HTMLButtonElement>(`[data-history-focus="${key}"]`); if (!result) throw new Error('Missing button'); return result; }
 function setup() {
@@ -32,6 +32,10 @@ describe('historical mapping review', () => {
     const api = setup(); api.preview.mockImplementation(async (_source, mapping) => fixture({ ...mapping, reportedValues: [...mapping.reportedValues].reverse() })); selectOutcome();
     const values = root.querySelector<HTMLTextAreaElement>('[data-history-focus="reportedValues"]')!; values.value = 'sent\napplied'; values.dispatchEvent(new Event('input'));
     button('preview').click(); await flush(); expect(root.querySelector('input[type=checkbox]')).toBeTruthy();
+  });
+  it('keeps a reported preliminary contact distinct from an application', async () => {
+    const api = setup(); api.preview.mockImplementation(async (_source, mapping) => { const result = fixture(mapping); result.rows[0].recordKind = 'contact'; return result; });
+    selectOutcome(); button('preview').click(); await flush(); expect(root.textContent).toContain('contact · reported'); expect(api.stage).not.toHaveBeenCalled();
   });
   it('checks a timed-out staging request without dispatching it twice', async () => {
     vi.useFakeTimers(); const api = setup(); api.stage.mockImplementation(() => new Promise(() => {})); selectOutcome(); button('preview').click(); await flush(); root.querySelector<HTMLInputElement>('input[type=checkbox]')!.click(); button('stage').click(); await vi.advanceTimersByTimeAsync(20);

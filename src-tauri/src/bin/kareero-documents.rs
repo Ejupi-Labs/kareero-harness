@@ -239,7 +239,7 @@ fn run(request: Request, profile: &Path) -> Result<Value, VacancyError> {
             let rows: Vec<_> = batch
                 .rows
                 .iter()
-                .map(|row| json!({"rowId":row.row_id,"outcome":row.outcome}))
+                .map(|row| json!({"rowId":row.row_id,"outcome":row.outcome,"recordKind":row.record_kind}))
                 .collect();
             Ok(
                 json!({"version":1,"status":"preview","fileVersionId":batch.file_version_id,"contentDigest":batch.content_digest,"mappingDigest":batch.mapping_digest,"rows":rows}),
@@ -415,6 +415,9 @@ mod tests {
             outcome: "status".into(),
             reported_values: vec!["sent".into()],
             uncertain_values: vec!["waiting".into()],
+            record_kind: None,
+            application_values: vec![],
+            contact_values: vec![],
         };
         let preview = career_history::map_saved_history(
             &DocumentStore::new(&profile),
