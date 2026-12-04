@@ -16,7 +16,41 @@ import time
 import uuid
 import zipfile
 
-from disposable_keychain import disposable_keychain
+from disposable_keychain import disposable_keychain, KeychainCleanupError
+
+
+class SecureEntryError(RuntimeError):
+    def __init__(self, functional, cleanup):
+        super().__init__("Installed secure-entry verification unavailable")
+        self.functional = functional
+        self.cleanup = cleanup
+
+
+def parse_diagnostic(data):
+    invalid = {"phase": "VERIFIER_RECEIPT", "result": "INVALID"}
+    if not isinstance(data, bytes) or len(data) > 4096:
+        return invalid
+    def unique_pairs(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("duplicate key")
+            value[key] = item
+        return value
+    try:
+        value = json.loads(data, object_pairs_hook=unique_pairs)
+    except (ValueError, UnicodeError):
+        return invalid
+    phases = {"PREFLIGHT", "BUNDLE_SIGNATURE", "KEYCHAIN_DEFAULT", "PTY_START", "PROMPT", "CONFIGURE",
+              "CATALOG", "VAULT_METADATA", "VAULT_VALUE", "DISCONNECT", "VAULT_ABSENCE", "CATALOG_CLEAN", "ACTION_STATUS"}
+    reasons = {"UNAVAILABLE", "TIMEOUT", "REFUSED", "MALFORMED", "MISMATCH", "ECHO_DETECTED", "UNEXPECTED"}
+    if (not isinstance(value, dict) or set(value) != {"schema", "outcome", "phase", "reason", "disconnect"}
+            or any(not isinstance(item, str) for item in value.values())
+            or value["schema"] != "installed-connection-secret-v1" or value["outcome"] != "INCOMPLETE"
+            or value["phase"] not in phases or value["reason"] not in reasons
+            or value["disconnect"] not in {"NOT_ATTEMPTED", "PASS", "INCOMPLETE"}):
+        return invalid
+    return {"phase": value["phase"], "result": value["reason"], "disconnect": value["disconnect"]}
 
 
 def check(ok, why):
@@ -93,20 +127,39 @@ def verify_secure_entry(app, stage, verifier):
     check(verifier.is_file() and not verifier.is_symlink(), "Installed helper verifier unavailable.")
     profile = stage / "secure-profile"
     profile.mkdir(mode=0o700)
-    with disposable_keychain(stage) as keychain:
-        try:
-            checked = subprocess.run([sys.executable, verifier, "--app", app, "--keychain", keychain,
-                                      "--store", profile / "provider-connections.sqlite3"],
-                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
-        except (OSError, subprocess.SubprocessError):
-            raise RuntimeError("Installed secure-entry verification unavailable.") from None
-        check(checked.returncode == 0, "Installed secure-entry verification unavailable.")
-        receipt = json.loads(checked.stdout)
-        facts = ("installedHelper", "hiddenInput", "vaultRoundTrip", "removed", "catalogSecretAbsent")
-        check(isinstance(receipt, dict) and set(receipt) == {"system", *facts} and
-              receipt["system"] == "darwin" and all(receipt[name] is True for name in facts),
-              "Installed secure-entry receipt unavailable.")
-        return receipt
+    functional = None
+    cleanup = "RESTORED_AND_REMOVED"
+    receipt = None
+    try:
+        with disposable_keychain(stage) as keychain:
+            try:
+                checked = subprocess.run([sys.executable, verifier, "--app", app, "--keychain", keychain,
+                                          "--store", profile / "provider-connections.sqlite3"],
+                                         stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+                if checked.returncode == 1:
+                    functional = parse_diagnostic(checked.stdout)
+                elif checked.returncode != 0:
+                    functional = {"phase": "VERIFIER", "result": "UNAVAILABLE"}
+                else:
+                    receipt = json.loads(checked.stdout)
+                    facts = ("installedHelper", "hiddenInput", "vaultRoundTrip", "removed", "catalogSecretAbsent")
+                    if not (isinstance(receipt, dict) and set(receipt) == {"system", *facts} and
+                            receipt["system"] == "darwin" and all(receipt[name] is True for name in facts)):
+                        functional = {"phase": "VERIFIER_RECEIPT", "result": "INVALID"}
+            except subprocess.TimeoutExpired:
+                functional = {"phase": "VERIFIER", "result": "TIMEOUT"}
+            except (OSError, subprocess.SubprocessError, ValueError, UnicodeError):
+                functional = {"phase": "VERIFIER", "result": "UNAVAILABLE"}
+            except Exception:
+                functional = {"phase": "VERIFIER", "result": "UNEXPECTED"}
+    except KeychainCleanupError as error:
+        cleanup = (error.code if isinstance(error.code, str) and error.code in
+                   {"RESTORE_UNAVAILABLE", "IDENTITY_UNVERIFIED", "DELETE_UNAVAILABLE"} else "CLEANUP_UNAVAILABLE")
+    except Exception:
+        cleanup = "SETUP_UNAVAILABLE"
+    if functional or cleanup != "RESTORED_AND_REMOVED":
+        raise SecureEntryError(functional, cleanup) from None
+    return receipt
 
 
 def verify(args):
@@ -196,4 +249,14 @@ if __name__ == "__main__":
         p.add_argument("--" + name, type=Path, required=True)
         p.add_argument("--" + name + "-sha256", required=True)
     p.add_argument("--helper-verifier", type=Path, required=True)
-    print(json.dumps(verify(p.parse_args()), indent=2))
+    try:
+        print(json.dumps(verify(p.parse_args()), indent=2))
+    except SecureEntryError as error:
+        print(json.dumps({"schema": "installed-macos-secure-entry-diagnostic-v1",
+                          "functional": error.functional, "cleanup": error.cleanup}))
+        raise SystemExit(1) from None
+    except Exception:
+        print(json.dumps({"schema": "installed-macos-secure-entry-diagnostic-v1",
+                          "functional": {"phase": "CARRIER", "result": "UNAVAILABLE"},
+                          "cleanup": "UNKNOWN"}))
+        raise SystemExit(1) from None

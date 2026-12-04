@@ -87,7 +87,8 @@ jobs:
                       or archive.suffix != ".zip" or archive.stat().st_size != receipt["bytes"]):
                   raise ValueError(f"{stage} package does not match the builder receipt")
               command.extend([f"--{stage}", str(archive), f"--{stage}-sha256", receipt["sha256"]])
-          subprocess.run(command, check=True)
+          if subprocess.run(command, check=False).returncode:
+              raise SystemExit("Installed macOS verification incomplete.")
           PY
           test ! -e "$HOME/Applications/Kareero.app" && test ! -L "$HOME/Applications/Kareero.app"
           "$RUNNER_TEMP/installed-window-check" ready "$HOME/Applications/Kareero.app"

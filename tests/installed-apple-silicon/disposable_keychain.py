@@ -9,6 +9,12 @@ import tempfile
 import uuid
 
 
+class KeychainCleanupError(RuntimeError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 def security(*args):
     try:
         result = subprocess.run(["security", *map(str, args)], stdin=subprocess.DEVNULL,
@@ -73,16 +79,23 @@ def disposable_keychain(stage):
             except (OSError, RuntimeError, UnicodeError, subprocess.SubprocessError):
                 restored = False
             if not restored:
-                raise RuntimeError("Keychain restoration unavailable")
+                raise KeychainCleanupError("RESTORE_UNAVAILABLE", "Keychain restoration unavailable")
             if identity is not None:
-                if (target.is_symlink() or not target.is_file() or
-                        (target.stat().st_dev, target.stat().st_ino) != identity):
-                    raise RuntimeError("Owned Keychain changed")
-                security("delete-keychain", target)
+                try:
+                    same = (not target.is_symlink() and target.is_file() and
+                            (target.stat().st_dev, target.stat().st_ino) == identity)
+                except OSError:
+                    same = False
+                if not same:
+                    raise KeychainCleanupError("IDENTITY_UNVERIFIED", "Owned Keychain changed")
+                try:
+                    security("delete-keychain", target)
+                except (OSError, RuntimeError, UnicodeError, subprocess.SubprocessError):
+                    raise KeychainCleanupError("DELETE_UNAVAILABLE", "Keychain cleanup unavailable") from None
                 if os.path.lexists(target):
-                    raise RuntimeError("Keychain cleanup unavailable")
+                    raise KeychainCleanupError("DELETE_UNAVAILABLE", "Keychain cleanup unavailable")
             if identity is not None or not os.path.lexists(target):
                 try:
                     directory.rmdir()
                 except OSError:
-                    raise RuntimeError("Keychain cleanup unavailable") from None
+                    raise KeychainCleanupError("DELETE_UNAVAILABLE", "Keychain cleanup unavailable") from None

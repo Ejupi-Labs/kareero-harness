@@ -99,6 +99,46 @@ class DisposableKeychainTests(unittest.TestCase):
                     self.fail("unexpected entry")
             self.assertNotIn("create-keychain", fake.calls)
 
+    def test_changed_owned_file_restores_but_is_never_deleted(self):
+        fake = SecurityFixture()
+        with tempfile.TemporaryDirectory() as directory, patch.object(fixture, "security", fake):
+            stage = Path(directory) / "stage"
+            stage.mkdir()
+            original = (fake.default, fake.search[:])
+            with self.assertRaises(fixture.KeychainCleanupError) as error:
+                with fixture.disposable_keychain(stage) as target:
+                    replacement = target.with_name("replacement")
+                    replacement.touch()
+                    replacement.replace(target)
+            self.assertEqual(error.exception.code, "IDENTITY_UNVERIFIED")
+            self.assertEqual((fake.default, fake.search), original)
+            self.assertTrue(target.is_file())
+            self.assertNotIn("delete-keychain", fake.calls)
+
+    def test_failed_restore_is_classified_and_never_deleted(self):
+        fake = SecurityFixture()
+        with tempfile.TemporaryDirectory() as directory, patch.object(fixture, "security", fake):
+            stage = Path(directory) / "stage"
+            stage.mkdir()
+            with self.assertRaises(fixture.KeychainCleanupError) as error:
+                with fixture.disposable_keychain(stage):
+                    fake.fail_list_restore = True
+            self.assertEqual(error.exception.code, "RESTORE_UNAVAILABLE")
+            self.assertNotIn("delete-keychain", fake.calls)
+
+    def test_missing_owned_file_is_not_deleted(self):
+        fake = SecurityFixture()
+        with tempfile.TemporaryDirectory() as directory, patch.object(fixture, "security", fake):
+            stage = Path(directory) / "stage"
+            stage.mkdir()
+            original = (fake.default, fake.search[:])
+            with self.assertRaises(fixture.KeychainCleanupError) as error:
+                with fixture.disposable_keychain(stage) as target:
+                    target.unlink()
+            self.assertEqual(error.exception.code, "IDENTITY_UNVERIFIED")
+            self.assertEqual((fake.default, fake.search), original)
+            self.assertNotIn("delete-keychain", fake.calls)
+
 
 if __name__ == "__main__":
     unittest.main()
