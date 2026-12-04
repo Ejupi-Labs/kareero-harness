@@ -16,6 +16,10 @@ helper="$HOME/Applications/Kareero.app/Contents/MacOS/kareero-connection-secret"
 store="$HOME/Library/Application Support/com.ejupilabs.kareero/provider-connections.sqlite3"
 ```
 
+In the Apple Silicon package check, the installed app opened normally and rollback succeeded. The installed helper
+created a synthetic Keychain entry, and disconnection removed it. A separate Keychain value reader timed out. The
+check leaves the app's own use of the stored key for a model request unverified.
+
 Choose a model identifier and enter the key only when the hidden prompt appears. This saves the connection locally. Settings lists the result after refresh.
 
 ```sh
