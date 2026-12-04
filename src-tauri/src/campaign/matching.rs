@@ -375,12 +375,22 @@ pub(crate) fn adopt_for_packet(
     campaign_id: Uuid,
     assessment_id: Uuid,
 ) -> Result<AdoptedVacancy> {
-    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
-    let tx = db.transaction().map_err(database_error)?;
-    let (eligibility, observation) = eligible_source(root, &tx, campaign_id, assessment_id, now())?;
+    with_eligible_vacancy(
+        root,
+        campaign_id,
+        assessment_id,
+        |eligibility, observation| adopt_selection(root, eligibility, observation),
+    )
+}
+
+fn adopt_selection(
+    root: &Path,
+    eligibility: &Eligibility,
+    observation: &OfficialObservation,
+) -> Result<AdoptedVacancy> {
     let goal_id = eligibility.goal_id.to_string();
     let saved = VacancyStore::new(root)
-        .adopt_official(&goal_id, &observation)
+        .adopt_official(&goal_id, observation)
         .map_err(|error| {
             if error.code == "stale_evidence" {
                 Error::ReviewUnavailable
@@ -405,7 +415,7 @@ pub(crate) fn adopt_for_packet(
     Ok(AdoptedVacancy {
         vacancy_id: saved.vacancy_id,
         selection: choice.selection.clone(),
-        eligibility,
+        eligibility: eligibility.clone(),
     })
 }
 
@@ -431,7 +441,7 @@ pub(crate) fn eligible(
     eligible_source(root, tx, campaign_id, assessment_id, at).map(|(eligibility, _)| eligibility)
 }
 
-fn eligible_source(
+pub(super) fn eligible_source(
     root: &Path,
     tx: &Transaction<'_>,
     campaign_id: Uuid,

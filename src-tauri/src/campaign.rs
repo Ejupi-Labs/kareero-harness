@@ -947,6 +947,24 @@ pub async fn production_discovery(root: &Path, work: Discovery) -> DiscoveryResu
     .await
 }
 
+/// Hold the campaign snapshot while a native consumer binds its own packet or claim.
+pub(crate) fn with_eligible_vacancy<T>(
+    root: &Path,
+    campaign_id: Uuid,
+    assessment_id: Uuid,
+    use_eligibility: impl FnOnce(
+        &crate::vacancy_assessment::matching::Eligibility,
+        &crate::vacancy_assessment::official_observation::OfficialObservation,
+    ) -> Result<T>,
+) -> Result<T> {
+    ids(1, &[campaign_id, assessment_id])?;
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    let (eligibility, observation) =
+        matching::eligible_source(root, &tx, campaign_id, assessment_id, now())?;
+    use_eligibility(&eligibility, &observation)
+}
+
 /// Run the same closed request from an installed CLI or a native caller.
 pub async fn execute<F>(
     root: &Path,
