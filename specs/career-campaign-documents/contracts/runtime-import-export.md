@@ -10,6 +10,18 @@ The approved first runtime vertical exposes review, authorize, run-due and statu
 
 Native confirms each intended mutation against a current base revision. Same operation ID and same input return the same authoritative settlement; the same ID with different input conflicts. A timeout or lost acknowledgement does not imply failure. A read-only check addresses the exact operation, differentiates committed, positively not written, still running, conflict and unavailable/unknown, and never starts or repeats it. A retry or new operation requires the applicable native proof and explicit user intent. Renderer navigation cannot make an old response current again.
 
+## First-slice contract
+
+The UI-owned service and native import/document-version modules provide the following semantic operations; the runtime lead owns Tauri registration and scheduler integration. Exact command names and envelopes must be versioned in this contract before code introduces them.
+
+1. Select and inspect an existing PDF or DOCX by explicit local choice. Return a bounded, safe preview and an opaque source token bound to the exact bytes, file type and digest. Unsupported formats are positively refused before a durable import. The existing source remains unmodified.
+2. Import an inspected source using its token, expected digest, interpretation and unique operation identity. Commit an immutable byte-for-byte document version with vendor-neutral ID, content digest/length, format, source provenance and version lineage. Exact repeat is idempotent and a changed file or conflicting interpretation needs review; storage-level byte deduplication retains distinct associations.
+3. Inspect explicitly selected plain text or Markdown as narrative or fact candidates. Narrative is not a verified fact; selected facts require person review and confirmation through the authoritative profile flow. Unsupported or malformed content is reported without silent partial promotion.
+4. Associate a selected existing document version with one exact goal and saved listing, carrying expected revisions and packet version. The UI shows the selected document, source, version and relevant goal/listing before a deliberate save. The choice does not transmit a document or grant external use.
+5. Read a channel receipt correlated to the exact operation, goal, listing, selected version and byte digest. A portal or mail receipt is positive only if the owning connector establishes an actual handoff of those bytes; source-reported or unavailable evidence remains a separate state. Receipt inspection never dispatches, retries or creates consent.
+
+These operations are the first-slice requirement, not evidence that the present baseline already exposes them. Import/selection must work without the later document generator, photo, extra formats or remote model.
+
 ## Explicit import and preview
 
 - **Select**: the person chooses individual files or a supported archive through a native chooser. The runtime returns opaque handles, limited safe display metadata and capability/format availability. No recursive implicit crawl or unrelated file access.
