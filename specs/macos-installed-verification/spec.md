@@ -9,6 +9,14 @@ On an isolated hosted Apple Silicon user, qualify the exact later archive's inst
 
 Use the previously verified packager for the historical baseline, which predates the helper, and the later product's own packager for the candidate. Verify each exact source revision and archive receipt. Report helper and Keychain evidence separately from bundle adoption and rollback. Do not claim Developer ID signing or notarization from an ad-hoc signature.
 
+## Secure-entry diagnostic after an incomplete run
+
+The installed helper verifier must identify its first unsuccessful functional phase using a closed set of phase and result names. Its diagnostic must not print native output, credentials, connection identifiers, account names, arguments, or paths. It must preserve the existing no-echo, exact vault readback, disconnect, and secret-absence checks; a diagnostic is not evidence that a later phase passed. A failure during cleanup must be reported independently without replacing the original functional failure. Unexpected exceptions, timeouts, malformed child output and abnormal exits receive fixed classifications without exception text.
+
+Keychain file identity is an ownership guard, not a promise that macOS will preserve an inode across a legitimate write. Do not assume the observed replacement was legitimate, nor delete a changed, missing, symbolic-link or otherwise unverified file. Restore and positively verify the prior default and search list before attempting owned cleanup. If identity cannot be proved, retain the isolated Keychain for runner reclamation and report that cleanup was withheld. Do not claim rollback when the earlier functional failure prevented its execution.
+
+Verify the diagnostic with synthetic seams covering each fixed functional phase, malformed and failed child responses, a simultaneous exercise and cleanup failure, successful restoration, unchanged owned identity, and changed or unknown identity. Assert that public diagnostics contain only allowlisted phase/result values and no supplied sensitive strings. No new hosted execution follows from this source change; a separately reviewed candidate and authorized disposable runner are required.
+
 ## User scenarios and testing
 
 ### Install and open a named candidate (P1)
