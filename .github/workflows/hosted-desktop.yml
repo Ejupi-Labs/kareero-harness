@@ -5,21 +5,35 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      operation:
+        description: Run desktop checks or packaging, or replay a verified archive
+        type: choice
+        options: [standard, archive-browser]
+        default: standard
       package_revision:
-        description: Full reviewed product commit to package (empty runs the normal checks)
+        description: Full reviewed product commit to package or verify
         type: string
         required: false
       package_branch:
         description: Published branch pointing to the reviewed product commit
         type: string
         default: main
+      archive_run_id:
+        description: Successful official package run ID for archive-browser
+        type: string
+      archive_artifact_id:
+        description: Artifact ID from that package run
+        type: string
+      archive_sha256:
+        description: Independently verified SHA-256 of the inner Windows ZIP
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   hosted-desktop:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.package_revision == '')
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || (inputs.operation == 'standard' && inputs.package_revision == ''))
     name: Historical Windows ARM64 verification
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -58,7 +72,7 @@ jobs:
           @{sourceKind='HISTORICAL_BASELINE'; sourceRevision='598da66e77dbbe92140251b88df38160d74e9e1d'; workflowRevision=$env:GITHUB_SHA; normalOwner='NOT_LAUNCHED'; driver='NOT_ATTEMPTED'; coldReopen='NOT_RUN'; displayChecks='NOT_RUN'} | ConvertTo-Json -Compress
 
   current-windows-release:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.package_revision == '')
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || (inputs.operation == 'standard' && inputs.package_revision == ''))
     name: Current candidate Windows ARM64 release build
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -103,7 +117,7 @@ jobs:
           @{schema='current-desktop-build-v1'; outcome='PASS'; sourceRevision=$env:EXPECTED_REVISION; platform='windows-arm64'; sha256=$digest; bytes=$item.Length} | ConvertTo-Json -Compress
 
   windows-package:
-    if: github.event_name == 'workflow_dispatch' && inputs.package_revision != ''
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'standard' && inputs.package_revision != ''
     name: Reviewed Windows ARM64 package
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -294,3 +308,153 @@ jobs:
             ${{ steps.package.outputs.evidence }}/package-receipt.json
           if-no-files-found: error
           compression-level: 0
+
+  archive-browser:
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'archive-browser'
+    name: Installed Chrome QA from verified package
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PACKAGE_REVISION: ${{ inputs.package_revision }}
+      ARCHIVE_RUN_ID: ${{ inputs.archive_run_id }}
+      ARCHIVE_ARTIFACT_ID: ${{ inputs.archive_artifact_id }}
+      ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - name: Verify the official package run and artifact identity
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $repo = 'Ejupi-Labs/kareero-harness'
+          if ($env:GITHUB_REPOSITORY -cne $repo -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_ARCH -cne 'ARM64' -or $env:PACKAGE_REVISION -cnotmatch '^[a-f0-9]{40}\z' -or
+              $env:ARCHIVE_SHA256 -cnotmatch '^[a-f0-9]{64}\z' -or
+              $env:ARCHIVE_RUN_ID -cnotmatch '^[1-9][0-9]{0,17}\z' -or
+              $env:ARCHIVE_ARTIFACT_ID -cnotmatch '^[1-9][0-9]{0,17}\z') {
+            throw 'The verified product pin, ZIP SHA-256 and official artifact identifiers are required.'
+          }
+          $run = gh api "repos/$repo/actions/runs/$env:ARCHIVE_RUN_ID" | ConvertFrom-Json -AsHashtable
+          $artifact = gh api "repos/$repo/actions/artifacts/$env:ARCHIVE_ARTIFACT_ID" | ConvertFrom-Json -AsHashtable
+          if ($run.id -ne [long]$env:ARCHIVE_RUN_ID -or $run.repository.full_name -cne $repo -or
+              $run.event -cne 'workflow_dispatch' -or $run.status -cne 'completed' -or $run.conclusion -cne 'success' -or
+              $run.path -cne '.github/workflows/hosted-desktop.yml' -or
+              $run.head_sha -cne '730cd59c08cd6bf83f3446fab2ed2f338d34fe77' -or
+              $artifact.id -ne [long]$env:ARCHIVE_ARTIFACT_ID -or $artifact.workflow_run.id -ne $run.id -or
+              $artifact.expired -or $artifact.name -cne "kareero-windows-arm64-$env:PACKAGE_REVISION-$($run.run_attempt)" -or
+              $artifact.digest -cnotmatch '^sha256:[a-f0-9]{64}\z') {
+            throw 'The selected artifact is not the package from the reviewed successful official run.'
+          }
+          "Official package run $($run.id), artifact $($artifact.id), outer digest $($artifact.digest)" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Download the exact four-file artifact
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          github-token: ${{ github.token }}
+          repository: Ejupi-Labs/kareero-harness
+          run-id: ${{ inputs.archive_run_id }}
+          artifact-ids: ${{ inputs.archive_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/reviewed-windows-package
+
+      - name: Verify the independently read inner ZIP digest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'reviewed-windows-package'
+          $files = @(Get-ChildItem -LiteralPath $root -Force)
+          $archives = @($files | Where-Object { !$_.PSIsContainer -and $_.Extension -ceq '.zip' })
+          if ($files.Count -ne 4 -or $archives.Count -ne 1 -or
+              (Get-FileHash -LiteralPath $archives[0].FullName).Hash.ToLowerInvariant() -cne $env:ARCHIVE_SHA256) {
+            throw 'The four-file artifact or independently read inner ZIP digest differs.'
+          }
+          "Verified inner ZIP SHA-256: $env:ARCHIVE_SHA256" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Check out the reviewed QA source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 0806b951435abb0fc96c971e5c2eeaf22a32a07b
+          path: qa-source
+          fetch-depth: 16
+          persist-credentials: false
+      - name: Check out the carrier dependency lock
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: carrier-inputs
+          sparse-checkout: tests/hosted-desktop/archive-browser-inputs
+          persist-credentials: false
+      - name: Check out the reviewed public Companion
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: Ejupi-Labs/kareero-browser-extension
+          ref: 773b16cfe8128c2d4133d0a33ef9aa014706514f
+          path: companion-source
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: '3.13.17'
+          architecture: arm64
+
+      - name: Stage only the pinned browser inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git -C qa-source rev-parse HEAD).Trim() -cne '0806b951435abb0fc96c971e5c2eeaf22a32a07b' -or
+              (git -C qa-source rev-parse 'HEAD^{tree}').Trim() -cne '36a25a2a41bbea7cc6e747461d55b258fe170c1c' -or
+              (git -C carrier-inputs rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
+              (git -C companion-source rev-parse HEAD).Trim() -cne '773b16cfe8128c2d4133d0a33ef9aa014706514f' -or
+              (git -C companion-source rev-parse 'HEAD^{tree}').Trim() -cne 'c62af83fc917eeda2f935751f8375cbd4fd6a889') {
+            throw 'The reviewed browser inputs or QA checkout changed.'
+          }
+          git -C qa-source merge-base --is-ancestor $env:PACKAGE_REVISION HEAD
+          $inputs = Join-Path $env:RUNNER_TEMP 'installed-chrome-inputs'
+          [void](New-Item -ItemType Directory -Path $inputs)
+          $chrome = Join-Path $inputs 'chrome-win64.zip'
+          $chromeOrigin = 'https://storage.googleapis.com/chrome-for-testing-public/151.0.7922.47/win64/chrome-win64.zip'
+          curl.exe --fail --silent --show-error --location --max-time 180 --output $chrome $chromeOrigin
+          if ((Get-FileHash -LiteralPath $chrome).Hash.ToLowerInvariant() -cne 'fc77bb98b550b7da23b14edfa282b59a022e7fdb075ac7625d2a5152ceb22396') {
+            throw 'Chrome for Testing archive digest mismatch.'
+          }
+          Expand-Archive -LiteralPath $chrome -DestinationPath $inputs
+          $deps = Join-Path $inputs 'puppeteer'
+          Copy-Item -Path 'carrier-inputs/tests/hosted-desktop/archive-browser-inputs' -Destination $deps -Recurse
+          if ((Get-FileHash -LiteralPath (Join-Path $deps 'package-lock.json')).Hash.ToLowerInvariant() -cne '146aa385d5ab2014b46fa5e62d4650f38b58072a39244333ba8e76d81b5cf44e') {
+            throw 'Puppeteer lock digest mismatch.'
+          }
+          npm.cmd ci --prefix $deps --ignore-scripts --no-audit --no-fund
+          $companion = Join-Path $inputs 'companion.zip'
+          python -B companion-source/verification/approved-listing-reader/package.py $companion --expected-sha256 59d5d4f60933a11faeb9bc10cf812968753bd1ec5c1a9fe913e1f29e2bc6677f
+
+      - name: Exercise the original archive with the installed Chrome vector
+        shell: pwsh
+        working-directory: qa-source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install 1.96.0 --profile minimal
+          $arguments = @{
+            PackageDirectory = Join-Path $env:RUNNER_TEMP 'reviewed-windows-package'
+            InputRoot = Join-Path $env:RUNNER_TEMP 'installed-chrome-inputs'
+            SourceRevision = $env:PACKAGE_REVISION
+          }
+          $result = & ./tests/hosted-desktop/run-installed-chrome-from-archive.ps1 @arguments
+          $exitCode = $LASTEXITCODE
+          $result
+          'Installed Chrome result' >> $env:GITHUB_STEP_SUMMARY
+          '' >> $env:GITHUB_STEP_SUMMARY
+          "    $result" >> $env:GITHUB_STEP_SUMMARY
+          if ($exitCode) { exit $exitCode }
