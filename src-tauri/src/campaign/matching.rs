@@ -449,12 +449,11 @@ pub(super) fn eligible_source(
     at: i64,
 ) -> Result<(Eligibility, OfficialObservation)> {
     let receipt = read_receipt(tx, campaign_id, assessment_id)?;
-    if receipt
-        .semantic_state
-        .is_some_and(|state| state != SemanticState::Completed)
-    {
-        return Err(Error::ReviewUnavailable);
-    }
+    let semantic = match (receipt.semantic_state, &receipt.assessment.interpretation) {
+        (None, None) => false,
+        (Some(SemanticState::Completed), Some(_)) => true,
+        _ => return Err(Error::ReviewUnavailable),
+    };
     let saved = receipt.assessment;
     let active = active_plan(tx, campaign_id, saved.binding.revision, at)?;
     if active.goal_id != saved.binding.goal_id {
@@ -464,7 +463,7 @@ pub(super) fn eligible_source(
         .get_existing_goal(&active.goal_id.to_string())
         .map_err(|_| Error::GoalUnavailable)?;
     let plan = active.matching.as_ref().ok_or(Error::ReviewUnavailable)?;
-    if receipt.semantic_state == Some(SemanticState::Completed) {
+    if semantic {
         check_model(root, &active)?;
     }
     let latest = verify::load_for_matching(tx, &saved.binding)?.ok_or(Error::ReviewUnavailable)?;

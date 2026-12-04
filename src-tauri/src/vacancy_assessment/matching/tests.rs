@@ -428,13 +428,23 @@ fn attributed_interpretation_can_assess_unseen_paraphrases_under_reviewed_scope(
         <h2>Who settles in well</h2><p>Come with a minimum of four years spent keeping production services running.
         Linux exposure is a bonus.</p>";
     let source = observation(&market, advert.into(), binding.verification_id);
-    plan.semantic = Some(semantic::Policy {
-        connection_id: Uuid::new_v4(),
-        connection_generation: Uuid::new_v4(),
-        permission: semantic::Permission::Delegate,
-        criteria: vec!["hours".into(), "experience".into(), "platform".into()],
-        max_interpretations: 4,
-    });
+    plan.coverage
+        .obligation_markers
+        .extend(["minimum".into(), "bonus".into()]);
+    plan.semantic = Some(serde_json::from_value(serde_json::json!({
+        "connectionId": Uuid::new_v4(), "connectionGeneration": Uuid::new_v4(),
+        "permission":"delegate", "criteria":["hours","experience","platform"], "maxInterpretations":4,
+        "sourceRules":[
+            {"key":"hours","reading":"offer",
+             "phrase":{"kind":"capture","prefix":"Expect between ","suffix":" on the rota."},
+             "valueAliases":{"thirty-eight and forty hours":"38 to 40 hours"}},
+            {"key":"experience","reading":"required",
+             "phrase":{"kind":"capture","prefix":"Come with a minimum of ","suffix":" spent keeping production services running."},
+             "valueAliases":{"four years":"4 years","eight years":"8 years"}},
+            {"key":"platform","reading":"preferred",
+             "phrase":{"kind":"capture","prefix":"","suffix":" exposure is a bonus."}}
+        ]
+    })).unwrap());
     let id = Uuid::new_v4();
     let input = semantic::ReviewInput::new(&plan, &source, &facts).unwrap();
     let context = input.context();
@@ -448,9 +458,9 @@ fn attributed_interpretation_can_assess_unseen_paraphrases_under_reviewed_scope(
     let response = serde_json::json!({
         "complete": true,
         "entries": [
-            {"key":"hours","reading":"offer","outcome":"match","value":"38–40 hours",
+            {"key":"hours","reading":"offer","outcome":"match","value":"38 to 40 hours",
                 "reason":"The advertised shift range includes 40 hours.","posting":[passage("on the rota")],"profile":[]},
-            {"key":"experience","reading":"required","outcome":"match","value":"At least four years",
+            {"key":"experience","reading":"required","outcome":"match","value":"4 years",
                 "reason":"Five confirmed years exceed the advertised minimum.","posting":[passage("production services")],
                 "profile":[{"fact":0,"quote":"Confirmed operations experience: 5 years"}]},
             {"key":"platform","reading":"preferred","outcome":"gap","value":"Linux",
@@ -470,9 +480,39 @@ fn attributed_interpretation_can_assess_unseen_paraphrases_under_reviewed_scope(
             .is_some()
     );
 
+    let mut waiver_swap = response.clone();
+    waiver_swap["entries"][1] = serde_json::json!({
+        "key":"experience","reading":"waived","outcome":"match","value":null,
+        "reason":"The cited bonus supposedly waives experience.","posting":[passage("a bonus")],
+        "profile":[]
+    });
+    let mut profile_swap = response.clone();
+    profile_swap["entries"][1]["profile"] =
+        serde_json::json!([{"fact":1,"quote":"Confirmed platform: Windows"}]);
+    for (attacked, quote_index, quote) in [
+        (waiver_swap, 0, "Linux exposure is a bonus."),
+        (profile_swap, 1, "Confirmed platform: Windows"),
+    ] {
+        let baseline = evaluate(id, binding.clone(), &plan, Some(&source), &facts, &[]).unwrap();
+        let proposal = input.attribute(id, &attacked.to_string()).unwrap();
+        let held = semantic::merge(baseline, proposal, plan.semantic.as_ref().unwrap());
+        assert_eq!(held.status, Status::NeedsReview);
+        assert!(held.holds.contains(&Reason::UncoveredRequirements));
+        assert_eq!(held.findings[2].reason, Reason::SemanticEvidenceUnverified);
+        assert!(
+            held.eligible(&binding, 30, 11, &plan, &source, &facts)
+                .is_none()
+        );
+        let saved = serde_json::to_value(held).unwrap();
+        assert_eq!(
+            saved["interpretation"]["entries"][1]["citations"][quote_index]["quote"],
+            quote
+        );
+    }
+
     let mut skipped = response.clone();
     skipped["entries"][1]["outcome"] = serde_json::json!("gap");
-    skipped["entries"][1]["value"] = serde_json::json!("At least eight years");
+    skipped["entries"][1]["value"] = serde_json::json!("8 years");
     skipped["entries"][1]["reason"] =
         serde_json::json!("Five confirmed years are below the advertised minimum.");
     let mut other_binding = binding.clone();
@@ -520,4 +560,76 @@ fn attributed_interpretation_can_assess_unseen_paraphrases_under_reviewed_scope(
         semantic::merge(baseline, proposal, plan.semantic.as_ref().unwrap()).status,
         Status::NeedsReview
     );
+}
+
+#[test]
+fn corroborated_french_prose_supports_alternatives_and_a_condition_specific_waiver() {
+    let market = bakery();
+    let (mut plan, facts) = plan(&market);
+    let binding = binding();
+    let advert = "<h2>Dans le fournil</h2><p>Notre atelier prépare du pain pour le quartier. Comptez entre 18 et 24 heures par semaine.</p>
+        <p>Secteur : boulangerie</p><h2>Le travail ensemble</h2>
+        <p>Pour parler dans le fournil, le français ou l’italien convient. La pratique du levain est appréciée.</p>
+        <p>Pour ce poste, aucun permis de conduire n’est exigé.</p>";
+    let source = observation(&market, advert.into(), binding.verification_id);
+    plan.coverage.obligation_markers.push("convient".into());
+    plan.semantic = Some(serde_json::from_value(serde_json::json!({
+        "connectionId": Uuid::new_v4(), "connectionGeneration": Uuid::new_v4(),
+        "permission":"delegate", "criteria":["hours","language","sourdough","driving"], "maxInterpretations":2,
+        "sourceRules":[
+            {"key":"hours","reading":"offer",
+             "phrase":{"kind":"capture","prefix":"Comptez entre ","suffix":"."},
+             "valueAliases":{"18 et 24 heures par semaine":"18 à 24 heures par semaine"}},
+            {"key":"language","reading":"required",
+             "phrase":{"kind":"capture","prefix":"Pour parler dans le fournil, ","suffix":" convient."}},
+            {"key":"driving","reading":"waived",
+             "phrase":{"kind":"exact","text":"Pour ce poste, aucun permis de conduire n’est exigé.","value":null}}
+        ]
+    })).unwrap());
+    let id = Uuid::new_v4();
+    let baseline = evaluate(id, binding.clone(), &plan, Some(&source), &facts, &[]).unwrap();
+    assert_eq!(baseline.status, Status::NeedsReview);
+    let input = semantic::ReviewInput::new(&plan, &source, &facts).unwrap();
+    let context = input.context();
+    let passages = context["passages"].as_array().unwrap();
+    let passage = |needle: &str| {
+        passages
+            .iter()
+            .position(|row| row["text"].as_str().unwrap().contains(needle))
+            .unwrap()
+    };
+    let response = serde_json::json!({"complete":true,"unresolved":[],"entries":[
+        {"key":"hours","reading":"offer","outcome":"match","value":"18 à 24 heures par semaine",
+         "reason":"The hours overlap.","posting":[passage("Comptez entre")],"profile":[]},
+        {"key":"language","reading":"required","outcome":"match","value":"le français ou l’italien",
+         "reason":"Italian is a stated alternative.","posting":[passage("Pour parler")],
+         "profile":[{"fact":0,"quote":"Langue de travail confirmée : l’italien"}]},
+        {"key":"sourdough","reading":"preferred","outcome":"gap","value":"du levain",
+         "reason":"The confirmed practice is pastry.","posting":[passage("est appréciée")],
+         "profile":[{"fact":1,"quote":"Pratique confirmée : la pâtisserie"}]},
+        {"key":"driving","reading":"waived","outcome":"match","value":null,
+         "reason":"The posting expressly waives a driving licence.","posting":[passage("aucun permis")],"profile":[]}
+    ]});
+    let proposal = input.attribute(id, &response.to_string()).unwrap();
+    let qualified = semantic::merge(baseline, proposal, plan.semantic.as_ref().unwrap());
+    assert_eq!(qualified.status, Status::Eligible);
+    assert_eq!(qualified.findings[4].reason, Reason::Waived);
+    assert!(
+        qualified
+            .eligible(&binding, 30, 11, &plan, &source, &facts)
+            .is_some()
+    );
+
+    let mut incorrectly_complete = response.clone();
+    incorrectly_complete["entries"]
+        .as_array_mut()
+        .unwrap()
+        .remove(1);
+    let baseline = evaluate(id, binding.clone(), &plan, Some(&source), &facts, &[]).unwrap();
+    let proposal = input
+        .attribute(id, &incorrectly_complete.to_string())
+        .unwrap();
+    let held = semantic::merge(baseline, proposal, plan.semantic.as_ref().unwrap());
+    assert_eq!(held.status, Status::NeedsReview);
+    assert!(held.holds.contains(&Reason::UncoveredRequirements));
 }

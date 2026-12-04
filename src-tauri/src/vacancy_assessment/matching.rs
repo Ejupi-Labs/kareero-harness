@@ -261,6 +261,7 @@ pub(crate) enum Reason {
     ChangedProfile,
     SemanticInterpretation,
     SemanticReview,
+    SemanticEvidenceUnverified,
 }
 
 impl Reason {
@@ -283,6 +284,9 @@ impl Reason {
                 "The configured model proposed a supported interpretation."
             }
             Self::SemanticReview => "The proposed interpretation needs your review.",
+            Self::SemanticEvidenceUnverified => {
+                "The cited evidence does not establish this condition and comparison."
+            }
         }
     }
 }
@@ -445,7 +449,30 @@ impl Decision {
             return None;
         }
         let version = self.observation.as_ref()?;
-        (version == &ObservationVersion::from(latest)).then(|| Eligibility {
+        if version != &ObservationVersion::from(latest) {
+            return None;
+        }
+        if let Some(proposal) = &self.interpretation {
+            let input = semantic::ReviewInput::new(plan, latest, facts)?;
+            if !input.rechecks(proposal, self.assessment_id) {
+                return None;
+            }
+            let baseline = evaluate(
+                self.assessment_id,
+                self.binding.clone(),
+                plan,
+                Some(latest),
+                facts,
+                &[],
+            )
+            .ok()?;
+            if semantic::merge(baseline, proposal.clone(), plan.semantic.as_ref()?).status
+                != Status::Eligible
+            {
+                return None;
+            }
+        }
+        Some(Eligibility {
             goal_id: self.binding.goal_id,
             assessment_id: self.assessment_id,
             vacancy_source_identity: version.identity.clone(),
@@ -643,13 +670,14 @@ fn compare_facts(
     phrases: &[ClausePattern],
     exhaustive: bool,
     facts: &[&ProfileFact],
+    uses_line: impl Fn(&ProfileFact, &str) -> bool,
 ) -> (Reason, Vec<Citation>) {
     let mut answers = Vec::new();
     for fact in facts {
         for line in fact
             .contribution
             .lines()
-            .filter(|line| line.len() <= MAX_QUOTE)
+            .filter(|line| line.len() <= MAX_QUOTE && uses_line(fact, line))
         {
             for phrase in phrases {
                 if let Some(raw) = phrase.capture(line) {
@@ -762,8 +790,14 @@ fn employer(
         }
         Some((_, Requirement::Waived, _)) => Reason::Waived,
         Some((_, Requirement::Value(_, required), _)) => {
-            let (outcome, proofs) =
-                compare_facts(required, values, fact_phrases, *fact_exhaustive, facts);
+            let (outcome, proofs) = compare_facts(
+                required,
+                values,
+                fact_phrases,
+                *fact_exhaustive,
+                facts,
+                |_, _| true,
+            );
             citations.extend(proofs);
             outcome
         }
@@ -787,12 +821,12 @@ fn contains_marker(sentence: &str, marker: &str) -> bool {
     })
 }
 
-fn coverage(
+fn coverage<'a, 'b>(
     source: &OfficialObservation,
     plan: &MatchingPlan,
-    sentences: &[Sentence<'_>],
+    sentences: &'a [Sentence<'b>],
     found_section: bool,
-) -> (bool, Vec<Citation>) {
+) -> (bool, Vec<&'a Sentence<'b>>) {
     let mut complete = source.text_complete && found_section;
     let mut substantive = false;
     let mut explicitly_empty = false;
@@ -872,9 +906,7 @@ fn coverage(
             });
         if marker || sentence.in_requirements && !known_offer || !matches.is_empty() {
             complete = false;
-            if unresolved.len() < 4 && sentence.quote.len() <= MAX_QUOTE {
-                unresolved.push(sentence.cite(source));
-            }
+            unresolved.push(sentence);
         }
     }
     (
@@ -948,6 +980,12 @@ pub(crate) fn evaluate(
             .collect::<Vec<_>>();
         let (sentences, found_section) = sentences(source, &plan.coverage);
         let (complete, unresolved) = coverage(source, plan, &sentences, found_section);
+        let unresolved = unresolved
+            .into_iter()
+            .filter(|sentence| sentence.quote.len() <= MAX_QUOTE)
+            .take(4)
+            .map(|sentence| sentence.cite(source))
+            .collect();
         if !complete {
             holds.push(Reason::UncoveredRequirements);
         }

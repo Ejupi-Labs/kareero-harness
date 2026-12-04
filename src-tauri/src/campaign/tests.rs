@@ -263,6 +263,225 @@ fn verified_vacancy_assessment_reopens_and_guards_the_document_handoff() {
     });
 }
 
+#[test]
+fn legacy_semantic_eligibility_reopens_for_history_but_cannot_adopt_or_claim() {
+    use crate::{
+        profile_fact_store::ProfileFactStore,
+        profile_facts::{ConfirmationInput, ConfirmationResult},
+        vacancy_assessment::matching::AssessmentBinding,
+    };
+    use provider_connections::{
+        config::{ProviderConnection, ProviderRoute},
+        greenhouse::{PostingObservation, VerifyOutcome},
+    };
+
+    tauri::async_runtime::block_on(async {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let at = now();
+        let goal_id = Uuid::new_v4();
+        GoalStore::new(root)
+            .create_goal(crate::goals::CreateGoalInput {
+                id: goal_id.to_string(),
+                title: "Synthetic operations goal".into(),
+                aim: None,
+            })
+            .unwrap();
+        let model = ProviderConnection {
+            id: Uuid::new_v4(),
+            generation: Uuid::new_v4(),
+            route: ProviderRoute::LocalServer {
+                port: 43210,
+                model: "synthetic-review".into(),
+            },
+        };
+        ProviderStore::open(&root.join(CATALOG))
+            .unwrap()
+            .save(&model, None)
+            .unwrap();
+        let fact_line = "Confirmed operations experience: 5 years";
+        let ConfirmationResult::Committed { current_fact, .. } = ProfileFactStore::new(root)
+            .confirm(ConfirmationInput {
+                request_id: Uuid::new_v4().to_string(),
+                fact_id: None,
+                expected_revision: None,
+                kind: "employment".into(),
+                contribution: fact_line.into(),
+                source: "Synthetic confirmed work history".into(),
+            })
+            .unwrap()
+        else {
+            panic!("fixture fact must be committed");
+        };
+        let source_url = "https://boards.greenhouse.io/synthetic/jobs/42";
+        let requirement =
+            "Come with a minimum of 4 years spent keeping production services running.";
+        let bonus = "Linux exposure is a bonus.";
+
+        for legacy in [true, false] {
+            let campaign_id = Uuid::new_v4();
+            let mut input = review_input(
+                goal_id,
+                campaign_id,
+                "operations",
+                "boards.greenhouse.io",
+                at,
+            );
+            let mut plan = json!({
+                "criteria":[{"key":"experience","label":"Operations experience","mode":"required",
+                    "rule":{"kind":"employer","clauses":[{"force":"required","phrase":{
+                        "kind":"capture","prefix":"We require at least ","suffix":" of operations experience."}}],
+                        "factPhrases":[{"kind":"capture","prefix":"Confirmed operations experience: ","suffix":""}],
+                        "factExhaustive":true,"values":{"kind":"number","unit":"years"}}}],
+                "selectedFacts":[{"id":current_fact.id,"revision":current_fact.revision}],
+                "unknownEvidence":"ask","coverage":{"headings":["Requirements"],"obligationMarkers":["minimum"],
+                    "contextSentences":[],"noRequirementsSentences":["None"]},
+                "semantic":{"connectionId":model.id,"connectionGeneration":model.generation,
+                    "permission":"delegate","criteria":["experience"],"maxInterpretations":1}
+            });
+            if !legacy {
+                plan["semantic"]["sourceRules"] = json!([{
+                    "key":"experience","reading":"required","phrase":{"kind":"capture",
+                    "prefix":"Come with a minimum of ","suffix":" spent keeping production services running."}
+                }]);
+            }
+            input.matching = Some(stored(&plan.to_string()).unwrap());
+            authorize_plan(root, input, at);
+            let attempt = run_due(
+                root,
+                RunDue { version: 1 },
+                || at,
+                accept,
+                |_| async {
+                    completed(vec![Lead {
+                        source_url: source_url.into(),
+                        title: "Synthetic technical vacancy".into(),
+                    }])
+                },
+            )
+            .await
+            .unwrap();
+            let operation_id: Uuid = stored(&attempt["operationId"].to_string()).unwrap();
+            let verification = verify::execute(root, stored(&json!({
+                "version":1,"campaignId":campaign_id,"operationId":operation_id,"sourceUrl":source_url,
+                "allowedHosts":["boards.greenhouse.io","boards-api.greenhouse.io"]
+            }).to_string()).unwrap(), || at, |_| async {
+                VerifyOutcome::Verified(Box::new(PostingObservation {
+                    source_url: source_url.into(),
+                    api_url: "https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/42".into(),
+                    tenant: "synthetic".into(), posting_id: "42".into(),
+                    title: "Synthetic technical vacancy".into(), company_name: None, location: None,
+                    content: format!("<h2>Keeping service running</h2><p>{requirement} {bonus}</p>"),
+                    response_sha256: "d".repeat(64), contact_hints: Vec::new(), reported_posting_url: None,
+                }))
+            }).await.unwrap();
+            let verification_id: Uuid =
+                stored(&verification["verificationId"].to_string()).unwrap();
+            let assessment_id = Uuid::new_v4();
+            let assess = || {
+                stored::<matching::Assess>(&json!({
+                "version":1,"campaignId":campaign_id,"requestId":assessment_id,"expectedRevision":1,
+                "operationId":operation_id,"verificationId":verification_id
+            }).to_string()).unwrap()
+            };
+            let get = || {
+                stored::<matching::Get>(
+                    &json!({
+                        "version":1,"campaignId":campaign_id,"assessmentId":assessment_id
+                    })
+                    .to_string(),
+                )
+                .unwrap()
+            };
+
+            if legacy {
+                let mut old = matching::assess(root, assess(), at).unwrap();
+                assert_eq!(old["assessment"]["status"], "needs_review");
+                old["semanticState"] = json!("completed");
+                old["assessment"]["status"] = json!("eligible");
+                old["assessment"]["holds"] = json!([]);
+                old["assessment"]["unresolvedCitations"] = json!([]);
+                {
+                    let mut db = open(root, false).unwrap().unwrap();
+                    let tx = db.transaction().unwrap();
+                    let observation = verify::load_for_matching(
+                        &tx,
+                        &AssessmentBinding {
+                            campaign_id,
+                            revision: 1,
+                            goal_id,
+                            operation_id,
+                            verification_id,
+                        },
+                    )
+                    .unwrap()
+                    .unwrap();
+                    let start = observation.text.find(bonus).unwrap();
+                    let citation = json!({"kind":"source_text","verificationId":verification_id,
+                        "textSha256":observation.text_sha256,"span":{"start":start,"end":start + bonus.len()},
+                        "quote":bonus});
+                    old["assessment"]["findings"][0]["reason"] = json!("semantic_interpretation");
+                    old["assessment"]["findings"][0]["citations"] = json!([citation.clone()]);
+                    let finding = &mut old["assessment"]["findings"][0]["finding"];
+                    finding["origin"] =
+                        json!("Attributed model interpretation of the official observation");
+                    finding["outcome"] = json!("match");
+                    finding["reason"] =
+                        json!("The configured model proposed a supported interpretation.");
+                    finding["followUp"] = Value::Null;
+                    old["assessment"]["interpretation"] = json!({
+                        "operationId":assessment_id,"connectionId":model.id,"connectionGeneration":model.generation,
+                        "coverageComplete":true,"entries":[{"key":"experience","reading":"waived",
+                        "outcome":"match","value":null,"reason":"The cited bonus supposedly waives experience.",
+                        "citations":[citation]}],"unresolved":[]
+                    });
+                    tx.execute(
+                        "UPDATE requests SET receipt=?2 WHERE id=?1",
+                        params![assessment_id.to_string(), old.to_string()],
+                    )
+                    .unwrap();
+                    tx.commit().unwrap();
+                }
+                assert_eq!(matching::get(root, get()).unwrap(), old);
+                assert_eq!(
+                    matching::handoff(root, get()),
+                    Err(Error::ReviewUnavailable)
+                );
+                assert_eq!(matching::adopt(root, get()), Err(Error::ReviewUnavailable));
+                assert_eq!(
+                    with_eligible_vacancy(root, campaign_id, assessment_id, |_, _| -> Result<()> {
+                        panic!("legacy receipt reached the claim consumer")
+                    }),
+                    Err(Error::ReviewUnavailable)
+                );
+                assert_eq!(matching::get(root, get()).unwrap(), old);
+                continue;
+            }
+
+            let qualified = matching::assess_semantic(root, assess(), || at, |_| Ok(()), |_, data| async move {
+                let passage = data["passages"].as_array().unwrap().iter().position(|row| row["text"] == requirement).unwrap();
+                assert_eq!(data["facts"][0]["contribution"], fact_line);
+                Ok(json!({"complete":true,"unresolved":[],"entries":[{
+                    "key":"experience","reading":"required","outcome":"match","value":"4 years",
+                    "reason":"The confirmed five years satisfy the advertised minimum.","posting":[passage],
+                    "profile":[{"fact":0,"quote":fact_line}]
+                }]}).to_string())
+            }).await.unwrap();
+            assert_eq!(qualified["assessment"]["status"], "eligible");
+            assert_eq!(matching::get(root, get()).unwrap(), qualified);
+            assert!(matching::handoff(root, get()).is_ok());
+            assert!(matching::adopt(root, get()).is_ok());
+            assert_eq!(
+                with_eligible_vacancy(root, campaign_id, assessment_id, |eligibility, _| {
+                    Ok(eligibility.interpretation_id)
+                })
+                .unwrap(),
+                Some(assessment_id)
+            );
+        }
+    });
+}
+
 fn authorize_plan(root: &Path, input: Review, at: i64) -> Uuid {
     let campaign = input.campaign_id;
     let receipt = review(root, input, at, accept).unwrap();
