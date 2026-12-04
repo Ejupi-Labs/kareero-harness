@@ -76,6 +76,8 @@ For CLI use, the supplied inspection UUID and digest are a caller-held correlati
 
 The initial read-only Tauri bodies proposed for registration are `list_career_documents({input:{before:string|null}})`, `check_career_document_import({input:{operationId,token,contentDigest}})` and `preview_career_history({input:{fileVersionId,contentDigest,mapping}})`. They resolve the bundled main window's app-local profile in native code and never accept a source path or raw file bytes. The check returns `saved` with its exact receipt or `not_observed`; `not_observed` is not a no-write or retry grant. The history body returns the checked batch as local preview, not a coordinator preview token or staged result. Registration, capability and the coordinator remain separately owned and are required before these bodies are reachable.
 
+The initial mounted desktop adapter may use those registered reads to show a paged local library, with an explicit notice that file selection in the view is not yet available. It must not simulate the picker or an import, or interpret `not_observed` as permission to repeat. The local CLI is the separate explicit file-selection path until the native picker and coordinator are joined. The shell owner retains route mounting and return focus.
+
 ## Explicit import and preview
 
 - **Select**: the person chooses individual files or a supported archive through a native chooser. The runtime returns opaque handles, limited safe display metadata and capability/format availability. No recursive implicit crawl or unrelated file access.
