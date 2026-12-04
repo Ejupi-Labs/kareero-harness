@@ -68,6 +68,23 @@ pub enum PartialReason {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum FinalMessagePhase {
+    FinalAnswer,
+    Unspecified,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PartialValidation {
+    pub phase: FinalMessagePhase,
+    pub commentary_messages: u16,
+    pub output_text: u16,
+    pub citations: u16,
+    pub outside_scope: u16,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EnvelopeState {
     Consistent,
     Conflict,
@@ -168,6 +185,10 @@ pub struct ResponseDiagnostic {
     /// Set only after the new partial-result validation has completed.
     #[serde(default)]
     pub partial_reason: Option<PartialReason>,
+    /// Produced only after final-message citation validation; older receipts
+    /// do not acquire this marker on deserialization.
+    #[serde(default)]
+    pub partial_validation: Option<PartialValidation>,
     pub counts: Counts,
     pub provider_error_present: bool,
     /// None means an older diagnostic did not record envelope consistency.
@@ -194,7 +215,10 @@ impl ResponseDiagnostic {
     /// Only an envelope gate; the caller must also validate the receipt,
     /// authority, lead and approved source before any source read.
     pub fn envelope_allows_source_read(&self) -> bool {
-        self.partial_reason.is_none() && self.consistent_envelope()
+        self.partial_reason.is_none()
+            && self.partial_validation.is_none()
+            && self.consistent_envelope()
+            && self.counts.malformed_urls == 0
     }
 
     fn consistent_envelope(&self) -> bool {
@@ -202,13 +226,16 @@ impl ResponseDiagnostic {
             && self.envelope_state == Some(EnvelopeState::Consistent)
             && self.incomplete_reason == IncompleteReason::Missing
             && !self.provider_error_present
-            && self.counts.malformed_urls == 0
             && self.reason.is_none()
     }
 
     /// The caller must additionally validate the persisted partial outcome,
     /// original reviewed budget, retained lead and source authorization.
     pub fn partial_allows_source_read(&self, reason: PartialReason, max_web_calls: u8) -> bool {
+        let Some(final_validation) = &self.partial_validation else {
+            return false;
+        };
+        let expected_messages = final_validation.commentary_messages.checked_add(1);
         self.consistent_envelope()
             && self.partial_reason == Some(reason)
             && (1..=8).contains(&max_web_calls)
@@ -223,15 +250,17 @@ impl ResponseDiagnostic {
                 .web_completed
                 .checked_add(self.counts.web_searching)
                 == Some(self.counts.web_calls)
-            && self.counts.assistant_messages == 1
+            && expected_messages == Some(self.counts.assistant_messages)
             && self.counts.other_messages == 0
-            && self.counts.message_completed == 1
+            && expected_messages == Some(self.counts.message_completed)
             && self.counts.message_other_status == 0
-            && self.counts.malformed_citations == 0
-            && self.counts.offset_invalid == 0
-            && self.counts.citation == self.counts.offset_scalar_valid
             && self.counts.refusals == 0
-            && self.counts.output_text > 0
+            && final_validation.output_text > 0
+            && final_validation.output_text <= self.counts.output_text
+            && final_validation.citations <= self.counts.citation
+            && final_validation.outside_scope <= final_validation.citations
+            && (final_validation.phase == FinalMessagePhase::FinalAnswer
+                || final_validation.commentary_messages == 0)
             && matches!(
                 self.model_relation,
                 ModelRelation::Exact | ModelRelation::KnownAlias
