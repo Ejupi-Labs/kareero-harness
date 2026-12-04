@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     config::{ProviderConnection, ProviderRoute, ProviderStore},
+    discovery_diagnostics::{self, InvalidReason, ResponseDiagnostic},
     generation,
     vault::{SecretRef, Vault},
 };
@@ -61,6 +62,7 @@ pub enum DiscoveryOutcome {
         leads: Vec<Lead>,
         model: String,
         usage: Option<ObservedUsage>,
+        diagnostic: ResponseDiagnostic,
     },
     /// Invalid request, unsupported/disconnected route, vault or local setup failure.
     NotDispatched,
@@ -69,7 +71,7 @@ pub enum DiscoveryOutcome {
     /// The provider refused this attempt; this never authorizes a retry.
     Rejected { reason: RejectionReason },
     /// A successful HTTP response was not a complete, usable hosted search.
-    InvalidResponse,
+    InvalidResponse { diagnostic: ResponseDiagnostic },
 }
 
 fn valid_domain(domain: &str) -> bool {
@@ -153,16 +155,28 @@ fn parse_response(
     requested_model: &str,
 ) -> DiscoveryOutcome {
     let Ok(data) = serde_json::from_slice::<Value>(bytes) else {
-        return DiscoveryOutcome::InvalidResponse;
+        return DiscoveryOutcome::InvalidResponse {
+            diagnostic: ResponseDiagnostic::rejected(InvalidReason::MalformedJson),
+        };
+    };
+    let diagnostic = discovery_diagnostics::project(
+        &data,
+        route,
+        requested_model,
+        &request.allowed_domains,
+        allowed_url,
+    );
+    let invalid = |reason| DiscoveryOutcome::InvalidResponse {
+        diagnostic: diagnostic.clone().fail(reason),
     };
     if data["status"] != "completed" {
-        return DiscoveryOutcome::InvalidResponse;
+        return invalid(InvalidReason::ProviderStatus);
     }
     let Some(model) = data["model"]
         .as_str()
         .filter(|model| generation::matches_model(route, requested_model, model))
     else {
-        return DiscoveryOutcome::InvalidResponse;
+        return invalid(InvalidReason::ModelIdentity);
     };
     let usage = if data["usage"].is_null() {
         None
@@ -172,10 +186,10 @@ fn parse_response(
             data["usage"]["output_tokens"].as_u64(),
             data["usage"]["total_tokens"].as_u64(),
         ) else {
-            return DiscoveryOutcome::InvalidResponse;
+            return invalid(InvalidReason::Usage);
         };
         if input_tokens.checked_add(output_tokens) != Some(total_tokens) {
-            return DiscoveryOutcome::InvalidResponse;
+            return invalid(InvalidReason::Usage);
         }
         Some(ObservedUsage {
             input_tokens,
@@ -184,7 +198,7 @@ fn parse_response(
         })
     };
     let Some(output) = data["output"].as_array() else {
-        return DiscoveryOutcome::InvalidResponse;
+        return invalid(InvalidReason::OutputMissing);
     };
     let mut search_calls = 0usize;
     let mut texts = 0usize;
@@ -194,23 +208,27 @@ fn parse_response(
             Some("web_search_call") if item["status"] == "completed" => {
                 search_calls += 1;
                 if search_calls > 1 {
-                    return DiscoveryOutcome::InvalidResponse;
+                    return invalid(InvalidReason::ToolCount);
                 }
             }
-            Some("web_search_call") => return DiscoveryOutcome::InvalidResponse,
+            Some("web_search_call") => return invalid(InvalidReason::ToolIncomplete),
             Some("message") if item["role"] == "assistant" && item["status"] == "completed" => {
                 let Some(content) = item["content"].as_array() else {
-                    return DiscoveryOutcome::InvalidResponse;
+                    return invalid(InvalidReason::MessageShape);
                 };
                 for part in content {
+                    if part["type"] == "refusal" {
+                        return invalid(InvalidReason::Refusal);
+                    }
                     if part["type"] != "output_text" {
-                        return DiscoveryOutcome::InvalidResponse;
+                        return invalid(InvalidReason::ContentShape);
                     }
                     let Some(text) = part["text"].as_str() else {
-                        return DiscoveryOutcome::InvalidResponse;
+                        return invalid(InvalidReason::ContentShape);
                     };
+                    let scalar_len = text.chars().count() as u64;
                     let Some(annotations) = part["annotations"].as_array() else {
-                        return DiscoveryOutcome::InvalidResponse;
+                        return invalid(InvalidReason::AnnotationShape);
                     };
                     texts += 1;
                     for annotation in annotations {
@@ -223,15 +241,15 @@ fn parse_response(
                             annotation["start_index"].as_u64(),
                             annotation["end_index"].as_u64(),
                         ) else {
-                            return DiscoveryOutcome::InvalidResponse;
+                            return invalid(InvalidReason::AnnotationShape);
                         };
                         if title.trim().is_empty()
                             || title.len() > 512
                             || title.chars().any(char::is_control)
                             || start >= end
-                            || end > text.chars().count() as u64
+                            || end > scalar_len
                         {
-                            return DiscoveryOutcome::InvalidResponse;
+                            return invalid(InvalidReason::Citation);
                         }
                         if allowed_url(url, &request.allowed_domains)
                             && !leads.iter().any(|lead| lead.source_url == url)
@@ -246,16 +264,21 @@ fn parse_response(
                 }
             }
             Some("reasoning") => {}
-            _ => return DiscoveryOutcome::InvalidResponse,
+            Some("message") => return invalid(InvalidReason::MessageShape),
+            _ => return invalid(InvalidReason::UnexpectedOutputItem),
         }
     }
-    if search_calls != 1 || texts == 0 {
-        return DiscoveryOutcome::InvalidResponse;
+    if search_calls != 1 {
+        return invalid(InvalidReason::ToolCount);
+    }
+    if texts == 0 {
+        return invalid(InvalidReason::TextMissing);
     }
     DiscoveryOutcome::Completed {
         leads,
         model: model.to_owned(),
         usage,
+        diagnostic,
     }
 }
 
@@ -366,7 +389,9 @@ where
         .content_length()
         .is_some_and(|size| size > MAX_RESPONSE as u64)
     {
-        return DiscoveryOutcome::InvalidResponse;
+        return DiscoveryOutcome::InvalidResponse {
+            diagnostic: ResponseDiagnostic::rejected(InvalidReason::ResponseTooLarge),
+        };
     }
     let mut bytes = Vec::new();
     loop {
@@ -374,7 +399,11 @@ where
             Ok(Some(chunk)) if chunk.len() <= MAX_RESPONSE.saturating_sub(bytes.len()) => {
                 bytes.extend_from_slice(&chunk)
             }
-            Ok(Some(_)) => return DiscoveryOutcome::InvalidResponse,
+            Ok(Some(_)) => {
+                return DiscoveryOutcome::InvalidResponse {
+                    diagnostic: ResponseDiagnostic::rejected(InvalidReason::ResponseTooLarge),
+                };
+            }
             Ok(None) => break,
             Err(_) => return DiscoveryOutcome::Uncertain,
         }
@@ -450,54 +479,52 @@ mod tests {
                 "gpt-6.2-sol",
             )
         };
-        assert_eq!(
-            parse(&response()),
-            DiscoveryOutcome::Completed {
-                leads: vec![Lead {
-                    source_url: "https://jobs.example.org/fixture".into(),
-                    title: "Synthetic posting".into()
-                }],
-                model: "gpt-6.2-sol".into(),
-                usage: Some(ObservedUsage {
-                    input_tokens: 20,
-                    output_tokens: 10,
-                    total_tokens: 30
-                })
-            }
+        assert!(
+            matches!(parse(&response()), DiscoveryOutcome::Completed { leads, model, usage: Some(ObservedUsage { input_tokens: 20, output_tokens: 10, total_tokens: 30 }), diagnostic } if leads.len() == 1 && model == "gpt-6.2-sol" && diagnostic.reason.is_none())
         );
         let mut sample = response();
         sample["output"][0]["status"] = json!("in_progress");
-        assert_eq!(parse(&sample), DiscoveryOutcome::InvalidResponse);
+        assert!(
+            matches!(parse(&sample), DiscoveryOutcome::InvalidResponse { diagnostic } if diagnostic.reason == Some(InvalidReason::ToolIncomplete))
+        );
         let mut sample = response();
         sample["output"][0]["type"] = json!("reasoning");
-        assert_eq!(parse(&sample), DiscoveryOutcome::InvalidResponse);
+        assert!(
+            matches!(parse(&sample), DiscoveryOutcome::InvalidResponse { diagnostic } if diagnostic.reason == Some(InvalidReason::ToolCount))
+        );
         let mut sample = response();
         sample["output"]
             .as_array_mut()
             .unwrap()
             .push(json!({"type":"web_search_call","status":"completed"}));
-        assert_eq!(parse(&sample), DiscoveryOutcome::InvalidResponse);
+        assert!(
+            matches!(parse(&sample), DiscoveryOutcome::InvalidResponse { diagnostic } if diagnostic.reason == Some(InvalidReason::ToolCount))
+        );
         let mut sample = response();
         sample["model"] = json!("different-model");
-        assert_eq!(parse(&sample), DiscoveryOutcome::InvalidResponse);
+        assert!(
+            matches!(parse(&sample), DiscoveryOutcome::InvalidResponse { diagnostic } if diagnostic.reason == Some(InvalidReason::ModelIdentity))
+        );
         let fourth = ProviderRoute::OpenAiApi {
             model: "synthetic-model-2026-01-01".into(),
             credential_ref: SecretRef::fresh().id(),
         };
         let mut sample = response();
         sample["model"] = json!("different-model-2026-01-01");
-        assert_eq!(
+        assert!(matches!(
             parse_response(
                 sample.to_string().as_bytes(),
                 &request,
                 &fourth,
                 "synthetic-model-2026-01-01"
             ),
-            DiscoveryOutcome::InvalidResponse
-        );
+            DiscoveryOutcome::InvalidResponse { diagnostic } if diagnostic.reason == Some(InvalidReason::ModelIdentity)
+        ));
         let mut sample = response();
         sample["output"][1]["content"][0]["annotations"][0]["end_index"] = json!(999);
-        assert_eq!(parse(&sample), DiscoveryOutcome::InvalidResponse);
+        assert!(
+            matches!(parse(&sample), DiscoveryOutcome::InvalidResponse { diagnostic } if diagnostic.reason == Some(InvalidReason::Citation))
+        );
         let mut sample = response();
         sample["output"][1]["content"][0]["annotations"] = json!([]);
         assert!(
@@ -511,7 +538,9 @@ mod tests {
         );
         let mut sample = response();
         sample["usage"]["total_tokens"] = json!(99);
-        assert_eq!(parse(&sample), DiscoveryOutcome::InvalidResponse);
+        assert!(
+            matches!(parse(&sample), DiscoveryOutcome::InvalidResponse { diagnostic } if diagnostic.reason == Some(InvalidReason::Usage))
+        );
         assert!(!allowed_url(
             "http://example.org/a",
             &request.allowed_domains
@@ -521,6 +550,160 @@ mod tests {
             &request.allowed_domains
         ));
         assert!(!allowed_url("https://127.0.0.1/a", &[]));
+    }
+
+    #[test]
+    fn diagnostics_are_closed_content_free_and_keep_the_actual_reason() {
+        use crate::discovery_diagnostics::{
+            IncompleteReason, ModelRelation, ProviderStatus, Tier, UsageState,
+        };
+        let (connection, _, request) = setup();
+        let parse = |value: &Value| {
+            parse_response(
+                value.to_string().as_bytes(),
+                &request,
+                &connection.route,
+                "gpt-6.2-sol",
+            )
+        };
+        let diag = |outcome| match outcome {
+            DiscoveryOutcome::InvalidResponse { diagnostic } => diagnostic,
+            _ => panic!("expected invalid response"),
+        };
+        let mut sample = response();
+        sample["status"] = json!("incomplete");
+        sample["incomplete_details"] = json!({"reason":"max_output_tokens"});
+        sample["service_tier"] = json!("priority");
+        sample["error"] = json!({"message":"PRIVATE_ERROR_SENTINEL"});
+        sample["output"][1]["content"][0]["text"] = json!("PRIVATE_TEXT_SENTINEL");
+        let d = diag(parse(&sample));
+        assert_eq!(d.reason, Some(InvalidReason::ProviderStatus));
+        assert_eq!(d.provider_status, ProviderStatus::Incomplete);
+        assert_eq!(d.incomplete_reason, IncompleteReason::MaxOutputTokens);
+        assert_eq!(d.model_relation, ModelRelation::Exact);
+        assert_eq!(d.tier, Tier::Priority);
+        assert!(d.provider_error_present);
+        assert_eq!(d.usage_state, UsageState::Valid);
+        assert_eq!(d.usage.as_ref().unwrap().total_tokens, 30);
+        let encoded = serde_json::to_string(&d).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ResponseDiagnostic>(&encoded).unwrap(),
+            d
+        );
+        let mut unknown: Value = serde_json::from_str(&encoded).unwrap();
+        unknown["privateUnknown"] = json!("UNSAFE");
+        assert!(serde_json::from_value::<ResponseDiagnostic>(unknown).is_err());
+        let mut unknown: Value = serde_json::from_str(&encoded).unwrap();
+        unknown["counts"]["extra"] = json!(1);
+        assert!(serde_json::from_value::<ResponseDiagnostic>(unknown).is_err());
+        let mut unknown: Value = serde_json::from_str(&encoded).unwrap();
+        unknown["usage"]["extra"] = json!(1);
+        assert!(serde_json::from_value::<ResponseDiagnostic>(unknown).is_err());
+        for secret in [
+            "PRIVATE_TEXT_SENTINEL",
+            "PRIVATE_ERROR_SENTINEL",
+            "example.org",
+            "Synthetic posting",
+            "gpt-6.2-sol",
+        ] {
+            assert!(!encoded.contains(secret));
+        }
+
+        let mut cases: Vec<(Value, InvalidReason)> = Vec::new();
+        let mut v = response();
+        v["model"] = json!("other-model");
+        cases.push((v, InvalidReason::ModelIdentity));
+        let mut v = response();
+        v["usage"]["total_tokens"] = json!(999);
+        cases.push((v, InvalidReason::Usage));
+        let mut v = response();
+        v["output"] = Value::Null;
+        cases.push((v, InvalidReason::OutputMissing));
+        let mut v = response();
+        v["output"][0]["status"] = json!("searching");
+        let searching = diag(parse(&v));
+        assert_eq!(
+            (
+                searching.counts.web_calls,
+                searching.counts.web_searching,
+                searching.counts.web_completed
+            ),
+            (1, 1, 0)
+        );
+        cases.push((v, InvalidReason::ToolIncomplete));
+        let mut v = response();
+        v["output"].as_array_mut().unwrap().remove(0);
+        cases.push((v, InvalidReason::ToolCount));
+        let mut v = response();
+        v["output"][1]["role"] = json!("user");
+        cases.push((v, InvalidReason::MessageShape));
+        let mut v = response();
+        v["output"][1]["content"][0]["type"] = json!("refusal");
+        cases.push((v, InvalidReason::Refusal));
+        let mut v = response();
+        v["output"][1]["content"][0]["type"] = json!("unexpected");
+        cases.push((v, InvalidReason::ContentShape));
+        let mut v = response();
+        v["output"][1]["content"][0]["annotations"] = Value::Null;
+        cases.push((v, InvalidReason::AnnotationShape));
+        let mut v = response();
+        v["output"][1]["content"][0]["annotations"][0]["end_index"] = json!(999);
+        cases.push((v, InvalidReason::Citation));
+        let mut v = response();
+        v["output"][1]["content"] = json!([]);
+        cases.push((v, InvalidReason::TextMissing));
+        let mut v = response();
+        v["output"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"unknown_private_value"}));
+        cases.push((v, InvalidReason::UnexpectedOutputItem));
+        for (sample, reason) in cases {
+            assert_eq!(diag(parse(&sample)).reason, Some(reason));
+        }
+        let malformed = parse_response(
+            b"{private incomplete",
+            &request,
+            &connection.route,
+            "gpt-6.2-sol",
+        );
+        assert_eq!(diag(malformed).reason, Some(InvalidReason::MalformedJson));
+    }
+
+    #[test]
+    fn diagnostics_measure_unicode_offsets_without_weakening_validation() {
+        let (connection, _, request) = setup();
+        let mut sample = response();
+        sample["output"][1]["content"][0]["text"] = json!("🙂x");
+        sample["output"][1]["content"][0]["annotations"][0]["end_index"] = json!(3);
+        let outcome = parse_response(
+            sample.to_string().as_bytes(),
+            &request,
+            &connection.route,
+            "gpt-6.2-sol",
+        );
+        let DiscoveryOutcome::InvalidResponse { diagnostic } = outcome else {
+            panic!("must retain scalar validation")
+        };
+        assert_eq!(diagnostic.reason, Some(InvalidReason::Citation));
+        assert_eq!(
+            (
+                diagnostic.counts.offset_scalar_valid,
+                diagnostic.counts.offset_utf16_valid,
+                diagnostic.counts.offset_bytes_valid,
+                diagnostic.counts.offset_invalid
+            ),
+            (0, 1, 1, 1)
+        );
+        assert_eq!(
+            (
+                diagnostic.counts.web_calls,
+                diagnostic.counts.web_completed,
+                diagnostic.counts.assistant_messages,
+                diagnostic.counts.citation
+            ),
+            (1, 1, 1, 1)
+        );
     }
 
     #[tokio::test]
@@ -721,5 +904,38 @@ mod tests {
             }
         );
         assert!(!format!("{outcome:?}").contains("private-test-text"));
+    }
+
+    #[tokio::test]
+    async fn oversized_success_is_reported_without_reading_or_projecting_its_body() {
+        let (connection, vault, request) = setup();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut input = [0; 4096];
+            let _ = stream.read(&mut input).unwrap();
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 999999\r\nConnection: close\r\n\r\nprivate-response-text").unwrap();
+        });
+        let outcome = discover_with_transport(
+            connection,
+            &vault,
+            request,
+            move |client, mut wire| async move {
+                *wire.url_mut() = format!("http://{address}/v1/responses").parse().unwrap();
+                client.execute(wire).await
+            },
+        )
+        .await;
+        server.join().unwrap();
+        let DiscoveryOutcome::InvalidResponse { diagnostic } = outcome else {
+            panic!("expected invalid response")
+        };
+        assert_eq!(diagnostic.reason, Some(InvalidReason::ResponseTooLarge));
+        assert!(
+            !serde_json::to_string(&diagnostic)
+                .unwrap()
+                .contains("private-response-text")
+        );
     }
 }
