@@ -639,18 +639,25 @@ fn status(root: &Path, input: Status, at: i64) -> Result<Value> {
                     ("unavailable", true) => "rejected",
                     (state, _) => state,
                 };
-                    let prior_rejection = (status == "completed")
-                        .then(|| evidence.prior_response_rejection())
-                        .flatten();
-                    let (leads, postings) = if prior_rejection.is_some() {
-                        (&[][..], Vec::new())
+                    let prior_rejection = if status == "completed" {
+                        evidence.prior_response_rejection()
                     } else {
-                        (evidence.leads.as_slice(), evidence.postings.iter().map(verify::Receipt::view).collect())
+                        None
+                    };
+                    let verified = evidence.postings.iter().map(verify::Receipt::view).collect::<Vec<_>>();
+                    let (leads, postings, historical_postings) = if prior_rejection.is_some() {
+                        (&[][..], Vec::new(), verified)
+                    } else {
+                        (evidence.leads.as_slice(), verified, Vec::new())
                     };
                     let lead_rejection = prior_rejection.or(evidence.lead_rejection);
-                    Ok(json!({"operationId":id,"revision":revision,"startedAt":at,"status":scope,
-                        "leads":leads,"model":evidence.model,"usage":evidence.usage,"rejection":evidence.rejection,
-                        "discoveryDiagnostic":evidence.discovery_diagnostic,"leadRejection":lead_rejection,"postings":postings}))
+                    Ok(json!({
+                        "operationId": id, "revision": revision, "startedAt": at, "status": scope,
+                        "leads": leads, "model": evidence.model, "usage": evidence.usage,
+                        "rejection": evidence.rejection, "discoveryDiagnostic": evidence.discovery_diagnostic,
+                        "leadRejection": lead_rejection, "postings": postings,
+                        "historicalPostings": historical_postings
+                    }))
                 })
                 .collect::<Result<Vec<_>>>()?;
             let state = if uncertain {

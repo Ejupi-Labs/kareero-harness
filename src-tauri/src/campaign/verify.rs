@@ -285,12 +285,31 @@ mod tests {
             ] {
                 let campaign = Uuid::new_v4();
                 let operation = Uuid::new_v4();
+                let verification = Uuid::new_v4();
+                let response_digest = "d".repeat(64);
                 let mut archived = json!(Evidence {
                     leads: vec![Lead {
                         source_url: source.into(),
                         title: "Fixture lead".into(),
                     }],
                     discovery_diagnostic: diagnostic,
+                    postings: vec![Receipt {
+                        id: verification,
+                        approval: "c".repeat(64),
+                        source_url: source.into(),
+                        state: State::Verified,
+                        posting: Some(Posting {
+                            api_url: format!("https://{API_HOST}/v1/boards/example/jobs/42"),
+                            tenant: "example".into(),
+                            posting_id: "42".into(),
+                            title: "Fixture posting".into(),
+                            company_name: None,
+                            location: None,
+                            response_sha256: response_digest.clone(),
+                            content_sha256: "e".repeat(64),
+                            observed_at: 11,
+                        }),
+                    }],
                     ..Evidence::default()
                 });
                 if let Some(record) = archived["discoveryDiagnostic"].as_object_mut() {
@@ -326,6 +345,12 @@ mod tests {
                 assert_eq!(view["leadRejection"], reason);
                 assert_eq!(view["leads"], json!([]));
                 assert_eq!(view["postings"], json!([]));
+                let history = view["historicalPostings"].as_array().unwrap();
+                assert_eq!(history.len(), 1);
+                assert_eq!(history[0]["verificationId"], verification.to_string());
+                assert_eq!(history[0]["status"], "verified");
+                assert_eq!(history[0]["posting"]["postingId"], "42");
+                assert_eq!(history[0]["posting"]["responseSha256"], response_digest);
 
                 let result = execute(
                     root,
@@ -474,6 +499,10 @@ mod tests {
             assert_eq!(
                 stored["campaigns"][0]["attempts"][0]["postings"][0]["verificationId"],
                 first["verificationId"]
+            );
+            assert_eq!(
+                stored["campaigns"][0]["attempts"][0]["historicalPostings"],
+                json!([])
             );
         });
     }
