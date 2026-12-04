@@ -16,6 +16,10 @@ The first deliverable supports explicitly selected existing PDF and DOCX documen
 
 The first goal can be created with minimal data. The same flow accepts different occupations and markets without a built-in profession, employer, level, language, hours, distance or personal-exclusion preset. Semantic criteria remain absent, required or preferred and extend through data rather than occupation-specific branches.
 
+## Campaign action controls
+
+For each supported action, the person can review a mode: act automatically within the approved mandate, ask for confirmation, or prohibit the action. Login, account registration, document sharing and application submission are separate actions with separate authorization. A campaign that needs portal access reports that state and offers a route to the dedicated portal settings and an explicit resume after access is available. The campaign view neither owns nor reads the portal password catalogue. Status remains truthful when an action or integration is unavailable.
+
 ## User journey and behavior
 
 1. **Bring existing work.** From a clearly labeled local import entry, the person explicitly selects supported files or a supported campaign archive. A read-only preview shows source roles, counts, proposed relationships, duplicates, omissions, unsupported content and conflicts before any durable import. The person may cancel or choose what to accept. Originals remain unchanged. The runtime binds confirmation to the exact preview and source bytes, and never silently scans an arbitrary folder or executes embedded content.
