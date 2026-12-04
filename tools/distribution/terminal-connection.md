@@ -39,7 +39,7 @@ On Linux, if you roll back to an older Kareero without the terminal helper, veri
 
 ## Windows Chrome browser session
 
-The Windows package reuses its verified installed CLI launcher as the registered Native Messaging host. The separately packaged **Kareero Browser Session** extension is required. Pair only the extension ID shown by Chrome in the dedicated test profile. Run these commands from the installed program directory.
+The Windows package reuses its verified installed CLI launcher as the registered Native Messaging host. Install **Kareero Companion** and pair once using the expected extension ID shown in Chrome. Run these commands from the installed program directory.
 
 ```powershell
 .\kareero-cli.exe browser-session status
@@ -51,6 +51,6 @@ The Windows package reuses its verified installed CLI launcher as the registered
 .\kareero-cli.exe browser-session unpair
 ```
 
-Read either the current listing page or an exact visible destination on the same origin. After reviewing the printed goal and site, confirm in the CLI and enter its session code through **Attach this tab** in the extension popup. A verified result is stored locally against the goal and its observation ID. It can be read after closing Chrome. The receipt is separate from the ordinary listing inbox and campaign adoption. Unpair removes an unchanged registration for this host and leaves saved observations available.
+Read either the current listing page or an exact visible destination on the same origin. After reviewing the printed goal and site, confirm in the CLI and choose **Attach this tab** in the extension popup. A verified result is stored locally against the goal and its observation ID. It can be read after closing Chrome. The receipt is separate from the ordinary listing inbox and campaign adoption. Unpair removes an unchanged registration for this host and leaves saved observations available.
 
 The CLI supports same-origin navigation and bounded visible listing observations. This path does not invoke a model or move application data. A Chrome profile without an approved installed pairing cannot attach. [Native session specification](../../specs/browser-session-host/spec.md)

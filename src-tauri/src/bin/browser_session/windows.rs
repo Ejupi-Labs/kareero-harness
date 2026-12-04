@@ -480,30 +480,26 @@ fn drive(
         "{}",
         json!({"status":"review","goalId":goal,"goalTitle":saved_goal.title,"origin":origin,"navigateTo":destination,"readLimit":MAX_LISTINGS})
     );
-    eprintln!("Type yes to review and attach one Chrome tab.");
+    eprintln!("Type yes, then choose Attach this tab in the paired Companion.");
     let mut answer = String::new();
     std::io::BufRead::read_line(&mut io::stdin().lock(), &mut answer)?;
     if answer.trim() != "yes" {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let challenge = Uuid::new_v4();
-    let mut pipe = Pipe::server(challenge)?;
-    println!(
-        "{}",
-        json!({"status":"waiting_for_tab","challenge":challenge})
-    );
+    let address = pipe_name(&installed.data, origin)?;
+    let mut pipe = Pipe::server(&address)?;
+    println!("{}", json!({"status":"waiting_for_tab"}));
     io::stdout().flush()?;
     pipe.accept(&installed.image)?;
     let Frame::Hello {
         version: 1,
-        challenge: attached,
         origin: attached_origin,
         mut url,
     } = read_frame(&mut pipe)?
     else {
         return Err(invalid());
     };
-    if attached != challenge || attached_origin != origin || !on_origin(&url, origin) {
+    if attached_origin != origin || !on_origin(&url, origin) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     write_frame(&mut pipe, &Frame::Attached { version: 1 })?;
@@ -588,18 +584,17 @@ fn relay(installed: &Installed, origin: &str) -> io::Result<()> {
     let mut output = io::stdout().lock();
     let hello @ Frame::Hello {
         version: 1,
-        challenge,
-        ..
+        origin: ref page_origin,
+        ref url,
     } = read_frame(&mut browser)?
     else {
         return Err(invalid());
     };
-    if challenge.get_version() != Some(uuid::Version::Random)
-        || challenge.get_variant() != uuid::Variant::RFC4122
-    {
+    if !on_origin(url, page_origin) {
         return Err(invalid());
     }
-    let mut pipe = Pipe::client(challenge, &installed.image)?;
+    let address = pipe_name(&installed.data, page_origin)?;
+    let mut pipe = Pipe::client(&address, &installed.image)?;
     write_frame(&mut pipe, &hello)?;
     let attached @ Frame::Attached { version: 1 } = read_frame(&mut pipe)? else {
         return Err(invalid());
@@ -643,8 +638,22 @@ fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain([0]).collect()
 }
 
-fn pipe_name(challenge: Uuid) -> String {
-    format!(r"\\.\pipe\KareeroBrowserSession-{challenge}")
+fn pipe_name(data: &Path, origin: &str) -> io::Result<String> {
+    if !on_origin(&format!("{origin}/"), origin) {
+        return Err(invalid());
+    }
+    let root = fs::canonicalize(data)?;
+    let mut scope = Sha256::new();
+    scope.update(b"kareero-companion-attachment");
+    for unit in root.as_os_str().encode_wide() {
+        scope.update(unit.to_le_bytes());
+    }
+    scope.update([0, 0]);
+    scope.update(origin.as_bytes());
+    Ok(format!(
+        r"\\.\pipe\KareeroBrowserSession-{:x}",
+        scope.finalize()
+    ))
 }
 
 // The access descriptor names the current process's user SID. No inherited
@@ -709,8 +718,8 @@ struct Pipe {
     expires: Instant,
 }
 impl Pipe {
-    fn server(challenge: Uuid) -> io::Result<Self> {
-        let address = wide(OsStr::new(&pipe_name(challenge)));
+    fn server(address: &str) -> io::Result<Self> {
+        let address = wide(OsStr::new(address));
         let descriptor = private_descriptor()?;
         let security = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -740,11 +749,8 @@ impl Pipe {
         })
     }
 
-    fn client(challenge: Uuid, image: &Path) -> io::Result<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(pipe_name(challenge))?;
+    fn client(address: &str, image: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new().read(true).write(true).open(address)?;
         let pipe = Self {
             file,
             expires: Instant::now() + WINDOW,
@@ -753,16 +759,22 @@ impl Pipe {
         Ok(pipe)
     }
 
-    fn pending(&self) -> io::Result<()> {
+    fn check_deadline(&self) -> io::Result<()> {
         if Instant::now() >= self.expires {
             return Err(io::ErrorKind::TimedOut.into());
         }
+        Ok(())
+    }
+
+    fn pending(&self) -> io::Result<()> {
+        self.check_deadline()?;
         std::thread::sleep(Duration::from_millis(20));
         Ok(())
     }
 
     fn accept(&self, image: &Path) -> io::Result<()> {
         loop {
+            self.check_deadline()?;
             let handle = self.file.as_raw_handle();
             if unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) } != 0 {
                 break;
@@ -777,6 +789,7 @@ impl Pipe {
             }
         }
         self.prove_peer(image, true)?;
+        self.check_deadline()?;
         let mode = PIPE_WAIT;
         if unsafe {
             SetNamedPipeHandleState(
@@ -830,6 +843,7 @@ impl Read for Pipe {
             return Ok(0);
         }
         loop {
+            self.check_deadline()?;
             let mut available = 0;
             if unsafe {
                 PeekNamedPipe(
@@ -860,6 +874,7 @@ impl Read for Pipe {
 
 impl Write for Pipe {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.check_deadline()?;
         self.file.write(data)
     }
     // A named pipe has no durable contents to flush. Blocking here would wait
@@ -913,13 +928,21 @@ mod tests {
 
     #[test]
     fn exact_windows_peer_and_private_named_pipe_exchange() {
-        let challenge = Uuid::new_v4();
+        let scope = tempfile::tempdir().unwrap();
+        let other_profile = tempfile::tempdir().unwrap();
+        let address = pipe_name(scope.path(), "https://jobs.example").unwrap();
+        let wrong_origin = pipe_name(scope.path(), "https://different.example").unwrap();
+        let wrong_profile = pipe_name(other_profile.path(), "https://jobs.example").unwrap();
         let image = std::env::current_exe().unwrap();
-        let server = Pipe::server(challenge).unwrap();
-        assert!(Pipe::server(challenge).is_err());
+        assert!(Pipe::client(&address, &image).is_err());
+        let server = Pipe::server(&address).unwrap();
+        assert!(Pipe::server(&address).is_err());
+        assert!(Pipe::client(&wrong_origin, &image).is_err());
+        assert!(Pipe::client(&wrong_profile, &image).is_err());
+        let worker_address = address.clone();
         let worker_image = image.clone();
         let child = std::thread::spawn(move || {
-            let mut client = Pipe::client(challenge, &worker_image).unwrap();
+            let mut client = Pipe::client(&worker_address, &worker_image).unwrap();
             write_frame(&mut client, &Frame::Attached { version: 1 }).unwrap();
             assert!(matches!(
                 read_frame(&mut client).unwrap(),
@@ -928,11 +951,23 @@ mod tests {
         });
         let mut server = server;
         server.accept(&image).unwrap();
+        assert!(Pipe::client(&address, &image).is_err());
         assert!(matches!(
             read_frame(&mut server).unwrap(),
             Frame::Attached { version: 1 }
         ));
         write_frame(&mut server, &Frame::Attached { version: 1 }).unwrap();
         child.join().unwrap();
+        server.expires = Instant::now();
+        assert_eq!(
+            server.accept(&image).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(
+            write_frame(&mut server, &Frame::Attached { version: 1 })
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
     }
 }

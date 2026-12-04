@@ -2,7 +2,6 @@
   {
     "version": 1,
     "type": "hello",
-    "challenge": "12345678-9abc-4def-8123-456789abcdef",
     "origin": "https://jobs.example",
     "url": "https://jobs.example/list"
   },

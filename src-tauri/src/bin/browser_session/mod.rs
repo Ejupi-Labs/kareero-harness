@@ -13,7 +13,6 @@ const MAX_LISTINGS: usize = 8;
 enum Frame {
     Hello {
         version: u8,
-        challenge: Uuid,
         origin: String,
         url: String,
     },
@@ -183,6 +182,12 @@ mod tests {
             let restored = read_frame(&wire[..]).unwrap();
             assert_eq!(serde_json::to_value(restored).unwrap(), sample);
         }
+        let legacy = serde_json::json!({
+            "version": 1, "type": "hello", "origin": "https://jobs.example",
+            "url": "https://jobs.example/list",
+            "challenge": "12345678-9abc-4def-8123-456789abcdef"
+        });
+        assert!(serde_json::from_value::<Frame>(legacy).is_err());
     }
 
     #[test]
