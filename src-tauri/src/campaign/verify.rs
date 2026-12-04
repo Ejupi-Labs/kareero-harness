@@ -97,10 +97,11 @@ fn evidence(tx: &Transaction<'_>, input: &Input) -> Result<Evidence> {
         .optional()
         .map_err(database_error)?;
     let saved = stored::<Evidence>(&saved.ok_or(Error::ReviewUnavailable)?)?;
-    if !saved
-        .leads
-        .iter()
-        .any(|item| item.source_url == input.source_url)
+    if saved.prior_response_rejection().is_some()
+        || !saved
+            .leads
+            .iter()
+            .any(|item| item.source_url == input.source_url)
     {
         return Err(Error::ReviewUnavailable);
     }
@@ -226,6 +227,123 @@ where
 mod tests {
     use super::*;
     use std::{cell::Cell, future::ready};
+
+    #[test]
+    fn previously_stored_but_unqualified_leads_cannot_start_a_source_read() {
+        tauri::async_runtime::block_on(async {
+            let profile = tempfile::tempdir().unwrap();
+            let root = profile.path();
+            let source = "https://boards.greenhouse.io/example/jobs/42";
+            let plan = Plan {
+                goal_id: Uuid::new_v4(),
+                connection_id: Uuid::new_v4(),
+                connection_generation: Uuid::new_v4(),
+                query: "fixture".into(),
+                allowed_domains: Vec::new(),
+                max_candidates: 1,
+                interval_minutes: 15,
+                max_runs: 1,
+                expires_at: 20,
+            };
+
+            for (diagnostic, reason) in [
+                (
+                    ResponseDiagnostic {
+                        provider_status: ProviderStatus::Completed,
+                        incomplete_reason: IncompleteReason::MaxOutputTokens,
+                        ..ResponseDiagnostic::default()
+                    },
+                    "response_envelope",
+                ),
+                (
+                    ResponseDiagnostic {
+                        provider_status: ProviderStatus::Completed,
+                        provider_error_present: true,
+                        ..ResponseDiagnostic::default()
+                    },
+                    "response_envelope",
+                ),
+                (
+                    ResponseDiagnostic {
+                        provider_status: ProviderStatus::Completed,
+                        counts: provider_connections::discovery_diagnostics::Counts {
+                            malformed_urls: 1,
+                            ..Default::default()
+                        },
+                        ..ResponseDiagnostic::default()
+                    },
+                    "citation",
+                ),
+            ] {
+                let campaign = Uuid::new_v4();
+                let operation = Uuid::new_v4();
+                let original = wire(&Evidence {
+                    leads: vec![Lead {
+                        source_url: source.into(),
+                        title: "Fixture lead".into(),
+                    }],
+                    discovery_diagnostic: Some(diagnostic),
+                    ..Evidence::default()
+                })
+                .unwrap();
+                {
+                    let db = open(root, true).unwrap().unwrap();
+                    db.execute(
+                        "INSERT INTO campaigns VALUES(?1,1,?2,10,1)",
+                        params![campaign.to_string(), wire(&plan).unwrap()],
+                    )
+                    .unwrap();
+                    db.execute(
+                        "INSERT INTO attempts VALUES(?1,?2,1,10,10,'completed',?3)",
+                        params![operation.to_string(), campaign.to_string(), original],
+                    )
+                    .unwrap();
+                }
+
+                let stored = status(
+                    root,
+                    Status {
+                        version: 1,
+                        campaign_id: Some(campaign),
+                        ..Status::default()
+                    },
+                    12,
+                )
+                .unwrap();
+                let view = &stored["campaigns"][0]["attempts"][0];
+                assert_eq!(view["status"], "completed");
+                assert_eq!(view["leadRejection"], reason);
+                assert_eq!(view["leads"], json!([]));
+                assert_eq!(view["postings"], json!([]));
+
+                let result = execute(
+                    root,
+                    Input {
+                        version: 1,
+                        campaign_id: campaign,
+                        operation_id: operation,
+                        source_url: source.into(),
+                        allowed_hosts: vec!["boards.greenhouse.io".into(), API_HOST.into()],
+                    },
+                    || 12,
+                    |_| -> std::future::Ready<VerifyOutcome> {
+                        panic!("an unqualified lead must not enter the connector")
+                    },
+                )
+                .await;
+                assert_eq!(result, Err(Error::ReviewUnavailable));
+                let db = open(root, false).unwrap().unwrap();
+                let evidence: String = db
+                    .query_row(
+                        "SELECT evidence FROM attempts WHERE id=?1",
+                        [operation.to_string()],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(evidence, original);
+            }
+        });
+    }
 
     #[test]
     fn only_a_saved_exact_citation_can_receive_one_read_receipt() {

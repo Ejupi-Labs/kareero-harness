@@ -9,7 +9,7 @@ mod verify;
 use provider_connections::{
     config::{CatalogState, ProviderStore},
     discovery::{self, DiscoveryRequest, RejectionReason},
-    discovery_diagnostics::ResponseDiagnostic,
+    discovery_diagnostics::{IncompleteReason, ProviderStatus, ResponseDiagnostic},
     vault::SystemVault,
 };
 use rusqlite::{
@@ -89,10 +89,33 @@ struct Evidence {
     postings: Vec<verify::Receipt>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum LeadRejection {
     CampaignScopeOrLimit,
+    ResponseEnvelope,
+    Citation,
+}
+
+impl Evidence {
+    fn prior_response_rejection(&self) -> Option<LeadRejection> {
+        self.discovery_diagnostic
+            .as_ref()
+            .and_then(response_rejection)
+    }
+}
+
+fn response_rejection(diagnostic: &ResponseDiagnostic) -> Option<LeadRejection> {
+    if diagnostic.provider_status != ProviderStatus::Completed
+        || diagnostic.provider_error_present
+        || diagnostic.incomplete_reason != IncompleteReason::Missing
+    {
+        return Some(LeadRejection::ResponseEnvelope);
+    }
+    if diagnostic.counts.malformed_urls > 0 {
+        return Some(LeadRejection::Citation);
+    }
+    None
 }
 
 #[derive(Deserialize, Serialize)]
@@ -613,12 +636,18 @@ fn status(root: &Path, input: Status, at: i64) -> Result<Value> {
                     ("unavailable", true) => "rejected",
                     (state, _) => state,
                 };
-                    Ok(
-                        json!({"operationId":id,"revision":revision,"startedAt":at,"status":scope,
-                    "leads":evidence.leads,"model":evidence.model,"usage":evidence.usage,"rejection":evidence.rejection,
-                    "discoveryDiagnostic":evidence.discovery_diagnostic,"leadRejection":evidence.lead_rejection,
-                    "postings":evidence.postings.iter().map(verify::Receipt::view).collect::<Vec<_>>()}),
-                    )
+                    let prior_rejection = (status == "completed")
+                        .then(|| evidence.prior_response_rejection())
+                        .flatten();
+                    let (leads, postings) = if prior_rejection.is_some() {
+                        (&[][..], Vec::new())
+                    } else {
+                        (evidence.leads.as_slice(), evidence.postings.iter().map(verify::Receipt::view).collect())
+                    };
+                    let lead_rejection = prior_rejection.or(evidence.lead_rejection);
+                    Ok(json!({"operationId":id,"revision":revision,"startedAt":at,"status":scope,
+                        "leads":leads,"model":evidence.model,"usage":evidence.usage,"rejection":evidence.rejection,
+                        "discoveryDiagnostic":evidence.discovery_diagnostic,"leadRejection":lead_rejection,"postings":postings}))
                 })
                 .collect::<Result<Vec<_>>>()?;
             let state = if uncertain {
@@ -739,41 +768,39 @@ fn lead_is_valid(lead: &Lead, plan: &Plan) -> bool {
 }
 
 fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
-    let mut unique = std::collections::BTreeSet::new();
     let (status, evidence) = match result {
         DiscoveryResult::Completed {
             leads,
             model,
             usage,
             diagnostic,
-        } if leads.len() <= usize::from(claim.plan.max_candidates)
-            && leads.iter().all(|lead| {
-                lead_is_valid(lead, &claim.plan) && unique.insert(lead.source_url.clone())
-            }) =>
-        {
-            (
-                "completed",
-                Evidence {
-                    leads,
-                    model: Some(model),
-                    usage: usage.map(|usage| Usage {
-                        input_tokens: usage.input_tokens,
-                        output_tokens: usage.output_tokens,
-                        total_tokens: usage.total_tokens,
-                    }),
-                    discovery_diagnostic: Some(diagnostic),
-                    ..Evidence::default()
-                },
-            )
-        }
-        DiscoveryResult::Completed { diagnostic, .. } => (
-            "invalid_response",
-            Evidence {
+        } => {
+            let rejection = response_rejection(&diagnostic).or_else(|| {
+                let mut unique = std::collections::BTreeSet::new();
+                let valid = leads.len() <= usize::from(claim.plan.max_candidates)
+                    && leads.iter().all(|lead| {
+                        lead_is_valid(lead, &claim.plan) && unique.insert(lead.source_url.clone())
+                    });
+                (!valid).then_some(LeadRejection::CampaignScopeOrLimit)
+            });
+            let mut evidence = Evidence {
                 discovery_diagnostic: Some(diagnostic),
-                lead_rejection: Some(LeadRejection::CampaignScopeOrLimit),
+                lead_rejection: rejection,
                 ..Evidence::default()
-            },
-        ),
+            };
+            if rejection.is_some() {
+                ("invalid_response", evidence)
+            } else {
+                evidence.leads = leads;
+                evidence.model = Some(model);
+                evidence.usage = usage.map(|usage| Usage {
+                    input_tokens: usage.input_tokens,
+                    output_tokens: usage.output_tokens,
+                    total_tokens: usage.total_tokens,
+                });
+                ("completed", evidence)
+            }
+        }
         DiscoveryResult::InvalidResponse { diagnostic } => (
             "invalid_response",
             Evidence {
