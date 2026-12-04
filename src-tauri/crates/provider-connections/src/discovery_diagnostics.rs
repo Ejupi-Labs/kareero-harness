@@ -59,12 +59,23 @@ pub enum UsageState {
     Missing,
     Invalid,
 }
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvelopeState {
+    Consistent,
+    Conflict,
+    MissingFields,
+    NotCompleted,
+}
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InvalidReason {
     ResponseTooLarge,
     MalformedJson,
     ProviderStatus,
+    EnvelopeConflict,
+    EnvelopeMissing,
     ModelIdentity,
     Usage,
     OutputMissing,
@@ -142,6 +153,9 @@ pub struct ResponseDiagnostic {
     pub usage: Option<Usage>,
     pub counts: Counts,
     pub provider_error_present: bool,
+    /// None means an older diagnostic did not record envelope consistency.
+    #[serde(default)]
+    pub envelope_state: Option<EnvelopeState>,
 }
 
 fn bump(n: &mut u16) {
@@ -158,6 +172,17 @@ impl ResponseDiagnostic {
     pub(crate) fn fail(mut self, reason: InvalidReason) -> Self {
         self.reason = Some(reason);
         self
+    }
+
+    /// Only an envelope gate; the caller must also validate the receipt,
+    /// authority, lead and approved source before any source read.
+    pub fn envelope_allows_source_read(&self) -> bool {
+        self.provider_status == ProviderStatus::Completed
+            && self.envelope_state == Some(EnvelopeState::Consistent)
+            && self.incomplete_reason == IncompleteReason::Missing
+            && !self.provider_error_present
+            && self.counts.malformed_urls == 0
+            && self.reason.is_none()
     }
 }
 
@@ -213,6 +238,19 @@ pub(crate) fn project(
         incomplete_reason,
         model_relation,
         tier,
+        envelope_state: Some(if provider_status != ProviderStatus::Completed {
+            EnvelopeState::NotCompleted
+        } else if data
+            .get("incomplete_details")
+            .is_some_and(|value| !value.is_null())
+            || data.get("error").is_some_and(|value| !value.is_null())
+        {
+            EnvelopeState::Conflict
+        } else if data.get("incomplete_details").is_none() || data.get("error").is_none() {
+            EnvelopeState::MissingFields
+        } else {
+            EnvelopeState::Consistent
+        }),
         ..ResponseDiagnostic::default()
     };
     if !data["usage"].is_null() {
