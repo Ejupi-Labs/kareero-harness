@@ -250,27 +250,27 @@ fn cancelling_entry_consumes_the_prompt_without_saving_a_credential() {
     ));
 }
 
-struct OwnedRun {
+pub(super) struct OwnedRun {
     root: tempfile::TempDir,
     namespace: uuid::Uuid,
 }
 
 impl OwnedRun {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             root: tempfile::tempdir().unwrap(),
             namespace: uuid::Uuid::new_v4(),
         }
     }
 
-    fn vault(&self) -> Vault {
+    pub(super) fn vault(&self) -> Vault {
         Vault {
             profile: self.root.path().to_owned(),
             keychain: DeviceKeychain::qualification_portal_credentials(self.namespace),
         }
     }
 
-    fn entry(&self, reference: &str) -> Entry {
+    pub(super) fn entry(&self, reference: &str) -> Entry {
         let vault = self.vault();
         Store::open(&vault.profile, false)
             .unwrap()
