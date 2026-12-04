@@ -4,7 +4,7 @@ Extend the [portal credential specification](../spec.md) and its [native ABI](po
 
 ## Inventory
 
-The local catalog has no application limit on the total number of entries. Manual creation and authorized registration both keep exact per-identity uniqueness, including attempts already protected by the registration ledger. The existing OS-store error remains visible if that store refuses a new item.
+The local catalog has no application limit on the total number of entries. Manual creation keeps exact per-identity uniqueness. A platform credential-store failure still surfaces through the existing local status. When integrating the separately delivered registration broker, apply the same ceiling removal to authorized staging and retain its per-identity and attempt-ledger checks.
 
 Use the existing inventory command with an optional `{search, cursor, pageSize}` request. It returns the existing capability flags, one page of metadata and a nullable `nextCursor`. Omitted input returns the first page. Default page size is 24 and maximum is 50. Search is a bounded literal case-insensitive substring match on canonical origin, tenant or account. It does not change exact credential identity. Order by canonical origin, then tenant and account using the catalog's stable ordering. A cursor resumes after the prior page tuple under the same search and remains usable if the prior row was removed. It grants no authority. The catalog query fetches at most one extra row to establish whether another page exists. Opening or searching inventory does not access the OS store or the portal.
 
@@ -18,7 +18,11 @@ Reuse protected terminal input with echo disabled for add and replace. Require a
 
 ## Verification
 
-1. Reopen a catalog of more than 128 synthetic identities, page through each exactly once and add a further identity. Check bounded pages, final cursor absence, case-insensitive search, malformed and cross-search cursors, and continuation after removal of a cursor anchor. Test the same ceiling removal for delegated staging.
+1. Reopen a catalog of more than 128 synthetic identities, page through each exactly once and add a further identity. Check bounded pages, final cursor absence, case-insensitive search, malformed and cross-search cursors, and continuation after removal of a cursor anchor. Repeat the ceiling regression for delegated staging when the registration broker is integrated.
 2. Exercise search and page navigation through Settings with compact and keyboard-usable controls. Verify empty and stale states, and that mutation refresh respects the query and page size.
 3. Use the installed Unix CLI in an isolated app profile and real OS keychain service. Verify hidden input and normal add, check, replace, disable, enable and remove. Confirm absence of the exact old and deleted slots. Test rejection of redirected input, stale selection and removal cancellation. Report Linux and macOS separately and distinguish portable source checks from measured installed behavior.
 4. Once the installed browser has the credential adapter and page consumer, verify one person-directed sign-in on the first qualified paired browser. The CLI entry and inventory changes confer no native browser capability.
+
+Run the [Unix PTY verifier](../../../tests/portal-credentials/qualified_unix_terminal.py) from a checkout with the frontend built and with an external Cargo target directory. It builds the normal CLI with a fresh qualification identifier, checks terminal echo before sending each canary, and uses the platform's actual OS store.
+
+On macOS, validate the exact source pin in a disposable local user session. Set a temporary file Keychain as the only user search entry and default while running the PTY exercise. Capture the original user settings first, then restore and verify both before deleting only the temporary Keychain with the original file identity. Keep both generated portal canaries and the temporary Keychain password out of process arguments, files and reports. Report the CLI lifecycle and custody cleanup separately. The [macOS runbook](../../../tests/portal-credentials/macos-keychain.md) describes the receipt and distinguishes a qualifying source build from installed-package evidence.
