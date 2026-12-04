@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { equalReference, fixtures, peMachine, publication, references, seedReceipt, seederArgs, validOrigin } from './installed-chrome-reader-contract.mjs';
+
+const origin = 'https://workshop.example';
+const id = value => `12345678-1234-4234-8234-${String(value).padStart(12,'0')}`;
+const refs = [1,2].map(n => ({ goalId:id(1),campaignId:id(10+n),operationId:id(20+n),verificationId:id(30+n) }));
+const data = await fixtures(origin);
+
+function observed(entry,index) {
+  const blocks = [];
+  const field = (value,semantic) => {
+    const block = blocks.push(value)-1;
+    return { value,source:semantic ? {kind:'semantic_field',field:semantic} : {kind:'text_span',block,start:0,end:Buffer.byteLength(value)} };
+  };
+  const label = field(entry.apply?'Apply now':'Apply');
+  const typed = Boolean(entry.location);
+  return { version:1,kind:'retained_companion_automatic_read',status:'publication_candidate',reference:refs[index],readId:id(7),
+    navigation:{grantId:id(8),grantRevision:1,dispatched:true}, publication:{url:entry.display,evidenceDigest:'a'.repeat(64),evidence:{blocks,
+      title:field(entry.title), description:field(entry.description,typed?'description':null), complete:true,
+      requirements:[field(entry.requirement,typed?'qualifications':null)], location:typed?field(entry.location,'jobLocation'):null,
+      identity:typed?{postingId:field(entry.id,'identifier'),organization:field('Synthetic Fixture Workshop','hiringOrganization')}:null,
+      channels:[{kind:typed?'application_link':'application_control',label:label.value,source:label.source,url:typed?origin+entry.apply:null}]
+    }}};
+}
+
+test('loads the two pinned templates and substitutes only a synthetic HTTPS origin', async () => {
+  assert.deepEqual(data.map(x => x.path),['/qa/job-101','/qa/job-102']);
+  assert(data[0].html.includes(`href="${origin}/qa/apply/101"`));
+  assert(data[1].html.includes('105vh'));
+  assert(data[1].html.includes('<button type="button">Apply</button>'));
+  assert(data.every(entry => !entry.html.includes('__QA_HTTPS_ORIGIN__') && !entry.html.includes('<form')));
+  for (const unsafe of ['http://fixture.example','https://fixture.example:444','https://127.0.0.1','https://fixture.example/#path','https://jobsite.com','https://fixture.example']) {
+    assert(!validOrigin(unsafe)); await assert.rejects(fixtures(unsafe));
+  }
+});
+
+test('reports the machine from the PE header instead of the runner architecture', () => {
+  const image = Buffer.alloc(80);
+  image.write('MZ'); image.writeUInt32LE(64,60); image.writeUInt32LE(0x4550,64);
+  image.writeUInt16LE(0x8664,68); assert.equal(peMachine(image),'x64');
+  image.writeUInt16LE(0xaa64,68); assert.equal(peMachine(image),'arm64');
+  image.writeUInt32LE(63,60); assert.equal(peMachine(image),null);
+});
+
+test('joins only the two exact retained references on one goal', () => {
+  const seed = {version:1,references:data.map((entry,i)=>({fixture:entry.id,citation:entry.citation,reference:refs[i]}))};
+  assert.deepEqual(references(seed,data),refs);
+  for(const mutate of [s=>s.references[1].reference=refs[0],s=>s.references[1].citation=data[0].citation,s=>s.references[1].reference.goalId=id(90),s=>s.references[0].reference.extra='unexpected']) {
+    const invalid = structuredClone(seed); mutate(invalid); assert.throws(()=>references(invalid,data));
+  }
+  assert(!equalReference(refs[0],refs[1]));
+});
+
+test('reads just one successful native libtest seeding receipt', () => {
+  assert.deepEqual(seederArgs,['--ignored','--exact','--nocapture','campaign::retained_browser::tests::export_hosted_reader_fixture']);
+  const prefix = 'KAREERO_SYNTHETIC_READER_SEED=';
+  const seed = {version:1,references:data.map((entry,i)=>({fixture:entry.id,citation:entry.citation,reference:refs[i]}))};
+  const marker = prefix + JSON.stringify(seed);
+  const ok = 'test result: ok. 1 passed; 0 failed; 0 ignored; 251 filtered out; finished in 0.10s';
+  assert.deepEqual(seedReceipt(`running 1 test\r\n${marker}\r\n${ok}\r\n`,data),refs);
+  for (const invalid of [[marker,marker,ok],[marker],['unmarked '+marker,ok],[prefix+'{}',ok],[marker,ok.replace('0 failed','1 failed')]]) {
+    assert.throws(()=>seedReceipt(invalid.join('\n'),data));
+  }
+});
+
+test('accepts distinct bound evidence for each expected publication', () => {
+  for (const [index,entry] of data.entries()) assert(publication(observed(entry,index),entry,refs[index],id(7),id(8)));
+});
+
+test('refuses changed receipts, copied references, unbound spans, URLs and incomplete coverage', () => {
+  for (const change of [r=>r.reference=refs[1],r=>r.navigation.grantId=id(19),r=>r.navigation.dispatched=false,
+    r=>r.publication.url=data[1].display,r=>r.publication.evidence.description.source={kind:'text_span',block:0,start:0,end:3},
+    r=>r.publication.evidence.channels[0].url=origin+'/different',r=>r.publication.evidence.complete=false]) {
+    const rejected=observed(data[0],0); change(rejected); assert(!publication(rejected,data[0],refs[0],id(7),id(8)));
+  }
+});

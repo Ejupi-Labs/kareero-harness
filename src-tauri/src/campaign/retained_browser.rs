@@ -679,6 +679,56 @@ mod tests {
         }
     }
 
+    #[cfg(all(windows, target_arch = "aarch64"))]
+    #[test]
+    #[ignore = "Creates the standard synthetic profile on a disposable hosted runner"]
+    fn export_hosted_reader_fixture() {
+        for (name, value) in [
+            ("GITHUB_ACTIONS", "true"),
+            ("RUNNER_ENVIRONMENT", "github-hosted"),
+            ("RUNNER_OS", "Windows"),
+            ("RUNNER_ARCH", "ARM64"),
+        ] {
+            assert!(std::env::var(name).is_ok_and(|actual| actual == value));
+        }
+        let identifier = env!("KAREERO_DESKTOP_IDENTIFIER");
+        assert_eq!(identifier, "com.ejupilabs.kareero");
+        let local = dirs::data_local_dir().expect("runner local data");
+        let roaming = dirs::data_dir().expect("runner roaming data");
+        let absent = |path: &Path| {
+            matches!(
+                std::fs::symlink_metadata(path),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+        };
+        let root = local.join(identifier);
+        assert!(absent(&root) && absent(&roaming.join(identifier)));
+        std::fs::create_dir(&root).expect("a new empty hosted profile");
+        let goal_id = goal(&root);
+        let references = [
+            (
+                "QA-101",
+                "https://workshop.example/qa/job-101?view=full#requirements",
+            ),
+            (
+                "QA-102",
+                "https://workshop.example/qa/job-102?view=full#requirements",
+            ),
+        ]
+        .map(|(label, cited)| {
+            let reference = fixture(&root, goal_id, cited);
+            let saved = verify::saved_posting(&root, reference.posting(), Some(goal_id)).unwrap();
+            assert_eq!(saved["status"], "requires_companion");
+            assert_eq!(saved["sourceUrl"], cited);
+            assert_eq!(saved["verificationId"], json!(reference.verification_id));
+            json!({"fixture":label,"citation":cited,"reference":reference})
+        });
+        println!(
+            "KAREERO_SYNTHETIC_READER_SEED={}",
+            json!({"version":1,"references":references})
+        );
+    }
+
     #[test]
     fn one_retained_citation_joins_only_exact_selection_and_reopens_without_new_io() {
         for altered in [false, true] {

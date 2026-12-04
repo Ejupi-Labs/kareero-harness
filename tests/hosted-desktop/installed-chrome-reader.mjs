@@ -1,0 +1,272 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { lstat, mkdtemp, mkdir, readFile, realpath, rm } from 'node:fs/promises';
+import { createServer } from 'node:https';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+import { digest, equalReference, extensionId, extensionRevision, extensionSha, fixtures, peMachine, publication, seedReceipt, seederArgs, sha, statuses, validOrigin } from './installed-chrome-reader-contract.mjs';
+
+const [installedRoot, sourceRevision, archiveSha256, companionRevision = extensionRevision, companionArchiveSha256 = extensionSha, companionExtensionId = extensionId] = process.argv.slice(2);
+const checks = Object.fromEntries(statuses.map(key => [key, 'NOT_RUN']));
+const result = { schema: 'installed-chrome-reader-v1', sourceRevision, archiveSha256, checks };
+const env = process.env;
+const cli = (...args) => invoke(join(installedRoot, 'kareero-cli.exe'), args);
+const children = new Set();
+function stop(check, reason, status = 'INCOMPLETE') { checks[check] = status; result.reason = reason; throw new Error('vector stopped'); }
+function pass(check) { checks[check] = 'PASS'; }
+function assert(value, check) { if (!value) stop(check, null, 'FAIL'); }
+const missing = async path => !(await lstat(path).then(() => true, error => { if (error.code !== 'ENOENT') throw error; return false; }));
+
+function invoke(file, args, input, timeout = 30_000) {
+  const child = spawn(file, args, { windowsHide: true, stdio: ['pipe','pipe','pipe'], cwd: dirname(file) });
+  children.add(child);
+  let out = '', err = '';
+  child.stdout.on('data', chunk => { out += chunk; if (out.length > 200_000) child.kill(); });
+  child.stderr.on('data', chunk => { err += chunk; if (err.length > 200_000) child.kill(); });
+  child.stdin.on('error', () => {});
+  child.stdin.end(input === undefined ? undefined : JSON.stringify(input) + '\n');
+  const timer = setTimeout(() => child.kill(), timeout);
+  const completion = once(child, 'close').then(([code]) => {
+    if (code !== 0) throw new Error('child failed');
+    return out;
+  }).finally(() => { clearTimeout(timer); children.delete(child); });
+  completion.catch(() => {});
+  return { completion, result: () => completion.then(JSON.parse), waiting: marker => poll(() => err.includes(marker)) };
+}
+
+async function poll(observe, milliseconds = 6000) {
+  const until = Date.now() + milliseconds;
+  do {
+    const value = await observe();
+    if (value) return value;
+    await delay(100);
+  } while (Date.now() < until);
+  return null;
+}
+
+function below(root, path) {
+  const traversal = relative(root,path);
+  return traversal && !isAbsolute(traversal) && traversal !== '..' && !traversal.startsWith('..\\');
+}
+async function directoryIdentity(parent, path) {
+  const real = await realpath(path);
+  const witness = await lstat(path, { bigint: true });
+  if (!below(parent,real) || real.toLowerCase() !== resolve(path).toLowerCase() || !witness.isDirectory() || witness.isSymbolicLink()) throw new Error('directory scope');
+  return { real, dev:witness.dev, ino:witness.ino };
+}
+async function removeOwned(parent,path,witness) {
+  if (!witness || !isDeepStrictEqual(await directoryIdentity(parent,path),witness)) throw new Error('directory identity');
+  await rm(path,{recursive:true});
+  if (!await missing(path)) throw new Error('directory still present');
+}
+async function input(root,path) {
+  if (typeof path !== 'string' || !isAbsolute(path) || !below(root,resolve(path))) throw new Error('input scope');
+  const real = await realpath(path);
+  if (!below(root,real) || !(await lstat(real)).isFile()) throw new Error('input scope');
+  return real;
+}
+async function pinned(root, entry) {
+  const path = await input(root,entry?.path);
+  if (!digest(entry.sha256) || sha(await readFile(path)) !== entry.sha256) throw new Error('input hash');
+  return path;
+}
+
+async function serve(origin, data, config, temp) {
+  const records = [];
+  const server = createServer({ cert: await readFile(await input(temp,config.tlsCert)), key: await readFile(await input(temp,config.tlsKey)) }, (request,response) => {
+    const route = request.url;
+    records.push({ method:request.method, route, host:request.headers.host });
+    const fixture = data.find(item => route === `${item.path}?view=full`);
+    const body = fixture?.html ?? (route === '/qa/start' ? '<!doctype html><title>Kareero fixture start</title><h1>Fixture start</h1>' : '');
+    response.writeHead(request.headers.host === new URL(origin).host && request.method === 'GET' && body ? 200 : 404,
+      { 'content-type':'text/html; charset=utf-8','cache-control':'no-store','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'" });
+    response.end(body);
+  });
+  // The runner owns this socket, and Chrome still validates the server certificate.
+  server.listen(443,'127.0.0.1');
+  await once(server,'listening');
+  return { records, close: async () => { const closed = once(server,'close'); server.close(); server.closeAllConnections(); await closed; } };
+}
+
+async function run() {
+  let phase = 'pairing', ownsProfile = false, browser, server, owned, local, temp, profileWitness, ownedWitness;
+  const profile = join(env.LOCALAPPDATA,'com.ejupilabs.kareero');
+  const required = () => env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' && env.RUNNER_OS === 'Windows' && env.RUNNER_ARCH === 'ARM64' && process.platform === 'win32';
+  try {
+    if (!required() || !/^[a-f0-9]{40}$/.test(sourceRevision ?? '') || !digest(archiveSha256) || !isAbsolute(installedRoot ?? '')) throw new Error('runner scope');
+    local = await realpath(env.LOCALAPPDATA);
+    const install = await realpath(installedRoot);
+    if (!below(local,install) || dirname(install) !== local || !/^KareeroPackageTest-[a-f0-9]{32}$/i.test(basename(install)) ||
+        !await missing(profile) || (env.APPDATA && !await missing(join(env.APPDATA,'com.ejupilabs.kareero')))) throw new Error('runner scope');
+    temp = await realpath(env.RUNNER_TEMP);
+    if (!env.KAREERO_QA_CHROME_CONFIG) stop(phase,'chrome_unavailable');
+    const config = await input(temp,env.KAREERO_QA_CHROME_CONFIG).then(path => readFile(path,'utf8')).then(JSON.parse).catch(() => null);
+    if (!config || config.version !== 1) stop(phase,'chrome_unavailable');
+    const chrome = await pinned(temp,config.chrome).catch(() => null);
+    const driver = await pinned(temp,config.puppeteer).catch(() => null);
+    if (!chrome || !driver) stop(phase,'chrome_unavailable');
+    if (companionRevision !== extensionRevision || companionArchiveSha256 !== extensionSha || companionExtensionId !== extensionId) stop(phase,'companion_unavailable');
+    const architecture = peMachine(await readFile(chrome));
+    if (!architecture) stop(phase,'chrome_unavailable');
+    const packagePath = await pinned(temp,{ path:config.companionZip,sha256:companionArchiveSha256 }).catch(() => null);
+    if (!packagePath) stop(phase,'companion_unavailable');
+    if (!validOrigin(config.origin)) stop(phase,'fixture_unavailable');
+    const data = await fixtures(config.origin).catch(() => null);
+    if (!data) stop(phase,'fixture_unavailable');
+    owned = await mkdtemp(join(temp,'kareero-chrome-reader-'));
+    ownedWitness = await directoryIdentity(temp,owned);
+    const extensionDir = join(owned,'companion');
+    await mkdir(extensionDir);
+    await invoke(join(env.SystemRoot,'System32','tar.exe'),['-xf',packagePath,'-C',extensionDir]).completion;
+    const manifest = JSON.parse(await readFile(join(extensionDir,'manifest.json'),'utf8'));
+    const id = Array.from(sha(Buffer.from(manifest.key,'base64')).slice(0,32), hex => 'abcdefghijklmnop'[parseInt(hex,16)]).join('');
+    if (id !== extensionId || manifest.version !== '0.1.0' || manifest.manifest_version !== 3) stop(phase,'companion_unavailable');
+    server = await serve(config.origin,data,config,temp).catch(() => null);
+    if (!server) stop(phase,'fixture_unavailable');
+    const puppeteer = await import(pathToFileURL(driver).href).then(module => module.default ?? module).catch(() => null);
+    if (!puppeteer?.launch) stop(phase,'chrome_unavailable');
+    browser = await puppeteer.launch({ executablePath:chrome, headless: true, pipe: true, userDataDir:join(owned,'chrome'), enableExtensions:[extensionDir], timeout:15_000,
+      args:['--no-proxy-server',`--host-resolver-rules=MAP ${new URL(config.origin).hostname} 127.0.0.1, MAP * ~NOTFOUND`] }).catch(() => null);
+    if (!browser) stop(phase,'chrome_unavailable');
+    const extension = await browser.extensions?.().then(list => list.get(extensionId)).catch(() => null);
+    if (!extension?.enabled || extension.id !== companionExtensionId || extension.version !== manifest.version) stop(phase,'companion_unavailable');
+    const liveVersion = await browser.version();
+    if (!/^(?:Chrome|HeadlessChrome)\/[0-9]+(?:\.[0-9]+){3}$/.test(liveVersion)) stop(phase,'chrome_unavailable');
+    result.browser = { version:liveVersion,architecture };
+    result.companion = { revision:companionRevision,archiveSha256:companionArchiveSha256,archiveVersion:manifest.version,loadedVersion:extension.version,loadedExtensionId:extension.id };
+    assert((await cli('browser-session','status').result()).status === 'unpaired',phase);
+    assert(await missing(profile),phase);
+    let refs = null;
+    ownsProfile = true;
+    if (config.seeder !== undefined) {
+      phase = 'attachment';
+      const seeder = await pinned(temp,config.seeder).catch(() => null);
+      if (!seeder) stop(phase,'seeder_unavailable');
+      const seedOutput = await invoke(seeder,seederArgs).completion.catch(() => null);
+      if (!await missing(profile)) profileWitness = await directoryIdentity(local,profile);
+      if (!seedOutput || !profileWitness) stop(phase,'seeder_unavailable');
+      try { refs = seedReceipt(seedOutput,data); } catch { stop(phase,'seeder_unavailable'); }
+    }
+    phase = 'pairing';
+    const paired = (await cli('browser-session','pair',extensionId).result()).status === 'paired';
+    const pairedWitness = await directoryIdentity(local,profile);
+    assert(!profileWitness || isDeepStrictEqual(profileWitness,pairedWitness),phase);
+    profileWitness = pairedWitness;
+    const registration = await cli('browser-session','status').result();
+    assert(paired && registration.status === 'paired' && registration.extensionId === extensionId,phase);
+    pass(phase);
+    phase = 'foreground';
+    const start = (await browser.pages())[0] ?? await browser.newPage();
+    const loaded = await start.goto(config.origin + '/qa/start',{ timeout: 8000, waitUntil:'domcontentloaded' }).catch(() => null);
+    if (loaded?.status() !== 200 || start.url() !== config.origin + '/qa/start') stop(phase,'fixture_unavailable');
+    if (!await start.evaluate(() => document.hasFocus() && document.visibilityState === 'visible')) stop(phase,'focus_unavailable');
+    pass(phase);
+    phase = 'attachment';
+    if (!refs) stop(phase,'seeder_unavailable');
+    const campaign = (verb, body) => invoke(join(installedRoot,'kareero-cli.exe'),['campaign',verb],{version:1,...body}).result();
+    const source = ref => { const { goalId, ...sourceRef } = ref; return campaign('posting',sourceRef); };
+    const original = await Promise.all(refs.map(source));
+    assert(original.every((row,index) => row.status === 'requires_companion' && row.sourceUrl === data[index].citation && row.verificationId === refs[index].verificationId),phase);
+    const popupUrl = `chrome-extension://${extensionId}/browser-session.html`;
+    const permit = async origin => {
+      const worker = (await extension.workers())[0];
+      return worker?.evaluate(scope => chrome.permissions.contains({ origins:[scope + '/*'] }), origin);
+    };
+    const popup = async () => {
+      if (!await start.evaluate(() => document.hasFocus() && document.visibilityState === 'visible')) stop(phase,'focus_unavailable');
+      const target = browser.waitForTarget(item => item.type() === 'page' && item.url() === popupUrl,{timeout:4500});
+      target.catch(() => {});
+      if (!extension.triggerAction) stop(phase,'focus_unavailable');
+      await extension.triggerAction(start).catch(() => stop(phase,'focus_unavailable'));
+      const match = await target.catch(() => null);
+      if (!match) stop(phase,'focus_unavailable');
+      return match.asPage();
+    };
+    const arm = async index => {
+      const reference = refs[index], expiresAt = Math.floor(Date.now()/1000)+75, grantId = randomUUID(), readId = randomUUID();
+      const review = await campaign('review-auto-companion-read',{reference,expiresAt});
+      assert(review.status === 'review' && review.origin === config.origin && review.displayUrl === data[index].display && review.navigationBudget === 1 && digest(review.reviewDigest) && equalReference(review.reference,reference),phase);
+      const grant = await campaign('authorize-auto-companion-read',{reference,expiresAt,grantId,reviewDigest:review.reviewDigest});
+      assert(grant.grantId === grantId && grant.revision === 1 && grant.state === 'active' && grant.readId === null && grant.navigationBudget === 1 && equalReference(grant.reference,reference),phase);
+      const child = invoke(join(installedRoot,'kareero-cli.exe'),['browser-session','read-approved'],{version:1,reference,grantId,expectedGrantRevision:1,readId},24_000);
+      assert(await child.waiting('Waiting for Open approved listing in the paired Companion.'),phase);
+      return { child,reference,grantId,readId };
+    };
+    const began = await arm(0);
+    let view = await popup();
+    await view.click('#approved-read');
+    if (!await view.waitForSelector('#allow-origin',{visible:true,timeout:5000}).catch(() => null)) {
+      const message = await view.$eval('#status',node => node.textContent).catch(() => '');
+      assert(!/^(?:Kareero browser session unavailable|No active Kareero browser session)/.test(message),phase);
+      stop(phase,'prompt_unavailable');
+    }
+    assert((await view.$eval('#status',node => node.textContent)) === `Kareero requests read access to ${config.origin}.`,phase);
+    pass(phase);
+    phase = 'deniedAccess';
+    if (await permit(config.origin) !== false) stop(phase,'prompt_unavailable');
+    await view.click('#stop');
+    const denied = await began.child.result();
+    assert(denied.readId === began.readId && equalReference(denied.reference,began.reference) && denied.navigation?.grantId === began.grantId && denied.navigation.dispatched === false && !denied.publication && server.records.every(row => !row.route?.startsWith('/qa/job-')),phase);
+    pass(phase);
+    await view.close();
+    const accepted = [];
+    for (const [index,entry] of data.entries()) {
+      phase = index === 0 ? 'originPermission' : 'secondRead';
+      const run = await arm(index);
+      view = await popup();
+      await view.click('#approved-read');
+      if (index === 0) {
+        if (!await view.waitForSelector('#allow-origin',{visible:true,timeout:5000}).catch(() => null)) stop(phase,'prompt_unavailable');
+        await view.click('#allow-origin').catch(() => stop(phase,'prompt_unavailable'));
+        if (!await poll(() => permit(config.origin).catch(() => false),8500)) stop(phase,'prompt_unavailable');
+        pass(phase);
+        phase = 'firstRead';
+      }
+      const receipt = await run.child.result();
+      if (receipt.status === 'wrong_document') stop(phase,'focus_unavailable');
+      const page = await poll(async () => (await browser.pages()).find(item => item.url() === entry.citation));
+      const fetched = server.records.filter(row => row.method === 'GET' && row.route === `${entry.path}?view=full`);
+      assert(page && fetched.length === 1 && publication(receipt,entry,run.reference,run.readId,run.grantId),phase);
+      accepted.push({ ...run,receipt });
+      result.fixtureSha256 = Object.fromEntries(data.map(item => [item.id,item.hash]));
+      pass(phase);
+      await page.close();
+    }
+    assert(server.records.every(row => row.method === 'GET' && !row.route?.startsWith('/qa/apply/')),phase);
+    phase = 'coldReadback';
+    await browser.close(); browser = null;
+    for (const [index,run] of accepted.entries()) {
+      const readback = await campaign('companion-read-status',{reference:run.reference,readId:run.readId});
+      const grant = await campaign('auto-companion-grant-status',{reference:run.reference,grantId:run.grantId});
+      assert(isDeepStrictEqual(readback,run.receipt) && grant.readId === run.readId && equalReference(grant.reference,run.reference) &&
+        isDeepStrictEqual(await source(run.reference),original[index]),phase);
+    }
+    pass(phase);
+  } catch {
+    if (checks[phase] === 'NOT_RUN') checks[phase] = 'FAIL';
+  } finally {
+    const failures = [];
+    const close = async effect => { try { await effect(); } catch { failures.push(true); } };
+    if (browser) await close(() => browser.close());
+    for (const child of children) {
+      child.kill();
+      await close(async () => { if (!await poll(() => child.exitCode !== null || child.signalCode !== null,3000)) throw new Error('child alive'); });
+    }
+    if (server) await close(() => server.close());
+    if (ownsProfile) await close(async () => {
+      const status = await cli('browser-session','status').result();
+      if (status.status === 'paired' && status.extensionId === extensionId) await cli('browser-session','unpair',extensionId).result();
+      if ((await cli('browser-session','status').result()).status !== 'unpaired') throw new Error('pairing still present');
+      if (!await missing(profile)) await removeOwned(local,profile,profileWitness);
+    });
+    if (owned) await close(() => removeOwned(temp,owned,ownedWitness));
+    if (failures.length) { checks.cleanup = 'INCOMPLETE'; result.reason ??= 'cleanup_unconfirmed'; }
+    else if (owned || ownsProfile) pass('cleanup');
+  }
+  process.stdout.write(JSON.stringify(result) + '\n');
+}
+
+await run();
