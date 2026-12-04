@@ -3,7 +3,12 @@
 use super::{
     LiveOperations, providers::Connections, store::Store, tools, turns, types::RunTurnInput,
 };
-use crate::{goal_store::GoalStore, goals::CreateGoalInput};
+use crate::{
+    goal_store::GoalStore,
+    goals::CreateGoalInput,
+    profile_fact_store::ProfileFactStore,
+    profile_facts::{ConfirmationInput, ConfirmationResult, normalize},
+};
 use listing_inbox::{Inbox, Listing, Outcome, Request};
 use provider_connections::config::{ProviderConnection, ProviderRoute, ProviderStore};
 use serde::Deserialize;
@@ -19,6 +24,14 @@ struct Fixture {
     origin: String,
     port: u16,
     model: String,
+    project: Option<Project>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Project {
+    contribution: String,
+    source: String,
 }
 
 fn seed(root: &Path) -> Value {
@@ -66,8 +79,32 @@ fn seed(root: &Path) -> Value {
         .expect("provider catalog")
         .save(&connection, None)
         .expect("connection saved");
-    json!({"goal": goal.id, "listing": [receipt, operation, digest],
-           "connection": connection.id, "generation": connection.generation})
+    let mut seeded = json!({"goal": goal.id, "listing": [receipt, operation, digest],
+                           "connection": connection.id, "generation": connection.generation});
+    if let Some(project) = fixture.project {
+        let input = normalize(ConfirmationInput {
+            request_id: Uuid::new_v4().to_string(),
+            fact_id: None,
+            expected_revision: None,
+            kind: "project".into(),
+            contribution: project.contribution,
+            source: project.source,
+        })
+        .expect("project fixture");
+        let ConfirmationResult::Committed {
+            receipt,
+            current_fact,
+        } = ProfileFactStore::new(root)
+            .confirm(input)
+            .expect("project confirmed")
+        else {
+            panic!("project confirmation unavailable");
+        };
+        assert_eq!(receipt.fact_id, current_fact.id);
+        assert_eq!(receipt.result_revision, current_fact.revision);
+        seeded["fact"] = json!([current_fact.id, current_fact.revision]);
+    }
+    seeded
 }
 
 pub fn main() {

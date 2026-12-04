@@ -264,6 +264,16 @@ def native_elf(path):
     return file_sha(path)
 
 
+def install_desktop(package, home, data):
+    manifest = json_bytes((package / "release.json").read_bytes())
+    assert manifest["revision"] == REVISION and manifest["architecture"] == "aarch64"
+    sp.run([package / "linux_install.py", "install"], check=True, capture_output=True, timeout=45)
+    executable = data / "kareero-programs" / "releases" / REVISION / "kareero"
+    elf_sha = native_elf(executable)
+    assert manifest["files"]["kareero"] == {"sha256": elf_sha, "bytes": executable.stat().st_size}
+    return home / ".local/bin/kareero", executable, elf_sha, manifest
+
+
 def observe(args, report):
     from desktop import Desktop, GuidedScene
 
@@ -277,16 +287,9 @@ def observe(args, report):
     home, data, config = (Path(os.environ[name]) for name in ("HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"))
     profile = data / "com.ejupilabs.kareero"
     phase("INSTALL")
-    installer = args.package / "linux_install.py"
-    manifest = json_bytes((args.package / "release.json").read_bytes())
-    assert manifest["revision"] == REVISION and manifest["architecture"] == "aarch64"
-    sp.run([installer, "install"], check=True, capture_output=True, timeout=45)
-    executable = data / "kareero-programs" / "releases" / REVISION / "kareero"
-    elf_sha = native_elf(executable)
-    assert manifest["files"]["kareero"] == {"sha256": elf_sha, "bytes": executable.stat().st_size}
+    launcher, executable, elf_sha, manifest = install_desktop(args.package, home, data)
     report["elfSha256"] = elf_sha
     report["runtimeElfSha256"] = native_elf(args.server)
-    launcher = home / ".local/bin/kareero"
     phase("FIXTURE")
     listing = seed_listing(launcher.parent, profile, config, manifest)
     report["fixtureSha256"] = listing[2]
