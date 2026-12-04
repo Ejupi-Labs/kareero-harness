@@ -421,7 +421,7 @@ pub(crate) struct Eligibility {
 pub(crate) enum EvaluationError {
     InvalidPlan,
     InvalidObservation,
-    InvalidProposal,
+    RejectedProposal,
 }
 
 impl Decision {
@@ -848,16 +848,15 @@ fn coverage(
             })
             .filter(|matches| !matches.is_empty())
             .collect::<Vec<_>>();
-        if let [entry] = matches.as_slice() {
-            if let [reading] = entry.as_slice() {
-                substantive |= sentence.in_requirements;
-                mandatory |= matches!(
-                    reading,
-                    Requirement::Value(Force::Required, _)
-                        | Requirement::Unsupported(Force::Required)
-                );
-                continue;
-            }
+        if let [entry] = matches.as_slice()
+            && let [reading] = entry.as_slice()
+        {
+            substantive |= sentence.in_requirements;
+            mandatory |= matches!(
+                reading,
+                Requirement::Value(Force::Required, _) | Requirement::Unsupported(Force::Required)
+            );
+            continue;
         }
         let known_offer = !marker
             && plan.criteria.iter().any(|criterion| match &criterion.rule {
@@ -932,7 +931,7 @@ pub(crate) fn evaluate(
             .iter()
             .any(|proposal| observation.is_none_or(|source| !proposal.validates(source)))
     {
-        return Err(EvaluationError::InvalidProposal);
+        return Err(EvaluationError::RejectedProposal);
     }
     let mut holds = Vec::new();
     if !plan.has_all_facts(facts) {

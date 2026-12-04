@@ -388,7 +388,7 @@ fn unsupported_and_conflicting_clauses_cannot_be_promoted_by_a_quote() {
             &facts,
             &[mismatched]
         ),
-        Err(EvaluationError::InvalidProposal)
+        Err(EvaluationError::RejectedProposal)
     );
     plan.unknown_evidence = UnknownEvidence::Skip;
     let legacy = evaluate(Uuid::new_v4(), binding, &plan, None, &facts, &[]).unwrap();

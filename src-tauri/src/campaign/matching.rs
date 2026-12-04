@@ -163,7 +163,7 @@ fn prepare(root: &Path, tx: &Transaction<'_>, input: &Assess, at: i64) -> Result
         &input.proposed_quotes,
     )
     .map_err(|error| match error {
-        EvaluationError::InvalidProposal => Error::InvalidRequest,
+        EvaluationError::RejectedProposal => Error::InvalidRequest,
         EvaluationError::InvalidPlan | EvaluationError::InvalidObservation => {
             Error::StoreUnavailable
         }
