@@ -73,12 +73,15 @@ jobs:
             | tee "$RUNNER_TEMP/later-build.log"
           tail -n 1 "$RUNNER_TEMP/later-build.log" > "$RUNNER_TEMP/later-receipt.json"
           python3 - <<'PY'
-          import json, os, subprocess, sys
+          import hashlib, json, os, subprocess, sys
           from pathlib import Path
 
           root = Path(os.environ["RUNNER_TEMP"]).resolve()
-          command = [sys.executable, "tests/installed-apple-silicon/macos_installed.py", "--helper-verifier",
-                     str(root / "later-source/tests/desktop-distribution/installed_connection_secret.py")]
+          verifier = Path("tests/desktop-distribution/installed_connection_secret.py").resolve(strict=True)
+          if hashlib.sha256(verifier.read_bytes()).hexdigest() != "7f874fb1cc37220a9132d855a5b4cf77c8f019b0d871739a20a9d91027c38b75":
+              raise SystemExit("Reviewed verifier identity unavailable.")
+          print("Secure-entry verifier: e16129e134ab2acf11127d4aa8361cb95b0fa434", flush=True)
+          command = [sys.executable, "tests/installed-apple-silicon/macos_installed.py", "--helper-verifier", str(verifier)]
           for stage in ("earlier", "later"):
               receipt = json.loads((root / f"{stage}-receipt.json").read_text())
               archive = Path(receipt["package"]).resolve(strict=True)

@@ -24,6 +24,23 @@ class SecureEntryError(RuntimeError):
         super().__init__("Installed secure-entry verification unavailable")
         self.functional = functional
         self.cleanup = cleanup
+        self.rollback = "NOT_ATTEMPTED"
+
+
+def recover_after_secure_entry(failure, recovery):
+    if failure and failure.cleanup not in {"RESTORED_AND_REMOVED", "IDENTITY_UNVERIFIED", "DELETE_UNAVAILABLE"}:
+        raise failure from None
+    try:
+        result = recovery()
+    except Exception:
+        if failure:
+            failure.rollback = "INCOMPLETE"
+            raise failure from None
+        raise
+    if failure:
+        failure.rollback = "PASS"
+        raise failure from None
+    return result
 
 
 def parse_diagnostic(data):
@@ -221,17 +238,23 @@ def verify(args):
                 raise
             check(snapshot() == captured and draft() == receipt, "Upgrade lost draft identity.")
             next_window = open_and_close(probe, app)
-            secure_entry = verify_secure_entry(app, stage, args.helper_verifier)
-            # The disposable user's exact new bundle is intentionally damaged to exercise explicit recovery.
-            cli = app / "Contents/MacOS/kareero-cli"
-            with cli.open("r+b") as f:
-                f.write(b"BAD!")
-            check(cmd("codesign", "--verify", "--strict", cli, ok=False).returncode != 0, "Damage was missed.")
-            app.rename(broken)
-            saved.rename(app)
-            cmd("codesign", "--verify", "--deep", "--strict", app)
-            check(snapshot() == captured and draft() == receipt, "Restored program does not see the original draft.")
-            final_window = open_and_close(probe, app)
+            secure_failure = None
+            try:
+                secure_entry = verify_secure_entry(app, stage, args.helper_verifier)
+            except SecureEntryError as error:
+                secure_failure = error
+            def rollback():
+                # Damage only the disposable candidate bundle to exercise explicit recovery.
+                cli = app / "Contents/MacOS/kareero-cli"
+                with cli.open("r+b") as f:
+                    f.write(b"BAD!")
+                check(cmd("codesign", "--verify", "--strict", cli, ok=False).returncode != 0, "Damage was missed.")
+                app.rename(broken)
+                saved.rename(app)
+                cmd("codesign", "--verify", "--deep", "--strict", app)
+                check(snapshot() == captured and draft() == receipt, "Restored program does not see the original draft.")
+                return open_and_close(probe, app)
+            final_window = recover_after_secure_entry(secure_failure, rollback)
             return {"platform": platform.platform(), "earlier": args.earlier_sha256, "later": args.later_sha256,
                     "finderBundleId": ident, "originalDataAndCliReceipt": "retained", "damagedProgramRecovery": True,
                     "installedWindows": [first_window, next_window, final_window], "signature": "local ad hoc",
@@ -255,10 +278,10 @@ if __name__ == "__main__":
         print(json.dumps(verify(p.parse_args()), indent=2))
     except SecureEntryError as error:
         print(json.dumps({"schema": "installed-macos-secure-entry-diagnostic-v1",
-                          "functional": error.functional, "cleanup": error.cleanup}))
+                          "functional": error.functional, "cleanup": error.cleanup, "rollback": error.rollback}))
         raise SystemExit(1) from None
     except Exception:
         print(json.dumps({"schema": "installed-macos-secure-entry-diagnostic-v1",
                           "functional": {"phase": "CARRIER", "result": "UNAVAILABLE"},
-                          "cleanup": "UNKNOWN"}))
+                          "cleanup": "UNKNOWN", "rollback": "NOT_ATTEMPTED"}))
         raise SystemExit(1) from None

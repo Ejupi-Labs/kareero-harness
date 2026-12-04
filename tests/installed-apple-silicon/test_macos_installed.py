@@ -2,8 +2,11 @@
 
 import unittest
 import json
+import os
+import hashlib
 import tempfile
 import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -13,6 +16,56 @@ import macos_installed as installed
 
 
 class SecureEntryTests(unittest.TestCase):
+    def test_workflow_selects_the_reviewed_verifier_not_candidate_copy(self):
+        root = Path(__file__).resolve().parents[2]
+        verifier = root / "tests/desktop-distribution/installed_connection_secret.py"
+        digest = hashlib.sha256(verifier.read_bytes()).hexdigest()
+        workflow = (root / ".github/workflows/macos-installed-integrated.yml").read_text()
+        self.assertEqual(digest, "7f874fb1cc37220a9132d855a5b4cf77c8f019b0d871739a20a9d91027c38b75")
+        self.assertIn(digest, workflow)
+        self.assertIn('Path("tests/desktop-distribution/installed_connection_secret.py").resolve(strict=True)', workflow)
+        self.assertNotIn('root / "later-source/tests/desktop-distribution/installed_connection_secret.py"', workflow)
+
+    @unittest.skipUnless(os.name == "posix", "The reviewed verifier requires a POSIX terminal")
+    def test_selected_verifier_real_entry_point_projects_a_closed_refusal(self):
+        verifier = Path(__file__).resolve().parents[1] / "desktop-distribution/installed_connection_secret.py"
+        with tempfile.TemporaryDirectory() as directory:
+            run = subprocess.run([sys.executable, verifier, "--store", str(Path(directory) / "absent.db"),
+                                  "--app", str(Path(directory) / "absent.app")], capture_output=True, timeout=15)
+        self.assertEqual(run.returncode, 1)
+        self.assertEqual(run.stderr, b"")
+        diagnostic = installed.parse_diagnostic(run.stdout)
+        self.assertEqual(diagnostic["phase"], "PREFLIGHT")
+        self.assertIn(diagnostic["result"], {"UNAVAILABLE", "REFUSED", "UNEXPECTED"})
+        self.assertEqual(diagnostic["disconnect"], "NOT_ATTEMPTED")
+
+    def test_rollback_continues_only_after_positive_security_restoration(self):
+        for cleanup in ("RESTORED_AND_REMOVED", "IDENTITY_UNVERIFIED", "DELETE_UNAVAILABLE"):
+            calls = []
+            error = installed.SecureEntryError({"phase": "VAULT_VALUE", "result": "TIMEOUT"}, cleanup)
+            with self.assertRaises(installed.SecureEntryError) as caught:
+                installed.recover_after_secure_entry(error, lambda: calls.append("rollback"))
+            self.assertIs(caught.exception, error)
+            self.assertEqual(error.rollback, "PASS")
+            self.assertEqual(calls, ["rollback"])
+        for cleanup in ("RESTORE_UNAVAILABLE", "SETUP_UNAVAILABLE", "CLEANUP_UNAVAILABLE"):
+            calls = []
+            error = installed.SecureEntryError({"phase": "KEYCHAIN_SETUP", "result": "UNAVAILABLE"}, cleanup)
+            with self.assertRaises(installed.SecureEntryError):
+                installed.recover_after_secure_entry(error, lambda: calls.append("rollback"))
+            self.assertEqual(error.rollback, "NOT_ATTEMPTED")
+            self.assertEqual(calls, [])
+
+    def test_rollback_failure_retains_first_functional_failure(self):
+        error = installed.SecureEntryError({"phase": "VAULT_VALUE", "result": "TIMEOUT"}, "IDENTITY_UNVERIFIED")
+        def fail():
+            raise RuntimeError("private-detail")
+        with self.assertRaises(installed.SecureEntryError) as caught:
+            installed.recover_after_secure_entry(error, fail)
+        self.assertIs(caught.exception, error)
+        self.assertEqual(error.rollback, "INCOMPLETE")
+        self.assertNotIn("private-detail", str(error))
+
     def test_only_closed_diagnostic_receipts_are_projected(self):
         receipt = {"schema": "installed-connection-secret-v1", "outcome": "INCOMPLETE",
                    "phase": "VAULT_VALUE", "reason": "MISMATCH", "disconnect": "PASS"}
