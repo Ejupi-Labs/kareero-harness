@@ -10,8 +10,8 @@ Use a fresh GitHub-hosted Windows ARM64 user with Node 24.18.1, the standard Kar
 | `chrome-win64/chrome.exe` and its distribution files | Chrome for Testing 151.0.7922.47 win64. The official ZIP SHA-256 is `fc77bb98b550b7da23b14edfa282b59a022e7fdb075ac7625d2a5152ceb22396`. The PE is x64. Report the browser version and platform measured by the adapter. |
 | `puppeteer` | Install the reviewed lockfile with `npm ci --ignore-scripts`. Its pinned `puppeteer-core` 25.4.0 exposes the Chrome extension APIs used by the adapter. |
 | `companion.zip` | Reviewed public Companion revision `773b16cfe8128c2d4133d0a33ef9aa014706514f`, exact SHA-256 `59d5d4f60933a11faeb9bc10cf812968753bd1ec5c1a9fe913e1f29e2bc6677f`. Build it with that revision's approved listing reader packager. The driver validates the popup declared by the verified archive. |
-| `fixture-cert.pem` and `fixture-key.pem` | Certificate and matching leaf key for `workshop.example`. The disposable runner user already trusts the QA test issuer. Keep the key inside that run. Use the QA listener on loopback HTTPS port 443. |
-| `kareero_lib.exe` | ARM64 libtest binary compiled from the public product revision plus the reviewed test-only exporter. Record the composition commit and exact binary SHA-256. |
+| Fixture TLS | The detached runner action creates a new QA issuer and a leaf for `workshop.example`. It trusts only the fresh issuer in the current runner user, verifies a normal loopback TLS handshake for that name, and keeps PEM files solely in runner temporary storage. |
+| Seeder | The detached runner action compiles only the ARM64 libtest target from the public product revision plus the reviewed test-only exporter. It identifies the Cargo executable artifact and records its SHA-256. |
 
 [Puppeteer browser compatibility](https://pptr.dev/supported-browsers) · [Chrome for Testing distribution](https://github.com/GoogleChromeLabs/chrome-for-testing#supported-platforms)
 
@@ -27,9 +27,13 @@ Select the one compiler artifact whose `target.name` is `kareero_lib`, `profile.
 
 ## Install and exercise that archive
 
-1. Recompute the inner ZIP digest and compare it with `archive.sha256` and `package-receipt.json`. Compare the external `release.json` byte for byte with the embedded entry. Confirm the same product revision in the manifest and receipt. Confirm the Setup, desktop and CLI pins.
-2. With the verified inputs under the runner temporary directory, run `tests/hosted-desktop/prepare-installed-chrome-config.ps1 -InputRoot $inputs -SeederSha256 $seedSha`. Assign the returned config path to `KAREERO_QA_CHROME_CONFIG`. Resolve missing inputs before scheduling the browser run.
-3. Extract the original ZIP while preserving its files. Install with ordinary Setup using `install --root` and a new direct child of LocalAppData named `KareeroPackageTest-` followed by a GUID in `N` format. Compare Setup's installed revision and app-data identity to the manifest and verify the installed desktop and CLI payload hashes in `releases/<revision>`.
-4. Invoke `tests/hosted-desktop/installed-chrome-reader.ps1 -InstalledRoot $installedRoot -SourceRevision $sourceRevision -ArchiveSha256 $archiveSha`. The adapter uses live Companion identity and the two pinned HTML fixtures, then reports its nine outcomes and cleanup separately. Keep the product package and browser outcome as independently recoverable records.
+Stage the downloaded four-file product artifact separately from the browser input directory. Install the pinned Rust toolchain on the fresh runner. From the clean, reviewed QA checkout invoke:
 
-Allow only the synthetic origin in Chrome. An unavailable prompt or focus is an incomplete browser measurement. Keep the test issuer and owned files scoped to the disposable runner.
+```powershell
+./tests/hosted-desktop/run-installed-chrome-from-archive.ps1 `
+  -PackageDirectory $packageDirectory -InputRoot $inputs -SourceRevision $sourceRevision
+```
+
+The action requires the package receipt's carrier revision to match the reviewed standard workflow. It compares the external manifest with the embedded entry, verifies the archive and program hashes, and installs the original ZIP with ordinary Setup. It verifies the installed revision, profile, desktop and CLI payloads before passing the installed program root to the adapter. The product package remains available independently of browser qualification.
+
+The fixture issuer exists only for this invocation. The action confirms the issuer was removed by exact thumbprint and deletes only its own PEM files in a cleanup block. Only the synthetic HTTPS origin is navigable. A missing prompt or focus is an incomplete browser result. The detached run emits the source and artifact pins, typed checkpoint results and scoped cleanup status. Trust material, test store data and browser logs stay on the runner.
