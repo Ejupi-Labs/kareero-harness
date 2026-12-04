@@ -383,6 +383,155 @@ mod tests {
     }
 
     #[test]
+    fn partial_response_keeps_the_original_budget_and_only_authorizes_the_saved_candidate() {
+        use provider_connections::discovery_diagnostics::{Counts, ModelRelation};
+        tauri::async_runtime::block_on(async {
+            let profile = tempfile::tempdir().unwrap();
+            let root = profile.path();
+            let campaign = Uuid::new_v4();
+            let source = "https://boards.greenhouse.io/example/jobs/42";
+            let mut plan = Plan {
+                goal_id: Uuid::new_v4(),
+                connection_id: Uuid::new_v4(),
+                connection_generation: Uuid::new_v4(),
+                query: "fixture".into(),
+                allowed_domains: vec!["boards.greenhouse.io".into()],
+                max_candidates: 1,
+                interval_minutes: 15,
+                max_runs: 1,
+                expires_at: 20,
+                search_budget: Some(SearchBudget {
+                    max_web_calls: 4,
+                    max_output_tokens: 4096,
+                }),
+            };
+            {
+                let db = open(root, true).unwrap().unwrap();
+                db.execute(
+                    "INSERT INTO campaigns VALUES(?1,1,?2,10,0)",
+                    params![campaign.to_string(), wire(&plan).unwrap()],
+                )
+                .unwrap();
+            }
+            let work = claim(root, 10).unwrap().unwrap();
+            let operation = work.id;
+            let reason = PartialReason::UnfinishedSearchItems;
+            let result = finish(
+                root,
+                work,
+                DiscoveryResult::Partial {
+                    leads: vec![Lead {
+                        source_url: source.into(),
+                        title: "Fixture lead".into(),
+                    }],
+                    model: "fixture-model".into(),
+                    usage: None,
+                    reason,
+                    diagnostic: ResponseDiagnostic {
+                        provider_status: ProviderStatus::Completed,
+                        envelope_state: Some(EnvelopeState::Consistent),
+                        model_relation: ModelRelation::Exact,
+                        partial_reason: Some(reason),
+                        counts: Counts {
+                            web_calls: 5,
+                            web_completed: 4,
+                            web_completed_search: 4,
+                            web_searching: 1,
+                            web_incomplete: 1,
+                            assistant_messages: 1,
+                            message_completed: 1,
+                            output_text: 1,
+                            ..Counts::default()
+                        },
+                        ..ResponseDiagnostic::default()
+                    },
+                },
+            )
+            .unwrap();
+            assert_eq!(result["status"], "partial");
+            assert_eq!(result["partialReason"], "unfinished_search_items");
+            assert_eq!(result["admittedSearchBudget"]["maxWebCalls"], 4);
+
+            plan.search_budget = None;
+            {
+                let db = open(root, false).unwrap().unwrap();
+                db.execute(
+                    "UPDATE campaigns SET revision=2,plan=?2 WHERE id=?1",
+                    params![campaign.to_string(), wire(&plan).unwrap()],
+                )
+                .unwrap();
+            }
+            let view = status(
+                root,
+                Status {
+                    version: 1,
+                    campaign_id: Some(campaign),
+                    ..Status::default()
+                },
+                11,
+            )
+            .unwrap();
+            assert_eq!(view["campaigns"][0]["used"], 1);
+            let saved = &view["campaigns"][0]["attempts"][0];
+            for key in [
+                "status",
+                "operationId",
+                "leads",
+                "partialReason",
+                "admittedSearchBudget",
+                "discoveryDiagnostic",
+            ] {
+                assert_eq!(saved[key], result[key], "{key}");
+            }
+            let request = |url: &str| Input {
+                version: 1,
+                campaign_id: campaign,
+                operation_id: operation,
+                source_url: url.into(),
+                allowed_hosts: vec!["boards.greenhouse.io".into(), API_HOST.into()],
+            };
+            assert_eq!(
+                execute(
+                    root,
+                    request("https://boards.greenhouse.io/example/jobs/43"),
+                    || 12,
+                    |_| -> std::future::Ready<VerifyOutcome> {
+                        panic!("foreign candidate dispatched")
+                    }
+                )
+                .await,
+                Err(Error::ReviewUnavailable)
+            );
+            let reads = Cell::new(0);
+            let verified = execute(
+                root,
+                request(source),
+                || 12,
+                |bound| {
+                    assert_eq!(bound.source_url, source);
+                    reads.set(reads.get() + 1);
+                    ready(VerifyOutcome::Refused)
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(verified["status"], "refused");
+            assert_eq!(
+                execute(
+                    root,
+                    request(source),
+                    || 13,
+                    |_| -> std::future::Ready<VerifyOutcome> { panic!("replayed source read") }
+                )
+                .await
+                .unwrap(),
+                verified
+            );
+            assert_eq!(reads.get(), 1);
+        });
+    }
+
+    #[test]
     fn only_a_saved_exact_citation_can_receive_one_read_receipt() {
         tauri::async_runtime::block_on(async {
             let profile = tempfile::tempdir().unwrap();

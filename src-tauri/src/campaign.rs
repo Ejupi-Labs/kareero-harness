@@ -8,7 +8,9 @@ mod verify;
 
 use provider_connections::{
     config::{CatalogState, ProviderStore},
-    discovery::{self, DiscoveryRequest, RejectionReason, SearchBudget},
+    discovery::{
+        self, DiscoveryRequest, ObservedUsage, PartialReason, RejectionReason, SearchBudget,
+    },
     discovery_diagnostics::{EnvelopeState, IncompleteReason, ProviderStatus, ResponseDiagnostic},
     vault::SystemVault,
 };
@@ -93,6 +95,8 @@ struct Evidence {
     discovery_diagnostic: Option<ResponseDiagnostic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lead_rejection: Option<LeadRejection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    partial: Option<PartialAdmission>,
     #[serde(default)]
     postings: Vec<verify::Receipt>,
 }
@@ -106,13 +110,32 @@ enum LeadRejection {
     Citation,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PartialAdmission {
+    reason: PartialReason,
+    search_budget: SearchBudget,
+}
+
 impl Evidence {
+    fn outcome<'a>(&self, stored: &'a str) -> &'a str {
+        match stored {
+            "claimed" => "uncertain",
+            "unavailable" if self.rejection.is_some() => "rejected",
+            "completed" if self.partial.is_some() => "partial",
+            state => state,
+        }
+    }
+
     fn prior_response_rejection(&self) -> Option<LeadRejection> {
-        response_rejection(self.discovery_diagnostic.as_ref())
+        response_rejection(self.discovery_diagnostic.as_ref(), self.partial)
     }
 }
 
-fn response_rejection(diagnostic: Option<&ResponseDiagnostic>) -> Option<LeadRejection> {
+fn response_rejection(
+    diagnostic: Option<&ResponseDiagnostic>,
+    partial: Option<PartialAdmission>,
+) -> Option<LeadRejection> {
     let Some(diagnostic) = diagnostic else {
         return Some(LeadRejection::EnvelopeUnverified);
     };
@@ -126,7 +149,19 @@ fn response_rejection(diagnostic: Option<&ResponseDiagnostic>) -> Option<LeadRej
     if diagnostic.counts.malformed_urls > 0 {
         return Some(LeadRejection::Citation);
     }
-    (!diagnostic.envelope_allows_source_read()).then_some(LeadRejection::EnvelopeUnverified)
+    let allowed = match partial {
+        Some(admission) => {
+            let budget = admission.search_budget;
+            budget.valid()
+                && diagnostic.partial_allows_source_read(admission.reason, budget.max_web_calls)
+                && diagnostic
+                    .usage
+                    .as_ref()
+                    .is_none_or(|usage| usage.output_tokens <= u64::from(budget.max_output_tokens))
+        }
+        None => diagnostic.envelope_allows_source_read(),
+    };
+    (!allowed).then_some(LeadRejection::EnvelopeUnverified)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -647,11 +682,7 @@ fn status(root: &Path, input: Status, at: i64) -> Result<Value> {
                 .map(|attempt| {
                     let (id, revision, at, status, evidence) = attempt.map_err(database_error)?;
                     let evidence: Evidence = stored(&evidence)?;
-                    let scope = match (status.as_str(), evidence.rejection.is_some()) {
-                    ("claimed", _) => "uncertain",
-                    ("unavailable", true) => "rejected",
-                    (state, _) => state,
-                };
+                    let scope = evidence.outcome(&status);
                     let prior_rejection = if status == "completed" {
                         evidence.prior_response_rejection()
                     } else {
@@ -668,7 +699,10 @@ fn status(root: &Path, input: Status, at: i64) -> Result<Value> {
                         "operationId": id, "revision": revision, "startedAt": at, "status": scope,
                         "leads": leads, "model": evidence.model, "usage": evidence.usage,
                         "rejection": evidence.rejection, "discoveryDiagnostic": evidence.discovery_diagnostic,
-                        "leadRejection": lead_rejection, "postings": postings,
+                        "leadRejection": lead_rejection,
+                        "partialReason": evidence.partial.map(|value| value.reason),
+                        "admittedSearchBudget": evidence.partial.map(|value| value.search_budget),
+                        "postings": postings,
                         "historicalPostings": historical_postings
                     }))
                 })
@@ -794,6 +828,41 @@ fn lead_is_valid(lead: &Lead, plan: &Plan) -> bool {
             }))
 }
 
+fn candidate_evidence(
+    claim: &Claim,
+    leads: Vec<Lead>,
+    model: String,
+    usage: Option<ObservedUsage>,
+    diagnostic: ResponseDiagnostic,
+    partial: Option<PartialAdmission>,
+) -> (&'static str, Evidence) {
+    let rejection = response_rejection(Some(&diagnostic), partial).or_else(|| {
+        let mut unique = std::collections::BTreeSet::new();
+        let valid = leads.len() <= usize::from(claim.plan.max_candidates)
+            && leads.iter().all(|lead| {
+                lead_is_valid(lead, &claim.plan) && unique.insert(lead.source_url.clone())
+            });
+        (!valid).then_some(LeadRejection::CampaignScopeOrLimit)
+    });
+    let mut evidence = Evidence {
+        discovery_diagnostic: Some(diagnostic),
+        lead_rejection: rejection,
+        ..Evidence::default()
+    };
+    if rejection.is_some() {
+        return ("invalid_response", evidence);
+    }
+    evidence.leads = leads;
+    evidence.model = Some(model);
+    evidence.usage = usage.map(|usage| Usage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        total_tokens: usage.total_tokens,
+    });
+    evidence.partial = partial;
+    ("completed", evidence)
+}
+
 fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
     let (status, evidence) = match result {
         DiscoveryResult::Completed {
@@ -801,32 +870,19 @@ fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
             model,
             usage,
             diagnostic,
+        } => candidate_evidence(&claim, leads, model, usage, diagnostic, None),
+        DiscoveryResult::Partial {
+            leads,
+            model,
+            usage,
+            diagnostic,
+            reason,
         } => {
-            let rejection = response_rejection(Some(&diagnostic)).or_else(|| {
-                let mut unique = std::collections::BTreeSet::new();
-                let valid = leads.len() <= usize::from(claim.plan.max_candidates)
-                    && leads.iter().all(|lead| {
-                        lead_is_valid(lead, &claim.plan) && unique.insert(lead.source_url.clone())
-                    });
-                (!valid).then_some(LeadRejection::CampaignScopeOrLimit)
-            });
-            let mut evidence = Evidence {
-                discovery_diagnostic: Some(diagnostic),
-                lead_rejection: rejection,
-                ..Evidence::default()
+            let partial = PartialAdmission {
+                reason,
+                search_budget: claim.plan.effective_search_budget(),
             };
-            if rejection.is_some() {
-                ("invalid_response", evidence)
-            } else {
-                evidence.leads = leads;
-                evidence.model = Some(model);
-                evidence.usage = usage.map(|usage| Usage {
-                    input_tokens: usage.input_tokens,
-                    output_tokens: usage.output_tokens,
-                    total_tokens: usage.total_tokens,
-                });
-                ("completed", evidence)
-            }
+            candidate_evidence(&claim, leads, model, usage, diagnostic, Some(partial))
         }
         DiscoveryResult::InvalidResponse { diagnostic } => (
             "invalid_response",
@@ -856,16 +912,14 @@ fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
     {
         return Err(Error::StoreUnavailable);
     }
-    let display_status = if evidence.rejection.is_some() {
-        "rejected"
-    } else {
-        status
-    };
+    let display_status = evidence.outcome(status);
     Ok(
         json!({"version":1,"status":display_status,"campaignId":claim.campaign,
         "revision":claim.revision,"operationId":claim.id,"leads":evidence.leads,
         "model":evidence.model,"usage":evidence.usage,"rejection":evidence.rejection,
-        "discoveryDiagnostic":evidence.discovery_diagnostic,"leadRejection":evidence.lead_rejection}),
+        "discoveryDiagnostic":evidence.discovery_diagnostic,"leadRejection":evidence.lead_rejection,
+        "partialReason":evidence.partial.map(|value| value.reason),
+        "admittedSearchBudget":evidence.partial.map(|value| value.search_budget)}),
     )
 }
 
