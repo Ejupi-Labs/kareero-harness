@@ -4,9 +4,11 @@ use crate::{
     store_file::{StoreFile, directory_exists},
 };
 pub use provider_connections::discovery::{DiscoveryOutcome as DiscoveryResult, Lead};
+mod verify;
+
 use provider_connections::{
     config::{CatalogState, ProviderStore},
-    discovery::{self, DiscoveryRequest},
+    discovery::{self, DiscoveryRequest, RejectionReason},
     vault::SystemVault,
 };
 use rusqlite::{
@@ -76,6 +78,30 @@ struct Evidence {
     leads: Vec<Lead>,
     model: Option<String>,
     usage: Option<Usage>,
+    #[serde(default)]
+    rejection: Option<Rejection>,
+    #[serde(default)]
+    postings: Vec<verify::Receipt>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Rejection {
+    Authentication,
+    AccessDenied,
+    RateLimited,
+    RequestRejected,
+}
+
+impl From<RejectionReason> for Rejection {
+    fn from(reason: RejectionReason) -> Self {
+        match reason {
+            RejectionReason::Authentication => Self::Authentication,
+            RejectionReason::AccessDenied => Self::AccessDenied,
+            RejectionReason::RateLimited => Self::RateLimited,
+            RejectionReason::RequestRejected => Self::RequestRejected,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -136,6 +162,7 @@ pub enum Command {
     Authorize,
     RunDue,
     Status,
+    VerifyLead,
 }
 
 impl Command {
@@ -145,6 +172,7 @@ impl Command {
             "authorize" => Some(Self::Authorize),
             "run-due" => Some(Self::RunDue),
             "status" => Some(Self::Status),
+            "verify-lead" => Some(Self::VerifyLead),
             _ => None,
         }
     }
@@ -569,14 +597,15 @@ fn status(root: &Path, input: Status, at: i64) -> Result<Value> {
                 .map(|attempt| {
                     let (id, revision, at, status, evidence) = attempt.map_err(database_error)?;
                     let evidence: Evidence = stored(&evidence)?;
-                    let scope = if status == "claimed" {
-                        "uncertain"
-                    } else {
-                        &status
-                    };
+                    let scope = match (status.as_str(), evidence.rejection.is_some()) {
+                    ("claimed", _) => "uncertain",
+                    ("unavailable", true) => "rejected",
+                    (state, _) => state,
+                };
                     Ok(
                         json!({"operationId":id,"revision":revision,"startedAt":at,"status":scope,
-                    "leads":evidence.leads,"model":evidence.model,"usage":evidence.usage}),
+                    "leads":evidence.leads,"model":evidence.model,"usage":evidence.usage,"rejection":evidence.rejection,
+                    "postings":evidence.postings.iter().map(verify::Receipt::view).collect::<Vec<_>>()}),
                     )
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -719,6 +748,7 @@ fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
                         output_tokens: usage.output_tokens,
                         total_tokens: usage.total_tokens,
                     }),
+                    ..Evidence::default()
                 },
             )
         }
@@ -726,6 +756,13 @@ fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
             ("invalid_response", Evidence::default())
         }
         DiscoveryResult::NotDispatched => ("unavailable", Evidence::default()),
+        DiscoveryResult::Rejected { reason } => (
+            "unavailable",
+            Evidence {
+                rejection: Some(reason.into()),
+                ..Evidence::default()
+            },
+        ),
         DiscoveryResult::Uncertain => ("uncertain", Evidence::default()),
     };
     let db = open(root, false)?.ok_or(Error::StoreUnavailable)?;
@@ -739,10 +776,15 @@ fn finish(root: &Path, claim: Claim, result: DiscoveryResult) -> Result<Value> {
     {
         return Err(Error::StoreUnavailable);
     }
+    let display_status = if evidence.rejection.is_some() {
+        "rejected"
+    } else {
+        status
+    };
     Ok(
-        json!({"version":1,"status":status,"campaignId":claim.campaign,
+        json!({"version":1,"status":display_status,"campaignId":claim.campaign,
         "revision":claim.revision,"operationId":claim.id,"leads":evidence.leads,
-        "model":evidence.model,"usage":evidence.usage}),
+        "model":evidence.model,"usage":evidence.usage,"rejection":evidence.rejection}),
     )
 }
 
@@ -813,6 +855,15 @@ where
         Command::Authorize => authorize(root, read(input)?, at, binding),
         Command::RunDue => run_due(root, read(input)?, now, binding, discover).await,
         Command::Status => status(root, read(input)?, at),
+        Command::VerifyLead => {
+            verify::execute(
+                root,
+                read(input)?,
+                now,
+                provider_connections::greenhouse::verify,
+            )
+            .await
+        }
     }
 }
 

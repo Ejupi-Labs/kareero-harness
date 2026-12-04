@@ -483,3 +483,49 @@ fn command_path_binds_the_actual_goal_and_catalog_before_one_discovery() {
         );
     });
 }
+
+#[test]
+fn http_rejection_has_its_own_receipt_and_does_not_repeat_the_occurrence() {
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let campaign = authorize_plan(
+            dir.path(),
+            review_input(
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                "fixture",
+                "jobs.example.com",
+                10,
+            ),
+            10,
+        );
+        let refused = run_due(
+            dir.path(),
+            RunDue { version: 1 },
+            || 10,
+            accept,
+            |_| {
+                std::future::ready(DiscoveryResult::Rejected {
+                    reason: RejectionReason::RateLimited,
+                })
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(refused["status"], "rejected");
+        assert_eq!(refused["rejection"], "rate_limited");
+        let view = status(
+            dir.path(),
+            Status {
+                version: 1,
+                campaign_id: Some(campaign),
+                ..Status::default()
+            },
+            10,
+        )
+        .unwrap();
+        assert_eq!(view["campaigns"][0]["used"], 1);
+        assert_eq!(view["campaigns"][0]["attempts"][0]["status"], "rejected");
+        assert!(claim(dir.path(), 10).unwrap().is_none());
+    });
+}
