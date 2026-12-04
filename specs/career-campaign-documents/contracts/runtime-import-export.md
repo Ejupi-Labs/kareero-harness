@@ -52,6 +52,8 @@ History JSON is selected as a distinct source type, inspected with the history p
 
 Native `inspect_history(bytes)` checks the bounded envelope and exposes its digest, row count and available columns without a write. Native `map_saved_history(store, fileVersionId, contentDigest, mapping)` rereads that exact retained history source, checks its digest, and returns a read-only batch containing the same source identity and mapped row references. The runtime validates and stages any accepted rows separately. An absent, changed or wrong-kind source refuses the whole mapping.
 
+The batch includes a native `mappingDigest`: SHA-256 over the domain prefix `kareero-history-mapping-v1` followed by a zero byte and compact UTF-8 JSON of the typed mapping in its declared field order, with reported and uncertain value lists sorted by UTF-8 bytes. The coordinator's explicit confirmation is `{operationId,fileVersionId,contentDigest,mappingDigest,acceptedRowIds}` plus its native preview token. The original source is already saved before review. The coordinator rereads and verifies the mapping and rows, then records the entire accepted batch under that operation in its own transaction. A lost result remains pending until a correlated check; document custody and campaign staging do not imply each other's success. The worker repeats its history check inside the claim transaction to include concurrent imports.
+
 ## Explicit import and preview
 
 - **Select**: the person chooses individual files or a supported archive through a native chooser. The runtime returns opaque handles, limited safe display metadata and capability/format availability. No recursive implicit crawl or unrelated file access.
