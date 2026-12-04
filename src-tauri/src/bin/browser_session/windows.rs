@@ -496,7 +496,7 @@ fn drive_automatic(installed: &Installed) -> io::Result<()> {
             let mut observed = observe_automatic(installed, &registration, &lease);
             let report = match &mut observed {
                 Ok(None) => Observation::PermissionRequired,
-                Ok(Some(Frame::AutomaticReaderResult {
+                Ok(Some(Frame::Result {
                     outcome: Outcome::PublicationCandidate,
                     url: Some(url),
                     selection_digest,
@@ -509,19 +509,19 @@ fn drive_automatic(installed: &Installed) -> io::Result<()> {
                     evidence_digest,
                     evidence: evidence.take().ok_or_else(invalid)?,
                 },
-                Ok(Some(Frame::AutomaticReaderResult {
+                Ok(Some(Frame::Result {
                     outcome: Outcome::PermissionRequired,
                     ..
                 })) => Observation::PermissionRequired,
-                Ok(Some(Frame::AutomaticReaderResult {
+                Ok(Some(Frame::Result {
                     outcome: Outcome::WrongDocument,
                     ..
                 })) => Observation::WrongDocument,
-                Ok(Some(Frame::AutomaticReaderResult {
+                Ok(Some(Frame::Result {
                     outcome: Outcome::NeedsNavigation,
                     ..
                 })) => Observation::NeedsNavigation,
-                Ok(Some(Frame::AutomaticReaderResult {
+                Ok(Some(Frame::Result {
                     outcome: Outcome::InsufficientEvidence,
                     ..
                 })) => Observation::InsufficientEvidence,
@@ -737,16 +737,6 @@ pub(super) struct Pipe {
     expires: Instant,
 }
 impl Pipe {
-    pub(super) fn limit_until(&mut self, deadline: Instant) -> Instant {
-        let original = self.expires;
-        self.expires = original.min(deadline);
-        original
-    }
-
-    pub(super) fn restore_deadline(&mut self, deadline: Instant) {
-        self.expires = deadline;
-    }
-
     fn server(address: &str) -> io::Result<Self> {
         let address = wide(OsStr::new(address));
         let descriptor = private_descriptor()?;

@@ -16,7 +16,8 @@ use uuid::Uuid;
     deny_unknown_fields
 )]
 pub(super) enum Frame {
-    AutomaticReaderOffer {
+    #[serde(rename = "automatic_reader_offer")]
+    Offer {
         version: u8,
         read_id: Uuid,
         goal_id: Uuid,
@@ -25,14 +26,16 @@ pub(super) enum Frame {
         selection_digest: String,
         expires_at: i64,
     },
-    AutomaticReaderReady {
+    #[serde(rename = "automatic_reader_ready")]
+    Ready {
         version: u8,
         read_id: Uuid,
         goal_id: Uuid,
         grant_revision: u32,
         state: Readiness,
     },
-    AutomaticReaderNavigate {
+    #[serde(rename = "automatic_reader_navigate")]
+    Navigate {
         version: u8,
         read_id: Uuid,
         goal_id: Uuid,
@@ -41,7 +44,8 @@ pub(super) enum Frame {
         selection_digest: String,
         url: String,
     },
-    AutomaticReaderResult {
+    #[serde(rename = "automatic_reader_result")]
+    Result {
         version: u8,
         read_id: Uuid,
         goal_id: Uuid,
@@ -119,7 +123,7 @@ impl Binding<'_> {
         if !self.valid() {
             return Err(invalid());
         }
-        Ok(Frame::AutomaticReaderOffer {
+        Ok(Frame::Offer {
             version: 2,
             read_id: self.read,
             goal_id: self.goal,
@@ -132,7 +136,7 @@ impl Binding<'_> {
 
     pub(super) fn readiness(&self, frame: &Frame) -> io::Result<Readiness> {
         match frame {
-            Frame::AutomaticReaderReady {
+            Frame::Ready {
                 version: 2,
                 read_id,
                 goal_id,
@@ -145,7 +149,7 @@ impl Binding<'_> {
 
     pub(super) fn command(&self, url: &str) -> io::Result<Frame> {
         self.safe_address(url)?;
-        Ok(Frame::AutomaticReaderNavigate {
+        Ok(Frame::Navigate {
             version: 2,
             sequence: 1,
             read_id: self.read,
@@ -180,7 +184,7 @@ impl Binding<'_> {
 
     fn target(&self, frame: &Frame) -> io::Result<String> {
         match frame {
-            Frame::AutomaticReaderNavigate {
+            Frame::Navigate {
                 version: 2,
                 sequence: 1,
                 read_id,
@@ -202,7 +206,7 @@ impl Binding<'_> {
             return Err(invalid());
         }
         let valid = match frame {
-            Frame::AutomaticReaderResult {
+            Frame::Result {
                 version: 2,
                 sequence: 1,
                 read_id,
@@ -238,7 +242,7 @@ pub(super) fn relay(
     check_registration: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
     let offer = read_packet(&mut *pipe)?;
-    let Frame::AutomaticReaderOffer {
+    let Frame::Offer {
         version: 2,
         read_id,
         goal_id,
@@ -324,7 +328,7 @@ mod tests {
             output: Vec::new(),
         };
         let mut browser = Vec::new();
-        let ready = Frame::AutomaticReaderReady {
+        let ready = Frame::Ready {
             version: 2,
             read_id: scope.read,
             goal_id: scope.goal,
@@ -343,7 +347,7 @@ mod tests {
         let mut frames = Cursor::new(output);
         assert!(matches!(
             read_packet(&mut frames).unwrap(),
-            Frame::AutomaticReaderOffer { .. }
+            Frame::Offer { .. }
         ));
         assert!(read_packet::<Frame>(&mut frames).is_err());
     }
