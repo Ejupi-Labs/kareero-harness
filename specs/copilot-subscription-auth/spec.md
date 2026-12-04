@@ -26,3 +26,4 @@ The current SDK's empty mode uses an isolated runtime directory and disables its
 
 - [Copilot SDK authentication](https://docs.github.com/en/copilot/how-tos/copilot-sdk/auth/authenticate)
 - [Copilot CLI authentication](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli)
+- The locked `copilot-sdk` 2.0.7 describes `gh-cli` as authentication delegated to GitHub CLI in its generated `AuthInfoType` and lists it as a possible `GetAuthStatusResponse.auth_type`. This is a protocol contract, not an observation of an authenticated account.
