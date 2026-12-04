@@ -120,6 +120,7 @@ fn separate_goal_queries_use_the_same_claim_and_receipt_path() {
             Status {
                 version: 1,
                 campaign_id: Some(a),
+                ..Status::default()
             },
             12,
         )
@@ -153,6 +154,7 @@ fn a_durable_claim_prevents_another_dispatch_across_reopen() {
         Status {
             version: 1,
             campaign_id: Some(campaign),
+            ..Status::default()
         },
         11,
     )
@@ -357,6 +359,7 @@ fn competing_workers_admit_one_claim_and_keep_its_budget() {
         Status {
             version: 1,
             campaign_id: Some(campaign),
+            ..Status::default()
         },
         11,
     )
@@ -454,9 +457,24 @@ fn command_path_binds_the_actual_goal_and_catalog_before_one_discovery() {
         .await
         .unwrap();
         assert_eq!(result["status"], "completed");
-        let later = execute(root, Command::Status, &b"{\"version\":1}"[..], unused)
-            .await
-            .unwrap();
+        let later = execute(
+            root,
+            Command::Status,
+            &b"{\"version\":1,\"includeChoices\":true}"[..],
+            unused,
+        )
+        .await
+        .unwrap();
+        assert_eq!(later["choices"]["goals"][0]["id"], goal.to_string());
+        assert_eq!(
+            later["choices"]["connections"][0]["generation"],
+            generation.to_string()
+        );
+        assert!(
+            later["choices"]["connections"][0]
+                .get("credentialRef")
+                .is_none()
+        );
         assert_eq!(later["campaigns"][0]["status"], "budget_exhausted");
         assert_eq!(
             later["campaigns"][0]["attempts"][0]["operationId"],

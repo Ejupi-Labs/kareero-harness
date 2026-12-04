@@ -114,11 +114,14 @@ struct Authorize {
     review_digest: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Status {
     version: u8,
     campaign_id: Option<Uuid>,
+    #[serde(default)]
+    include_choices: bool,
+    goal_after_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -520,6 +523,10 @@ fn authorize(
 fn status(root: &Path, input: Status, at: i64) -> Result<Value> {
     let ids_to_check = input.campaign_id.as_slice();
     ids(input.version, ids_to_check)?;
+    ids(input.version, input.goal_after_id.as_slice())?;
+    if input.goal_after_id.is_some() && !input.include_choices {
+        return Err(Error::InvalidRequest);
+    }
     let mut rows = Vec::new();
     if let Some(mut db) = open(root, false)? {
         let tx = db.transaction().map_err(database_error)?;
@@ -588,7 +595,27 @@ fn status(root: &Path, input: Status, at: i64) -> Result<Value> {
             );
         }
     }
-    Ok(json!({"version":1,"status":"ok","campaigns":rows}))
+    let mut reply = json!({"version":1,"status":"ok","campaigns":rows});
+    if input.include_choices {
+        let cursor = input.goal_after_id.map(|id| id.to_string());
+        let goals = GoalStore::new(root)
+            .list_saved_goals(cursor.as_deref())
+            .map_err(|_| Error::GoalUnavailable)?;
+        let catalog = root.join(CATALOG);
+        if ProviderStore::read_catalog_state(&catalog) != Ok(CatalogState::CurrentOrAbsent) {
+            return Err(Error::ConnectionUnavailable);
+        }
+        let connections = ProviderStore::read_snapshot(&catalog)
+            .map_err(|_| Error::ConnectionUnavailable)?
+            .into_iter()
+            .filter(|row| row.kind == "apiKey")
+            .take(20)
+            .map(|row| json!({"id": row.id,"generation":row.generation,"model":row.model}))
+            .collect::<Vec<_>>();
+        reply["choices"] =
+            json!({"goals":goals.goals,"nextGoalId":goals.next_goal_id,"connections":connections});
+    }
+    Ok(reply)
 }
 
 struct Claim {

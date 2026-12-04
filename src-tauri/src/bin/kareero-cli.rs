@@ -59,7 +59,7 @@ fn main() -> ExitCode {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
     if arguments == ["--help"] || arguments == ["-h"] {
         println!(
-            "Kareero CLI {}\n\nUsage: kareero-cli setup draft-goal\nRead a versioned JSON goal draft from standard input. Review it in the Kareero desktop app before saving.\n\nkareero-cli campaign review|authorize|run-due|status\nUse versioned JSON on stdin to review a plan, authorize a reviewed plan, run one due search, or read its saved result.\nUse --version to show the CLI version.",
+            "Kareero CLI {}\n\nUsage: kareero-cli setup draft-goal\nRead a versioned JSON goal draft from standard input. Review it in the Kareero desktop app before saving.\n\nkareero-cli campaign review|authorize|run-due|status\nUse versioned JSON on stdin to review a plan, authorize a reviewed plan, run one due search, or read its saved result.\nWith campaign status, set includeChoices to true to find goal and model connection IDs.\nUse --version to show the CLI version.",
             env!("CARGO_PKG_VERSION")
         );
         return ExitCode::SUCCESS;
