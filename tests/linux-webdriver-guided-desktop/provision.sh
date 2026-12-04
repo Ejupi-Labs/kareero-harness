@@ -48,7 +48,7 @@ cat > "$work/apt.conf" <<APT
 Dir::Etc::Parts "$work/conf.d";
 Dir::Etc::Main "/dev/null";
 Dir::Etc::sourcelist "$work/ubuntu.sources";
-Dir::Etc::sourceparts "-";
+Dir::Etc::sourceparts "$work/conf.d";
 Dir::State::lists "$work/lists";
 Acquire::Languages "none";
 Acquire::Retries "1";
