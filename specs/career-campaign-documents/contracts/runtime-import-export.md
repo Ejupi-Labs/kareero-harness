@@ -48,6 +48,8 @@ For the first controlled format, the selected file is `{version:1,rows:[{column:
 
 Outcome mapping explicitly names which source strings mean `reported` and which mean `uncertain`; the two sets are disjoint, bounded, and exact. A blank outcome stays unknown; an unmapped nonblank outcome requires review and cannot silently become a receipt. The parser emits row-scoped previews and references, never an external action. A user decision and native runtime validation bind the mapping and accepted rows to the same inspected source before durable staging.
 
+History JSON is selected as a distinct source type, inspected with the history parser, and saved using format `history_json` and interpretation `history`. It shares immutable source custody and duplicate detection, but it is never returned as a document-packet attachment. Its row previews do not constitute a durable campaign import; the runtime owns the reviewed staging and match decisions.
+
 ## Explicit import and preview
 
 - **Select**: the person chooses individual files or a supported archive through a native chooser. The runtime returns opaque handles, limited safe display metadata and capability/format availability. No recursive implicit crawl or unrelated file access.
