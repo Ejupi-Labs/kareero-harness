@@ -48,6 +48,14 @@ fn valid_digest(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+fn valid_interpretation(format: &str, role: &str) -> bool {
+    matches!(
+        (format, role),
+        ("pdf" | "docx", "document")
+            | ("text" | "markdown", "narrative" | "fact_candidate")
+            | ("history_json", "history")
+    )
+}
 fn duplicate_matches(
     db: &rusqlite::Connection,
     id: &str,
@@ -145,6 +153,26 @@ pub fn inspect(filename: &str, bytes: Vec<u8>) -> Result<InspectedDocument, Vaca
         bytes,
     })
 }
+/// A separate path ensures ordinary document selection does not silently import history.
+pub fn inspect_history_document(
+    filename: &str,
+    preview: &crate::career_history::HistoryPreview,
+) -> Result<InspectedDocument, VacancyError> {
+    if !valid_filename(filename) || !filename.to_ascii_lowercase().ends_with(".json") {
+        return Err(refused());
+    }
+    let bytes = preview.bytes().to_vec();
+    Ok(InspectedDocument {
+        metadata: DocumentMetadata {
+            token: Uuid::new_v4().to_string(),
+            filename: filename.to_owned(),
+            format: "history_json".to_owned(),
+            content_digest: digest(&bytes),
+            byte_length: bytes.len(),
+        },
+        bytes,
+    })
+}
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -214,11 +242,7 @@ impl DocumentStore {
             || digest(&inspection.bytes) != expected_digest
             || inspection.bytes.len() != inspection.metadata.byte_length
             || parent_version_id.is_some_and(|id| !valid_uuid(id))
-            || !matches!(
-                (inspection.metadata.format.as_str(), interpretation),
-                ("pdf" | "docx", "document")
-                    | ("text" | "markdown", "narrative" | "fact_candidate")
-            )
+            || !valid_interpretation(&inspection.metadata.format, interpretation)
         {
             return Err(refused());
         }
@@ -338,11 +362,7 @@ impl DocumentStore {
             || parent_version_id
                 .as_deref()
                 .is_some_and(|value| !valid_uuid(value) || value == id)
-            || !matches!(
-                (format.as_str(), interpretation.as_str()),
-                ("pdf" | "docx", "document")
-                    | ("text" | "markdown", "narrative" | "fact_candidate")
-            )
+            || !valid_interpretation(&format, &interpretation)
         {
             return Err(conflict());
         }
@@ -399,6 +419,7 @@ impl DocumentStore {
                 || actual as usize > DOCUMENT_LIMIT
                 || (matches!(entry.format.as_str(), "text" | "markdown")
                     && actual as usize > TEXT_LIMIT)
+                || (entry.format == "history_json" && actual as usize > 1024 * 1024)
                 || entry
                     .duplicate_of
                     .as_deref()
@@ -407,11 +428,7 @@ impl DocumentStore {
                     .parent_version_id
                     .as_deref()
                     .is_some_and(|id| !valid_uuid(id) || id == entry.file_version_id)
-                || !matches!(
-                    (entry.format.as_str(), entry.interpretation.as_str()),
-                    ("pdf" | "docx", "document")
-                        | ("text" | "markdown", "narrative" | "fact_candidate")
-                )
+                || !valid_interpretation(&entry.format, &entry.interpretation)
             {
                 return Err(conflict());
             }
@@ -435,6 +452,26 @@ impl DocumentStore {
             documents,
             has_more,
         })
+    }
+    /// Return only the exact retained history source for the native mapping flow.
+    pub fn read_history_source(
+        &self,
+        file_version_id: &str,
+        content_digest: &str,
+    ) -> Result<Vec<u8>, VacancyError> {
+        if !valid_uuid(file_version_id) || !valid_digest(content_digest) {
+            return Err(refused());
+        }
+        let db = self.connection(false)?.ok_or_else(VacancyError::store)?;
+        let row: Option<(String, u32, Vec<u8>)> = db.query_row("SELECT digest,byte_length,bytes FROM document_versions WHERE version_id=? AND format='history_json' AND interpretation='history' AND length(bytes)<=?", params![file_version_id, 1024u32 * 1024], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        let (stored_digest, length, bytes) = row.ok_or_else(conflict)?;
+        if stored_digest != content_digest
+            || length as usize != bytes.len()
+            || digest(&bytes) != stored_digest
+        {
+            return Err(conflict());
+        }
+        Ok(bytes)
     }
     /// The caller must first authorize the exact manifest against its own native stores.
     pub fn read_verified_members(
@@ -762,5 +799,25 @@ mod tests {
                 .unwrap(),
             Some(saved)
         );
+    }
+    #[test]
+    fn historical_original_is_inert_and_cannot_be_a_packet_member() {
+        let (_dir, store) = setup();
+        let raw = br#"{"version":1,"rows":[{"status":"sent"}]}"#.to_vec();
+        let preview = crate::career_history::inspect_history(raw.clone()).unwrap();
+        let item = inspect_history_document("history.json", &preview).unwrap();
+        let saved = store
+            .import(
+                &item,
+                &item.metadata.token,
+                &item.metadata.content_digest,
+                "history",
+                None,
+                &Uuid::new_v4().to_string(),
+            )
+            .unwrap();
+        assert_eq!(saved.content_digest, digest(&raw));
+        assert!(store.read_verified_members(&[member(&saved)]).is_err());
+        assert_eq!(store.list_documents().unwrap().documents[0], saved);
     }
 }

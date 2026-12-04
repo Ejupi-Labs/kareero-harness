@@ -5,6 +5,7 @@ mod application_followup_commands;
 mod application_packet;
 mod assessment_store;
 pub mod career_documents;
+pub mod career_history;
 mod controlled_portal;
 mod direction_comparison;
 mod draft_commands;

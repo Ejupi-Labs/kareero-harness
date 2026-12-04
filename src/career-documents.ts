@@ -7,9 +7,10 @@ export type InspectedDocument = {
   byteLength: number;
   text?: string;
 };
-export type SavedDocument = Omit<InspectedDocument, 'token' | 'text'> & {
+export type SavedDocument = Omit<InspectedDocument, 'token' | 'text' | 'format'> & {
   fileVersionId: string;
-  interpretation: DocumentInterpretation;
+  format: InspectedDocument['format'] | 'history_json';
+  interpretation: DocumentInterpretation | 'history';
   duplicateOf?: string | null;
   parentVersionId: string | null;
 };
@@ -33,8 +34,11 @@ function matches(saved: SavedDocument, selected: InspectedDocument, request: Imp
   return !!saved && uuid(saved.fileVersionId) && saved.filename === selected.filename && saved.format === selected.format && saved.contentDigest === request.contentDigest && saved.byteLength === selected.byteLength && saved.interpretation === request.interpretation && saved.parentVersionId === request.parentVersionId;
 }
 function validSaved(value: SavedDocument): boolean {
-  return !!value && uuid(value.fileVersionId) && validDocument({ token: '00000000-0000-4000-8000-000000000000', filename: value.filename, format: value.format, contentDigest: value.contentDigest, byteLength: value.byteLength }) &&
-    ((['pdf', 'docx'].includes(value.format) && value.interpretation === 'document') || (['text', 'markdown'].includes(value.format) && ['narrative', 'fact_candidate'].includes(value.interpretation))) &&
+  if (!value || !uuid(value.fileVersionId)) return false;
+  const history = value.format === 'history_json';
+  const validMetadata = history ? typeof value.filename === 'string' && !!value.filename && value.filename.length <= 255 && !/[\u0000-\u001f\\/:]/u.test(value.filename) && hash(value.contentDigest) && Number.isSafeInteger(value.byteLength) && value.byteLength > 0 && value.byteLength <= 1024 * 1024 : validDocument({ token: '00000000-0000-4000-8000-000000000000', filename: value.filename, format: value.format as InspectedDocument['format'], contentDigest: value.contentDigest, byteLength: value.byteLength });
+  return validMetadata &&
+    ((['pdf', 'docx'].includes(value.format) && value.interpretation === 'document') || (['text', 'markdown'].includes(value.format) && ['narrative', 'fact_candidate'].includes(value.interpretation)) || (history && value.interpretation === 'history')) &&
     (value.duplicateOf == null || (uuid(value.duplicateOf) && value.duplicateOf !== value.fileVersionId)) &&
     (value.parentVersionId === null || (uuid(value.parentVersionId) && value.parentVersionId !== value.fileVersionId));
 }
@@ -89,7 +93,7 @@ export function createCareerDocuments(options: Options) {
     const librarySection = doc.createElement('section'); const libraryHeading = doc.createElement('h2'); libraryHeading.textContent = 'Saved sources'; librarySection.append(libraryHeading);
     const state = doc.createElement('p'); state.textContent = libraryState === 'loading' ? 'Loading saved sources…' : libraryState === 'unavailable' ? 'Saved sources could not be refreshed.' : library.length ? 'Saved on this device. Importing did not share these sources.' : 'No saved sources yet.'; librarySection.append(state);
     if (libraryState === 'unavailable') librarySection.append(button('Refresh sources', 'refresh', () => void load()));
-    if (library.length) { const list = doc.createElement('ul'); for (const item of library) { const row = doc.createElement('li'); row.textContent = `${item.filename} · ${item.format.toUpperCase()}${item.duplicateOf ? ' · same bytes as another saved version' : ''}`; list.append(row); } librarySection.append(list); }
+    if (library.length) { const list = doc.createElement('ul'); for (const item of library) { const row = doc.createElement('li'); row.textContent = `${item.filename} · ${item.format === 'history_json' ? 'Application history' : item.format.toUpperCase()}${item.duplicateOf ? ' · same bytes as another saved version' : ''}`; list.append(row); } librarySection.append(list); }
     if (hasMore && libraryState === 'available') { const more = doc.createElement('p'); more.textContent = 'More saved sources exist.'; librarySection.append(more); }
     section.append(librarySection);
     root.append(section);
