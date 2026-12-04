@@ -14,6 +14,8 @@ The outcome records the actual returned model and reported token usage when prov
 
 The verification seam takes an admitted lead and reviewed source policy, not arbitrary provider instructions. For Greenhouse, validate the official API origin and exact `{board_token, job_id}` relationship and independently obtain the same public posting via GET. Record original field/text evidence for criteria and advertised channel; unknown, unsupported, changed, non-public or conflicting data stays a lead or requires review. This family is generic across employers and markets, not an occupation or geographic preset.
 
+The first Greenhouse reader accepts only an exact public Greenhouse-hosted job URL from a reviewed lead and a separately reviewed authority for both that host and the fixed official API host. It derives a validated tenant token and numeric job-post ID locally and performs one bounded GET to the fixed API origin. Resolve the API host once, reject non-public addresses and pin the validated addresses into the HTTP client to prevent a subsequent resolution from changing the destination. Do not follow redirects or use ambient proxies. Validate the returned posting ID and retain bounded, untrusted source content and its digest, title, optional location and company name. `absolute_url` is a provider-reported posting URL, not by itself proof of a separately advertised submission channel. Employer identity and destination require their own positive evidence and review. Other ATS and employer URLs remain leads, not failures or discarded results; they need a separate approved verifier or Companion path.
+
 ## Source configuration and reviewed reads
 
 ```text
