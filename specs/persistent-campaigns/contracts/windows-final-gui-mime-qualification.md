@@ -1,0 +1,9 @@
+# Qualify the final Windows campaign GUI with a controlled receiver
+
+Use the public product revision 912972c69621b158489f9f5fe29d9492d37b316a and tree eb0bfab5678a5e0bc33c55973e68a0d706fb19f6. Keep the product renderer, ordinary native entry points, default installer configuration and dependency lock at that revision. Reuse the reviewed exact Windows controller and document fixture, with the most recent correction supported by a prior hosted receipt.
+
+The separate opt-in Windows library test may connect the shipped UI to the isolated receiver. Its discovery, verified posting and mail overrides are compiled solely for that test. Use one fresh disposable hosted Windows ARM64 user, the exact source-revision build guard and the staged Common Controls manifest. Install the same-checkout ordinary package for its real CLI and default paths. The controlled image must not change the standard build behavior.
+
+Exercise the normal controls for one synthetic goal and fact, two original files, one reviewed and authorized campaign search, the one verified and assessed posting, packet review and approval, individual Gmail review, authorization and Send. The receiver checks the one raw MIME and its independent authenticated envelope, including exact reviewed sender, recipient and original bytes. Require two distinct normally closed GUI payloads and cold readback of that same receipt without a retransmission. Report actual foreground separately from a verified visible UI Automation window, and preserve the last confirmed checkpoint on failure.
+
+Qualify the fixture source and synthetic drivers locally before the single reviewed hosted selection. Retain the prior stock installation and earlier incomplete GUI receipts as distinct measurements. The controlled scenario exercises neither a live account nor delivery to a real recipient.
