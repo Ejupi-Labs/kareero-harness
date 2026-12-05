@@ -302,19 +302,45 @@ pub(super) fn load_for_matching(
     binding: &AssessmentBinding,
 ) -> Result<Option<OfficialObservation>> {
     let evidence: Option<String> = tx.query_row(
-        "SELECT evidence FROM attempts WHERE id=?1 AND campaign=?2 AND revision=?3 AND status='completed'",
-        params![binding.operation_id.to_string(), binding.campaign_id.to_string(), binding.revision],
+        "SELECT attempts.evidence FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign
+         WHERE attempts.id=?1 AND attempts.campaign=?2 AND attempts.revision=?3 AND attempts.status='completed'
+           AND json_extract(campaigns.plan,'$.goalId')=?4",
+        params![binding.operation_id.to_string(), binding.campaign_id.to_string(), binding.revision, binding.goal_id.to_string()],
         |row| row.get(0),
     ).optional().map_err(database_error)?;
     let evidence: Evidence = stored(&evidence.ok_or(Error::ReviewUnavailable)?)?;
-    let response_rejection = evidence.prior_response_rejection();
-    let Some(receipt) = evidence
+    let mut receipts = evidence
         .postings
         .iter()
-        .find(|receipt| receipt.id == binding.verification_id && receipt.state == State::Verified)
-    else {
+        .filter(|receipt| receipt.id == binding.verification_id);
+    let receipt = receipts.next();
+    if receipts.next().is_some() {
+        return Err(Error::StoreUnavailable);
+    }
+    let Some(receipt) = receipt.filter(|receipt| receipt.state == State::Verified) else {
         return super::retained_browser::matching_observation(tx, binding);
     };
+    if evidence.prior_response_rejection().is_some()
+        || !evidence
+            .leads
+            .iter()
+            .any(|lead| lead.source_url == receipt.source_url)
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    if let Some(summary) = &receipt.generic_posting {
+        let observation = receipt
+            .observation
+            .as_ref()
+            .ok_or(Error::StoreUnavailable)?;
+        if receipt.posting.is_some()
+            || receipt.official_api.is_some()
+            || !summary.matches_observation(&receipt.source_url, receipt.id, observation)
+        {
+            return Err(Error::StoreUnavailable);
+        }
+        return Ok(Some(observation.clone()));
+    }
     let authority = if let Some(api) = &receipt.official_api {
         official_api::validate_saved(
             receipt,
@@ -332,14 +358,6 @@ pub(super) fn load_for_matching(
     let Some(observation) = receipt.observation.as_ref() else {
         return Ok(None);
     };
-    if response_rejection.is_some()
-        || !evidence
-            .leads
-            .iter()
-            .any(|lead| lead.source_url == receipt.source_url)
-    {
-        return Err(Error::ReviewUnavailable);
-    }
     if !posting.agrees_with(observation, receipt, authority) {
         return Err(Error::StoreUnavailable);
     }
@@ -642,8 +660,17 @@ mod tests {
             let root = profile.path();
             let campaign = Uuid::new_v4();
             let operation = Uuid::new_v4();
+            let goal = Uuid::new_v4();
+            GoalStore::new(root)
+                .create_goal(crate::goals::CreateGoalInput {
+                    id: goal.to_string(),
+                    title: "Synthetic source review".into(),
+                    aim: None,
+                })
+                .unwrap();
+            let (heading, requirement) = normalized.split_once('\n').unwrap();
             let plan = Plan {
-                goal_id: Uuid::new_v4(),
+                goal_id: goal,
                 connection_id: Uuid::new_v4(),
                 connection_generation: Uuid::new_v4(),
                 query: "synthetic".into(),
@@ -651,8 +678,24 @@ mod tests {
                 max_candidates: 1,
                 interval_minutes: 15,
                 max_runs: 1,
-                expires_at: 20,
-                matching: None,
+                expires_at: now() + 300,
+                matching: Some(
+                    stored(
+                        &json!({
+                            "criteria":[{
+                                "key":"title","label":"Position title","mode":"required",
+                                "rule":{"kind":"metadata","field":"title","accepted":title,
+                                    "values":{"kind":"choice","terms":[title]}}
+                            }],
+                            "selectedFacts":[],"unknownEvidence":"ask","coverage":{
+                                "headings":[heading],"obligationMarkers":["must"],
+                                "contextSentences":[requirement],"noRequirementsSentences":[]
+                            }
+                        })
+                        .to_string(),
+                    )
+                    .unwrap(),
+                ),
                 source_policy: None,
                 search_budget: None,
             };
@@ -752,7 +795,7 @@ mod tests {
             .unwrap();
             assert_eq!(again, run);
             assert_eq!(reads.get(), 1);
-            let db = open(root, false).unwrap().unwrap();
+            let mut db = open(root, false).unwrap().unwrap();
             let raw: String = db
                 .query_row(
                     "SELECT evidence FROM attempts WHERE id=?1",
@@ -796,6 +839,60 @@ mod tests {
                 "/potentialAction/target"
             );
             assert!(!detail.to_string().contains(description));
+            let binding = AssessmentBinding {
+                campaign_id: campaign,
+                revision: 1,
+                goal_id: goal,
+                operation_id: operation,
+                verification_id: saved.postings[0].id,
+            };
+            {
+                let tx = db.transaction().unwrap();
+                assert_eq!(
+                    load_for_matching(&tx, &binding).unwrap().as_ref(),
+                    Some(observation)
+                );
+                let foreign = AssessmentBinding {
+                    goal_id: Uuid::new_v4(),
+                    ..binding.clone()
+                };
+                assert!(matches!(
+                    load_for_matching(&tx, &foreign),
+                    Err(Error::ReviewUnavailable)
+                ));
+            }
+            {
+                let tx = db.transaction().unwrap();
+                let mut changed: Value = stored(&raw).unwrap();
+                changed["postings"][0]["genericPosting"]["fetchedUrl"] =
+                    json!("https://other.example.org/posting");
+                tx.execute(
+                    "UPDATE attempts SET evidence=?2 WHERE id=?1",
+                    params![operation.to_string(), changed.to_string()],
+                )
+                .unwrap();
+                assert!(matches!(
+                    load_for_matching(&tx, &binding),
+                    Err(Error::StoreUnavailable)
+                ));
+            }
+            drop(db);
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "campaign::verify::tests::cold_job_posting_advisory_child",
+                ])
+                .env("KAREERO_JOB_POSTING_COLD_ROOT", root)
+                .env("KAREERO_JOB_POSTING_COLD_BINDING", wire(&binding).unwrap())
+                .output()
+                .unwrap();
+            let output = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && output.contains("1 passed; 0 failed"),
+                "{output}\n{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            assert_eq!(reads.get(), 1);
             let wrong = json!({"version":1,"campaignId":campaign,"operationId":operation,
                     "sourceUrl":source,"sourceReader":"job_posting","allowedHosts":["other.example.org"]}).to_string();
             assert_eq!(
@@ -823,6 +920,51 @@ mod tests {
                 Err(Error::ReviewUnavailable)
             );
         });
+    }
+
+    #[test]
+    fn cold_job_posting_advisory_child() {
+        let Some(root) = std::env::var_os("KAREERO_JOB_POSTING_COLD_ROOT") else {
+            return;
+        };
+        let binding: AssessmentBinding =
+            stored(&std::env::var("KAREERO_JOB_POSTING_COLD_BINDING").unwrap()).unwrap();
+        let root = Path::new(&root);
+        let assessment_id = Uuid::new_v4();
+        let input = stored(
+            &json!({
+                "version":1,"requestId":assessment_id,"campaignId":binding.campaign_id,
+                "expectedRevision":binding.revision,"operationId":binding.operation_id,
+                "verificationId":binding.verification_id
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let assessment = super::super::matching::assess(root, input, now()).unwrap();
+        let decision = &assessment["assessment"];
+        assert_eq!(decision["status"], "needs_review");
+        assert_eq!(decision["findings"][0]["reason"], "match");
+        assert!(
+            decision["holds"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("unverified_publication_identity"))
+        );
+        let get =
+            json!({"version":1,"campaignId":binding.campaign_id,"assessmentId":assessment_id})
+                .to_string();
+        assert_eq!(
+            super::super::matching::get(root, stored(&get).unwrap()).unwrap(),
+            assessment
+        );
+        assert!(matches!(
+            super::super::matching::handoff(root, stored(&get).unwrap()),
+            Err(Error::ReviewUnavailable)
+        ));
+        assert!(matches!(
+            super::super::matching::adopt(root, stored(&get).unwrap()),
+            Err(Error::ReviewUnavailable)
+        ));
     }
 
     #[test]
