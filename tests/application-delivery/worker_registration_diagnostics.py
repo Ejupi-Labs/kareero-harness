@@ -15,11 +15,12 @@ REASONS = {"subprocess_failed", "subprocess_timeout", "invalid_subprocess_json",
 NATIVE_ERRORS = {"invalid_request", "installation_unavailable", "stale_review", "stale_revision",
                  "foreign_registration", "scheduler_unavailable", "store_unavailable", "busy", "platform_unsupported"}
 TASK_FLAGS = {"markerMatches", "principalLiteral", "principalResolved", "triggerLiteral", "triggerResolved",
-              "interactiveToken", "limited", "singleTrigger", "logonTrigger", "triggerEnabled", "triggerSchedule",
+              "userPrincipal", "interactiveToken", "limited", "singleTrigger", "logonTrigger", "triggerEnabled", "triggerSchedule",
               "singleAction", "execAction", "actionPath", "argument", "workingDirectory",
               "enabled", "allowDemandStart", "singleInstance", "unlimitedDuration", "timeLimitIsZero",
               "delayAccepted", "delayIsZero", "nativeActionPathExact", "nativeDirectoryExact",
-              "allowBatteryStart", "keepRunningOnBattery"}
+              "allowBatteryStart", "keepRunningOnBattery", "xmlAvailable", "xmlBound",
+              "principalXmlResolved", "principalVerified", "triggerXmlResolved", "triggerVerified"}
 
 
 def project(report):
@@ -43,15 +44,17 @@ def project(report):
             native["revision"] = row["revision"]
         native.update({k:row[k] for k in ("running","configured","installedReleaseCurrent") if type(row.get(k)) is bool})
         out["nativeState"] = native
-    if "task" in source:
-        row = source["task"]
+    for task_key in ("configuredTask", "task"):
+        if task_key not in source:
+            continue
+        row = source[task_key]
         if row.get("presence") in ("missing","present","unknown"):
             task = {"presence":row["presence"]}
             if row.get("query") in ("access_denied","service_unavailable","failed"):
                 task["query"] = row["query"]
             if row["presence"] == "present":
                 task.update({k:row[k] for k in sorted(TASK_FLAGS) if k in row and (row[k] is None or type(row[k]) is bool)})
-            out["task"] = task
+            out[task_key] = task
     return out
 
 

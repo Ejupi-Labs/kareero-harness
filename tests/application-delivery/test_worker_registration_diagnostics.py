@@ -42,6 +42,15 @@ class WorkerDiagnosticTests(unittest.TestCase):
         self.assertNotIn("revision", public["nativeState"])
         self.assertEqual(public["task"]["principalResolved"], True)
 
+    def test_configured_identity_evidence_excludes_identifiers_and_xml(self):
+        raw = {"configuredTask":{"presence":"present","principalVerified":True,"triggerVerified":False,
+                                 "principalXmlResolved":None,"xmlBound":"untrusted",
+                                 "sid":"private-value","xml":"private-value","marker":"private-value"}}
+        public = project({"diagnostics":raw})
+        self.assertEqual(public["configuredTask"], {"presence":"present","principalVerified":True,
+                                                     "triggerVerified":False,"principalXmlResolved":None})
+        self.assertNotIn("private-value", json.dumps(public))
+
     def test_malformed_json_is_distinct_from_process_failure(self):
         with self.assertRaisesRegex(ObservationError, "invalid_subprocess_json"):
             json_command([sys.executable, "-c", "print('private-value')"])

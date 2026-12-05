@@ -202,6 +202,9 @@ def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False)
               and state["installedReleaseCurrent"] is True and state["running"] is False, "enable_not_observed")
         phase = "task_definition"
         witness = api.witness()
+        properties = (witness["task"] or {}).get("properties")
+        if isinstance(properties, dict):
+            report.setdefault("diagnostics", {})["configuredTask"] = properties
         owned = task_marker(witness)
         check(witness["processes"] == [], "process_before_explicit_start")
         observed["configuredLogonTrigger"] = "PASS"
@@ -246,8 +249,8 @@ def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False)
         observed["stoppedAndDrained"] = "PASS"
     except (ObservationError, KeyError, TypeError, ValueError) as exc:
         report["reason"] = str(exc) if isinstance(exc, ObservationError) else "malformed_observation"
-        diagnostics = {"failure":failure(phase, exc)}
-        report["diagnostics"] = diagnostics
+        diagnostics = report.setdefault("diagnostics", {})
+        diagnostics["failure"] = failure(phase, exc)
         if enable_attempted:
             try:
                 state = action(api, "status")

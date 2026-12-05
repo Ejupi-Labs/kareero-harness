@@ -27,30 +27,30 @@ catch {
         return
     }
 }
+. (Join-Path $PSScriptRoot 'worker_task_properties.ps1')
+$definition = if ($task) { $task.Definition }
+$knownName = try { [Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { $null }
 if ($RegistrationOnly) {
     $snapshot = @{presence='missing'}
     if ($task) {
-        . (Join-Path $PSScriptRoot 'worker_task_properties.ps1')
-        $knownName = try { [Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { $null }
-        $snapshot = Get-WorkerTaskProperties $task (Read-ExpectedWorkerRegistration) $sid $knownName $Payload
+        $snapshot = Get-WorkerTaskProperties $task (Read-ExpectedWorkerRegistration) $sid $knownName $Payload $definition
     }
     [Console]::WriteLine(($snapshot | ConvertTo-Json -Compress))
     return
 }
 $registration = $null
 if ($task) {
-    $d = $task.Definition
-    $trigger = $d.Triggers.Item(1)
-    $action = $d.Actions.Item(1)
+    $properties = Get-WorkerTaskProperties $task $null $sid $knownName $Payload $definition
     $registration = @{
-        marker = [string]$d.RegistrationInfo.Source
-        principal = $d.Principal.UserId -ceq $sid -and $d.Principal.LogonType -eq 3 -and $d.Principal.RunLevel -eq 0
-        atLogon = $d.Triggers.Count -eq 1 -and $trigger.Type -eq 9 -and $trigger.UserId -ceq $sid -and
-            $trigger.Enabled -and !$trigger.StartBoundary -and !$trigger.EndBoundary -and !$trigger.Repetition.Interval -and
-            (!$trigger.Delay -or $trigger.Delay -eq 'PT0S')
-        action = $d.Actions.Count -eq 1 -and $action.Type -eq 0 -and $action.Path -ieq $Payload -and
-            $action.Arguments -ceq '--campaign-sign-in-worker' -and $action.WorkingDirectory -ieq ([IO.Path]::GetDirectoryName($Payload))
-        settings = $task.Enabled -and $d.Settings.AllowDemandStart -and $d.Settings.MultipleInstances -eq 2 -and $d.Settings.ExecutionTimeLimit -ceq 'PT0S'
+        marker = [string]$definition.RegistrationInfo.Source
+        principal = $properties.principalVerified -and $properties.userPrincipal -and $properties.interactiveToken -and $properties.limited
+        atLogon = $properties.singleTrigger -and $properties.logonTrigger -and $properties.triggerVerified -and
+            $properties.triggerEnabled -and $properties.triggerSchedule -and ($properties.delayAccepted -or $properties.delayIsZero)
+        action = $properties.singleAction -and $properties.execAction -and $properties.actionPath -and
+            $properties.argument -and $properties.workingDirectory
+        settings = $properties.enabled -and $properties.allowDemandStart -and $properties.singleInstance -and
+            ($properties.unlimitedDuration -or $properties.timeLimitIsZero)
+        properties = $properties
     }
 }
 $quoted = $Payload.Replace('\','\\').Replace("'","\'")
