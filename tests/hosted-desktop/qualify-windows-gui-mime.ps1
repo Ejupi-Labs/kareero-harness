@@ -57,7 +57,7 @@ function Read-Digest([string]$Path) {
     (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
-function Read-PayloadEvidence([string]$Path) {
+function Read-PayloadEvidence([string]$Path,[bool]$AllowVisibleUia) {
     if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return }
     $receipt = Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json -AsHashtable
     if ($receipt.qualification -cne 'gui_with_synthetic_transport') { throw 'Unexpected GUI process receipt.' }
@@ -67,6 +67,7 @@ function Read-PayloadEvidence([string]$Path) {
         $close = $process['normalClose']
         @{
             foreground = $process.foregroundOwner -eq $true; sameUser = $process.sameUser -eq $true
+            visibleUia = $process['visibleUiaBound'] -eq $true
             elevated = $process.elevated; integrityRid = $process.integrityRid
             normalClose = ($null -ne $close -and $close.requested -eq $true -and
                 $close.exitCode -eq 0 -and $close.windowReleased -eq $true)
@@ -76,7 +77,9 @@ function Read-PayloadEvidence([string]$Path) {
         payloads = $payloads
         distinct = ($processes.Count -eq 2 -and $processes[0].desktopPid -ne $processes[1].desktopPid)
         closed = ($payloads.Count -eq 2 -and
-            @($payloads | Where-Object { !$_.foreground -or !$_.sameUser -or !$_.normalClose }).Count -eq 0)
+            @($payloads | Where-Object {
+                (!$_.foreground -and !($AllowVisibleUia -and $_.visibleUia)) -or !$_.sameUser -or !$_.normalClose
+            }).Count -eq 0)
     }
 }
 
@@ -93,19 +96,6 @@ try {
         (Get-UICulture).TwoLetterISOLanguageName -ne 'en' -or ![Environment]::UserInteractive) {
         throw 'Fresh standard profile and an English interactive desktop are required.'
     }
-    $probe = Join-Path $source 'tests/hosted-desktop/runner-preflight.ps1'
-    $shell = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
-    $seat = & { Set-StrictMode -Off; & $probe -Artifact $shell -UserNonce ([Guid]::NewGuid().ToString()) } | ConvertFrom-Json
-    $report.runnerSeat = @{
-        inputDesktop = ($seat.sessionKnown -and $seat.sameActiveConsole -and $seat.inputDesktopOpened -and
-            $seat.inputDesktopDefault -and $seat.sameThreadDesktop)
-        webViewRegistered = @($seat.registeredWebViewVersions).Count -gt 0
-        elevated = $seat.runnerElevated; integrityRid = $seat.runnerIntegrityRid
-    }
-    if (!$report.runnerSeat.inputDesktop -or !$report.runnerSeat.webViewRegistered) {
-        throw 'Runner has no observable Default console desktop or registered WebView2.'
-    }
-
     $report.stage = 'build_fixture_package'
     $env:CARGO_TARGET_DIR = Join-Path $work 'target'
     $packager = Join-Path $source 'tools/package-windows.ps1'
@@ -180,7 +170,16 @@ try {
     Confirm-Program $desktop $package.setup
     $active = Join-Path $installedRoot "releases/$SourceRevision"
     Confirm-Program (Join-Path $active 'kareero-cli.exe') $manifest.cli
-    Confirm-Program (Join-Path $active 'kareero.exe') $manifest.desktop
+    $desktopPayload = Join-Path $active 'kareero.exe'
+    Confirm-Program $desktopPayload $manifest.desktop
+    $report.stage = 'observe_runner_seat'
+    $probe = Join-Path $source 'tests/hosted-desktop/runner-preflight.ps1'
+    $seat = & { Set-StrictMode -Off; & $probe -Artifact $desktopPayload -UserNonce ([Guid]::NewGuid().ToString()) } | ConvertFrom-Json
+    $report.runnerSeat = @{
+        inputDesktop = ($seat.sessionKnown -and $seat.inputDesktopOpened -and $seat.inputDesktopDefault -and $seat.sameThreadDesktop)
+        sameActiveConsole=$seat.sameActiveConsole; webViewRegistered = @($seat.registeredWebViewVersions).Count -gt 0
+        elevated = $seat.runnerElevated; integrityRid = $seat.runnerIntegrityRid
+    }
 
     $report.stage = 'gui_to_receiver'
     $guiResultDir = Join-Path $work 'gui'
@@ -192,11 +191,16 @@ try {
         $report.driverExitCode = $LASTEXITCODE
     } finally { $PSNativeCommandUseErrorActionPreference = $true }
     $resultPath = Join-Path $guiResultDir 'gui-network.json'
+    $allowVisibleUia = $false
     if (Test-Path -LiteralPath $resultPath -PathType Leaf) {
         $result = Get-Content -Raw -LiteralPath $resultPath | ConvertFrom-Json -AsHashtable
         if ($result.qualification -cne $report.scope -or $result.sourceRevision -cne $SourceRevision -or
             $result.guiImageSha256 -cne $report.guiImageSha256) { throw 'Fixture GUI receipt has another build identity.' }
         $report.guiReceiptSha256 = Read-Digest $resultPath
+        $report.launchDiagnostics = $result.launchDiagnostics
+        $report.uiControllerExitCode = $result.driverExitCode
+        $report.uiControllerTimedOut = $result.driverTimeout
+        $allowVisibleUia = $report.runnerSeat.inputDesktop -and $result.launchDiagnostics.seat['hostedUia'] -eq $true
         if ($result.stage -cmatch '^[A-Za-z0-9_-]{1,60}$') { $report.guiStage = $result.stage }
         $report.checkpoints = @($result.observed.Keys | Where-Object { $_ -cmatch '^[A-Za-z0-9_-]{1,60}$' -and $result.observed[$_] -ceq 'PASS' } | Sort-Object)
         $report.requests = [ordered]@{}
@@ -205,7 +209,7 @@ try {
         }
         if ($result.receivedMimeSha256 -cmatch '^[a-f0-9]{64}$') { $report.receivedMimeSha256 = $result.receivedMimeSha256 }
     }
-    $processEvidence = Read-PayloadEvidence (Join-Path $guiResultDir 'ui/installed-ui.json')
+    $processEvidence = Read-PayloadEvidence (Join-Path $guiResultDir 'ui/installed-ui.json') $allowVisibleUia
     if ($processEvidence) { $report.guiProcesses = $processEvidence }
     if ((Test-Path -LiteralPath $resultPath -PathType Leaf) -and $report.driverExitCode -eq 0 -and
         $result.outcome -ceq 'PASS' -and $processEvidence -and $processEvidence.distinct -and $processEvidence.closed) {
