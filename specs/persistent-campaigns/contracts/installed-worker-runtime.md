@@ -1,0 +1,23 @@
+# Installed worker runtime handoff
+
+The Windows installer and launcher source are paired with the campaign loop by two native interfaces.
+
+- CLI and Tauri decode the versioned command with `campaign_launcher::Command` and delegate to `campaign_launcher::execute`. Both surfaces use the existing application-local profile and obtain `InstalledWorker` from the distribution library using the running versioned CLI or desktop executable. Status validates the active release without opening a provider connection.
+- The packaged desktop binary handles `--campaign-sign-in-worker` before UI startup. Resolve the same installed release and profile, then call `campaign_launcher::enter` with the Windows scheduler and the current time. Use the resulting cadence for the existing worker. Call `ManagedWorker::with_admission` around the synchronous existing campaign claim using `worker_still_active` as the installation witness. On a closed gate, drain and release the lease. Once admitted, settle through the existing connector path outside the device gate. Record a fixed execution outcome with `record_execution` and release with `drained` on normal stop.
+
+`kareero-cli campaign launcher` reads the common command input from standard input with the existing campaign input bound. The desktop invokes `manage_installed_campaign_worker` with `{input: command}` from the main window capability. Both entry points return the launcher receipt and closed errors without exposing program paths, scheduler output or connector data. Other platforms return `platform_unsupported`.
+
+| Action | Fields in addition to `version: 1` and `action` | Result |
+| --- | --- | --- |
+| `status` | None | Reads intent, actual task registration, installed release binding, process lease and last execution. |
+| `review` | `pollSeconds` | Returns the reviewed digest and current launcher revision. |
+| `enable` | `pollSeconds`, `expectedRevision`, `reviewDigest` | Registers the reviewed current-user launcher. |
+| `stop` | `expectedRevision` | Pauses new managed admissions and lets an admitted occurrence settle. |
+| `start` | `expectedRevision` | Starts the enabled or paused owned task after the previous instance drains. |
+| `disable` | `expectedRevision` | Fences managed admissions and removes the exact owned task. |
+
+Use the read-only status route in the panel for device launch. Keep per-campaign pause and background authority on the existing campaign controls. A process that holds the worker lease can be draining while device intent is paused. Launcher stop and disable preserve the original campaign claim settlement rules.
+
+Start commits the enabled intent before asking Task Scheduler to run the task. Release the control lock before that request so the new process can acquire its lease even if it starts before Task Scheduler responds. A concurrent Stop or Disable changes the durable intent that the process checks on entry and at admission. A successful request reports the scheduler acknowledgement. Running remains an independently observed lease.
+
+Qualify sign-in, a window-closed occurrence and cleanup in a disposable Windows account before publishing installed support. Use a fixture connector and retain the exact build identity and scheduler definition in local evidence.
