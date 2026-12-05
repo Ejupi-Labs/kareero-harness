@@ -14,16 +14,53 @@ function Find-Task($Folder, $Name) {
     }
 }
 
+function Test-TaskAccount($Account, $Sid) {
+    if ([string]::IsNullOrWhiteSpace($Account)) { return $false }
+    if ($Account -ceq $Sid) { return $true }
+    if ($Account -match '^S-\d+-') { return $false }
+    try { return [Security.Principal.NTAccount]::new($Account).Translate([Security.Principal.SecurityIdentifier]).Value -ceq $Sid }
+    catch { return $false }
+}
+
+function Get-RegisteredPrincipalUser($Task) {
+    # COM can omit UserId; only the execution principal in the registered XML can supply it.
+    try {
+        $settings = [Xml.XmlReaderSettings]::new()
+        $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+        $settings.XmlResolver = $null
+        $settings.MaxCharactersInDocument = 65536
+        $inputText = [IO.StringReader]::new($Task.Xml)
+        $reader = [Xml.XmlReader]::Create($inputText, $settings)
+        try {
+            $document = [Xml.XmlDocument]::new()
+            $document.XmlResolver = $null
+            $document.Load($reader)
+        } finally { $reader.Dispose(); $inputText.Dispose() }
+        $ns = [Xml.XmlNamespaceManager]::new($document.NameTable)
+        $ns.AddNamespace('t', 'http://schemas.microsoft.com/windows/2004/02/mit/task')
+        $principals = $document.SelectNodes('/t:Task/t:Principals/t:Principal', $ns)
+        $actions = $document.SelectNodes('/t:Task/t:Actions', $ns)
+        if ($principals.Count -ne 1 -or $actions.Count -ne 1) { return }
+        $principal = $principals.Item(0)
+        $context = $actions.Item(0).GetAttribute('Context')
+        if ($context -and $context -cne $principal.GetAttribute('id')) { return }
+        $users = $principal.SelectNodes('t:UserId', $ns)
+        if ($users.Count -eq 1 -and !$principal.SelectSingleNode('t:GroupId', $ns)) { return $users.Item(0).InnerText }
+    } catch { return }
+}
+
 function Test-OwnedTask($Task, $Expected, $Sid) {
     if ($null -eq $Task -or !$Expected.marker) { return $false }
     $definition = $Task.Definition
     if ($definition.RegistrationInfo.Source -cne "urn:kareero:campaign-worker:$($Expected.marker)" -or
-        $definition.Principal.UserId -cne $Sid -or $definition.Principal.LogonType -ne 3 -or
+        $definition.Principal.GroupId -or $definition.Principal.LogonType -ne 3 -or
         $definition.Principal.RunLevel -ne 0 -or $definition.Triggers.Count -ne 1 -or
         $definition.Actions.Count -ne 1) { return $false }
     $trigger = $definition.Triggers.Item(1)
     $action = $definition.Actions.Item(1)
-    return ($trigger.Type -eq 9 -and $trigger.UserId -ceq $Sid -and $trigger.Enabled -and
+    $user = $definition.Principal.UserId
+    if ([string]::IsNullOrEmpty($user)) { $user = Get-RegisteredPrincipalUser $Task }
+    return ((Test-TaskAccount $user $Sid) -and $trigger.Type -eq 9 -and (Test-TaskAccount $trigger.UserId $Sid) -and $trigger.Enabled -and
         !$trigger.StartBoundary -and !$trigger.EndBoundary -and !$trigger.Repetition.Interval -and
         (!$trigger.Delay -or $trigger.Delay -eq 'PT0S') -and
         $action.Type -eq 0 -and $action.Path -ceq $Expected.executable -and

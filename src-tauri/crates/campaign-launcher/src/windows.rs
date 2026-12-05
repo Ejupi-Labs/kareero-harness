@@ -159,3 +159,19 @@ impl Scheduler for WindowsScheduler<'_> {
         self.change(Action::Start, expected)
     }
 }
+
+#[cfg(test)]
+#[test]
+fn registered_principal_and_trigger_must_both_identify_the_current_sid() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scheduler_identity.ps1");
+    let result = Command::new(system_powershell().unwrap())
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(fixture)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
