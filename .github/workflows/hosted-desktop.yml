@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      worker_limited_readback:
+        description: Diagnose the installed worker with a separate same-user limited token
+        type: boolean
+        default: false
       operation:
         description: Run normal checks or replay a verified Windows archive
         type: choice
@@ -412,6 +416,8 @@ jobs:
       - name: Observe the installed worker before the first desktop window
         if: inputs.operation == 'archive-installed-worker-before-window'
         shell: pwsh
+        env:
+          WORKER_LIMITED_READBACK: ${{ inputs.worker_limited_readback }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
@@ -428,16 +434,22 @@ jobs:
           $raw = Join-Path $evidence 'worker-local.json'
           $arguments = @('--installed-root', $root, '--source-revision', $env:PACKAGE_REVISION,
             '--disposable-sid', $sid, '--setup-receipt', $setupReceipt, '--archive-sha256', $env:ARCHIVE_SHA256, '--evidence', $raw)
+          $limited = $env:WORKER_LIMITED_READBACK -ceq 'true'
+          if ($limited) { $arguments += '--limited-readback' }
           & python -B ./tests/application-delivery/run_installed_worker.py @arguments *> (Join-Path $evidence 'worker-local.log')
           $exit = $LASTEXITCODE
 
           $names = @('desktopAbsentAfterSetup', 'configuredLogonTrigger', 'explicitStartBeforeFirstWindow',
             'stoppedAndDrained', 'removedOwnedTask', 'zeroCampaignsAndExecutions')
+          if ($limited) {
+            $names = @('desktopAbsentAfterSetup', 'configuredLogonTrigger', 'sameUserLimitedReadback',
+              'removedOwnedTask', 'zeroCampaignsAndExecutions')
+          }
           $checks = [ordered]@{}
           foreach ($name in $names) { $checks[$name] = 'NOT_RUN' }
           $receipt = [ordered]@{
             schema = 'windows-arm64-installed-worker-replay-v1'
-            qualification = 'installed_worker_before_first_window'
+            qualification = if ($limited) { 'installed_worker_limited_readback' } else { 'installed_worker_before_first_window' }
             sourceRevision = $env:PACKAGE_REVISION
             archiveSha256 = $env:ARCHIVE_SHA256
             outcome = 'INCOMPLETE'

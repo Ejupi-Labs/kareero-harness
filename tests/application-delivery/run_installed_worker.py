@@ -75,12 +75,12 @@ def confirm_default_setup(root, local, first):
           and not os.path.lexists(profile), "default_setup_readback_mismatch")
 
 
-def json_command(args, payload=None):
+def json_command(args, payload=None, *, timeout=16):
     try:
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True) as process:
             try:
-                stdout, _ = process.communicate(json.dumps(payload) if payload is not None else "", timeout=16)
+                stdout, _ = process.communicate(json.dumps(payload) if payload is not None else "", timeout=timeout)
             except subprocess.TimeoutExpired:
                 # The stable launcher waits for a versioned child; bound both.
                 try:
@@ -139,6 +139,13 @@ class Installed:
         return json_command([self.cli, "campaign", verb], {"version":1, **fields})
 
 
+    def limited_readback(self, revision):
+        return json_command([self.shell, "-NoProfile", "-NonInteractive", "-File",
+                             str(Path(__file__).with_name("worker-limited-readback.ps1")),
+                             "-Cli", str(self.cli), "-Payload", str(self.payload), "-ExpectedSid", self.sid,
+                             "-TaskName", self.name, "-Revision", str(revision)], timeout=58)
+
+
 def scoped_empty(api, goal_id):
     data = api.command("status", includeChoices=True)
     choices = data.get("choices", {})
@@ -181,8 +188,10 @@ def start_sample(stage, state, witness, baseline_run, started, sampled):
     return sample
 
 
-def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False):
+def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False, limited_readback=False):
     qualification = "installed_worker_before_first_window" if before_window else "installed_worker_after_window_close"
+    if limited_readback:
+        qualification = "installed_worker_limited_readback"
     report = {"qualification":qualification, "actualSignIn":"NOT_RUN",
               "observed":{}, "cleanup":"NOT_RUN", "sourceRevision":first["sourceRevision"],
               "desktopSha256":first["desktopSha256"], "outcome":"INCOMPLETE"}
@@ -228,6 +237,19 @@ def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False)
         owned = task_marker(witness)
         check(witness["processes"] == [], "process_before_explicit_start")
         observed["configuredLogonTrigger"] = "PASS"
+        if limited_readback:
+            phase = "limited_readback"
+            probe = api.limited_readback(state["revision"])
+            report.setdefault("diagnostics", {})["limitedReadback"] = probe
+            check(isinstance(probe, dict), "limited_readback_incomplete")
+            child = probe.get("child")
+            check(isinstance(child, dict) and probe.get("outcome") == "observed" and probe.get("cleanup") == "PASS"
+                  and child.get("sameUser") is True and child.get("sameSession") is True
+                  and child.get("elevated") is False and child.get("integrityRid") == 8192
+                  and all(isinstance(child.get(key), dict) for key in ("review", "status", "task")),
+                  "limited_readback_incomplete")
+            observed["sameUserLimitedReadback"] = "PASS"
+            return report
         started = int(now() * 1000)
         baseline_run = witness["task"].get("startSample", {}).get("lastRunMs")
         samples = [start_sample("before", state, witness, baseline_run, started, started)]
@@ -317,6 +339,14 @@ def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False)
                 check(state["registration"] == "missing" and state["intent"] == "disabled" and state["running"] is False
                       and witness == {"task":None, "processes":[]}, "cleanup_unconfirmed")
                 report["cleanup"] = "PASS"
+                if limited_readback and observed.get("sameUserLimitedReadback") == "PASS":
+                    check(disabled_own_task, "removal_not_attributed_to_disable")
+                    observed["removedOwnedTask"] = "PASS"
+                    scoped_empty(api, goal)
+                    check(all(state["activity"][key] is None for key in ("lastStart", "lastStop", "lastExecution")),
+                          "unexpected_campaign_execution")
+                    observed["zeroCampaignsAndExecutions"] = "PASS"
+                    report["outcome"] = "PASS"
                 if observed.get("stoppedAndDrained") == "PASS":
                     check(disabled_own_task, "removal_not_attributed_to_disable")
                     observed["removedOwnedTask"] = "PASS"
@@ -336,6 +366,10 @@ def main(args):
     sid_rows = list(csv.reader(subprocess.check_output(["whoami","/user","/fo","csv","/nh"], text=True, timeout=8).splitlines()))
     check(len(sid_rows) == 1 and sid_rows[0][1] == args.disposable_sid, "wrong_disposable_user")
     check(re.fullmatch("[a-f0-9]{40}", args.source_revision), "source_mismatch")
+    if args.limited_readback:
+        check(args.setup_receipt and args.source_revision == "912972c69621b158489f9f5fe29d9492d37b316a" and
+              args.archive_sha256 == "ea04b5d6158def2d22d18d64c06c3076bc04717712cefc3b8d30e6c00265dcb1",
+              "limited_readback_requires_exact_archive")
     if args.setup_receipt:
         first = stock_setup_binding(json.loads(args.setup_receipt.read_bytes()), args.source_revision, args.archive_sha256)
         confirm_default_setup(args.installed_root.resolve(strict=True), local_app_data(), first)
@@ -344,7 +378,8 @@ def main(args):
         first = json.loads(args.first_run_receipt.read_bytes())
         check(args.source_revision == first["sourceRevision"], "source_mismatch")
     with args.evidence.open("x", encoding="utf-8") as file:
-        report = qualify(Installed(args, first), first, before_window=bool(args.setup_receipt))
+        report = qualify(Installed(args, first), first, before_window=bool(args.setup_receipt),
+                         limited_readback=args.limited_readback)
         json.dump(report, file)
     print(json.dumps(report))
     return 0 if report["outcome"] == "PASS" else 2
@@ -358,6 +393,7 @@ if __name__ == "__main__":
     receipt.add_argument("--first-run-receipt", type=Path)
     receipt.add_argument("--setup-receipt", type=Path)
     parser.add_argument("--archive-sha256")
+    parser.add_argument("--limited-readback", action="store_true")
     for arg in ("source-revision", "disposable-sid"):
         parser.add_argument("--" + arg, required=True)
     raise SystemExit(main(parser.parse_args()))

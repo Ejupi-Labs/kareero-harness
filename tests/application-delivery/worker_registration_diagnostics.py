@@ -4,14 +4,14 @@ from pathlib import Path
 import sys
 
 PHASES = {"baseline", "review", "enable", "enable_state", "task_definition", "start", "running", "stop",
-          "drain", "native_probe", "task_probe", "cleanup_status", "cleanup_definition", "disable", "cleanup_check"}
+          "drain", "limited_readback", "native_probe", "task_probe", "cleanup_status", "cleanup_definition", "disable", "cleanup_check"}
 REASONS = {"subprocess_failed", "subprocess_timeout", "invalid_subprocess_json", "subprocess_unavailable",
            "missing_state", "missing_review", "launcher_protocol", "review_mismatch", "enable_not_observed",
            "scheduler_properties_mismatch", "registration_changed", "process_before_explicit_start",
            "cleanup_unconfirmed", "registration_replaced", "malformed_observation", "removal_not_attributed_to_disable",
            "normal_drain_not_observed", "stop_not_observed", "running_lease_or_process_missing", "running_process_mismatch",
            "expected_only_the_empty_first_run_goal", "unexpected_goals_campaigns_or_connections", "unexpected_campaign_execution",
-           "worker_or_task_preexists", "two_normal_closes_required", "missing_ui_goal"}
+           "worker_or_task_preexists", "two_normal_closes_required", "missing_ui_goal", "limited_readback_incomplete"}
 NATIVE_ERRORS = {"invalid_request", "installation_unavailable", "stale_review", "stale_revision",
                  "foreign_registration", "scheduler_unavailable", "store_unavailable", "busy", "platform_unsupported"}
 TASK_FLAGS = {"markerMatches", "principalLiteral", "principalResolved", "triggerLiteral", "triggerResolved",
@@ -23,9 +23,56 @@ TASK_FLAGS = {"markerMatches", "principalLiteral", "principalResolved", "trigger
               "principalXmlResolved", "principalVerified", "triggerXmlResolved", "triggerVerified"}
 
 
+READ_ERRORS = {"access_denied", "missing", "service_unavailable", "failed"}
+
+
+def choice(row, fields):
+    return {key: row[key] for key, allowed in fields.items()
+            if isinstance(row.get(key), str) and row[key] in allowed}
+
+
+def limited_readback(row):
+    result = choice(row, {"point":{"connect","register","start","reply"},
+                          "outcome":READ_ERRORS | {"observed","timeout"},
+                          "cleanup":{"PASS","INCOMPLETE","NOT_RUN"}})
+    child = row.get("child")
+    if not isinstance(child, dict):
+        return result
+    scope = {k: child[k] for k in ("sameUser","sameSession","elevated") if type(child.get(k)) is bool}
+    if type(child.get("integrityRid")) is int and 0 <= child["integrityRid"] <= 0xFFFF:
+        scope["integrityRid"] = child["integrityRid"]
+    output = {"scope": scope}
+    for action in ("review", "status"):
+        reply = child.get(action)
+        if not isinstance(reply, dict):
+            continue
+        read = choice(reply, {"outcome":{"read","failed","timeout"}, "nativeStatus":NATIVE_ERRORS,
+                              "registration":{"owned","owned_disabled","foreign","missing","unavailable"}})
+        if type(reply.get("exitCode")) is int and -(2**31) <= reply["exitCode"] <= 2**32-1:
+            read["exitCode"] = reply["exitCode"]
+        read.update({key:reply[key] for key in ("sameRevision","currentRelease","configured","running")
+                     if type(reply.get(key)) is bool})
+        output[action] = read
+    task = child.get("task")
+    if isinstance(task, dict):
+        observed = choice(task, {"point":{"connect","folder","get_task","definition","xml"},
+                                 "outcome":READ_ERRORS | {"read"}})
+        properties = task.get("properties")
+        if isinstance(properties, dict):
+            observed["properties"] = {key: properties[key] for key in sorted(TASK_FLAGS)
+                                      if key in properties and (properties[key] is None or type(properties[key]) is bool)}
+        output["task"] = observed
+    file_result = READ_ERRORS | {"identity_unverified","readable"}
+    output.update(choice(child, {"stateRead":file_result, "controlRead":file_result}))
+    result["child"] = output
+    return result
+
+
 def project(report):
     source = report.get("diagnostics", {})
     out = {}
+    if isinstance(source.get("limitedReadback"), dict):
+        out["limitedReadback"] = limited_readback(source["limitedReadback"])
     for key in ("failure", "cleanupFailure", "nativeProbeFailure", "taskProbeFailure"):
         if key in source:
             row = source[key]

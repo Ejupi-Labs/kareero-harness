@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from worker_registration_diagnostics import project
+
 from run_installed_worker import ObservationError, confirm_default_setup, qualify, stock_setup_binding
 
 
@@ -99,6 +101,34 @@ class InstalledWorkerTests(unittest.TestCase):
         self.assertEqual(report["actualSignIn"], "NOT_RUN")
         self.assertEqual(report["process"]["pid"], 67)
         self.assertEqual([x for x in api.calls if x != "status"], ["review","enable","start","stop","disable"])
+
+    def test_limited_readback_measures_access_denied_without_starting_the_product(self):
+        for elevation, cleanup, outcome in ((False, "PASS", "PASS"), (True, "PASS", "INCOMPLETE"),
+                                            (False, "INCOMPLETE", "INCOMPLETE")):
+            with self.subTest(elevation=elevation, cleanup=cleanup):
+                api = Fixture()
+                api.goals = []
+                canary = "raw account, path or registry XML"
+                api.limited_readback = lambda rev: {
+                    "point":"reply", "outcome":"observed", "cleanup":cleanup, "name":canary,
+                    "child":{"sameUser":True, "sameSession":True, "elevated":elevation, "integrityRid":8192,
+                             "review":{"outcome":"read","exitCode":0,"sameRevision":rev == 2, "path":canary},
+                             "status":{"outcome":"read","registration":"unavailable", "user":canary},
+                             "task":{"point":"get_task","outcome":"access_denied","xml":canary},
+                             "stateRead":"readable","controlRead":canary},
+                }
+                report = qualify(api, stock_setup_binding(SETUP, REVISION, ARCHIVE), pause=lambda _:None,
+                                 before_window=True, limited_readback=True)
+                self.assertEqual(report["outcome"], outcome)
+                self.assertEqual(report["cleanup"], "PASS")
+                self.assertEqual(report["qualification"], "installed_worker_limited_readback")
+                self.assertEqual(report["actualSignIn"], "NOT_RUN")
+                self.assertEqual([x for x in api.calls if x != "status"], ["review","enable","disable"])
+                self.assertNotIn("explicitStartBeforeFirstWindow", report["observed"])
+                projected = project(report)["limitedReadback"]
+                self.assertEqual(projected["child"]["task"], {"point":"get_task","outcome":"access_denied"})
+                self.assertEqual(projected["child"]["review"]["sameRevision"], True)
+                self.assertNotIn(canary, repr(projected))
 
     def test_worker_before_first_window_has_its_own_scope(self):
         baseline = stock_setup_binding(SETUP, REVISION, ARCHIVE)
