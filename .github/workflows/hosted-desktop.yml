@@ -347,7 +347,7 @@ jobs:
               $env:ARCHIVE_ARTIFACT_ID -cne '15939192874' -or $env:ARCHIVE_RUN_ID -cne '47534895953' -or
               $env:PACKAGE_REVISION -cne 'dad07feedb547dddd882eeafd1c6bc0eadc4a7b4' -or
               $env:ARCHIVE_SHA256 -cne 'ff20e2d7ec1e447037d3e536e3795b30b6b25ef038f2bd38f8d9bec38e89e542' -or
-              $env:ARCHIVE_BROWSER_OPERATION -cne 'archive-browser') {
+              $env:ARCHIVE_BROWSER_OPERATION -cne 'archive-browser-host-channel') {
             throw 'The verified product pin, ZIP SHA-256 and official artifact identifiers are required.'
           }
           $run = gh api "repos/$repo/actions/runs/$env:ARCHIVE_RUN_ID" | ConvertFrom-Json -AsHashtable
