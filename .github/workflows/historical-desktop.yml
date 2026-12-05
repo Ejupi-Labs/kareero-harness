@@ -426,7 +426,7 @@ jobs:
         shell: pwsh
         run: ./verifier/tests/historical-desktop/windows-recovery/tests/windows-distribution/installed-data.test.ps1
       - name: Check Windows session ownership with an injected driver
-        run: node --test verifier/tests/historical-desktop/windows-window-observations/window-sequence.test.mjs
+        run: node --test verifier/tests/historical-desktop/windows-window-observations/window-sequence.seam.mjs
       - name: Install, upgrade and recover the same standard-user draft
         shell: pwsh
         run: ./verifier/tests/historical-desktop/windows-recovery/tests/windows-distribution/disposable-user.ps1 -EarlierProduct (Resolve-Path earlier).Path -LaterProduct (Resolve-Path later).Path
