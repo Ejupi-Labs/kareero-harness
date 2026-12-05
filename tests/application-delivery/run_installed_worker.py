@@ -147,8 +147,9 @@ def scoped_empty(api, goal_id):
           "unexpected_goals_campaigns_or_connections")
 
 
-def action(api, name, *, timeout=16, **fields):
-    reply = api.command("launcher", action=name, timeout=timeout, **fields)
+def action(api, name, *, timeout=None, **fields):
+    budget = {} if timeout is None else {"timeout":timeout}
+    reply = api.command("launcher", action=name, **budget, **fields)
     check(reply.get("version") == 1, "launcher_protocol")
     if name == "review":
         check(reply.get("status") == "reviewed", "missing_review")
@@ -250,11 +251,11 @@ def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False,
             remaining = deadline - monotonic() if quiet_bootstrap else 16
             if remaining <= 0:
                 break
-            state = action(api, "status", timeout=min(16, remaining))
+            state = action(api, "status", timeout=min(16, remaining) if quiet_bootstrap else None)
             remaining = deadline - monotonic() if quiet_bootstrap else 16
             if remaining <= 0:
                 break
-            witness = api.witness(timeout=min(16, remaining))
+            witness = api.witness(timeout=min(16, remaining)) if quiet_bootstrap else api.witness()
             sample = start_sample("poll", state, witness, baseline_run, started, int(now()*1000))
             remaining = deadline - monotonic()
             if quiet_bootstrap:
@@ -264,7 +265,7 @@ def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False,
             if state["running"] and witness["processes"]:
                 observed_in_window = not quiet_bootstrap or remaining >= 0
                 break
-            if scan + 1 < scans:
+            if not quiet_bootstrap or scan + 1 < scans:
                 pause(min(spacing, max(0, remaining)) if quiet_bootstrap else spacing)
         check(observed_in_window and state["running"] is True and state["configured"] is True and state["intent"] == "enabled"
               and len(witness["processes"]) == 1, "running_lease_or_process_missing")
