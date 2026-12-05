@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$CarrierRevision,
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ArchiveSha256,
     [Parameter(Mandatory, ParameterSetName = 'Hosted')][string]$EvidenceDirectory,
+    [Parameter(ParameterSetName = 'Hosted')][switch]$SetupOnly,
     [Parameter(Mandatory, ParameterSetName = 'Inspect')][switch]$VerifyOnly
 )
 
@@ -172,6 +173,10 @@ try {
     Confirm-InstalledFile (Join-Path $release 'kareero.exe') $manifest.desktop.sha256
     Confirm-InstalledFile (Join-Path $release 'kareero-cli.exe') $manifest.cli.sha256
     $report.defaultInstallation = 'PASS'
+    if ($SetupOnly) {
+        $report.stage = 'setup_complete'
+        return
+    }
 
     $report.documentImport = 'INCOMPLETE'
     $report.stage = 'installed_documents'

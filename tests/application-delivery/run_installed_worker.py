@@ -1,6 +1,7 @@
-"""Verify the installed sign-in worker in the same disposable hosted job as the first-run UI."""
+"""Exercise the installed sign-in worker after default Setup or the completed UI journey."""
 import argparse
 import csv
+import ctypes
 import hashlib
 import json
 import os
@@ -25,6 +26,38 @@ def check(condition, reason):
 def hash_file(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def local_app_data():
+    # CSIDL_LOCAL_APPDATA is the current user's redirected LocalAppData known folder.
+    buffer = ctypes.create_unicode_buffer(260)
+    check(ctypes.windll.shell32.SHGetFolderPathW(None, 0x1C, None, 0, buffer) == 0 and buffer.value,
+          "known_folder_unavailable")
+    return Path(buffer.value)
+
+
+def stock_setup_binding(receipt, revision, archive_sha):
+    check(receipt.get("schema") == "stock-windows-document-import-adapter-v1"
+          and receipt.get("archiveIntegrity") == "PASS" and receipt.get("defaultInstallation") == "PASS"
+          and receipt.get("documentImport") == "NOT_RUN" and receipt.get("stage") == "setup_complete"
+          and receipt.get("sourceRevision") == revision and re.fullmatch("[a-f0-9]{64}", archive_sha or "")
+          and receipt.get("archiveSha256") == archive_sha, "verified_stock_setup_receipt_required")
+    check(all(re.fullmatch("[a-f0-9]{64}", receipt.get(key, "")) for key in
+              ("setupSha256", "desktopSha256", "cliSha256", "manifestSha256")), "missing_package_digest")
+    return {"sourceRevision":revision, "archiveSha256":archive_sha, "desktopSha256":receipt["desktopSha256"],
+            "cliSha256":receipt["cliSha256"], "launcherSha256":receipt["setupSha256"]}
+
+
+def confirm_default_setup(root, local, first):
+    profile = local / "com.ejupilabs.kareero"
+    setup = root / "Kareero Setup.exe"
+    check(root == local / "Programs" / "Kareero" and not os.path.lexists(profile)
+          and hash_file(setup) == first["launcherSha256"], "fresh_default_installation_required")
+    state = json_command([setup, "status"])
+    check(state.get("state") == "ready" and state.get("revision") == first["sourceRevision"]
+          and state["previousRevision"] is None and Path(state["desktop"]) == root / "Kareero.exe"
+          and Path(state["cli"]) == root / "kareero-cli.exe" and Path(state["applicationData"]) == profile
+          and not os.path.lexists(profile), "default_setup_readback_mismatch")
 
 
 def json_command(args, payload=None):
@@ -75,8 +108,8 @@ def scoped_empty(api, goal_id):
     data = api.command("status", includeChoices=True)
     choices = data.get("choices", {})
     check(data.get("status") == "ok" and data.get("campaigns") == [] and choices.get("connections") == []
-          and choices.get("nextGoalId") is None and [g["id"] for g in choices.get("goals", [])] == [goal_id],
-          "expected_only_the_empty_first_run_goal")
+          and choices["nextGoalId"] is None and [g["id"] for g in choices["goals"]] == ([] if goal_id is None else [goal_id]),
+          "unexpected_goals_campaigns_or_connections")
 
 
 def action(api, name, **fields):
@@ -97,24 +130,33 @@ def task_marker(witness):
     return task["marker"]
 
 
-def qualify(api, first, pause=time.sleep, now=time.time):
-    report = {"qualification":"installed_worker_after_window_close", "actualSignIn":"NOT_RUN",
+def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False):
+    qualification = "installed_worker_before_first_window" if before_window else "installed_worker_after_window_close"
+    report = {"qualification":qualification, "actualSignIn":"NOT_RUN",
               "observed":{}, "cleanup":"NOT_RUN", "sourceRevision":first["sourceRevision"],
               "desktopSha256":first["desktopSha256"], "outcome":"INCOMPLETE"}
     observed = report["observed"]
     owned = None
     enable_attempted = False
-    goal = first["snapshot"]["goalId"]
+    goal = None
+    windows = []
     try:
-        check(first.get("qualification") == "installed_documents" and first.get("outcome") == "PASS"
-              and two_closed_payloads(first["payloads"]), "two_normal_closes_required")
+        if before_window:
+            report["archiveSha256"] = first["archiveSha256"]
+        else:
+            windows = first["payloads"]
+            hosted_uia = first.get("launchDiagnostics", {}).get("seat", {}).get("hostedUia") is True
+            check(first.get("qualification") == "installed_documents" and first.get("outcome") == "PASS"
+                  and two_closed_payloads(windows, allow_visible_uia=hosted_uia), "two_normal_closes_required")
+            goal = first["snapshot"]["goalId"]
+            check(isinstance(goal, str) and bool(goal), "missing_ui_goal")
         scoped_empty(api, goal)
         initial = action(api, "status")
         witness = api.witness()
         check(initial["intent"] == "disabled" and initial["revision"] == 0 and initial["registration"] == "missing"
               and initial["running"] is False and all(initial["activity"][k] is None for k in ("lastStart","lastStop","lastExecution"))
               and witness == {"task":None, "processes":[]}, "worker_or_task_preexists")
-        observed["desktopClosed"] = "PASS"
+        observed["desktopAbsentAfterSetup" if before_window else "desktopClosed"] = "PASS"
         review = action(api, "review", pollSeconds=2)
         check(review["expectedRevision"] == initial["revision"] and review["installedRevision"] == first["sourceRevision"]
               and review["pollSeconds"] == 2 and re.fullmatch("[a-f0-9]{64}", review["reviewDigest"]), "review_mismatch")
@@ -140,13 +182,13 @@ def qualify(api, first, pause=time.sleep, now=time.time):
         process = witness["processes"][0]
         activity = state["activity"]
         check(all(process[k] is True for k in ("sameSession","sameUser","payload","workerArgument"))
-              and process["startedMs"] >= started and process["pid"] not in [p["desktopPid"] for p in first["payloads"]]
+              and process["startedMs"] >= started and process["pid"] not in [p["desktopPid"] for p in windows]
               and process["sha256"] == first["desktopSha256"] and process["visibleWindows"] == 0
-              and all(p["desktopSession"] == process["session"] for p in first["payloads"])
+              and all(p["desktopSession"] == process["session"] for p in windows)
               and isinstance(activity["lastStart"], int) and activity["lastStart"] >= started // 1000 and activity["lastStop"] is None
               and activity["lastExecution"] is None, "running_process_mismatch")
         report["process"] = process
-        observed["explicitStartWithWindowClosed"] = "PASS"
+        observed["explicitStartBeforeFirstWindow" if before_window else "explicitStartWithWindowClosed"] = "PASS"
         paused = action(api, "stop", expectedRevision=state["revision"])
         check(paused["intent"] == "paused", "stop_not_observed")
         for _ in range(8):
@@ -201,10 +243,16 @@ def main(args):
           and os.environ.get("RUNNER_OS") == "Windows" and os.environ.get("RUNNER_ARCH") == "ARM64", "hosted_windows_arm64_required")
     sid_rows = list(csv.reader(subprocess.check_output(["whoami","/user","/fo","csv","/nh"], text=True, timeout=8).splitlines()))
     check(len(sid_rows) == 1 and sid_rows[0][1] == args.disposable_sid, "wrong_disposable_user")
-    first = json.loads(args.first_run_receipt.read_bytes())
-    check(re.fullmatch("[a-f0-9]{40}", args.source_revision) and args.source_revision == first["sourceRevision"], "source_mismatch")
+    check(re.fullmatch("[a-f0-9]{40}", args.source_revision), "source_mismatch")
+    if args.setup_receipt:
+        first = stock_setup_binding(json.loads(args.setup_receipt.read_bytes()), args.source_revision, args.archive_sha256)
+        confirm_default_setup(args.installed_root.resolve(strict=True), local_app_data(), first)
+    else:
+        check(args.archive_sha256 is None, "archive_digest_requires_setup_receipt")
+        first = json.loads(args.first_run_receipt.read_bytes())
+        check(args.source_revision == first["sourceRevision"], "source_mismatch")
     with args.evidence.open("x", encoding="utf-8") as file:
-        report = qualify(Installed(args, first), first)
+        report = qualify(Installed(args, first), first, before_window=bool(args.setup_receipt))
         json.dump(report, file)
     print(json.dumps(report))
     return 0 if report["outcome"] == "PASS" else 2
@@ -212,8 +260,12 @@ def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ("installed-root", "first-run-receipt", "evidence"):
+    for arg in ("installed-root", "evidence"):
         parser.add_argument("--" + arg, type=Path, required=True)
+    receipt = parser.add_mutually_exclusive_group(required=True)
+    receipt.add_argument("--first-run-receipt", type=Path)
+    receipt.add_argument("--setup-receipt", type=Path)
+    parser.add_argument("--archive-sha256")
     for arg in ("source-revision", "disposable-sid"):
         parser.add_argument("--" + arg, required=True)
     raise SystemExit(main(parser.parse_args()))

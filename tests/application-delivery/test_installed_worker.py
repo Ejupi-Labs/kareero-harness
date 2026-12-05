@@ -1,11 +1,20 @@
 import copy
+import hashlib
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from run_installed_worker import qualify
+from run_installed_worker import ObservationError, confirm_default_setup, qualify, stock_setup_binding
 
 
 REVISION = "a" * 40
 SHA = "b" * 64
+ARCHIVE = "e" * 64
+SETUP = {"schema":"stock-windows-document-import-adapter-v1", "defaultInstallation":"PASS",
+         "archiveIntegrity":"PASS", "documentImport":"NOT_RUN", "stage":"setup_complete",
+         "archiveSha256":ARCHIVE, "sourceRevision":REVISION, "manifestSha256":"a"*64,
+         "setupSha256":hashlib.sha256(b"synthetic Setup").hexdigest(), "desktopSha256":SHA, "cliSha256":"d"*64}
 TASK = {"marker":"urn:kareero:campaign-worker:01513159-4f65-41de-b16e-e8d9efe1ea11",
         "principal":True, "atLogon":True, "settings":True, "action":True}
 PROCESS = {"pid":67, "session":3, "startedMs":20000, "sameUser":True, "sameSession":True,
@@ -26,6 +35,7 @@ class Fixture:
         self.activity = {"lastStart":None, "lastStop":None, "lastExecution":None}
         self.lease = False
         self.campaigns = []
+        self.goals = [{"id":"synthetic"}]
         self.on_start = lambda: None
         self.on_stop = lambda: None
 
@@ -35,7 +45,7 @@ class Fixture:
     def command(self, verb, **inputs):
         if verb == "status":
             return {"status":"ok", "campaigns":self.campaigns, "choices":{
-                    "goals":[{"id":"synthetic"}], "connections":[], "nextGoalId":None}}
+                    "goals":self.goals, "connections":[], "nextGoalId":None}}
         assert verb == "launcher"
         name = inputs["action"]
         self.calls.append(name)
@@ -83,6 +93,67 @@ class InstalledWorkerTests(unittest.TestCase):
         self.assertEqual(report["actualSignIn"], "NOT_RUN")
         self.assertEqual(report["process"]["pid"], 67)
         self.assertEqual([x for x in api.calls if x != "status"], ["review","enable","start","stop","disable"])
+
+    def test_worker_before_first_window_has_its_own_scope(self):
+        baseline = stock_setup_binding(SETUP, REVISION, ARCHIVE)
+        api = Fixture()
+        report = qualify(api, baseline, pause=lambda _:None, now=lambda:20, before_window=True)
+        self.assertEqual(report["outcome"], "INCOMPLETE")
+        self.assertNotIn("enable", api.calls)
+        api.goals = []
+        report = qualify(api, baseline, pause=lambda _:None, now=lambda:20, before_window=True)
+        self.assertEqual(report["qualification"], "installed_worker_before_first_window")
+        self.assertEqual(report["outcome"], "PASS")
+        self.assertEqual(report["archiveSha256"], ARCHIVE)
+        self.assertEqual(report["observed"]["explicitStartBeforeFirstWindow"], "PASS")
+        self.assertNotIn("desktopClosed", report["observed"])
+        self.assertEqual(report["actualSignIn"], "NOT_RUN")
+        self.assertEqual(report["cleanup"], "PASS")
+
+    def test_visible_uia_must_come_from_both_owners_and_the_hosted_seat(self):
+        document = copy.deepcopy(FIRST)
+        for p in document["payloads"]:
+            p.update(foregroundOwner=False, visibleUiaBound=True)
+        def result():
+            return qualify(Fixture(),document,pause=lambda _:None,now=lambda:20)["outcome"]
+        self.assertEqual(result(), "INCOMPLETE")
+        document["launchDiagnostics"] = {"seat":{"hostedUia":True}}
+        self.assertEqual(result(), "PASS")
+        document["payloads"][0]["visibleUiaBound"] = False
+        self.assertEqual(result(), "INCOMPLETE")
+        document["payloads"][0]["visibleUiaBound"] = True
+        document["payloads"][1]["normalClose"]["exitCode"] = 1
+        self.assertEqual(result(), "INCOMPLETE")
+
+    def test_incomplete_or_unbound_archive_cannot_admit_setup(self):
+        for field, value in [("defaultInstallation","NOT_RUN"), ("archiveIntegrity","INCOMPLETE"),
+                             ("schema","synthetic"), ("sourceRevision","d"*40),
+                             ("setupSha256",""), ("archiveSha256","0"*64), ("stage","installed_documents")]:
+            with self.subTest(field=field), self.assertRaises(ObservationError):
+                stock_setup_binding(SETUP | {field:value}, REVISION, ARCHIVE)
+
+    def test_live_setup_must_reopen_default_path_and_absent_profile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            local = Path(temp)
+            root = local / "Programs" / "Kareero"
+            root.mkdir(parents=True)
+            setup = root / "Kareero Setup.exe"
+            setup.write_bytes(b"synthetic Setup")
+            profile = local / "com.ejupilabs.kareero"
+            form = {"state":"ready","revision":REVISION,"previousRevision":None,"applicationData":str(profile),
+                    "desktop":str(root / "Kareero.exe"),"cli":str(root / "kareero-cli.exe")}
+            first = stock_setup_binding(SETUP, REVISION, ARCHIVE)
+            with patch("run_installed_worker.json_command", return_value=form) as command:
+                confirm_default_setup(root, local, first)
+                command.assert_called_once_with([setup,"status"])
+                command.return_value = form | {"applicationData":str(root)}
+                with self.assertRaises(ObservationError):
+                    confirm_default_setup(root, local, first)
+                profile.mkdir()
+                command.reset_mock()
+                with self.assertRaises(ObservationError):
+                    confirm_default_setup(root, local, first)
+                command.assert_not_called()
 
     def test_no_mutations_with_existing_task_or_campaign(self):
         for field, value in [("task",TASK.copy()), ("campaigns",[{}])]:
