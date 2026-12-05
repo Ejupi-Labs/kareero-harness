@@ -9,7 +9,7 @@ import zipfile
 from contextlib import closing
 from xml.etree import ElementTree
 
-from installed_documents import NAMES, create_originals, snapshot
+from installed_documents import NAMES, create_originals, one_original, snapshot
 from run_installed_documents import REQUIRED, launch_diagnostics, result, two_closed_payloads
 
 
@@ -52,6 +52,31 @@ class FixtureTests(unittest.TestCase):
         (self.root / NAMES[0]).write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "original_bytes"):
             snapshot(self.root, self.root, self.case)
+
+    def test_individual_observer_separates_exact_absent_and_ambiguous_documents(self):
+        case = self.case | {"documents":NAMES}
+        self.assertEqual(one_original(self.root, self.root, case, NAMES[0]), "ABSENT")
+        database = self.root / "career-documents.sqlite3"
+        data = (self.root / NAMES[0]).read_bytes()
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("create table document_versions(version_id,filename,format,interpretation,byte_length,digest,bytes,parent_version_id,duplicate_of)")
+            row = (str(uuid.uuid4()), NAMES[0], "pdf", "document", len(data), hashlib.sha256(data).hexdigest(), data, None, None)
+            db.execute("insert into document_versions values(?,?,?,?,?,?,?,?,?)", row)
+        db_hash = hashlib.sha256(database.read_bytes()).digest()
+        self.assertEqual(one_original(self.root, self.root, case, NAMES[0]), "EXACT")
+        self.assertEqual(one_original(self.root, self.root, case, NAMES[1]), "ABSENT")
+        self.assertEqual(hashlib.sha256(database.read_bytes()).digest(), db_hash)
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("insert into document_versions values(?,?,?,?,?,?,?,?,?)", row)
+        with self.assertRaisesRegex(ValueError, "original_count"):
+            one_original(self.root, self.root, case, NAMES[0])
+
+    def test_ui_and_byte_observations_can_disagree_without_discarding_the_result(self):
+        observed = {"format":"PDF","point":"check_returned","feedback":"UNCONFIRMED","savedRow":False,
+                    "checkRequested":True,"store":"EXACT","filename":"omit"}
+        (self.root / "import-checkpoint.json").write_text(json.dumps([observed]), encoding="utf-8")
+        self.assertEqual(launch_diagnostics({}, self.root)["imports"],
+                         [{key:value for key, value in observed.items() if key != "filename"}])
 
     def test_watchdog_retains_observed_stages_and_requires_cold_snapshot(self):
         write = lambda name, data: (self.root / name).write_text(json.dumps(data), encoding="utf-8")
