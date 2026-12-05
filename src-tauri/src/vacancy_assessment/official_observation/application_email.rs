@@ -43,6 +43,7 @@ enum Kind {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum CvLayout {
     Plain { line: String },
+    ActivePlain { line: String },
     AdditionalSurface,
 }
 
@@ -67,7 +68,7 @@ impl ApplicationEmail {
             return None;
         }
         match &self.cv_layout {
-            Some(CvLayout::Plain { line })
+            Some(CvLayout::Plain { line } | CvLayout::ActivePlain { line })
                 if !line.is_empty()
                     && line.len() <= EXCERPT_LIMIT
                     && !line.chars().any(char::is_control) =>
@@ -80,6 +81,13 @@ impl ApplicationEmail {
             }
             _ => None,
         }
+    }
+
+    pub(crate) fn active_cv_only_line(&self) -> Option<String> {
+        if matches!(&self.cv_layout, Some(CvLayout::ActivePlain { .. })) {
+            return self.cv_only_line(false);
+        }
+        None
     }
 
     pub(super) fn valid(&self) -> bool {
@@ -265,8 +273,26 @@ fn instruction_block(node: NodeRef<'_>, name: &str) -> bool {
         })
 }
 
+fn active_instruction_block(node: NodeRef<'_>) -> bool {
+    std::iter::once(node)
+        .chain(node.ancestors_it(None))
+        .chain(node.descendants_it())
+        .all(|part| {
+            let name = part.node_name();
+            let name = name.as_deref().unwrap_or("");
+            !matches!(name, "del" | "s" | "strike" | "details" | "img")
+                && !hidden_subtree(name, part)
+                && !part.has_attr("style")
+                && !part.has_attr("inert")
+                && !part
+                    .attr("aria-disabled")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+        })
+}
+
 pub(super) fn read(html: &str) -> Option<ApplicationEmail> {
     let document = Document::fragment(html);
+    let has_unverifiable_markup = !document.select("style, script, link[href]").is_empty();
     let mut stack = vec![document.root()];
     let mut element = 0u32;
     let mut selected: Option<ApplicationEmail> = None;
@@ -301,14 +327,21 @@ pub(super) fn read(html: &str) -> Option<ApplicationEmail> {
                 None => (Kind::Instruction, None),
             };
             if let Some(mailbox) = destination {
+                let line = ProjectedText::from_node(node).text;
+                let cv_layout = if kind == Kind::Instruction
+                    && !has_unverifiable_markup
+                    && active_instruction_block(node)
+                {
+                    CvLayout::ActivePlain { line }
+                } else {
+                    CvLayout::Plain { line }
+                };
                 let evidence = ApplicationEmail {
                     mailbox,
                     excerpt,
                     element,
                     kind,
-                    cv_layout: Some(CvLayout::Plain {
-                        line: ProjectedText::from_node(node).text,
-                    }),
+                    cv_layout: Some(cv_layout),
                 };
                 if let Some(prior) = &selected {
                     extra_surface = true;
@@ -334,6 +367,37 @@ pub(super) fn read(html: &str) -> Option<ApplicationEmail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_cv_attestation_withholds_withdrawn_and_unverifiable_instructions() {
+        let text = "To apply, email your CV to cv@example.invalid.";
+        let eligible = read(&format!("<p><strong>{text}</strong></p>")).unwrap();
+        assert!(eligible.active_cv_only_line().is_some());
+        let mut old = eligible;
+        old.cv_layout = Some(CvLayout::Plain {
+            line: "To apply, email your CV to [contact omitted]".into(),
+        });
+        assert!(old.active_cv_only_line().is_none());
+        assert!(old.cv_only_line(false).is_some());
+        for html in [
+            format!("<p><del>{text}</del></p>"),
+            format!("<p><s>{text}</s></p>"),
+            format!("<div inert><p>{text}</p></div>"),
+            format!("<p style='text-decoration:line-through'>{text}</p>"),
+            format!("<p><span hidden>{text}</span></p>"),
+            format!(
+                "<style>.withdrawn {{ text-decoration:line-through; }}</style><p class='withdrawn'>{text}</p>"
+            ),
+            "<p>To apply, email your CV <a href='mailto:cv@example.invalid'>here</a>.</p>".into(),
+        ] {
+            assert!(
+                read(&html)
+                    .and_then(|proof| proof.active_cv_only_line())
+                    .is_none(),
+                "{html}"
+            );
+        }
+    }
 
     #[test]
     fn delegated_cv_instruction_accounts_for_omitted_controls_and_links() {

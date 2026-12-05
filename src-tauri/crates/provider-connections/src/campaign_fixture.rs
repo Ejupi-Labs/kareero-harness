@@ -75,7 +75,17 @@ impl Receiver {
     }
 
     pub async fn verify_posting(&self, request: VerifyRequest) -> VerifyOutcome {
-        if request.source_url != SOURCE {
+        if !matches!(
+            request.source_url.as_str(),
+            SOURCE
+                | "https://boards.greenhouse.io/synthetic/jobs/40"
+                | "https://boards.greenhouse.io/synthetic/jobs/41"
+                | "https://boards.greenhouse.io/synthetic/jobs/43"
+                | "https://boards.greenhouse.io/breadworks/jobs/43"
+                | "https://boards.greenhouse.io/synthetic/jobs/44"
+                | "https://boards.greenhouse.io/synthetic/jobs/45"
+                | "https://boards.greenhouse.io/synthetic/jobs/46"
+        ) {
             return VerifyOutcome::Refused;
         }
         greenhouse::verify_over_loopback(&request, self.port).await

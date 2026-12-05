@@ -40,8 +40,7 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
   let draft = emptyDraft(), matching = newMatching(), showNew = false;
   let factList: Fact[] | null = null, loadingFacts = false;
   let candidateView: ReturnType<typeof mountCandidateReview> | null = null;
-  let catalogNext: string | null = null;
-  let catalogPage: Campaign[] | null = null;
+  let catalogPage: { after: string | null; next: string | null; campaigns: Campaign[] } | null = null;
   let state: DiscoveryStatus | null = null;
   let review: DiscoveryReview | null = null;
   let pendingAuthorization: { plan: DiscoveryReview; requestId: string } | null = null;
@@ -91,10 +90,19 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
   host.replaceChildren(root);
   heading.focus();
 
+  function visibleCampaigns() {
+    return catalogPage?.campaigns ?? state?.campaigns ?? [];
+  }
+  async function readPage(after: string | null) {
+    const page = await service.campaignPage(goal.id, after);
+    catalogPage = { ...page, after };
+  }
   async function load() {
-    catalogPage = null; catalogNext = null;
-    try { return await service.status(goal.id, true); }
-    catch { return service.status(goal.id, false); }
+    let saved: DiscoveryStatus;
+    try { saved = await service.status(goal.id, true); }
+    catch { saved = await service.status(goal.id, false); }
+    if (catalogPage) await readPage(catalogPage.after);
+    return saved;
   }
   async function loadFacts() {
     if (loadingFacts || factList !== null) return;
@@ -187,7 +195,7 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
     return summary;
   }
   function runSearch(campaign: Campaign) {
-    if (mustCheck || !state?.campaigns.includes(campaign)) return;
+    if (mustCheck || !visibleCampaigns().includes(campaign)) return;
     void operation('Running the authorized search…', async () => {
       const requestId = makeId();
       const outcome = await service.run(goal.id, campaign, requestId);
@@ -197,7 +205,7 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
         return 'The search replied. Check campaigns to read the saved result.';
       }
       if (active && campaign.plan.sourcePolicy && ['completed','partial'].includes(outcome)) {
-        const fresh = state.campaigns.find(c => c.campaignId === campaign.campaignId) ??
+        const fresh = visibleCampaigns().find(c => c.campaignId === campaign.campaignId) ??
           (await service.status(goal.id, false, campaign.campaignId)).campaigns[0];
         const attempt = fresh?.attempts.find(a => a.operationId === requestId);
         if (fresh && attempt?.leads.length && fresh.plan.sourcePolicy === campaign.plan.sourcePolicy && fresh.revision === campaign.revision) {
@@ -226,7 +234,7 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
     const canRun = campaign.status === 'active' && campaign.nextDue <= now && campaign.plan.expiresAt > now
       && state?.connections?.some(item => item.id === campaign.plan.connectionId && item.generation === campaign.plan.connectionGeneration);
     const settings = button('Run settings', () => {
-      if (!active || busy || closeSettings || !root.contains(settings) || !state?.campaigns.includes(campaign)) return;
+      if (!active || busy || closeSettings || !root.contains(settings) || !visibleCampaigns().includes(campaign)) return;
       const panel = el('div');
       root.hidden = true;
       host.append(panel);
@@ -242,7 +250,10 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
       });
       closeSettings = () => { dispose(); panel.remove(); };
     }, false, busy || mustCheck);
-    card.append(actions(button('Run due search', () => runSearch(campaign), true, busy || mustCheck || !canRun), settings));
+    const run = button('Run due search', () => {
+      if (root.contains(run)) runSearch(campaign);
+    }, true, busy || mustCheck || !canRun);
+    card.append(actions(run, settings));
     if (campaign.attempts.length === 0) card.append(el('p', 'No search recorded yet.'));
     for (const attempt of campaign.attempts) {
       const result = el('article', undefined, 'agent-record');
@@ -267,7 +278,7 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
     body.append(card);
   }
   function finishAuthorization() {
-    showNew = false; draft = emptyDraft(); matching = newMatching(); pendingAuthorization = null;
+    catalogPage = null; showNew = false; draft = emptyDraft(); matching = newMatching(); pendingAuthorization = null;
   }
   function authorize(plan: DiscoveryReview) {
     if (busy || mustCheck || review !== plan) return;
@@ -385,15 +396,15 @@ export function mountOnlineDiscovery(host: HTMLElement, options: Options) {
     body.replaceChildren();
     if (review) { drawReview(review); return; }
     if (!state) return;
-    for (const item of catalogPage ?? state.campaigns) drawCampaign(item);
+    for (const item of visibleCampaigns()) drawCampaign(item);
     if (state.campaigns.length === 20 || catalogPage) {
       const browse = (cursor: string | null) => void operation('Reading saved campaigns…', async () => {
-        const page = await service.campaignPage(goal.id, cursor);
-        catalogPage = page.campaigns; catalogNext = page.next;
+        await readPage(cursor);
         return 'Saved campaigns in identifier order.';
       }, 'The campaign page could not be read.');
+      const next = catalogPage?.next;
       body.append(actions(button('Browse campaigns from the start', () => browse(null), false, busy),
-        ...(catalogNext ? [button('Next campaign page', () => browse(catalogNext), false, busy)] : [])));
+        ...(next ? [button('Next campaign page', () => browse(next), false, busy)] : [])));
     }
     if (state.connections?.length) {
       if (!state.campaigns.length || showNew) drawDraft(state.connections);

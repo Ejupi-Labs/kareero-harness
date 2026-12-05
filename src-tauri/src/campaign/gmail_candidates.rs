@@ -168,6 +168,13 @@ pub(crate) struct InstructionPolicy<'a> {
     pub observed: Option<&'a ObservedInstruction>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EvidencePolicy {
+    Legacy,
+    Reviewed,
+    Future,
+}
+
 pub(crate) fn check(
     root: &Path,
     approved: &Class,
@@ -184,7 +191,11 @@ pub(crate) fn check(
         approved,
         assessment_id,
         at,
-        policy.observed.is_none(),
+        if policy.observed.is_some() {
+            EvidencePolicy::Reviewed
+        } else {
+            EvidencePolicy::Legacy
+        },
     )?;
     if source.observed_at < authorized_at
         || instruction.tenant != policy.tenant
@@ -215,6 +226,42 @@ pub(crate) fn check(
     Ok((eligible, source))
 }
 
+pub(crate) fn check_future_employer(
+    root: &Path,
+    approved: &Class,
+    assessment_id: Uuid,
+    domains: &[String],
+    authorized_at: i64,
+    at: i64,
+) -> Result<(Eligibility, OfficialObservation)> {
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    let (eligible, source, instruction) = qualified(
+        root,
+        &tx,
+        approved,
+        assessment_id,
+        at,
+        EvidencePolicy::Future,
+    )?;
+    let (_, domain) = instruction
+        .mailbox
+        .rsplit_once('@')
+        .ok_or(Error::ReviewUnavailable)?;
+    if source.observed_at <= authorized_at
+        || source.transport.is_some()
+        || !provider_connections::greenhouse::publication_identity(&source.source_url).is_some_and(
+            |(tenant, posting)| {
+                tenant == source.identity.tenant && posting == source.identity.posting_id
+            },
+        )
+        || !domains.is_empty() && !domains.iter().any(|allowed| allowed == domain)
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok((eligible, source))
+}
+
 pub(crate) fn example(
     root: &Path,
     approved: &Class,
@@ -223,7 +270,7 @@ pub(crate) fn example(
 ) -> Result<ObservedInstruction> {
     let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
     let tx = db.transaction().map_err(database_error)?;
-    Ok(qualified(root, &tx, approved, id, at, false)?.2)
+    Ok(qualified(root, &tx, approved, id, at, EvidencePolicy::Reviewed)?.2)
 }
 
 pub(crate) fn examples(
@@ -258,7 +305,7 @@ pub(crate) fn examples(
         let Some(class) = classes.iter().find(|class| class.campaign_id == campaign) else {
             continue;
         };
-        match qualified(root, &tx, class, id, at, false) {
+        match qualified(root, &tx, class, id, at, EvidencePolicy::Reviewed) {
             Ok((_, _, example)) => out.push(example),
             Err(Error::ReviewUnavailable | Error::StaleRevision | Error::ConnectionUnavailable) => {
                 continue;
@@ -275,7 +322,7 @@ fn qualified(
     approved: &Class,
     assessment_id: Uuid,
     at: i64,
-    allow_legacy: bool,
+    policy: EvidencePolicy,
 ) -> Result<(Eligibility, OfficialObservation, ObservedInstruction)> {
     let (eligible, source) =
         matching::eligible_source(root, tx, approved.campaign_id, assessment_id, at)?;
@@ -320,13 +367,16 @@ fn qualified(
         .application_email
         .as_ref()
         .ok_or(Error::ReviewUnavailable)?;
-    let line = proof
-        .cv_only_line(allow_legacy)
-        .ok_or(Error::ReviewUnavailable)?;
-    if allow_legacy && line != "To apply, email your CV to [contact omitted]" {
+    let line = match policy {
+        EvidencePolicy::Legacy => proof.cv_only_line(true),
+        EvidencePolicy::Reviewed => proof.cv_only_line(false),
+        EvidencePolicy::Future => proof.active_cv_only_line(),
+    }
+    .ok_or(Error::ReviewUnavailable)?;
+    if policy == EvidencePolicy::Legacy && line != "To apply, email your CV to [contact omitted]" {
         return Err(Error::ReviewUnavailable);
     }
-    let heading = covered_heading(&source, &approved.matching, &cites, &line)
+    let heading = covered_heading(&source, &approved.matching, &cites, &line, policy)
         .ok_or(Error::ReviewUnavailable)?;
     let example = ObservedInstruction {
         campaign_id: approved.campaign_id,
@@ -396,11 +446,69 @@ fn other_application_request(line: &str) -> bool {
         })
 }
 
+fn occupational_field(line: &str) -> bool {
+    let Some((label, value)) = line.split_once(": ") else {
+        return false;
+    };
+    [
+        "Weekly hours",
+        "Hours per week",
+        "Ore settimanali",
+        "Heures par semaine",
+        "Wochenstunden",
+        "Employment type",
+        "Tipo di contratto",
+        "Type de contrat",
+        "Beschäftigungsart",
+        "Location",
+        "Work location",
+        "Sede di lavoro",
+        "Lieu de travail",
+        "Arbeitsort",
+        "Required language",
+        "Lingua richiesta",
+        "Langue requise",
+        "Erforderliche Sprache",
+        "Required experience",
+        "Esperienza richiesta",
+        "Expérience requise",
+        "Erforderliche Erfahrung",
+        "Required certificate",
+        "Certificato richiesto",
+        "Certificat requis",
+        "Erforderliches Zertifikat",
+    ]
+    .iter()
+    .any(|allowed| allowed.eq_ignore_ascii_case(label))
+        && !value.is_empty()
+        && value.len() <= 120
+        && value
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '–' | ',' | '.' | '+' | '/'))
+        && !value
+            .to_lowercase()
+            .split(|c: char| !c.is_alphabetic())
+            .any(|word| {
+                matches!(
+                    word,
+                    "include"
+                        | "provide"
+                        | "enclose"
+                        | "photo"
+                        | "headshot"
+                        | "fotografia"
+                        | "foto"
+                        | "bewerbungsfoto"
+                )
+            })
+}
+
 fn covered_heading<'a>(
     source: &'a OfficialObservation,
     matching: &MatchingPlan,
     cites: &[crate::vacancy_assessment::official_observation::TextSpan],
     instruction_line: &str,
+    policy: EvidencePolicy,
 ) -> Option<&'a str> {
     let mut offset = 0;
     let mut in_application = false;
@@ -452,18 +560,42 @@ fn covered_heading<'a>(
                 return None;
             }
             saw_instruction = true;
-        } else if other_application_request(line)
-            || !matching
+        } else {
+            let no_requirements = matching
                 .coverage
-                .context_sentences
+                .no_requirements_sentences
                 .iter()
-                .chain(&matching.coverage.no_requirements_sentences)
-                .any(|text| text == line)
-                && !cites
-                    .iter()
-                    .any(|span| span.start == start && span.end == start + line.len())
-        {
-            return None;
+                .any(|text| text == line);
+            let context = match policy {
+                EvidencePolicy::Future => {
+                    no_requirements
+                        && [
+                            "None",
+                            "No requirements",
+                            "Nessun requisito",
+                            "Aucun prérequis",
+                            "Keine Voraussetzungen",
+                        ]
+                        .iter()
+                        .any(|text| text.eq_ignore_ascii_case(line))
+                }
+                _ => {
+                    no_requirements
+                        || matching
+                            .coverage
+                            .context_sentences
+                            .iter()
+                            .any(|text| text == line)
+                }
+            };
+            let cited = cites
+                .iter()
+                .any(|span| span.start == start && span.end == start + line.len());
+            let professional =
+                cited && (policy != EvidencePolicy::Future || occupational_field(line));
+            if other_application_request(line) || !(context || professional) {
+                return None;
+            }
         }
     }
     application_heading.filter(|_| saw_instruction)

@@ -73,6 +73,23 @@ impl Original {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FutureEmployers {
+    domains: Vec<String>,
+}
+
+impl FutureEmployers {
+    fn valid(&self) -> bool {
+        self.domains.len() <= 20
+            && self.domains.iter().enumerate().all(|(index, domain)| {
+                let address = format!("cv@{domain}");
+                delivery::address(&address).is_ok_and(|normalized| normalized == address)
+                    && !self.domains[..index].contains(domain)
+            })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Draft {
     campaign_id: Uuid,
     campaign_revision: i64,
@@ -82,6 +99,8 @@ pub(crate) struct Draft {
     mailbox: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     instruction_assessment_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    future_employers: Option<FutureEmployers>,
     subject: String,
     body: String,
     document: Original,
@@ -245,13 +264,23 @@ fn resolve(
 ) -> Result<ClassReview> {
     uuid(&draft.account_id)?;
     uuid(&draft.account_generation)?;
-    if draft.tenant.is_empty()
-        || draft.tenant.len() > 80
-        || !draft
-            .tenant
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-        || delivery::address(&draft.mailbox)? != draft.mailbox
+    let valid_destination = match &draft.future_employers {
+        Some(policy) => {
+            draft.tenant.is_empty()
+                && draft.mailbox.is_empty()
+                && draft.instruction_assessment_id.is_none()
+                && policy.valid()
+        }
+        None => {
+            !draft.tenant.is_empty()
+                && draft.tenant.len() <= 80
+                && draft.tenant.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
+                })
+                && delivery::address(&draft.mailbox)? == draft.mailbox
+        }
+    };
+    if !valid_destination
         || text(&draft.subject, 180, false, false)? != draft.subject
         || text(&draft.body, 4000, false, true)? != draft.body
         || !(15..=1440).contains(&draft.interval_minutes)
@@ -442,13 +471,17 @@ fn mutate(
             let exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM gmail_mandates WHERE review=?1 OR (
                     goal=?2 AND campaign=?3 AND json_extract(record,'$.state')!='revoked'
-                    AND json_extract(record,'$.review.draft.tenant')=?4
-                    AND lower(json_extract(record,'$.review.draft.mailbox'))=lower(?5)
+                    AND (
+                        (?4 AND json_type(record,'$.review.draft.futureEmployers')='object') OR
+                        (NOT ?4 AND json_extract(record,'$.review.draft.tenant')=?5
+                         AND lower(json_extract(record,'$.review.draft.mailbox'))=lower(?6))
+                    )
                 ))",
                 params![
                     review_id,
                     goal.to_string(),
                     reviewed.class.campaign_id.to_string(),
+                    reviewed.draft.future_employers.is_some(),
                     reviewed.draft.tenant,
                     reviewed.draft.mailbox
                 ],

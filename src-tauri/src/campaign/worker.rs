@@ -387,6 +387,30 @@ pub(super) async fn serve_until<F>(
 where
     F: Future<Output = DiscoveryResult>,
 {
+    serve_until_with(
+        root,
+        cadence,
+        stop,
+        discover,
+        super::verify::dispatch,
+        || gmail_mandate::poll_ready(root, |claim| Some(claim())),
+    )
+    .await
+}
+
+pub(super) async fn serve_until_with<F, R, M>(
+    root: &Path,
+    cadence: Duration,
+    stop: impl Future<Output = io::Result<()>>,
+    discover: impl Fn(Discovery) -> F,
+    reader: impl Fn(verify::RouteRequest) -> R,
+    poll_mail: impl Fn() -> M,
+) -> Result<Value>
+where
+    F: Future<Output = DiscoveryResult>,
+    R: Future<Output = verify::RouteOutcome>,
+    M: Future<Output = std::result::Result<Value, crate::goal_agent::AgentError>>,
+{
     tokio::pin!(stop);
     loop {
         tokio::select! {
@@ -398,7 +422,7 @@ where
             _ = tokio::time::sleep(cadence) => {}
         }
         if let Some(step) = super::advance::background_step(root, now())? {
-            super::advance::run_background(root, step, now, super::verify::dispatch).await?;
+            super::advance::run_background(root, step, now, &reader).await?;
         } else {
             run_due(
                 root,
@@ -416,7 +440,7 @@ where
                 result.map_err(|_| Error::StoreUnavailable)?;
                 return Ok(json!({"version":1,"status":"worker_stopped"}));
             }
-            result = gmail_mandate::poll_ready(root, |claim| Some(claim())) => {
+            result = poll_mail() => {
                 result.map_err(|_| Error::StoreUnavailable)?;
             }
         }

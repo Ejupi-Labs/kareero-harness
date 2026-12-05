@@ -17,6 +17,7 @@ type ObservedInstruction = {
 type Draft = {
   campaignId: string; campaignRevision: number; accountId: string; accountGeneration: string;
   tenant: string; mailbox: string; instructionAssessmentId?: string; subject: string; body: string;
+  futureEmployers?: { domains: string[] };
   document: Pick<SavedDocument, 'fileVersionId' | 'filename' | 'contentDigest'>;
   intervalMinutes: number; maxAttempts: number; expiresAt: number;
 };
@@ -25,7 +26,14 @@ type Review = {
   confirmedFacts: Array<{ contribution: string; source: string; revision: string }>;
   confirmUntil: number;
 };
-type Attempt = { attemptId: string; claimedAt: number; status: string; providerReference?: string };
+type Attempt = {
+  attemptId: string; claimedAt: number; status: string; providerReference?: string | null;
+  snapshot?: {
+    title: string; officialIdentity: { authority: string; tenant: string; postingId: string };
+    organization: string | null; recipient: string; document: Draft['document'];
+  };
+  employerDestination?: { board: string; postingId: string; recipient: string };
+};
 type Mandate = {
   id: string; revision: number; status: string; review: Review; used: number; nextAt: number;
   lastCheck?: { reason?: string }; attempts: Attempt[];
@@ -35,12 +43,14 @@ type ReviewReply = { status: 'review'; reviewDigest: string; review: Review };
 type Options = { goal: Goal; readChoices: ReadAgentChoices; makeId: () => string; back: () => void; call?: Invoke };
 
 const command = 'manage_goal_gmail_mandate';
+const futureScope = 'future-verified-employers';
 const statuses: Record<string, string> = {
   active: 'Active', paused: 'Paused', revoked: 'Revoked', expired: 'Expired', cap_reached: 'Attempt cap reached',
   uncertain: 'Outcome uncertain', not_sent: 'Not sent', connector_accepted: 'Accepted by Gmail',
 };
 const errors: Record<string, string> = {
   candidate_outside_class: 'The vacancy or its application instructions fell outside this approval.',
+  employer_has_specific_approval: 'This employer has a separate board approval and is outside this scope.',
   duplicate_application: 'An earlier application already covers this publication.',
   application_history_requires_review: 'A matching history entry needs review.',
   instruction_changed: 'The saved instruction or its publication changed. Choose a current example.',
@@ -49,7 +59,7 @@ const errors: Record<string, string> = {
   stale_packet: 'The selected original no longer matches. Choose its current version.',
   account_changed: 'The connected Gmail account changed. Select the current account.',
   mandate_outlasts_campaign: 'Choose an expiry within the campaign’s approved window.',
-  mandate_already_configured: 'Use a fresh review for each board and email. Revoke a matching approval before replacing it.',
+  mandate_already_configured: 'An approval already covers this scope, or this review has been used. Use a fresh review after revoking the approval you want to replace.',
   review_unavailable: 'This review expired or was already used. Refresh before continuing.',
   stale_revision: 'Another window changed this approval. Refresh before continuing.',
   write_outcome_unknown: 'The outcome could not be confirmed. Refresh to see the saved state.',
@@ -158,13 +168,21 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   function detail(review: Review) {
     const group = el('div');
     const { draft, class: approved } = review;
-    group.append(terms([
-      ['Campaign', approved.query],
-      ['Sender', review.accountLabel],
+    const future = draft.futureEmployers;
+    const recipientTerms: Array<[string, string]> = future ? [
+      ['Recipients', 'New employers with eligible vacancies on verified Greenhouse boards in this campaign. Boards with a separate approval are excluded.'],
+      ['Recipient address', 'The single address written in the verified offer’s instruction to send a CV only.'],
+      ['Permitted email domains', future.domains.join(', ') || 'Any domain written in that verified instruction'],
+    ] : [
       ['Recipient', draft.mailbox],
       ['Official source', `Greenhouse board ${draft.tenant}`],
       ['Application section', review.instruction?.heading ?? 'How to apply'],
       ['Required application instruction', review.instruction?.excerpt ?? `To apply, email your CV to ${draft.mailbox}`],
+    ];
+    group.append(terms([
+      ['Campaign', approved.query],
+      ['Sender', review.accountLabel],
+      ...recipientTerms,
       ['Subject', draft.subject],
       ['Message', draft.body],
       ['CV original', `${draft.document.filename} · ${review.documentBytes} bytes`],
@@ -203,8 +221,9 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     for (const mandate of saved) {
       const entry = el('article', undefined, 'agent-record');
       const statusText = statuses[mandate.status] ?? 'Unavailable';
-      entry.append(el('h3', mandate.review.draft.mailbox), el('p',
-        `${mandate.review.class.query} · Greenhouse board ${mandate.review.draft.tenant}`), el('p',
+      const { draft } = mandate.review;
+      entry.append(el('h3', draft.futureEmployers ? 'New verified employers' : draft.mailbox), el('p',
+        `${mandate.review.class.query} · ${draft.futureEmployers ? 'Verified Greenhouse offers' : 'Greenhouse board ' + draft.tenant}`), el('p',
         `Gmail approval · ${statusText} · ${mandate.used} of ${mandate.review.draft.maxAttempts} attempts used`, 'agent-state'));
       if (mandate.status === 'active' || mandate.status === 'paused') {
         const { class: approved, draft } = mandate.review;
@@ -218,9 +237,30 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       entry.append(summary);
       if (mandate.attempts.length) {
         const history = el('ul');
-        for (const attempt of mandate.attempts) history.append(el('li', [
-          stamp(attempt.claimedAt), statuses[attempt.status] ?? 'Outcome unavailable', attempt.providerReference ?? attempt.attemptId,
-        ].join(' · ')));
+        for (const attempt of mandate.attempts) {
+          const row = el('li');
+          const snapshot = attempt.snapshot;
+          if (snapshot) {
+            const identity = snapshot.officialIdentity;
+            row.append(el('strong', snapshot.title), el('p', [
+              snapshot.organization, `Board: ${identity.authority} / ${identity.tenant}`, `Posting: ${identity.postingId}`,
+            ].filter(value => value).join(' · ')));
+            row.append(el('p', `Recipient: ${snapshot.recipient}`));
+            const attachment = el('details');
+            attachment.append(el('summary', `Reviewed document: ${snapshot.document.filename}`),
+              el('p', `Version: ${snapshot.document.fileVersionId}`), el('p', `SHA-256: ${snapshot.document.contentDigest}`));
+            row.append(attachment);
+          } else if (attempt.employerDestination) {
+            const destination = attempt.employerDestination;
+            row.append(el('p', `Board: ${destination.board} · Posting: ${destination.postingId}`),
+              el('p', `Recipient: ${destination.recipient}`));
+          }
+          const state = statuses[attempt.status] ?? 'Outcome unavailable';
+          row.append(el('p', `${state} · ${stamp(attempt.claimedAt)}`));
+          if (attempt.status === 'uncertain') row.append(el('p', 'Kareero could not confirm whether this application was sent.'));
+          row.append(el('p', attempt.providerReference ? `Gmail reference: ${attempt.providerReference}` : `Attempt ID: ${attempt.attemptId}`));
+          history.append(row);
+        }
         entry.append(el('h4', 'Attempts'), history);
       }
       if (mandate.status !== 'revoked') {
@@ -242,10 +282,11 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   function showReview(focusHeading = true) {
     if (!staged) return;
     const review = staged;
-    const heading = el('h2', 'Review Gmail approval');
+    const future = !!review.review.draft.futureEmployers;
+    const heading = el('h2', future ? 'Review sending to new employers' : 'Review Gmail approval');
     heading.tabIndex = -1;
     const actions = el('div', undefined, 'actions');
-    actions.append(button('Approve automatic Gmail applications', () => void perform(async () => {
+    actions.append(button(future ? 'Approve sending to new verified employers' : 'Approve automatic Gmail applications', () => void perform(async () => {
       confirmId ??= options.makeId();
       const result = await send({ action: 'authorize', requestId: confirmId, reviewId: review.review.id, reviewDigest: review.reviewDigest });
       if (disposed) return;
@@ -287,23 +328,46 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     const tenant = input('text', previous?.tenant); tenant.maxLength = 80;
     const mailbox = input('email', previous?.mailbox); mailbox.maxLength = 254;
     const wording = el('select');
+    const destinationFields = el('div');
+    const fixedFields = el('div');
+    fixedFields.append(field('Greenhouse board', tenant), field('Published application email', mailbox));
+    const futureFields = el('div');
+    const domains = input('text', previous?.futureEmployers?.domains.join(', '));
+    domains.required = false;
+    const domainGuide = el('p', 'Enter up to 20 exact domain names, such as example.org or careers.example.org. Leave blank to allow the single address published in a qualifying official offer, on any domain.', 'supporting');
+    domainGuide.id = 'gmail-domain-guide';
+    const domainError = el('p');
+    domainError.id = 'gmail-domain-error';
+    domainError.setAttribute('role', 'alert');
+    domains.setAttribute('aria-describedby', `${domainGuide.id} ${domainError.id}`);
+    domains.addEventListener('input', () => {
+      domains.setCustomValidity('');
+      domainError.textContent = '';
+    });
+    futureFields.append(el('p', 'Only matching verified Greenhouse offers with one published CV-only email address are eligible.'),
+      field('Permitted email domains (optional, comma separated)', domains), domainGuide, domainError);
     let examples: ObservedInstruction[] = [];
     function applyWording() {
+      const future = wording.value === futureScope;
+      destinationFields.replaceChildren(future ? futureFields : fixedFields);
       const example = examples.find(row => row.assessmentId === wording.value);
       tenant.readOnly = !!example;
       mailbox.readOnly = !!example;
       if (example) { tenant.value = example.tenant; mailbox.value = example.mailbox; }
     }
     function loadWording(selected?: string) {
+      const choice = selected ?? (wording.value === futureScope ? futureScope : '');
       examples = (listing?.instructions ?? []).filter(row => row.campaignId === campaign.value);
       const standard = el('option', '“How to apply” · “To apply, email your CV to …”');
       standard.value = '';
-      wording.replaceChildren(standard);
+      const future = el('option', 'Allow sending to new verified employers');
+      future.value = futureScope;
+      wording.replaceChildren(standard, future);
       for (const example of examples) {
         const option = el('option', `${example.heading} · ${example.excerpt} (${example.title} · ${example.tenant}/${example.postingId})`);
         option.value = example.assessmentId; wording.append(option);
       }
-      wording.value = selected ?? '';
+      wording.value = choice;
       applyWording();
     }
     campaign.addEventListener('change', () => loadWording());
@@ -333,7 +397,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     campaign.addEventListener('change', refreshSetupExecution);
     refreshSetupExecution();
     expiryLimit();
-    loadWording(previous?.instructionAssessmentId);
+    loadWording(previous?.futureEmployers ? futureScope : previous?.instructionAssessmentId);
     const more = button('Load more saved documents', () => void perform(async () => {
       if (!nextBefore) return;
       const page = await getDocuments(nextBefore);
@@ -350,13 +414,29 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     document.setAttribute('aria-describedby', 'gmail-approval-cv-help');
     const cvHelp = el('p', 'Choose an original PDF or DOCX saved in Career documents.', 'supporting'); cvHelp.id = 'gmail-approval-cv-help';
     form.append(field('Campaign', campaign), executionHost, field('Gmail account', account),
-      field('Accepted application instruction', wording), field('Greenhouse board', tenant), field('Published application email', mailbox),
+      field('Recipient and application scope', wording), destinationFields,
       field('Subject', subject), field('Message', body), field('CV original', document), cvHelp, more,
       field('Minimum minutes between attempts', interval), field('Maximum attempts', cap), field('Expires at', expiry));
     const submit = el('button', 'Review approval', 'button button-primary'); submit.type = 'submit';
     form.append(submit);
     form.addEventListener('submit', event => {
       event.preventDefault();
+      const future = wording.value === futureScope;
+      const domainNames = future
+        ? [...new Set(domains.value.split(',').map(domain => domain.trim().toLowerCase()).filter(Boolean))]
+        : [];
+      const problem = domainNames.length > 20
+        ? 'Enter no more than 20 domain names.'
+        : domainNames.some(domain => domain.length > 251 || !domain.includes('.') ||
+            domain.split('.').some(part => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(part)))
+        ? 'Use exact domain names like example.org. Remove URLs, email addresses and wildcards.'
+        : '';
+      if (problem) {
+        domainError.textContent = problem;
+        domains.setCustomValidity(problem);
+        domains.focus();
+        return;
+      }
       void perform(async () => {
         const selected = campaigns.find(item => item.campaignId === campaign.value);
         const sender = accounts.find(item => item.id === account.value);
@@ -367,7 +447,11 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         const expiresAt = Math.floor(new Date(expiry.value).getTime() / 1000);
         const draft: Draft = {
           campaignId: selected.campaignId, campaignRevision: selected.revision, accountId: sender.id, accountGeneration: sender.generation,
-          tenant: tenant.value.trim(), mailbox: mailbox.value.trim(), ...(wording.value ? { instructionAssessmentId: wording.value } : {}), subject: subject.value.trim(), body: body.value.trim(),
+          tenant: future ? '' : tenant.value.trim(), mailbox: future ? '' : mailbox.value.trim(),
+          ...(future
+            ? { futureEmployers: { domains: domainNames } }
+            : wording.value ? { instructionAssessmentId: wording.value } : {}),
+          subject: subject.value.trim(), body: body.value.trim(),
           document: { fileVersionId: cv.fileVersionId, filename: cv.filename, contentDigest: cv.contentDigest },
           intervalMinutes: interval.valueAsNumber, maxAttempts: cap.valueAsNumber, expiresAt,
         };
@@ -376,7 +460,9 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         if (!object(result) || result.status !== 'review' || !knownReview(result.review) || typeof result.reviewDigest !== 'string'
           || result.review.class.goalId !== options.goal.id || result.review.class.campaignId !== draft.campaignId || result.review.class.revision !== draft.campaignRevision) throw new Error();
         const requested = examples.find(row => row.assessmentId === draft.instructionAssessmentId);
-        if (result.review.draft.instructionAssessmentId !== draft.instructionAssessmentId
+        if (JSON.stringify(result.review.draft.futureEmployers) !== JSON.stringify(draft.futureEmployers)
+          || result.review.draft.tenant !== draft.tenant || result.review.draft.mailbox !== draft.mailbox
+          || result.review.draft.instructionAssessmentId !== draft.instructionAssessmentId
           || result.review.instruction?.assessmentId !== draft.instructionAssessmentId
           || (requested && (result.review.instruction?.proofDigest !== requested.proofDigest
             || result.review.instruction.heading !== requested.heading || result.review.instruction.excerpt !== requested.excerpt

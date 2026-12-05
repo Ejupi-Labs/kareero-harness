@@ -193,3 +193,53 @@ describe('retained candidate operations', () => {
     view.dispose();
   });
 });
+
+it('opens Run settings and executes the selected due campaign on a later catalog page, then recovers a lost reply on the same page', async () => {
+  const operation = id(88);
+  const rows = Array.from({ length: 21 }, (_, i) => ({ ...old, campaignId: id(100 + i), status: 'active' as const, used: 0,
+    plan: { ...old.plan, query: 'Inspection search ' + (i + 1) } }));
+  const target = rows[20];
+  let submitted = 0;
+  const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    const input = args?.input as Record<string, unknown>;
+    if (command === 'manage_installed_campaign_worker') throw 'platform_unsupported';
+    expect(input.goalId).toBe(goal.id);
+    if (command === 'list_goal_campaign_controls') {
+      if (input.campaignId) return { version: 1, nextAfterCampaignId: null, campaigns: [{ campaignId: target.campaignId, revision: 1,
+        controlRevision: 0, backgroundEnabled: false, paused: false, revoked: false, unsettled: false }] };
+      const second = input.afterCampaignId === rows[19].campaignId;
+      return { version: 1, nextAfterCampaignId: second ? null : rows[19].campaignId,
+        campaigns: (second ? [target] : rows.slice(0,20)).map(r => ({ campaignId: r.campaignId })) };
+    }
+    const request = input.request as Record<string, unknown>;
+    if (input.action === 'run_due') {
+      expect(request).toMatchObject({ campaignId: target.campaignId, requestId: operation, expectedRevision: 1, expectedDue: target.nextDue });
+      submitted++;
+      throw new Error('Reply lost after a native receipt was saved');
+    }
+    expect(input.action).toBe('status');
+    const page = request.campaignId ? rows.filter(r => r.campaignId === request.campaignId) : rows.slice(0,20);
+    const campaigns = page.map(r => submitted && r === target ? { ...r, status: 'budget_exhausted', used: 1,
+      attempts: [{ operationId: operation, status: 'completed', startedAt: 1, leads: [] }] } : { ...r });
+    return { version: 1, status: 'ok', campaigns, ...(request.includeChoices ? { choices: { connections: [connection] } } : {}) };
+  });
+  const h = host(), view = mountOnlineDiscovery(h, { goal, makeId: () => operation, service: createOnlineDiscovery(call), back: vi.fn(), connections: vi.fn() });
+  await settle();
+  const previous = button(h, 'Run due search');
+  button(h, 'Browse campaigns from the start').click(); await settle();
+  button(h, 'Next campaign page').click(); await settle();
+  expect(h.textContent).toContain(target.plan.query);
+  previous.click(); await settle(); expect(submitted).toBe(0);
+  button(h, 'Run settings').click(); await settle();
+  expect(h.textContent).toContain('Campaign run settings');
+  button(h, 'Back to search').click(); await settle();
+  expect(h.textContent).toContain(target.plan.query);
+  button(h, 'Run due search').click(); await settle();
+  expect(submitted).toBe(1);
+  button(h, 'Check campaigns').click(); await settle();
+  expect(h.textContent).toContain(target.plan.query);
+  expect(h.textContent).toContain('Search completed');
+  expect(button(h, 'Run due search').disabled).toBe(true);
+  expect(submitted).toBe(1);
+  view.dispose();
+});

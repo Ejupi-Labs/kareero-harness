@@ -53,6 +53,113 @@ fn accept(_: &Path, _: &Plan) -> Result<()> {
 }
 
 #[test]
+fn future_employer_consent_uses_only_the_official_cv_mailbox() {
+    use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};
+
+    tauri::async_runtime::block_on(async {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let at = now();
+        let goal = Uuid::new_v4();
+        let campaign = Uuid::new_v4();
+        GoalStore::new(root)
+            .create_goal(crate::goals::CreateGoalInput {
+                id: goal.to_string(),
+                title: "Synthetic bakery goal".into(),
+                aim: None,
+            })
+            .unwrap();
+        let mut plan = review_input(
+            goal,
+            campaign,
+            "part-time baking",
+            "boards.greenhouse.io",
+            at,
+        );
+        let publications = [
+            ("excluded-bakery", "51", "cv@first.example.invalid", ""),
+            (
+                "ambiguous-bakery",
+                "52",
+                "cv@first.example.invalid",
+                "<p>To apply, email your CV to hire@second.example.invalid.</p>",
+            ),
+            ("outside-domain", "53", "cv@sub.first.example.invalid", ""),
+            (
+                "competing-form",
+                "54",
+                "cv@first.example.invalid",
+                "<form><input name='salary'></form>",
+            ),
+            (
+                "withdrawn-instruction",
+                "55",
+                "cv@first.example.invalid",
+                "",
+            ),
+            ("requires-photo", "56", "cv@first.example.invalid", ""),
+            ("first-new-bakery", "57", "cv@first.example.invalid", ""),
+            ("second-new-bakery", "58", "hire@second.example.invalid", ""),
+            ("outside-cap", "59", "cv@first.example.invalid", ""),
+        ];
+        plan.max_candidates = publications.len().try_into().unwrap();
+        plan.matching = Some(stored(&json!({
+            "criteria":[{"key":"hours","label":"Weekly hours","mode":"required","rule":{"kind":"offer",
+                "phrases":[{"kind":"capture","prefix":"Weekly hours: ","suffix":""}],"accepted":"20 hours",
+                "values":{"kind":"number","unit":"hours","rangeSeparator":" to "}}}],
+            "selectedFacts":[],"unknownEvidence":"skip","coverage":{
+                "headings":["Requirements"],"obligationMarkers":["must"],
+                "contextSentences":["Include a recent photo with your CV."],"noRequirementsSentences":["None"]
+            }
+        }).to_string()).unwrap());
+        authorize_plan(root, plan, at);
+        change_control(root, campaign, 1, 0, "enable_background").unwrap();
+        crate::goal_agent::gmail_mandate::worker_tests::exercise_future_employers(
+            root, goal, campaign, at, || async {
+                let discovered = run_due(root, RunDue { version: 1 }, worker::Mode::Background,
+                    || at + 1, accept, |_| async {
+                        completed(publications.into_iter().map(|(board, id, _, _)| Lead {
+                            source_url: format!("https://boards.greenhouse.io/{board}/jobs/{id}"),
+                            title: "Synthetic bakery vacancy".into(),
+                        }).collect())
+                    }).await.unwrap();
+                let mut ids = Vec::new();
+                for (board, posting, mailbox, extra) in publications {
+                    let source_url = format!("https://boards.greenhouse.io/{board}/jobs/{posting}");
+                    let input = stored(&json!({"version":1,"campaignId":campaign,
+                        "operationId":discovered["operationId"],"sourceUrl":source_url,
+                        "allowedHosts":["boards.greenhouse.io","boards-api.greenhouse.io"],
+                    }).to_string()).unwrap();
+                    let line = format!("To apply, email your CV to {mailbox}.");
+                    let instruction = if board == "withdrawn-instruction" {
+                        format!("<p><del>{line}</del></p>")
+                    } else {
+                        format!("<p>{line}</p>")
+                    };
+                    let context = if board == "requires-photo" { "<p>Include a recent photo with your CV.</p>" } else { "" };
+                    let verified = verify::execute(root, input, || at + 2, |_| async {
+                        verify::RouteOutcome::Greenhouse(VerifyOutcome::Verified(Box::new(PostingObservation {
+                            source_url, api_url: format!("https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{posting}"),
+                            tenant: board.into(), posting_id: posting.into(), title: "Synthetic bakery vacancy".into(),
+                            company_name: Some(format!("Synthetic {board}")), location: None,
+                            content: format!("{context}<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p><h2>How to apply</h2>{instruction}{extra}"),
+                            response_sha256: "f".repeat(64), contact_hints: Vec::new(), reported_posting_url: None,
+                        })))
+                    }).await.unwrap();
+                    let id = Uuid::new_v4();
+                    let input = stored(&json!({"version":1,"requestId":id,"campaignId":campaign,
+                        "expectedRevision":1,"operationId":discovered["operationId"],"verificationId":verified["verificationId"],
+                    }).to_string()).unwrap();
+                    assert_eq!(matching::assess(root, input, at + 3).unwrap()["assessment"]["status"], "eligible");
+                    ids.push(id);
+                }
+                ids
+            }
+        ).await;
+    });
+}
+
+#[test]
 fn distinct_gmail_employers_share_one_search_and_take_fair_turns() {
     use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};
 
@@ -242,7 +349,7 @@ fn delegated_gmail_worker_uses_one_review_and_never_resends_uncertain() {
                 verify::RouteOutcome::Greenhouse(VerifyOutcome::Verified(Box::new(PostingObservation{
                     source_url,api_url:format!("https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/{posting}"),
                     tenant:"synthetic".into(),posting_id:posting.into(),title:"Synthetic bakery posting".into(),
-                    company_name:None,location:None,content:html,response_sha256:"a".repeat(64),contact_hints:Vec::new(),reported_posting_url:None
+                    company_name:(posting == "43").then(|| "Synthetic Bakery".into()),location:None,content:html,response_sha256:"a".repeat(64),contact_hints:Vec::new(),reported_posting_url:None
                 })))
             }).await.unwrap();
                 let id = Uuid::new_v4();

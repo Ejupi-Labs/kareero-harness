@@ -6,7 +6,11 @@ use crate::goal_agent::{
 use crate::{
     campaign::{self, matching},
     campaign_document_packet::{self, Member, Role},
-    vacancy_assessment::EvidenceSource,
+    vacancy_assessment::{
+        EvidenceSource,
+        matching::Eligibility,
+        official_observation::{OfficialIdentity, OfficialObservation},
+    },
 };
 
 struct Ready {
@@ -28,6 +32,29 @@ pub(super) struct Attempt {
     disclosure_digest: String,
     verification_id: Uuid,
     provider_reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot: Option<AttemptSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    employer_destination: Option<LegacyEmployerDestination>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LegacyEmployerDestination {
+    board: String,
+    posting_id: String,
+    publication_url: String,
+    recipient: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttemptSnapshot {
+    title: String,
+    official_identity: OfficialIdentity,
+    organization: Option<String>,
+    recipient: String,
+    document: Original,
 }
 
 pub(super) fn attempts(conn: &Connection, mandate: &str) -> Result<Vec<Attempt>> {
@@ -52,6 +79,8 @@ struct Payload {
     packet_digest: String,
     destination_digest: String,
     verification_id: Uuid,
+    snapshot: AttemptSnapshot,
+    recipient: String,
     files: Vec<MailAttachment>,
 }
 
@@ -124,27 +153,71 @@ impl Ready {
         Ok(outcome)
     }
 
-    fn check(&self, root: &Path, at: i64) -> Result<Payload> {
+    fn source(&self, root: &Path, at: i64) -> Result<(Eligibility, OfficialObservation)> {
         let review = &self.mandate.review;
-        let class = &review.class;
-        let draft = &review.draft;
-        gmail_candidates::current(root, class, at)
-            .map_err(|_| AgentError::new("campaign_changed"))?;
-        let (eligible, source) = gmail_candidates::check(
-            root,
-            class,
-            self.assessment_id,
-            review.instruction_policy(),
-            self.mandate.authorized_at,
-            at,
-        )
+        let authorized = self.mandate.authorized_at;
+        match &review.draft.future_employers {
+            Some(scope) => gmail_candidates::check_future_employer(
+                root,
+                &review.class,
+                self.assessment_id,
+                &scope.domains,
+                authorized,
+                at,
+            ),
+            None => gmail_candidates::check(
+                root,
+                &review.class,
+                self.assessment_id,
+                review.instruction_policy(),
+                authorized,
+                at,
+            ),
+        }
         .map_err(|error| {
             if matches!(error, campaign::Error::StoreUnavailable) {
                 unavailable()
             } else {
                 AgentError::new("candidate_outside_class")
             }
-        })?;
+        })
+    }
+
+    fn has_specific_approval(
+        &self,
+        conn: &Connection,
+        source: &OfficialObservation,
+    ) -> Result<bool> {
+        let class = &self.mandate.review.class;
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM gmail_mandates WHERE goal=?1 AND campaign=?2
+                AND json_type(record,'$.review.draft.futureEmployers') IS NULL
+                AND lower(json_extract(record,'$.review.draft.tenant'))=lower(?3))",
+            params![
+                class.goal_id.to_string(),
+                class.campaign_id.to_string(),
+                source.identity.tenant
+            ],
+            |row| row.get(0),
+        )?)
+    }
+
+    fn check(&self, root: &Path, tx: &Transaction<'_>, at: i64) -> Result<Payload> {
+        let review = &self.mandate.review;
+        let class = &review.class;
+        let draft = &review.draft;
+        gmail_candidates::current(root, class, at)
+            .map_err(|_| AgentError::new("campaign_changed"))?;
+        let (eligible, source) = self.source(root, at)?;
+        if draft.future_employers.is_some() && self.has_specific_approval(tx, &source)? {
+            return Err(AgentError::new("employer_has_specific_approval"));
+        }
+        let recipient = source
+            .application_email
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .mailbox
+            .clone();
         let adopted = matching::adopt_for_packet(root, class.campaign_id, self.assessment_id)
             .map_err(|_| AgentError::new("stale_evidence"))?;
         if adopted.eligibility != eligible {
@@ -186,6 +259,14 @@ impl Ready {
             packet_digest,
             destination_digest: source.application_email_digest().ok_or_else(unavailable)?,
             verification_id: source.verification_id,
+            snapshot: AttemptSnapshot {
+                title: source.title,
+                official_identity: source.identity,
+                organization: source.organization,
+                recipient: recipient.clone(),
+                document: draft.document.clone(),
+            },
+            recipient,
             files: vec![MailAttachment {
                 name: file.member.filename,
                 bytes: file.bytes,
@@ -228,10 +309,15 @@ impl Ready {
                         delivery: None,
                     });
                 }
-                let payload = match self.check(root, at) {
+                let payload = match self.check(root, tx, at) {
                     Ok(payload) => payload,
                     Err(error)
-                        if matches!(error.code, "candidate_outside_class" | "stale_evidence") =>
+                        if matches!(
+                            error.code,
+                            "candidate_outside_class"
+                                | "stale_evidence"
+                                | "employer_has_specific_approval"
+                        ) =>
                     {
                         return self.hold(tx, &mut active, error.code, at);
                     }
@@ -263,12 +349,14 @@ impl Ready {
                     verification_id: payload.verification_id,
                     disclosure_digest: digest(&(
                         &active.review_digest,
-                        &draft.mailbox,
+                        &payload.recipient,
                         &draft.subject,
                         &draft.body,
                         &draft.document,
                     ))?,
                     provider_reference: None,
+                    snapshot: Some(payload.snapshot),
+                    employer_destination: None,
                 };
                 match history::claim_application(
                     root,
@@ -292,7 +380,7 @@ impl Ready {
                     account,
                     attempt_id: attempt_id.clone(),
                     message_id: delivery::message_id(&attempt_id),
-                    recipient: draft.mailbox.clone(),
+                    recipient: payload.recipient,
                     subject: draft.subject.clone(),
                     body: draft.body.clone(),
                     attachments: payload.files,
@@ -363,16 +451,16 @@ async fn run(
     let review = &ready.mandate.review;
     // Avoid even probing the connector until current, retained data qualifies.
     let at = clock();
-    let verified = if gmail_candidates::check(
-        root,
-        &review.class,
-        ready.assessment_id,
-        review.instruction_policy(),
-        ready.mandate.authorized_at,
-        at,
-    )
-    .is_ok()
-    {
+    let may_probe = match ready.source(root, at) {
+        Ok((_, source)) if review.draft.future_employers.is_some() => {
+            Store::new(root).read_history(|conn| ready.has_specific_approval(conn, &source))?
+                == Some(false)
+        }
+        Ok(_) => true,
+        Err(error) if error.code == "candidate_outside_class" => false,
+        Err(error) => return Err(error),
+    };
+    let verified = if may_probe {
         let account = bound_account(review, mail)?;
         delivery::verify(mail, &account).await?;
         Some(account)
@@ -403,18 +491,29 @@ pub(crate) async fn poll_ready(
     root: &Path,
     gate: impl FnOnce(&mut dyn FnMut() -> ClaimResult) -> Option<ClaimResult>,
 ) -> Result<Value> {
-    let Some(candidate) = next_ready(root, time_now())? else {
+    poll_using(root, time_now(), async |candidate, goal| {
+        run(
+            root,
+            candidate,
+            &Connections::new(root, goal),
+            time_now,
+            gate,
+        )
+        .await
+    })
+    .await
+}
+
+async fn poll_using(
+    root: &Path,
+    at: i64,
+    poll: impl AsyncFnOnce(&Ready, &str) -> Result<Value>,
+) -> Result<Value> {
+    let Some(candidate) = next_ready(root, at)? else {
         return Ok(json!({"status":"idle"}));
     };
     let goal = candidate.mandate.review.class.goal_id.to_string();
-    let result = run(
-        root,
-        &candidate,
-        &Connections::new(root, &goal),
-        time_now,
-        gate,
-    )
-    .await;
+    let result = poll(&candidate, &goal).await;
     match result {
         Err(error)
             if matches!(
@@ -441,6 +540,50 @@ pub(crate) mod tests {
     use crate::{career_documents, goal_agent::delivery::Lookup};
     use std::{future::Future, sync::Mutex};
 
+    use provider_connections::campaign_fixture::Receiver;
+
+    pub(crate) fn network_command(
+        root: &Path,
+        goal: Uuid,
+        input: Value,
+        receiver: &Receiver,
+    ) -> Value {
+        let id = goal.to_string();
+        execute(
+            root,
+            serde_json::from_value(input).unwrap(),
+            &Connections::with_receiver(root, &id, receiver),
+            time_now(),
+        )
+        .unwrap()
+    }
+
+    pub(crate) fn network_status(root: &Path, goal: Uuid) -> Value {
+        list(root, goal, time_now()).unwrap()
+    }
+
+    pub(crate) async fn network_poll(root: &Path, receiver: &Receiver) -> Result<Value> {
+        poll_using(root, time_now(), async |candidate, goal| {
+            run(
+                root,
+                candidate,
+                &Connections::with_receiver(root, goal, receiver),
+                time_now,
+                |claim| Some(claim()),
+            )
+            .await
+        })
+        .await
+    }
+    pub(crate) async fn no_remaining_delivery(root: &Path, at: i64) {
+        let state = poll_using(root, at, async |_, _| {
+            panic!("closed attempts must not reach a transport")
+        })
+        .await
+        .unwrap();
+        assert_eq!(state["status"], "idle");
+    }
+
     struct SyntheticMail {
         id: String,
         generation: String,
@@ -460,6 +603,11 @@ pub(crate) mod tests {
             })
         }
 
+        async fn verify(&self, _: &Account) -> Result<()> {
+            tokio::task::yield_now().await;
+            Ok(())
+        }
+
         async fn send(&self, envelope: Envelope) -> MailResult {
             let mut messages = self.messages.lock().unwrap();
             messages.push(envelope);
@@ -473,6 +621,264 @@ pub(crate) mod tests {
         async fn reconcile(&self, _: Lookup) -> MailResult {
             MailResult::Uncertain
         }
+    }
+
+    pub(crate) async fn exercise_future_employers<F: Future<Output = Vec<Uuid>>>(
+        root: &Path,
+        goal: Uuid,
+        campaign: Uuid,
+        at: i64,
+        retain_candidates: impl FnOnce() -> F,
+    ) {
+        let mail = SyntheticMail {
+            id: new_id(),
+            generation: new_id(),
+            messages: Mutex::default(),
+        };
+        let original = career_documents::inspect(
+            "synthetic-cv.pdf",
+            b"%PDF-1.7\nSynthetic bakery CV".to_vec(),
+        )
+        .unwrap();
+        let original = DocumentStore::new(root)
+            .import(
+                &original,
+                &original.metadata().token,
+                &original.metadata().content_digest,
+                "document",
+                None,
+                &new_id(),
+            )
+            .unwrap();
+        let invoke =
+            |value: Value| execute(root, serde_json::from_value(value).unwrap(), &mail, at);
+        let review = |draft: Value| {
+            invoke(json!({"version":1,"action":"review","goalId":goal,
+            "requestId":new_id(),"draft":draft}))
+            .unwrap()
+        };
+        let authorize = |review: &Value, id: &str| {
+            invoke(json!({
+                "version":1,"action":"authorize","goalId":goal,"requestId":id,
+                "reviewId":review["review"]["id"],"reviewDigest":review["reviewDigest"],
+            }))
+        };
+        let draft = json!({
+            "campaignId":campaign,"campaignRevision":1,"accountId":mail.id,"accountGeneration":mail.generation,
+            "tenant":"excluded-bakery","mailbox":"cv@first.example.invalid","subject":"Bakery CV",
+            "body":"Please find my CV attached.","document":{"fileVersionId":original.file_version_id,
+                "filename":original.filename,"contentDigest":original.content_digest},
+            "intervalMinutes":15,"maxAttempts":2,"expiresAt":at+3500,
+        });
+        let narrow_id = new_id();
+        let old = review(draft.clone());
+        assert!(old["review"]["draft"].get("futureEmployers").is_none());
+        authorize(&old, &narrow_id).unwrap();
+        invoke(
+            json!({"version":1,"action":"control","goalId":goal,"requestId":new_id(),
+            "mandateId":narrow_id,"expectedRevision":1,"change":"revoke"}),
+        )
+        .unwrap();
+        let mut future = draft;
+        future["tenant"] = json!("");
+        future["mailbox"] = json!("");
+        future["futureEmployers"] =
+            json!({"domains":["first.example.invalid","second.example.invalid"]});
+        let staged = review(future.clone());
+        assert!(next_ready(root, at).unwrap().is_none());
+        let id = new_id();
+        authorize(&staged, &id).unwrap();
+        assert_eq!(
+            authorize(&review(future), &new_id()).unwrap_err().code,
+            "mandate_already_configured"
+        );
+        let ids = retain_candidates().await;
+        let now = || at + 10;
+        let legacy = Store::new(root)
+            .read_history(|db| load(db, &narrow_id))
+            .unwrap()
+            .unwrap();
+        let legacy_candidate = Ready {
+            mandate: legacy,
+            cursor: 1,
+            assessment_id: ids[6],
+        };
+        assert_eq!(
+            legacy_candidate.source(root, now()).unwrap_err().code,
+            "candidate_outside_class"
+        );
+        let class = &legacy_candidate.mandate.review.class;
+        assert!(
+            gmail_candidates::check_future_employer(root, class, ids[2], &[], at, now()).is_ok()
+        );
+        assert!(
+            gmail_candidates::check_future_employer(root, class, ids[6], &[], at + 2, now())
+                .is_err()
+        );
+        for reason in [
+            "employer_has_specific_approval",
+            "candidate_outside_class",
+            "candidate_outside_class",
+            "candidate_outside_class",
+            "candidate_outside_class",
+            "candidate_outside_class",
+        ] {
+            let ready = next_ready(root, now()).unwrap().unwrap();
+            let held = run(root, &ready, &mail, now, |claim| Some(claim()))
+                .await
+                .unwrap();
+            assert_eq!(held["reason"], reason);
+        }
+        assert!(mail.messages.lock().unwrap().is_empty());
+        let first = next_ready(root, now()).unwrap().unwrap();
+        assert_eq!(first.assessment_id, ids[6]);
+        let control = |change: &str, revision: u64| {
+            invoke(json!({
+                "version":1,"action":"control","goalId":goal,"requestId":new_id(),
+                "mandateId":id,"expectedRevision":revision,"change":change,
+            }))
+            .unwrap()
+        };
+        control("pause", 1);
+        assert_eq!(
+            run(root, &first, &mail, now, |claim| Some(claim()))
+                .await
+                .unwrap()["status"],
+            "mandate_changed"
+        );
+        assert!(next_ready(root, now()).unwrap().is_none());
+        control("resume", 2);
+        let first = next_ready(root, now()).unwrap().unwrap();
+        let (one, other) = tokio::join!(
+            run(root, &first, &mail, now, |claim| Some(claim())),
+            run(root, &first, &mail, now, |claim| Some(claim())),
+        );
+        let results = [one.unwrap(), other.unwrap()];
+        let mut statuses = results
+            .each_ref()
+            .map(|result| result["status"].as_str().unwrap());
+        statuses.sort_unstable();
+        assert_eq!(statuses, ["mandate_changed", "uncertain"]);
+        assert_eq!(mail.messages.lock().unwrap().len(), 1);
+        assert!(next_ready(root, at + 900).unwrap().is_none());
+        control("pause", 3);
+        assert!(next_ready(root, at + 910).unwrap().is_none());
+        assert_eq!(
+            list(root, goal, now()).unwrap()["mandates"][0]["attempts"][0]["status"],
+            "uncertain"
+        );
+        control("resume", 4);
+        let second = next_ready(root, at + 910).unwrap().unwrap();
+        assert_eq!(second.assessment_id, ids[7]);
+        assert_eq!(
+            run(root, &second, &mail, || at + 910, |claim| Some(claim()))
+                .await
+                .unwrap()["status"],
+            "connector_accepted"
+        );
+        assert!(next_ready(root, at + 1900).unwrap().is_none());
+        let admitted = Store::new(root)
+            .read_history(|db| load(db, &id))
+            .unwrap()
+            .unwrap();
+        assert!(
+            gmail_candidates::next(root, &admitted.review.class, admitted.cursor)
+                .unwrap()
+                .is_some()
+        );
+        {
+            let messages = mail.messages.lock().unwrap();
+            assert_eq!(
+                messages
+                    .iter()
+                    .map(|message| message.recipient.as_str())
+                    .collect::<Vec<_>>(),
+                ["cv@first.example.invalid", "hire@second.example.invalid"]
+            );
+            assert!(messages.iter().all(|message| message.attachments.len() == 1
+                && message.attachments[0].bytes.as_slice() == b"%PDF-1.7\nSynthetic bakery CV"));
+        }
+        control("revoke", 5);
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "goal_agent::gmail_mandate::worker::tests::future_employers_cold_child",
+            ])
+            .env("KAREERO_SYNTHETIC_GMAIL_FUTURE_ROOT", root)
+            .env("KAREERO_SYNTHETIC_GMAIL_FUTURE_GOAL", goal.to_string())
+            .env("KAREERO_SYNTHETIC_GMAIL_FUTURE_MANDATE", id)
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && output.contains("1 passed; 0 failed"),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn future_employers_cold_child() {
+        let Some(root) = std::env::var_os("KAREERO_SYNTHETIC_GMAIL_FUTURE_ROOT") else {
+            return;
+        };
+        let goal = Uuid::parse_str(&std::env::var("KAREERO_SYNTHETIC_GMAIL_FUTURE_GOAL").unwrap())
+            .unwrap();
+        let id = std::env::var("KAREERO_SYNTHETIC_GMAIL_FUTURE_MANDATE").unwrap();
+        let saved = list(Path::new(&root), goal, time_now()).unwrap();
+        let row = saved["mandates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        assert_eq!(row["used"], 2);
+        assert_eq!(row["status"], "revoked");
+        let attempts = row["attempts"].as_array().unwrap();
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(
+            attempts[0]["snapshot"]["recipient"],
+            "hire@second.example.invalid"
+        );
+        assert_eq!(attempts[0]["status"], "connector_accepted");
+        assert_eq!(
+            attempts[1]["snapshot"]["recipient"],
+            "cv@first.example.invalid"
+        );
+        assert_eq!(attempts[1]["status"], "uncertain");
+        for (index, tenant, posting) in [
+            (0, "second-new-bakery", "58"),
+            (1, "first-new-bakery", "57"),
+        ] {
+            let snapshot = &attempts[index]["snapshot"];
+            assert_eq!(
+                snapshot["officialIdentity"],
+                json!({"authority":"greenhouse","tenant":tenant,"postingId":posting})
+            );
+            assert_eq!(snapshot["document"], row["review"]["draft"]["document"]);
+        }
+    }
+
+    #[test]
+    fn attempt_reads_pre_snapshot_and_intermediate_destinations() {
+        let mut data = json!({
+            "attemptId":new_id(),"assessmentId":Uuid::new_v4(),"claimedAt":100,"status":"uncertain",
+            "selection":{"goalId":new_id(),"vacancyId":"vacancy","postingIndex":null,"revision":"revision"},
+            "packetDigest":"packet","destinationDigest":"destination","disclosureDigest":"disclosure",
+            "verificationId":Uuid::new_v4(),"providerReference":null,
+        });
+        let old: Attempt = serde_json::from_value(data.clone()).unwrap();
+        assert!(old.snapshot.is_none() && old.employer_destination.is_none());
+        data["employerDestination"] = json!({
+            "board":"test-board","postingId":"101","publicationUrl":"https://boards.greenhouse.io/test-board/jobs/101",
+            "recipient":"cv@example.invalid",
+        });
+        let intermediate: Attempt = serde_json::from_value(data).unwrap();
+        assert!(intermediate.snapshot.is_none());
+        assert_eq!(
+            intermediate.employer_destination.unwrap().recipient,
+            "cv@example.invalid"
+        );
+        assert_eq!(intermediate.status, "uncertain");
     }
 
     pub(crate) async fn exercise_distinct_employers<F: Future<Output = Uuid>>(
@@ -650,6 +1056,27 @@ pub(crate) mod tests {
         assert_eq!(messages[1].subject, "Second bakery CV");
     }
 
+    #[test]
+    fn reads_attempts_in_fresh_process() {
+        let Some(root) = std::env::var_os("KAREERO_GMAIL_ATTEMPTS_TEST_ROOT") else {
+            return;
+        };
+        let goal = std::env::var("KAREERO_GMAIL_ATTEMPTS_TEST_GOAL")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let at = std::env::var("KAREERO_GMAIL_ATTEMPTS_TEST_AT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let expected: Value =
+            serde_json::from_str(&std::env::var("KAREERO_GMAIL_ATTEMPTS_TEST_EXPECTED").unwrap())
+                .unwrap();
+        let reopened = list(Path::new(&root), goal, at).unwrap();
+        assert_eq!(reopened["mandates"][0]["used"], 2);
+        assert_eq!(reopened["mandates"][0]["attempts"], expected);
+    }
+
     pub(crate) async fn exercise<F: Future<Output = ()>>(
         root: &Path,
         goal: Uuid,
@@ -803,6 +1230,57 @@ pub(crate) mod tests {
         let recovered = list(root, goal, at + 2000).unwrap();
         assert_eq!(recovered["mandates"][0]["used"], 2);
         assert_eq!(recovered["mandates"][0]["status"], "cap_reached");
+        let expected = json!([accepted["attempt"], unknown["attempt"]]);
+        assert_eq!(recovered["mandates"][0]["attempts"], expected);
+        for (index, posting, organization) in
+            [(0, "43", json!("Synthetic Bakery")), (1, "42", Value::Null)]
+        {
+            assert_eq!(
+                expected[index]["snapshot"],
+                json!({
+                    "title":"Synthetic bakery posting",
+                    "officialIdentity":{"authority":"greenhouse","tenant":"synthetic","postingId":posting},
+                    "organization":organization,
+                    "recipient":"applications@example.invalid",
+                    "document":review["review"]["draft"]["document"],
+                })
+            );
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                concat!(module_path!(), "::reads_attempts_in_fresh_process")
+                    .split_once("::")
+                    .unwrap()
+                    .1,
+            ])
+            .env("KAREERO_GMAIL_ATTEMPTS_TEST_ROOT", root)
+            .env("KAREERO_GMAIL_ATTEMPTS_TEST_GOAL", goal.to_string())
+            .env("KAREERO_GMAIL_ATTEMPTS_TEST_AT", (at + 2000).to_string())
+            .env("KAREERO_GMAIL_ATTEMPTS_TEST_EXPECTED", expected.to_string())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        let mut legacy = expected[0].clone();
+        legacy.as_object_mut().unwrap().remove("snapshot");
+        Store::new(root)
+            .write_history(|tx| {
+                tx.execute(
+                    "UPDATE gmail_mandate_attempts SET record=?2 WHERE id=?1",
+                    params![legacy["attemptId"].as_str().unwrap(), legacy.to_string()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            list(root, goal, at + 2000).unwrap()["mandates"][0]["attempts"][0],
+            legacy
+        );
         let selection = serde_json::from_value::<crate::vacancy_assessment::Selection>(
             unknown["attempt"]["selection"].clone(),
         )
