@@ -39,6 +39,14 @@ To let Kareero apply to employers it finds later, select **Allow sending to new 
 
 **Starting the agent on Windows.** Open **Search online → Run settings** for the campaign and choose **Allow background search**. Under **Worker on this device**, choose **Review start at sign-in**, then **Enable start at sign-in**. Use **Start worker now** to start working before your next sign-in. Check for **Worker running**. Opening the desktop alone leaves the worker in its current state. With the window closed, a running worker and background permission for the campaign let due searches continue while the user is signed in. To send a delegated Gmail application, Kareero also needs a valid Google connection for the approved sender and a matching active employer approval. Reconnect in **Settings → Connections** if Google requires consent again. You can pause the individual campaign or the worker for the device in Run settings.
 
+**Running the worker for one PowerShell session.** For a campaign with **Allow background search** enabled, you can start a worker for the current session independently of the sign-in task. With the default Windows installation, open PowerShell under the same Windows account and run this command.
+
+```powershell
+'{"version":1,"pollSeconds":30}' | & "$env:LOCALAPPDATA\Programs\Kareero\kareero-cli.exe" campaign worker
+```
+
+Keep that PowerShell window open. The worker checks for due work at 30-second intervals. Each campaign uses its approved schedule and limits. Press **Ctrl+C** in the same window to stop the session worker.
+
 ## Connections
 
 Open **Settings → Connections** to see saved connections. A configured connection records your settings. The verification matrix lists the paths observed in testing. [Release support and verification](release-support.md)
