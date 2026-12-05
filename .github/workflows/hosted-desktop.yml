@@ -8,7 +8,7 @@ on:
       operation:
         description: Run normal checks or replay a verified Windows archive
         type: choice
-        options: [standard, archive-installed-documents]
+        options: [standard, archive-installed-documents, archive-installed-worker]
         default: standard
       archive_run_id:
         description: Successful official Windows package run ID
@@ -313,7 +313,7 @@ jobs:
           compression-level: 0
 
   archive-installed-documents:
-    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'archive-installed-documents'
+    if: github.event_name == 'workflow_dispatch' && (inputs.operation == 'archive-installed-documents' || inputs.operation == 'archive-installed-worker')
     name: Installed documents from a verified Windows ZIP
     runs-on: windows-11-arm
     timeout-minutes: 12
@@ -408,6 +408,62 @@ jobs:
           }
           ./tests/application-delivery/qualify-stock-windows-archive.ps1 @inputs
 
+      - name: Observe the installed worker after both desktop windows close
+        if: inputs.operation == 'archive-installed-worker'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $evidence = Join-Path $env:RUNNER_TEMP 'kareero-document-qualification'
+          $qualification = Get-Content -Raw -LiteralPath (Join-Path $evidence 'archive-qualification.json') | ConvertFrom-Json
+          $firstRun = Join-Path $evidence 'documents/installed-documents.json'
+          $documents = Get-Content -Raw -LiteralPath $firstRun | ConvertFrom-Json
+          if ($qualification.documentImport -cne 'PASS' -or $documents.outcome -cne 'PASS' -or
+              $documents.sourceRevision -cne $env:PACKAGE_REVISION) {
+            throw 'The worker requires a complete first run on this exact installation.'
+          }
+          $root = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs/Kareero'
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $raw = Join-Path $evidence 'worker-local.json'
+          $arguments = @('--installed-root', $root, '--source-revision', $env:PACKAGE_REVISION,
+            '--disposable-sid', $sid, '--first-run-receipt', $firstRun, '--evidence', $raw)
+          & python -B ./tests/application-delivery/run_installed_worker.py @arguments *> (Join-Path $evidence 'worker-local.log')
+          $exit = $LASTEXITCODE
+
+          $names = @('desktopClosed', 'configuredLogonTrigger', 'explicitStartWithWindowClosed',
+            'stoppedAndDrained', 'removedOwnedTask', 'zeroCampaignsAndExecutions')
+          $checks = [ordered]@{}
+          foreach ($name in $names) { $checks[$name] = 'NOT_RUN' }
+          $receipt = [ordered]@{
+            schema = 'windows-arm64-installed-worker-replay-v1'
+            sourceRevision = $env:PACKAGE_REVISION
+            outcome = 'INCOMPLETE'
+            actualSignIn = 'NOT_RUN'
+            controllerExitCode = $exit
+            cleanup = 'NOT_RUN'
+            observed = $checks
+          }
+          if (Test-Path -LiteralPath $raw -PathType Leaf) {
+            try {
+              $data = Get-Content -Raw -LiteralPath $raw | ConvertFrom-Json -AsHashtable
+              if ($data.qualification -cne 'installed_worker_after_window_close' -or
+                  $data.sourceRevision -cne $env:PACKAGE_REVISION -or $data.actualSignIn -cne 'NOT_RUN' -or
+                  $data.observed -isnot [System.Collections.IDictionary]) {
+                throw 'Unbound worker receipt.'
+              }
+              foreach ($name in $names) {
+                if ($data.observed[$name] -ceq 'PASS') { $checks[$name] = 'PASS' }
+              }
+              if ($data.cleanup -cin @('PASS', 'INCOMPLETE', 'NOT_RUN')) { $receipt.cleanup = $data.cleanup }
+              if ($exit -eq 0 -and $data.outcome -ceq 'PASS' -and $receipt.cleanup -ceq 'PASS' -and
+                  @($checks.Values | Where-Object { $_ -cne 'PASS' }).Count -eq 0) { $receipt.outcome = 'PASS' }
+            } catch { $receipt.outcome = 'INCOMPLETE' }
+          }
+          $json = $receipt | ConvertTo-Json -Compress -Depth 4
+          $json | Set-Content -LiteralPath (Join-Path $evidence 'installed-worker.json') -Encoding utf8NoBOM
+          $json
+          if ($receipt.outcome -cne 'PASS') { throw 'Installed worker qualification was incomplete.' }
+
       - name: Upload the synthetic qualification receipts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -417,4 +473,5 @@ jobs:
             ${{ runner.temp }}/kareero-document-qualification/archive-qualification.json
             ${{ runner.temp }}/kareero-document-qualification/documents/installed-documents.json
             ${{ runner.temp }}/kareero-document-qualification/documents/ui/last-checkpoint.json
+            ${{ runner.temp }}/kareero-document-qualification/installed-worker.json
           if-no-files-found: ignore
