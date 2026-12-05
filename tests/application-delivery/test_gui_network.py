@@ -11,10 +11,32 @@ import urllib.parse
 from email import policy
 from email.parser import BytesParser
 from http.server import ThreadingHTTPServer
+from unittest.mock import patch
 
 import test_installed_mail_acceptance as comparator_tests
+import installed_campaign_case
 from run_campaign_network import SUBMIT
 from run_gui_network import GuiReceiver
+
+
+class GuiCampaignBindingTests(unittest.TestCase):
+    def test_exact_row_title_comes_from_the_single_verified_candidate(self):
+        publication = "https://boards.greenhouse.io/synthetic/jobs/42"
+        case = {"goalTitle":"Goal", "query":"part-time bakery", "sourceUrl":publication,
+                "pickerLabel":"Synthetic picker label", "recipient":"hiring@example.invalid"}
+        campaign = {"campaignId":"campaign", "revision":1, "plan":{"goalId":"goal", "query":case["query"],
+                    "matching":True, "sourcePolicy":"official_boards_v1", "maxRuns":1},
+                    "attempts":[{"operationId":"attempt", "leads":[{"sourceUrl":publication}]}]}
+        status = {"choices":{"goals":[{"id":"goal", "title":case["goalTitle"]}]},"campaigns":[campaign]}
+        candidate = {"sourceUrl":publication, "title":"Native candidate title", "assessmentId":"assessment", "verificationId":"verification"}
+        state = {"status":"shortlisted","shortlist":["assessment"],"candidates":[candidate]}
+        posting = {"sourceUrl":publication,"applicationEmail":{"evidence":{"mailbox":case["recipient"]}}}
+        with patch.object(installed_campaign_case, "campaign", side_effect=[status, state, posting]):
+            self.assertEqual(installed_campaign_case.make_binding("installed-cli", case)["candidateTitle"], candidate["title"])
+        state["candidates"] = [candidate | {"sourceUrl":publication + "/wrong"}]
+        with patch.object(installed_campaign_case, "campaign", side_effect=[status, state, posting]):
+            with self.assertRaisesRegex(ValueError, "different shortlisted publication"):
+                installed_campaign_case.make_binding("installed-cli", case)
 
 
 class GuiNetworkReceiverTests(unittest.TestCase):

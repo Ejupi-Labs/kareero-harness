@@ -290,6 +290,59 @@ function Press([string]$Name) {
     $item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 function Observe([string]$Name) { $null = Find-Control $Name Text }
+function Open-ExpectedCandidate([string]$Title,[string]$Publication) {
+    $scope = [System.Windows.Automation.TreeScope]::Descendants
+    $rowKind = [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::ListItem)
+    $titleName = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,$Title)
+    $sourceName = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,$Publication)
+    $prepare = [System.Windows.Automation.AndCondition]::new(
+        [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::Button),
+        [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,'Prepare application'))
+    $deadline = [DateTime]::UtcNow.AddSeconds(12)
+    do {
+        if ([InstalledWindow]::Main($proc) -ne $mainHwnd -or (!$hostedUia -and ![InstalledWindow]::IsForeground($mainHwnd))) {
+            throw 'The verified desktop window is no longer available for the candidate.'
+        }
+        $root = $ui::FromHandle($mainHwnd)
+        if ($root.Current.ProcessId -ne $proc.Id -or $root.Current.IsOffscreen) { throw 'Candidate window owner changed.' }
+        $actions = @(foreach ($row in $root.FindAll($scope,$rowKind)) {
+            $matchingTitle = $row.FindFirst($scope,$titleName)
+            $matchingSource = $row.FindFirst($scope,$sourceName)
+            if ($matchingTitle -and $matchingSource -and $matchingSource.Current.ControlType -ne $types::Hyperlink) {
+                $row.FindAll($scope,$prepare) | Where-Object { $_.Current.IsEnabled }
+            }
+        })
+        if ($actions.Count -gt 1) { throw 'Multiple candidate actions match the same title and publication.' }
+        if ($actions.Count -eq 1) {
+            $action = $actions[0]
+            if ($action.Current.IsOffscreen) {
+                $scroll = $null
+                if ($action.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) { $scroll.ScrollIntoView() }
+            }
+            $action.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            return
+        }
+        Start-Sleep -Milliseconds 175
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'The expected publication has no unique candidate action.'
+}
+function Observe-Heading([string]$Name,[int]$Timeout = 12) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($Timeout)
+    $condition = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,$Name)
+    do {
+        if ([InstalledWindow]::Main($proc) -ne $mainHwnd -or (!$hostedUia -and ![InstalledWindow]::IsForeground($mainHwnd))) {
+            throw 'The verified heading window is unavailable.'
+        }
+        $root = $ui::FromHandle($mainHwnd)
+        if ($root.Current.ProcessId -ne $proc.Id -or $root.Current.IsOffscreen) { throw 'Heading window owner changed.' }
+        $heading = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition) | Where-Object {
+            !$_.Current.IsOffscreen -and $_.Current.ControlType -in @($types::Text,$types::Group)
+        })
+        if ($heading.Count) { return }
+        Start-Sleep -Milliseconds 175
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'The expected campaign heading is unavailable.'
+}
 function Fill([string]$Name,[string]$Value,[string]$Kind = 'Edit') {
     $item = Find-Control $Name $Kind
     if ($Kind -eq 'Spinner') {
@@ -585,13 +638,14 @@ try {
     Observe 'Review online search'
     Press 'Authorize campaign'
     Press 'Run due search'
-    $null = Find-Control 'Assessment complete' Text 100
+    Observe-Heading 'Assessment complete' 100
     & $python -B $caseHelper campaign --case $CaseFile --cli $cli --binding $binding
     if ($LASTEXITCODE) { throw 'The native result did not have the one expected eligible source and published recipient.' }
     Record 'discoveryThroughShortlist'
     $stage = 'campaign_packet'
-    Press 'Prepare application'
-    $null = Find-Control 'Campaign document packet' Text
+    $candidate = Get-Content -Raw -LiteralPath $binding | ConvertFrom-Json
+    Open-ExpectedCandidate $candidate.candidateTitle $caseData.sourceUrl
+    Observe-Heading 'Campaign document packet'
     try { $null = Find-Control 'Review documents for this vacancy' Button 2 }
     catch {
         Press 'Review adoption of this vacancy'; Press 'Approve adoption'
