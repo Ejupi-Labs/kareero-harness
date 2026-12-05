@@ -10,6 +10,7 @@ export type WorkerState = {
   revision: number; intent: 'disabled' | 'preparing' | 'enabled' | 'paused';
   registration: 'missing' | 'owned' | 'owned_disabled' | 'foreign' | 'unavailable';
   configured: boolean; installedReleaseCurrent: boolean; running: boolean;
+  lastWorkerFailure?: { stage: string; elapsedMs: number };
 };
 export type WorkerReview = { expectedRevision: number; reviewDigest: string; installedRevision: string; pollSeconds: number };
 
@@ -18,6 +19,28 @@ function object(value: unknown): value is Record<string, unknown> {
 }
 function integer(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+export function workerRecoveryMessage(device: WorkerState, campaign?: RunSettings): string | undefined {
+  if (!campaign || campaign.revoked || campaign.paused || device.running || device.intent !== 'enabled'
+    || device.registration !== 'owned' || !device.configured || !device.installedReleaseCurrent) return;
+  const failure = device.lastWorkerFailure;
+  if (!object(failure) || !integer(failure.elapsedMs) || failure.elapsedMs > 65535) return;
+  switch (failure.stage) {
+    case 'local_directory': case 'executable': case 'installed_release':
+      return 'The last start could not verify the installed app. Open Kareero from its installed shortcut and check Run settings.';
+    case 'control_lock': case 'device_state': case 'lease': case 'activity_read': case 'activity_write':
+      return 'The last start could not access worker data. Reopen Kareero with the Windows account that enabled start at sign-in, then check Run settings.';
+    case 'scheduler_access_denied':
+      return 'Windows denied access to the sign-in task on the last start. Check Run settings using the Windows account that enabled start at sign-in.';
+    case 'scheduler_timeout':
+      return 'The last start timed out while checking the Windows sign-in task. In Run settings, choose Start worker now to try again.';
+    case 'scheduler_request': case 'scheduler_launch': case 'scheduler_input': case 'scheduler_wait':
+    case 'scheduler_exit': case 'scheduler_reply': case 'scheduler_unavailable':
+    case 'registration_missing': case 'registration_foreign': case 'registration_disabled':
+      return 'The last start could not verify the Windows sign-in task. Check its registration in Run settings before starting the worker again.';
+    case 'worker_loop':
+      return 'The worker stopped while checking for background work. Check the latest campaign activity before restarting the worker in Run settings.';
+  }
 }
 function control(value: unknown): value is Control & Record<string, unknown> {
   return object(value) && integer(value.controlRevision) && typeof value.backgroundEnabled === 'boolean'

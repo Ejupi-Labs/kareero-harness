@@ -1,5 +1,5 @@
 import { mountCampaignRunSettings } from './campaign-run-settings';
-import type { CampaignSettingsService, RunSettings, WorkerState } from './local-campaign-run-settings';
+import { type CampaignSettingsService, type RunSettings, type WorkerState, workerRecoveryMessage } from './local-campaign-run-settings';
 
 export type ExecutionCampaign = { goalId: string; campaignId: string; revision: number; query: string; expiresAt: number };
 
@@ -9,7 +9,7 @@ function campaignState(value: RunSettings, expiresAt: number) {
   if (value.paused) return 'This campaign is paused.';
   return value.backgroundEnabled ? 'Background work is allowed for this campaign.' : 'Background work is off for this campaign.';
 }
-function deviceState(value: PromiseSettledResult<WorkerState | null>) {
+function deviceState(value: PromiseSettledResult<WorkerState | null>, campaign?: RunSettings) {
   if (value.status === 'rejected') return 'Installed worker status could not be read on this device.';
   if (!value.value) return 'Automatic start on this device requires an installed Windows release.';
   const device = value.value;
@@ -19,7 +19,8 @@ function deviceState(value: PromiseSettledResult<WorkerState | null>) {
   if (device.registration === 'foreign') return process + ' Another application owns the sign-in task.';
   if (device.registration === 'owned_disabled') return process + ' The sign-in task is disabled in Windows.';
   if (device.registration === 'owned' && !device.installedReleaseCurrent) return process + ' The sign-in task needs review for this release.';
-  return process;
+  const recovery = workerRecoveryMessage(device, campaign);
+  return recovery ? process + ' ' + recovery : process;
 }
 
 export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, goalId: string,
@@ -64,7 +65,8 @@ export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, 
       if (!live || generation !== controls || !shell.contains(panel)) return;
       const present = campaignRead.status === 'fulfilled';
       const text = present ? campaignState(campaignRead.value, campaign.expiresAt) : 'The current settings for this campaign revision could not be verified.';
-      status.textContent = text + ' ' + deviceState(workerRead);
+      const authorized = present && campaign.expiresAt > Math.floor(Date.now() / 1000) ? campaignRead.value : undefined;
+      status.textContent = text + ' ' + deviceState(workerRead, authorized);
       if (!present) {
         if (focusKey === key) { focusKey = undefined; fallbackFocus(); }
         return;

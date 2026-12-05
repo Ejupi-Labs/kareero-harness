@@ -1,6 +1,6 @@
 import {
   type CampaignAction, type CampaignSettingsService, type RunSettings,
-  type WorkerState, type WorkerReview, type WorkerAction,
+  type WorkerState, type WorkerReview, type WorkerAction, workerRecoveryMessage,
 } from './local-campaign-run-settings';
 
 type CampaignSummary = { campaignId: string; revision: number; plan: {
@@ -175,6 +175,9 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
         worker.append(element('p', 'Review the current installed version before using this task.'));
       }
       worker.append(element('p', current.running ? 'Worker running.' : 'Worker stopped.'));
+      const recovery = options.campaign.plan.expiresAt > Math.floor(Date.now() / 1000)
+        ? workerRecoveryMessage(current, campaignState ?? undefined) : undefined;
+      if (recovery) worker.append(element('p', recovery));
       if (review) {
         worker.append(element('p', `Start Kareero at sign-in for this Windows account. Installed revision ${review.installedRevision}. Check for authorized work every ${review.pollSeconds} seconds.`),
           button('Enable start at sign-in', enable), button('Cancel review', () => { review = null; draw(); }));

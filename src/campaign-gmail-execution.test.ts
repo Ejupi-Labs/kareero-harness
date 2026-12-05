@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountCampaignGmailMandate } from './campaign-gmail-mandate';
-import type { WorkerState } from './local-campaign-run-settings';
+import { type WorkerState, workerRecoveryMessage } from './local-campaign-run-settings';
 import type { Invoke } from './local-goals';
 
 const id = (n: number) => 'be000000-0000-4000-8000-' + String(n).padStart(12, '0');
@@ -20,7 +20,7 @@ const wait = (el: HTMLElement, label: string) => vi.waitFor(() => {
 });
 afterEach(() => document.body.replaceChildren());
 
-function setup(initial: 'new' | 'active', state: WorkerState | 'unsupported' | 'unavailable' = worker) {
+function setup(initial: 'new' | 'active', state: WorkerState | 'unsupported' | 'unavailable' = worker, revoked = false) {
   const saved = initial === 'active';
   let background = false, currentRevision = 3, controlRevision = 0;
   let device = typeof state === 'object' ? { ...state } : state;
@@ -31,7 +31,7 @@ function setup(initial: 'new' | 'active', state: WorkerState | 'unsupported' | '
       expect(input.goalId).toBe(goal.id);
       if (input.campaignId !== campaign.campaignId && input.campaignId !== alternate.campaignId) throw new Error();
       return { version: 1, nextAfterCampaignId: null, campaigns: [{ campaignId: input.campaignId, revision: currentRevision,
-        controlRevision, backgroundEnabled: background, paused: false, revoked: false, unsettled: false }] };
+        controlRevision, backgroundEnabled: background, paused: false, revoked, unsettled: false }] };
     }
     if (name === 'update_goal_campaign_control') {
       expect(input).toMatchObject({ expectedControlRevision: controlRevision, goalId: goal.id, campaignId: campaign.campaignId,
@@ -117,4 +117,51 @@ it.each([
   expect(host.textContent).toContain('Background work is off');
   expect(host.textContent).toContain('Earliest time allowed by this approval');
   view.dispose();
+});
+
+it('shows the same recovery in Gmail and Run settings until the worker is observed running', async () => {
+  const { host, calls, mount } = setup('active', { ...worker, lastWorkerFailure: { stage: 'scheduler_timeout', elapsedMs: 8123 } });
+  const view = mount();
+  const open = await wait(host, 'Run settings');
+  const message = 'The last start timed out while checking the Windows sign-in task. In Run settings, choose Start worker now to try again.';
+  expect(host.textContent).toContain(message);
+  expect(host.textContent).not.toContain('8123');
+  open.click();
+  const start = await wait(host, 'Start worker now');
+  const settings = Array.from(host.querySelectorAll('h1')).find(node => node.textContent === 'Campaign run settings')!.closest('section')!;
+  expect(settings.textContent).toContain(message);
+  expect(calls.mock.calls.some(([,arg]) => (arg?.input as Record<string, unknown>)?.action === 'start')).toBe(false);
+  start.click();
+  await vi.waitFor(() => expect(host.textContent).toContain('Worker running.'));
+  expect(settings.textContent).not.toContain(message);
+  (await wait(host, 'Back to Gmail approvals')).click();
+  await vi.waitFor(() => expect(host.textContent).toContain('The installed worker is running'));
+  expect(host.textContent).not.toContain(message);
+  view.dispose();
+});
+
+it('suppresses an earlier failure in both views for a revoked campaign', async () => {
+  const { host, mount } = setup('active', { ...worker, lastWorkerFailure: { stage: 'scheduler_access_denied', elapsedMs: 3 } }, true);
+  const view = mount();
+  (await wait(host, 'Run settings')).click();
+  await wait(host, 'Start worker now');
+  expect(host.textContent).toContain('Authorization revoked.');
+  expect(host.textContent).not.toContain('Windows denied access');
+  (await wait(host, 'Back to Gmail approvals')).click();
+  await vi.waitFor(() => expect(host.textContent).toContain('This campaign revision has been revoked.'));
+  expect(host.textContent).not.toContain('Windows denied access');
+  view.dispose();
+});
+
+it('keeps ordinary status for old, unknown, malformed or inactive worker receipts', () => {
+  const current = { controlRevision: 1, backgroundEnabled: true, paused: false, revoked: false, unsettled: false };
+  const failure = { stage: 'activity_write', elapsedMs: 5 };
+  expect(workerRecoveryMessage({ ...worker, lastWorkerFailure: failure }, current)).toContain('could not access worker data');
+  for (const device of [
+    worker, { ...worker, lastWorkerFailure: { stage: 'private-value', elapsedMs: 1 } },
+    { ...worker, lastWorkerFailure: { ...failure, elapsedMs: 65536 } },
+    { ...worker, lastWorkerFailure: failure, intent: 'paused' as const },
+    { ...worker, lastWorkerFailure: failure, registration: 'foreign' as const },
+    { ...worker, lastWorkerFailure: failure, installedReleaseCurrent: false },
+  ]) expect(workerRecoveryMessage(device, current)).toBeUndefined();
 });
