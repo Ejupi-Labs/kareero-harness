@@ -8,7 +8,7 @@ on:
       operation:
         description: Run normal checks or replay a verified Windows archive
         type: choice
-        options: [standard, archive-installed-documents, archive-installed-worker]
+        options: [standard, archive-installed-documents, archive-installed-worker-before-window]
         default: standard
       archive_run_id:
         description: Successful official Windows package run ID
@@ -313,7 +313,7 @@ jobs:
           compression-level: 0
 
   archive-installed-documents:
-    if: github.event_name == 'workflow_dispatch' && (inputs.operation == 'archive-installed-documents' || inputs.operation == 'archive-installed-worker')
+    if: github.event_name == 'workflow_dispatch' && (inputs.operation == 'archive-installed-documents' || inputs.operation == 'archive-installed-worker-before-window')
     name: Installed documents from a verified Windows ZIP
     runs-on: windows-11-arm
     timeout-minutes: 12
@@ -394,7 +394,7 @@ jobs:
           } finally { $outer.Dispose() }
           [IO.Compression.ZipFile]::ExtractToDirectory($file, $package)
 
-      - name: Install normally and exercise the offline document chooser
+      - name: Install the verified archive with the default Setup
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -406,37 +406,40 @@ jobs:
             CarrierRevision = $env:PACKAGE_CARRIER
             ArchiveSha256 = $env:ARCHIVE_SHA256
           }
+          if ('${{ inputs.operation }}' -ceq 'archive-installed-worker-before-window') { $inputs['SetupOnly'] = $true }
           ./tests/application-delivery/qualify-stock-windows-archive.ps1 @inputs
 
-      - name: Observe the installed worker after both desktop windows close
-        if: inputs.operation == 'archive-installed-worker'
+      - name: Observe the installed worker before the first desktop window
+        if: inputs.operation == 'archive-installed-worker-before-window'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
           $evidence = Join-Path $env:RUNNER_TEMP 'kareero-document-qualification'
-          $qualification = Get-Content -Raw -LiteralPath (Join-Path $evidence 'archive-qualification.json') | ConvertFrom-Json
-          $firstRun = Join-Path $evidence 'documents/installed-documents.json'
-          $documents = Get-Content -Raw -LiteralPath $firstRun | ConvertFrom-Json
-          if ($qualification.documentImport -cne 'PASS' -or $documents.outcome -cne 'PASS' -or
-              $documents.sourceRevision -cne $env:PACKAGE_REVISION) {
-            throw 'The worker requires a complete first run on this exact installation.'
+          $setupReceipt = Join-Path $evidence 'archive-qualification.json'
+          $qualification = Get-Content -Raw -LiteralPath $setupReceipt | ConvertFrom-Json
+          if ($qualification.archiveIntegrity -cne 'PASS' -or $qualification.defaultInstallation -cne 'PASS' -or
+              $qualification.sourceRevision -cne $env:PACKAGE_REVISION -or $qualification.archiveSha256 -cne $env:ARCHIVE_SHA256 -or
+              $qualification.stage -cne 'setup_complete' -or $qualification.documentImport -cne 'NOT_RUN') {
+            throw 'The worker requires the verified default installation before the first desktop window.'
           }
           $root = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs/Kareero'
           $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
           $raw = Join-Path $evidence 'worker-local.json'
           $arguments = @('--installed-root', $root, '--source-revision', $env:PACKAGE_REVISION,
-            '--disposable-sid', $sid, '--first-run-receipt', $firstRun, '--evidence', $raw)
+            '--disposable-sid', $sid, '--setup-receipt', $setupReceipt, '--archive-sha256', $env:ARCHIVE_SHA256, '--evidence', $raw)
           & python -B ./tests/application-delivery/run_installed_worker.py @arguments *> (Join-Path $evidence 'worker-local.log')
           $exit = $LASTEXITCODE
 
-          $names = @('desktopClosed', 'configuredLogonTrigger', 'explicitStartWithWindowClosed',
+          $names = @('desktopAbsentAfterSetup', 'configuredLogonTrigger', 'explicitStartBeforeFirstWindow',
             'stoppedAndDrained', 'removedOwnedTask', 'zeroCampaignsAndExecutions')
           $checks = [ordered]@{}
           foreach ($name in $names) { $checks[$name] = 'NOT_RUN' }
           $receipt = [ordered]@{
             schema = 'windows-arm64-installed-worker-replay-v1'
+            qualification = 'installed_worker_before_first_window'
             sourceRevision = $env:PACKAGE_REVISION
+            archiveSha256 = $env:ARCHIVE_SHA256
             outcome = 'INCOMPLETE'
             actualSignIn = 'NOT_RUN'
             controllerExitCode = $exit
@@ -446,7 +449,7 @@ jobs:
           if (Test-Path -LiteralPath $raw -PathType Leaf) {
             try {
               $data = Get-Content -Raw -LiteralPath $raw | ConvertFrom-Json -AsHashtable
-              if ($data.qualification -cne 'installed_worker_after_window_close' -or
+              if ($data.qualification -cne $receipt.qualification -or $data.archiveSha256 -cne $env:ARCHIVE_SHA256 -or
                   $data.sourceRevision -cne $env:PACKAGE_REVISION -or $data.actualSignIn -cne 'NOT_RUN' -or
                   $data.observed -isnot [System.Collections.IDictionary]) {
                 throw 'Unbound worker receipt.'
