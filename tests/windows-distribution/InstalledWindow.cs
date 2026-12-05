@@ -35,24 +35,58 @@ public static class InstalledWindow
         return hwnd != IntPtr.Zero && GetWindowThreadProcessId(hwnd, out owner) != 0 && owner == (uint)pid;
     }
 
-    public static IntPtr Main(Process app)
+    public sealed class WindowObservation
+    {
+        public IntPtr Handle;
+        public bool Owned, Visible, Minimized, TopLevel, Monitor, DwmRead, Cloaked, HasTitle, TitleMatches, Foreground;
+        public bool Qualified
+        {
+            get { return Owned && Visible && !Minimized && TopLevel && Monitor && DwmRead && !Cloaked && TitleMatches; }
+        }
+    }
+
+    public static WindowObservation ObserveMain(Process app)
     {
         app.Refresh();
         IntPtr hwnd = app.MainWindowHandle;
+        var result = new WindowObservation { Handle = hwnd };
+        result.Owned = HasOwner(hwnd, app.Id);
+        if (!result.Owned) return result;
+        result.Visible = IsWindowVisible(hwnd);
+        result.Minimized = IsIconic(hwnd);
+        result.TopLevel = GetAncestor(hwnd, 2) == hwnd && GetWindow(hwnd, 4) == IntPtr.Zero;
+        result.Monitor = MonitorFromWindow(hwnd, 0) != IntPtr.Zero;
         int cloaked;
-        if (!HasOwner(hwnd, app.Id) || !IsWindowVisible(hwnd) || IsIconic(hwnd) ||
-            GetAncestor(hwnd, 2) != hwnd || GetWindow(hwnd, 4) != IntPtr.Zero ||
-            MonitorFromWindow(hwnd, 0) == IntPtr.Zero || DwmGetWindowAttribute(hwnd, 14, out cloaked, 4) != 0 ||
-            cloaked != 0) return IntPtr.Zero;
+        result.DwmRead = DwmGetWindowAttribute(hwnd, 14, out cloaked, 4) == 0;
+        result.Cloaked = result.DwmRead && cloaked != 0;
         var title = new StringBuilder(128);
-        return GetWindowText(hwnd, title, title.Capacity) == 7 && title.ToString() == "Kareero"
-            ? hwnd : IntPtr.Zero;
+        result.HasTitle = GetWindowText(hwnd, title, title.Capacity) > 0;
+        result.TitleMatches = result.HasTitle && title.ToString() == "Kareero";
+        result.Foreground = GetForegroundWindow() == hwnd;
+        return result;
+    }
+
+    public static bool IsForeground(IntPtr hwnd)
+    {
+        return hwnd != IntPtr.Zero && hwnd == GetForegroundWindow();
+    }
+
+    public static bool IsVisibleOwnedDialog(IntPtr hwnd, IntPtr owner, int pid)
+    {
+        return HasOwner(hwnd, pid) && GetWindow(hwnd, 4) == owner &&
+            IsWindowVisible(hwnd) && !IsIconic(hwnd) && MonitorFromWindow(hwnd, 0) != IntPtr.Zero;
+    }
+
+    public static IntPtr Main(Process app)
+    {
+        WindowObservation observation = ObserveMain(app);
+        return observation.Qualified ? observation.Handle : IntPtr.Zero;
     }
 
     public static IntPtr ForegroundMain(Process app)
     {
         IntPtr main = Main(app);
-        return main != IntPtr.Zero && GetForegroundWindow() == main ? main : IntPtr.Zero;
+        return IsForeground(main) ? main : IntPtr.Zero;
     }
 
     public static void Close(Process app, IntPtr hwnd)

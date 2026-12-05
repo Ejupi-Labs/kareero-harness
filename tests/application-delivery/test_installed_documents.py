@@ -10,7 +10,7 @@ from contextlib import closing
 from xml.etree import ElementTree
 
 from installed_documents import NAMES, create_originals, snapshot
-from run_installed_documents import REQUIRED, result
+from run_installed_documents import REQUIRED, launch_diagnostics, result, two_closed_payloads
 
 
 class FixtureTests(unittest.TestCase):
@@ -73,10 +73,36 @@ class FixtureTests(unittest.TestCase):
         receipt = self.root / "installed-ui.json"
         receipt.write_text(json.dumps(final))
         incomplete = result(self.root, 0, False)
-        self.assertEqual((incomplete["outcome"], incomplete["reason"]), ("INCOMPLETE", "foreground_payloads_or_normal_close_missing"))
+        self.assertEqual((incomplete["outcome"], incomplete["reason"]), ("INCOMPLETE", "bound_payloads_or_normal_close_missing"))
         final["processes"][0]["normalClose"] = complete_close
         receipt.write_text(json.dumps(final))
         self.assertEqual(result(self.root, 0, False)["outcome"], "PASS")
+
+    def test_visible_uia_close_requires_the_disposable_hosted_witness(self):
+        closed = {"requested":True,"exitCode":0,"windowReleased":True}
+        payload = {"desktopPid":1,"foregroundOwner":False,"visibleUiaBound":True,"sameUser":True,"normalClose":closed}
+        processes = [payload, payload | {"desktopPid":2}]
+        self.assertFalse(two_closed_payloads(processes))
+        self.assertTrue(two_closed_payloads(processes, allow_visible_uia=True))
+        self.assertFalse(two_closed_payloads([payload, processes[1] | {"sameUser":False}], allow_visible_uia=True))
+        self.assertFalse(two_closed_payloads([payload, processes[1] | {"normalClose":None}], allow_visible_uia=True))
+
+    def test_closed_launch_receipt_keeps_last_witness_and_first_cause(self):
+        launch = {"instance":"first","mode":"installed_launcher","point":"launch_failed","failure":"visible_window_not_observed",
+                  "desktopPid":321,"launcherExitCode":0,"token":{"elevated":True,"integrityRid":12288,"sid":"discard"},
+                  "window":{"handle":True,"visible":False,"title":"OTHER","rawTitle":"discard","hwnd":45}}
+        checkpoint = {"seat":{"hostedUia":True,"sessionKnown":True,"sid":"discard"},"launches":[launch]}
+        (self.root / "launch-checkpoint.json").write_text(json.dumps(checkpoint), encoding="utf-8")
+        observed = launch_diagnostics({}, self.root)
+        self.assertEqual(observed["seat"], {"sessionKnown":True,"hostedUia":True})
+        self.assertEqual(observed["launches"], [{"instance":"first","mode":"installed_launcher","point":"launch_failed",
+                         "failure":"visible_window_not_observed","launcherExitCode":0,
+                         "token":{"elevated":True,"integrityRid":12288},"window":{"handle":True,"visible":False,"title":"OTHER"}}])
+        final = checkpoint | {"cleanup":"CLOSE_UNCONFIRMED","choosers":[{"stage":"choose_PDF","visibleOwned":True,"foreground":False,"path":"discard"}]}
+        observed = launch_diagnostics(final, self.root)
+        self.assertEqual(observed["launches"][0]["failure"], "visible_window_not_observed")
+        self.assertEqual(observed["cleanup"], "CLOSE_UNCONFIRMED")
+        self.assertEqual(observed["choosers"], [{"stage":"choose_PDF","visibleOwned":True,"foreground":False}])
 
     def test_interrupted_final_receipt_preserves_checkpoint_without_certifying_success(self):
         checkpoint = {"stage":"imported_PDF", "observed":{"imported_PDF":"PASS"}}

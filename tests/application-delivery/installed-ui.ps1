@@ -55,17 +55,26 @@ $comparator = Join-Path $PSScriptRoot 'installed_mail_acceptance.py'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -Path (Join-Path $PSScriptRoot '../windows-distribution/InstalledWindow.cs')
-Add-Type -Namespace KareeroAcceptance -Name Dialog -MemberDefinition @'
-[System.Runtime.InteropServices.DllImport("user32")] public static extern System.IntPtr GetForegroundWindow();
-[System.Runtime.InteropServices.DllImport("user32")] public static extern System.IntPtr GetWindow(System.IntPtr hwnd, uint command);
-'@
 $probe = Join-Path $PSScriptRoot '../hosted-desktop/runner-preflight.ps1'
 $seat = & { Set-StrictMode -Off; & $probe -Artifact $desktopPayload -UserNonce ([Guid]::NewGuid().ToString()) } | ConvertFrom-Json
+$hostedUia = $env:GITHUB_REPOSITORY -ceq 'Ejupi-Labs/kareero-harness' -and $env:GITHUB_ACTIONS -ceq 'true' -and
+    $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_ARCH -ceq 'ARM64' -and
+    $env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch' -and $env:GITHUB_RUN_ATTEMPT -ceq '1' -and
+    $seat.sessionKnown -and $seat.inputDesktopOpened -and $seat.inputDesktopDefault -and $seat.sameThreadDesktop
+$seatEvidence = [ordered]@{
+    sessionKnown=$seat.sessionKnown; sameActiveConsole=$seat.sameActiveConsole; inputDesktopOpened=$seat.inputDesktopOpened
+    inputDesktopDefault=$seat.inputDesktopDefault; sameThreadDesktop=$seat.sameThreadDesktop
+    webViewRegistered=(@($seat.registeredWebViewVersions).Count -gt 0); hostedUia=$hostedUia
+}
 $processes = [Collections.Generic.List[object]]::new()
+$launches = [Collections.Generic.List[object]]::new()
+$choosers = [Collections.Generic.List[object]]::new()
+$launchSnapshot = $null
 $ui = [System.Windows.Automation.AutomationElement]
 $types = [System.Windows.Automation.ControlType]
 $proc = $null
 $confirmedClose = $false
+$closeRequested = $false
 . (Join-Path $PSScriptRoot 'installed-process-close.ps1')
 $observed = [ordered]@{}
 $stage = 'first_launch'
@@ -80,69 +89,167 @@ function Record([string]$Point) {
     $observed[$Point] = 'PASS'
     Write-Receipt 'last-checkpoint.json' ([ordered]@{stage=$Point;observed=$observed})
 }
+function Record-Launch([string]$Point) {
+    $probeState['point'] = $Point
+    $snapshot = [ordered]@{seat=$seatEvidence; launches=$launches.ToArray()}
+    $serialized = $snapshot | ConvertTo-Json -Compress -Depth 5
+    if ($launchSnapshot -cne $serialized) {
+        Write-Receipt 'launch-checkpoint.json' $snapshot
+        $script:launchSnapshot = $serialized
+    }
+}
 function Launch {
     $script:proc = $null
     $script:confirmedClose = $false
+    $script:closeRequested = $false
     $script:mainHwnd = [IntPtr]::Zero
-    $born = [DateTime]::UtcNow
-    $launcher = $null
-    if ($GuiTestImage) {
-        $env:KAREERO_QA_GUI_STAGE = if ($processes.Count -eq 0) { 'first' } else { 'cold' }
-        $start = [Diagnostics.ProcessStartInfo]::new($GuiTestImage)
-        $start.WorkingDirectory = $InstalledRoot
-        $start.Arguments = '--ignored --exact gui_network_qualification::desktop --test-threads=1 --nocapture'
-        $start.UseShellExecute = $false
-        $start.CreateNoWindow = $true
-        $script:proc = [Diagnostics.Process]::Start($start)
-        [void]$proc.Handle
-        if ($proc.Path -ine $GuiTestImage -or $proc.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId) { throw 'Unexpected GUI test image.' }
-    } else {
-        $launcher = Start-Process -FilePath $desktop -WorkingDirectory $InstalledRoot -PassThru
-        [void]$launcher.Handle
+    $first = $launches.Count -eq 0
+    $probeState = [ordered]@{
+        instance=$(if ($first) { 'first' } else { 'cold' })
+        mode=$(if ($GuiTestImage) { 'gui_image' } else { 'installed_launcher' })
+        point='start'; failure=$null; launcherExitCode=$null; payloadExitCode=$null; candidate='NOT_SEEN'
+        sameSession=$null; sameUser=$null; token=$null; window=$null
+        focusRequest='NOT_RUN'; foregroundAtBind=$null; binding=$null
     }
-    $deadline = [DateTime]::UtcNow.AddSeconds(25)
+    $launches.Add($probeState)
+    Record-Launch 'start'
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    $launcher = $null
+    $candidate = $null
+    $bound = [IntPtr]::Zero
+    $window = $null
+    $reason = 'process_start'
     try {
+        if ($GuiTestImage) {
+            $env:KAREERO_QA_GUI_STAGE = $probeState.instance
+            $start = [Diagnostics.ProcessStartInfo]::new($GuiTestImage)
+            $start.WorkingDirectory = $InstalledRoot
+            $start.Arguments = '--ignored --exact gui_network_qualification::desktop --test-threads=1 --nocapture'
+            $start.UseShellExecute = $false
+            $start.CreateNoWindow = $true
+            $candidate = [Diagnostics.Process]::Start($start)
+            [void]$candidate.Handle
+            $probeState.candidate = 'ONE_EXPECTED'
+        } else {
+            $launcher = Start-Process -FilePath $desktop -WorkingDirectory $InstalledRoot -PassThru
+            [void]$launcher.Handle
+        }
+        Record-Launch 'process_started'
+        $deadline = [DateTime]::UtcNow.AddSeconds(25)
         while ([DateTime]::UtcNow -lt $deadline) {
-            if (!$proc) {
-                $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($launcher.Id)" -OperationTimeoutSec 3 | Where-Object { $_.ExecutablePath -ieq $desktopPayload })
-                if ($children.Count -gt 1) { throw 'Multiple installed desktop payloads.' }
+            if (!$candidate) {
+                if ($launcher.HasExited) { $probeState.launcherExitCode = $launcher.ExitCode }
+                $reason = 'child_enumeration'
+                $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($launcher.Id)" -OperationTimeoutSec 3)
+                $unfiltered = $children.Count
+                $children = @($children | Where-Object { $_.ExecutablePath -ieq $desktopPayload })
+                $probeState.candidate = if ($children.Count -gt 1) { 'MULTIPLE_EXPECTED' } elseif ($children.Count -eq 1) { 'ONE_EXPECTED' } elseif ($unfiltered) { 'OTHER_CHILD_ONLY' } else { 'NOT_SEEN' }
+                Record-Launch 'child_observed'
+                if ($children.Count -gt 1) { $reason = 'multiple_payloads'; throw 'Multiple installed desktop payloads.' }
                 if ($children.Count -eq 1) {
+                    $reason = 'process_binding'
                     $candidate = [Diagnostics.Process]::GetProcessById($children[0].ProcessId)
                     [void]$candidate.Handle
                     $identity = Get-CimInstance Win32_Process -Filter "ProcessId = $($candidate.Id)" -OperationTimeoutSec 3
                     if ($null -eq $identity -or (Invoke-CimMethod -InputObject $identity -MethodName GetOwnerSid -OperationTimeoutSec 3).Sid -cne $sid -or
-                        $candidate.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId -or
-                        $identity.ParentProcessId -ne $launcher.Id -or $candidate.Path -ine $desktopPayload -or
-                        $candidate.StartTime.ToUniversalTime() -lt $born) { throw 'Unexpected desktop payload owner.' }
-                    $script:proc = $candidate
+                        $identity.ParentProcessId -ne $launcher.Id) { throw 'Unexpected desktop payload owner.' }
                 }
             }
-            if ($proc) {
-                $proc.Refresh()
-                if ($proc.HasExited) { throw 'Desktop payload exited early.' }
-                $script:mainHwnd = [InstalledWindow]::ForegroundMain($proc)
-                if ($mainHwnd -ne [IntPtr]::Zero) { break }
+            if ($candidate) {
+                $reason = 'payload_lifetime'
+                $candidate.Refresh()
+                if ($candidate.HasExited) {
+                    $probeState['payloadExitCode'] = $candidate.ExitCode
+                    $reason = 'payload_exited_early'
+                    throw 'Desktop payload exited early.'
+                }
+                if (!$proc) {
+                    $reason = 'process_binding'
+                    $path = if ($GuiTestImage) { $GuiTestImage } else { $desktopPayload }
+                    $probeState.sameSession = $candidate.SessionId -eq $session
+                    if ($candidate.Path -ine $path -or !$probeState.sameSession -or ($launcher -and $candidate.StartTime -lt $launcher.StartTime)) {
+                        throw 'Unexpected desktop payload path or session.'
+                    }
+                    Record-Launch 'process_identity'
+                    $reason = 'payload_token'
+                    $token = [InstalledWindow]::ReadToken($candidate)
+                    try {
+                        $owner = [Security.Principal.WindowsIdentity]::new($token.DangerousGetHandle())
+                        try {
+                            $probeState.sameUser = $owner.User.Value -ceq $sid
+                            $probeState.token = @{elevated=([HostedDesktopProbe]::TokenNumber($owner.Token,20) -ne 0)
+                                integrityRid=[HostedDesktopProbe]::TokenNumber($owner.Token,25)}
+                        } finally { $owner.Dispose() }
+                    } finally { $token.Dispose() }
+                    if (!$probeState.sameUser) { throw 'Desktop token owner differs.' }
+                    $script:proc = $candidate
+                    Record-Launch 'process_bound'
+                }
+                $reason = 'window_observation'
+                $window = [InstalledWindow]::ObserveMain($proc)
+                $probeState.window = [ordered]@{
+                    handle=($window.Handle -ne [IntPtr]::Zero); owned=$window.Owned; visible=$window.Visible; minimized=$window.Minimized
+                    topLevel=$window.TopLevel; monitor=$window.Monitor; dwmRead=$window.DwmRead; cloaked=$window.Cloaked
+                    title=$(if ($window.TitleMatches) { 'MATCH' } elseif ($window.HasTitle) { 'OTHER' } else { 'UNAVAILABLE' })
+                    foreground=$window.Foreground
+                }
+                Record-Launch 'window_observed'
+                if ($window.Qualified) {
+                    if (!$window.Foreground -and $hostedUia -and $probeState.focusRequest -ceq 'NOT_RUN') {
+                        $reason = 'window_automation_binding'
+                        $element = $ui::FromHandle($window.Handle)
+                        if ($element.Current.ProcessId -ne $proc.Id -or $element.Current.NativeWindowHandle -ne $window.Handle.ToInt64() -or
+                            $element.Current.IsOffscreen) { throw 'Main window UI Automation binding differs.' }
+                        try { $element.SetFocus(); $probeState.focusRequest = 'RETURNED' }
+                        catch { $probeState.focusRequest = 'UNAVAILABLE' }
+                        Record-Launch 'focus_requested'
+                    }
+                    if ($window.Foreground -or $hostedUia) {
+                        $bound = $window.Handle
+                        break
+                    }
+                }
             }
             Start-Sleep -Milliseconds 125
         }
-        if (!$proc -or $mainHwnd -eq [IntPtr]::Zero -or ($launcher -and (!$launcher.WaitForExit(5000) -or $launcher.ExitCode -ne 0))) { throw 'Foreground desktop window unavailable.' }
-        $token = [InstalledWindow]::ReadToken($proc)
-        try {
-            $identity = [Security.Principal.WindowsIdentity]::new($token.DangerousGetHandle())
-            try {
-                if ($identity.User.Value -cne $sid) { throw 'Desktop token owner differs.' }
-                $launcherId = if ($launcher) { $launcher.Id } else { $null }
-                $processes.Add([ordered]@{launcherPid=$launcherId;desktopPid=$proc.Id;desktopSession=$proc.SessionId;
-                    sameUser=$true;foregroundOwner=$true;elevated=([HostedDesktopProbe]::TokenNumber($identity.Token,20) -ne 0);
-                    integrityRid=[HostedDesktopProbe]::TokenNumber($identity.Token,25)})
-            } finally { $identity.Dispose() }
-        } finally { $token.Dispose() }
+        if (!$proc -or $bound -eq [IntPtr]::Zero) {
+            $reason = if (!$proc) { 'exact_payload_missing' } elseif ($window -and $window.Qualified) { 'foreground_not_observed' } else { 'visible_window_not_observed' }
+            throw 'The verified desktop window is unavailable.'
+        }
+        if ($launcher) {
+            $reason = 'launcher_exit'
+            if (!$launcher.WaitForExit(5000)) { throw 'Desktop launcher did not exit.' }
+            $probeState.launcherExitCode = $launcher.ExitCode
+            if ($launcher.ExitCode -ne 0) { throw 'Desktop launcher exited unsuccessfully.' }
+        }
+        $reason = 'window_automation_binding'
+        if ([InstalledWindow]::Main($proc) -ne $bound) { throw 'Bound main window changed.' }
+        $root = $ui::FromHandle($bound)
+        if ($root.Current.ProcessId -ne $proc.Id -or $root.Current.NativeWindowHandle -ne $bound.ToInt64() -or $root.Current.IsOffscreen) {
+            throw 'Main window UI Automation binding differs.'
+        }
+        $probeState.foregroundAtBind = [InstalledWindow]::IsForeground($bound)
+        if (!$hostedUia -and !$probeState.foregroundAtBind) { $reason = 'foreground_not_observed'; throw 'Foreground desktop window unavailable.' }
+        $probeState.binding = if ($probeState.foregroundAtBind) { 'FOREGROUND' } else { 'VISIBLE_UIA' }
+        $script:mainHwnd = $bound
+        $launcherId = if ($launcher) { $launcher.Id } else { $null }
+        $processes.Add([ordered]@{launcherPid=$launcherId;desktopPid=$proc.Id;desktopSession=$proc.SessionId;
+            sameUser=$true;foregroundOwner=$probeState.foregroundAtBind;visibleUiaBound=$true
+            elevated=$probeState.token.elevated;integrityRid=$probeState.token.integrityRid})
+        Record-Launch 'window_bound'
+    } catch {
+        $original = $_
+        $probeState.failure = $reason
+        try { Record-Launch 'launch_failed' } catch { Write-Warning 'Launch checkpoint could not be written.' }
+        throw $original
     } finally {
         if ($launcher) { $launcher.Dispose() }
     }
 }
 function Close-OwnedWindow {
     if (!$processes.Count -or $processes[$processes.Count - 1].desktopPid -ne $proc.Id) { throw 'Desktop payload binding unavailable.' }
+    if ($closeRequested) { throw 'Normal close has already been requested.' }
+    $script:closeRequested = $true
     $close = Confirm-OwnedWindowClose $proc $mainHwnd { param($handle,$id) [InstalledWindow]::HasOwner($handle,$id) }
     $processes[$processes.Count - 1]['normalClose'] = $close
     $script:confirmedClose = $true
@@ -153,7 +260,11 @@ function Find-Control([string]$Name,[string]$Kind,[int]$Timeout = 12) {
     $typeCondition = [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::$Kind)
     $condition = [System.Windows.Automation.AndCondition]::new($nameCondition,$typeCondition)
     do {
+        if ([InstalledWindow]::Main($proc) -ne $mainHwnd -or (!$hostedUia -and ![InstalledWindow]::IsForeground($mainHwnd))) {
+            throw 'The verified desktop window is no longer available for UI Automation.'
+        }
         $root = $ui::FromHandle($mainHwnd)
+        if ($root.Current.ProcessId -ne $proc.Id -or $root.Current.IsOffscreen) { throw 'Desktop UI Automation owner changed.' }
         $found = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
         $active = @($found | Where-Object { $_.Current.IsEnabled })
         if ($active.Count -gt 1 -and $Kind -eq 'Text') {
@@ -208,17 +319,23 @@ function Choose-Original([string]$Path,[switch]$Cancel) {
     $title = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,'Choose a career document')
     $condition = [System.Windows.Automation.AndCondition]::new($owner,[System.Windows.Automation.AndCondition]::new($class,$title))
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    $dialog = $null
+    $hwnd = [IntPtr]::Zero
     do {
         $dialogs = $ui::RootElement.FindAll($scope::Children,$condition)
         if ($dialogs.Count -eq 1) {
             $hwnd = [IntPtr]$dialogs[0].Current.NativeWindowHandle
-            if ([KareeroAcceptance.Dialog]::GetForegroundWindow() -eq $hwnd -and [KareeroAcceptance.Dialog]::GetWindow($hwnd,4) -eq $mainHwnd) { break }
+            if ([InstalledWindow]::IsVisibleOwnedDialog($hwnd,$mainHwnd,$proc.Id) -and !$dialogs[0].Current.IsOffscreen -and
+                ($hostedUia -or [InstalledWindow]::IsForeground($hwnd))) { $dialog = $dialogs[0]; break }
         }
         Start-Sleep -Milliseconds 125
     } while ([DateTime]::UtcNow -lt $deadline)
-    if ($dialogs.Count -ne 1 -or [KareeroAcceptance.Dialog]::GetForegroundWindow() -ne $hwnd -or
-        [KareeroAcceptance.Dialog]::GetWindow($hwnd,4) -ne $mainHwnd) { throw 'Expected the foreground file chooser owned by the installed window.' }
-    $dialog = $dialogs[0]
+    if (!$dialog -or ![InstalledWindow]::IsVisibleOwnedDialog($hwnd,$mainHwnd,$proc.Id)) {
+        throw 'Expected a visible native file chooser owned by the installed window.'
+    }
+    $foreground = [InstalledWindow]::IsForeground($hwnd)
+    if (!$hostedUia -and !$foreground) { throw 'Native file chooser lost foreground.' }
+    $choosers.Add([ordered]@{stage=$stage; visibleOwned=$true; foreground=$foreground})
     $buttons = $dialog.FindAll($scope::Descendants, [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::Button))
     if ($Cancel) {
         $dismiss = @($buttons | Where-Object { $_.Current.AutomationId -ceq '2' -and $_.Current.Name -ceq 'Cancel' -and $_.Current.IsEnabled })
@@ -273,8 +390,11 @@ function Capture([string]$Point) {
 }
 function Goal-Session { Press 'Open goal'; Press 'Open agent session' }
 $outcome = 'INCOMPLETE'
+$driverFailed = $false
+$cleanup = 'NOT_RUN'
 try {
     Launch
+    $stage = 'first_goal_controls'
     $firstPid = $proc.Id
     Press 'Create a goal'
     Fill 'Goal title' $caseData.goalTitle
@@ -391,11 +511,26 @@ try {
     Close-OwnedWindow; Launch; Goal-Session
     Observe 'Gmail accepted the application'; Capture 'cold'
     $outcome = 'PASS'
+} catch {
+    $driverFailed = $true
+    throw
 } finally {
-    try { if ($proc -and !$confirmedClose) { Close-OwnedWindow } } catch { $outcome = 'INCOMPLETE'; throw } finally {
+    try {
+        if ($confirmedClose) { $cleanup = 'NORMAL_CLOSE' }
+        elseif ($closeRequested) { $cleanup = 'CLOSE_UNCONFIRMED' }
+        elseif ($proc -and $mainHwnd -ne [IntPtr]::Zero -and $processes.Count -and $processes[$processes.Count - 1].desktopPid -eq $proc.Id) {
+            Close-OwnedWindow
+            $cleanup = 'NORMAL_CLOSE'
+        } elseif ($launches.Count) { $cleanup = 'NO_BOUND_WINDOW' }
+    } catch {
+        $cleanup = 'CLOSE_UNCONFIRMED'
+        $outcome = 'INCOMPLETE'
+        if (!$driverFailed) { throw }
+    } finally {
         Write-Receipt 'installed-ui.json' ([ordered]@{
             qualification=$qualification;outcome=$outcome;stage=$stage;observed=$observed;processes=$processes.ToArray()
             runnerToken=@{elevated=$seat.runnerElevated;integrityRid=$seat.runnerIntegrityRid}
+            seat=$seatEvidence; launches=$launches.ToArray(); choosers=$choosers.ToArray(); cleanup=$cleanup
         })
     }
 }
