@@ -193,18 +193,23 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(document.activeElement?.textContent).toBe('Manage Gmail approvals');
   });
 
-  it('moves an exact saved campaign packet into the ordinary Gmail review without sending', async () => {
+  it.each(['campaign', 'Panta'] as const)('moves an exact saved %s packet into the ordinary Gmail review without sending', async scope => {
+    const campaign = scope === 'campaign';
+    const localContextId = '123e4567-e89b-42d3-a456-426614174006';
     const officialIdentity = { authority: 'greenhouse', tenant: 'example-bakery', postingId: '42' };
-    const candidate = { campaignId: requestId, assessmentId: applicationId, candidateDigest: 'a'.repeat(64),
+    const candidateScope = campaign ? { campaignId: requestId } : { contextId: localContextId, sourceKind: 'panta_local' };
+    const candidate = { ...candidateScope, assessmentId: applicationId, candidateDigest: 'a'.repeat(64),
       title: 'Bread production', organization: 'Example bakery', officialIdentity };
     const selection = { goalId, vacancyId: 'campaign-vacancy', postingIndex: null, revision: 'b'.repeat(64) };
     const observation = { verificationId: mandateId, responseSha256: 'c'.repeat(64),
       contentSha256: 'd'.repeat(64), textSha256: 'e'.repeat(64) };
     const operation = { packetVersionId: operationId, reviewDigest: 'f'.repeat(64) };
-    const packet = { campaignId: candidate.campaignId, assessmentId: candidate.assessmentId, operation };
+    const packet = { ...(campaign ? { campaignId: requestId } : { contextId: localContextId }),
+      assessmentId: candidate.assessmentId, operation };
     const attachment = { role: 'cv', fileVersionId: laterId, filename: 'original.pdf', contentDigest: 'c'.repeat(64) };
     const receipt = { operation, state: 'saved', binding: {
-      campaignId: packet.campaignId, assessmentId: packet.assessmentId, selection, members: [attachment],
+      ...(campaign ? { campaignId: requestId } : { pantaContextId: localContextId }),
+      assessmentId: packet.assessmentId, selection, members: [attachment],
       eligibility: { goalId, assessmentId: packet.assessmentId, selectedFacts: [],
         vacancySourceIdentity: officialIdentity, observationRevision: { identity: officialIdentity, ...observation } },
       source: { goalId, vacancyId: selection.vacancyId, listingTitle: candidate.title,
@@ -216,10 +221,13 @@ describe('goal agent session through the normal desktop shell', () => {
       if (name === 'present_campaign_document_packet') return receipt;
       if (name !== 'manage_goal_packet_candidate') throw new Error('Unexpected document call');
       const input = args?.input as { action: string };
-      return input.action === 'list' ? { version: 1, status: 'candidates', goalId, candidates: [candidate], nextBefore: null }
-        : { version: 1, status: 'adopted', goalId, campaignId: packet.campaignId, assessmentId: packet.assessmentId,
-          candidateDigest: candidate.candidateDigest, vacancyId: selection.vacancyId, selection,
-          eligibility: { vacancySourceIdentity: officialIdentity } };
+      if (input.action === 'list') return { version: 1, status: 'candidates', goalId, candidates: [candidate], nextBefore: null };
+      expect(input).toEqual({ version: 1, action: campaign ? 'adopt' : 'adopt_panta', goalId,
+        ...(campaign ? { campaignId: requestId } : { contextId: localContextId }),
+        assessmentId: candidate.assessmentId, candidateDigest: candidate.candidateDigest });
+      return { version: 1, status: 'adopted', goalId, ...candidateScope, assessmentId: packet.assessmentId,
+        candidateDigest: candidate.candidateDigest, vacancyId: selection.vacancyId, selection,
+        eligibility: { vacancySourceIdentity: officialIdentity } };
     });
     let state = empty();
     const native = vi.fn<Call>(async (name, args) => {
@@ -227,7 +235,8 @@ describe('goal agent session through the normal desktop shell', () => {
       expect(name).toBe('update_goal_agent_session');
       expect(args).toEqual({ input: { goalId, requestId, expectedRevision: 0, action: {
         kind: 'review_application', accountId: account.id, accountGeneration: account.generation,
-        recipient: 'hiring@example.org', subject: 'Application', body: 'Synthetic application', campaignPacket: packet,
+        recipient: 'hiring@example.org', subject: 'Application', body: 'Synthetic application',
+        ...(campaign ? { campaignPacket: packet } : { pantaPacket: packet }),
       } } });
       const application = applicant('review');
       application.review.campaignMail = { packet, verificationId: observation.verificationId,
@@ -239,18 +248,25 @@ describe('goal agent session through the normal desktop shell', () => {
       state = { ...state, revision: 1, applications: [application] };
       return state;
     });
-    const view = setup(native, undefined, { careerDocumentsInvoke: documents,
-      companionInvoke: async name => {
-        expect(name).toBe('get_companion_application_context');
-        return { revision: 0, attempt: null, channelReview: null, reference: null, inspectionId: null };
-      },
+    const companionInvoke = vi.fn<Call>(async name => {
+      expect(name).toBe('get_companion_application_context');
+      return { revision: 0, attempt: null, channelReview: null, reference: null, inspectionId: null };
     });
+    const view = setup(native, undefined, { careerDocumentsInvoke: documents, companionInvoke });
     await view.open();
     view.button('Review campaign documents').click(); await flush();
     view.button('Bread production · Example bakery · Publication greenhouse / example-bakery / 42').click(); await flush();
     view.root.querySelector<HTMLButtonElement>('[data-packet-focus^="open-"]')!.click(); await flush();
-    view.button('Review application channels').click(); await flush();
-    view.button('Review with Gmail').click(); await flush();
+    if (campaign) {
+      view.button('Review application channels').click(); await flush();
+      expect(companionInvoke).toHaveBeenCalledOnce();
+      view.button('Review with Gmail').click();
+    } else {
+      expect(view.root.querySelector('[data-packet-focus="review-delivery"]')).toBeNull();
+      view.button('Use packet for Gmail review').click();
+      expect(companionInvoke).not.toHaveBeenCalled();
+    }
+    await flush();
     expect(view.root.textContent).toContain('Selected campaign packet for Bread production.');
     (view.root.querySelector('#agent-account') as HTMLSelectElement).value = account.generation;
     edit(view.root, 'agent-recipient', 'hiring@example.org');
@@ -259,6 +275,7 @@ describe('goal agent session through the normal desktop shell', () => {
     view.button('Review application').click(); await flush();
     expect(view.root.textContent).toContain('To apply, send your CV to hiring@example.org.');
     expect(view.root.textContent).toContain('original.pdf');
+    expect(native.mock.calls.filter(([name]) => name === 'update_goal_agent_session')).toHaveLength(1);
     expect(native.mock.calls.some(([name]) => name.includes('send'))).toBe(false);
   });
 

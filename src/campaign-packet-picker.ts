@@ -200,7 +200,7 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
     }
     packet = createNativeCampaignPacket({
       context: selected, announce: options.announce, onReviewEmail: options.onReviewEmail, call,
-      onReviewDelivery: options.mountDelivery ? receipt => {
+      onReviewDelivery: selected.campaignId && options.mountDelivery ? receipt => {
         if (disposed || !packet || delivery) return;
         packet.unmount();
         delivery = options.mountDelivery!(host, receipt, () => {
