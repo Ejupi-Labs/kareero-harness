@@ -314,7 +314,7 @@ impl Reason {
                 "The cited evidence does not establish this condition and comparison."
             }
             Self::UnverifiedPublicationIdentity => {
-                "The browser observation has an unverified publication identity."
+                "The observed publication has an unverified identity."
             }
         }
     }
@@ -1047,7 +1047,7 @@ pub(crate) fn evaluate<B: MatchingBinding>(
         return Err(EvaluationError::RejectedProposal);
     }
     let mut holds = Vec::new();
-    if observation.is_some_and(|source| source.transport.is_some()) {
+    if observation.is_some_and(|source| !source.has_adoptable_identity()) {
         holds.push(Reason::UnverifiedPublicationIdentity);
     }
     if !plan.has_all_facts(facts) {

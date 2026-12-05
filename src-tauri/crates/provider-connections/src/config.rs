@@ -152,23 +152,10 @@ fn bind_secret(tx: &Transaction<'_>, owner: &str, reference: &SecretRef) -> Resu
 impl ProviderStore {
     /// Settings may show the explicit recovery action without creating state.
     pub fn read_catalog_state(path: &Path) -> Result<CatalogState> {
-        Self::read_snapshot(path)?;
-        if !path.exists() {
-            return Ok(CatalogState::CurrentOrAbsent);
-        }
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let db = Connection::open_with_flags(path, flags).map_err(|_| Failure::Unavailable)?;
-        let version: i64 = db
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .map_err(|_| Failure::Unavailable)?;
-        let app_id: i64 = db
-            .pragma_query_value(None, "application_id", |r| r.get(0))
-            .map_err(|_| Failure::Unavailable)?;
-        match (version, app_id) {
-            (1, 1263551566) => Ok(CatalogState::LegacyReconnectionRequired),
-            (2, 1263551566) => Ok(CatalogState::CurrentOrAbsent),
+        let (_, version) = Self::catalog_snapshot(path)?;
+        match version {
+            Some(1) => Ok(CatalogState::LegacyReconnectionRequired),
+            None | Some(2) => Ok(CatalogState::CurrentOrAbsent),
             _ => Err(Failure::Unavailable),
         }
     }
@@ -315,12 +302,18 @@ impl ProviderStore {
     /// Settings uses this read-only entry point: it never creates a database or
     /// opens the system vault simply because the user viewed the page.
     pub fn read_snapshot(path: &Path) -> Result<Vec<ConnectionStatus>> {
+        Self::catalog_snapshot(path).map(|(statuses, _)| statuses)
+    }
+
+    fn catalog_snapshot(path: &Path) -> Result<(Vec<ConnectionStatus>, Option<i64>)> {
         if !path.is_absolute() || path.parent().is_none() {
             return Err(Failure::InvalidInput);
         }
         let metadata = match std::fs::symlink_metadata(path) {
             Ok(value) => value,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((Vec::new(), None));
+            }
             Err(_) => return Err(Failure::Unavailable),
         };
         if !metadata.is_file() || metadata.file_type().is_symlink() {
@@ -370,7 +363,7 @@ impl ProviderStore {
                 status.state = "unavailable";
             }
         }
-        Ok(statuses)
+        Ok((statuses, Some(version)))
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -986,6 +979,7 @@ mod tests {
         };
         let before = names();
         assert!(ProviderStore::read_snapshot(&path).is_err());
+        assert!(ProviderStore::read_catalog_state(&path).is_err());
         assert_eq!(names(), before);
     }
 }

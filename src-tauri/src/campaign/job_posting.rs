@@ -18,6 +18,44 @@ pub(super) struct Summary {
     fetched_url: Option<String>,
 }
 
+impl Summary {
+    pub(super) fn matches_observation(
+        &self,
+        source_url: &str,
+        id: Uuid,
+        observation: &OfficialObservation,
+    ) -> bool {
+        let Ok(url) = reqwest::Url::parse(source_url) else {
+            return false;
+        };
+        let Some(host) = approved_source_host(&url) else {
+            return false;
+        };
+        let mut fetched_url = url.clone();
+        fetched_url.set_fragment(None);
+        self.fetched_url
+            .as_ref()
+            .is_none_or(|value| value == fetched_url.as_str())
+            && self.identity_scope == "source_url_only"
+            && self.organization_binding == "unverified"
+            && observation.identity.authority == "job_posting_url_only"
+            && observation.identity.tenant == host
+            && observation.identity.posting_id
+                == format!("{:x}", Sha256::digest(source_url.as_bytes()))
+            && observation.source_url == source_url
+            && observation.api_url == source_url
+            && observation.verification_id == id
+            && observation.title == self.title
+            && observation.organization.is_none()
+            && observation.location.is_none()
+            && observation.observed_at == self.observed_at
+            && observation.response_sha256 == self.response_sha256
+            && observation.content_sha256 == self.content_sha256
+            && observation.transport.is_none()
+            && observation.validate()
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct PrivateChannels {
@@ -49,18 +87,21 @@ impl PrivateChannels {
     }
 }
 
+fn approved_source_host(url: &reqwest::Url) -> Option<&str> {
+    let host = url.host_str()?;
+    (url.scheme() == "https"
+        && host.parse::<std::net::IpAddr>().is_err()
+        && host.contains('.')
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none())
+    .then_some(host)
+}
+
 pub(super) fn request(source_url: &str, allowed_hosts: &[String]) -> Result<ReadRequest> {
     let url = reqwest::Url::parse(source_url).map_err(|_| Error::InvalidRequest)?;
-    let host = url.host_str().ok_or(Error::InvalidRequest)?;
-    if url.scheme() != "https"
-        || host.parse::<std::net::IpAddr>().is_ok()
-        || !host.contains('.')
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some()
-        || allowed_hosts.len() != 1
-        || allowed_hosts[0] != host
-    {
+    let host = approved_source_host(&url).ok_or(Error::InvalidRequest)?;
+    if allowed_hosts.len() != 1 || allowed_hosts[0] != host {
         return Err(Error::InvalidRequest);
     }
     Ok(ReadRequest {

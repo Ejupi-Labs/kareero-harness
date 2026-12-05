@@ -48,3 +48,9 @@ Unknown fields and enum values are rejected. Unavailable capabilities fail close
 ## Subscription adapter candidate
 
 GitHub Copilot's official SDK documents an `empty` client mode that excludes ambient operating-system tools, skills and plugins unless explicitly enabled. A Copilot adapter must use that mode, register no tools, use a user-selected official runtime and verify its version and actual authentication method. It must not infer the effective billing route from the selected label. Environment tokens or BYOK credentials must not silently override the account. Per-call output limits, cancellation, bounded structured output and native session ownership remain mandatory; if the official SDK cannot enforce them for the chosen account/model, the route stays unavailable. No personal account or paid inference is needed for synthetic protocol tests. The evidence and limits are [GitHub's multi-tenancy guide](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/multi-tenancy) and [authentication guide](https://docs.github.com/en/copilot/how-tos/copilot-sdk/auth/authenticate).
+
+Catalog readback takes the reported recovery state from the same verified
+read-only snapshot used to inspect the catalog records. An absent catalog
+continues to report current or absent. Invalid files or disallowed sidecars
+leave the read unavailable without creating or changing files. Verify missing,
+current and legacy catalogs and the existing refusal case for a WAL sidecar.
