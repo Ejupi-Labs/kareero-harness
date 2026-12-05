@@ -36,3 +36,21 @@ To remove the local connection and its stored key, use its ID and current genera
 After an interrupted operation, use `"$helper" status --store "$store"`. Inspect the current connections before acknowledging an unresolved request with `"$helper" acknowledge --store "$store" --request-id REQUEST_ID`. Start another change only after reviewing the outcome.
 
 On Linux, if you roll back to an older Kareero without the terminal helper, verify the newer archive against its published SHA-256 again. Extract a fresh copy and run `./linux_install.py rollback` from the extracted directory to select the retained release with the helper. Your catalog and existing credential stay with your profile across both switches.
+
+## Windows Chrome browser session
+
+The Windows package reuses its verified installed CLI launcher as the registered Native Messaging host. Install **Kareero Companion** and pair once using the expected extension ID shown in Chrome. Run these commands from the installed program directory.
+
+```powershell
+.\kareero-cli.exe browser-session status
+.\kareero-cli.exe browser-session pair EXTENSION_ID
+.\kareero-cli.exe browser-session goals
+.\kareero-cli.exe browser-session read GOAL_ID https://jobs.example
+.\kareero-cli.exe browser-session read GOAL_ID https://jobs.example https://jobs.example/jobs/one
+.\kareero-cli.exe browser-session receipt OPERATION_ID
+.\kareero-cli.exe browser-session unpair EXTENSION_ID
+```
+
+Read either the current listing page or an exact visible destination on the same origin. After reviewing the printed goal and site, confirm in the CLI and choose **Attach this tab** in the extension popup. A verified result is stored locally against the goal and its observation ID. It can be read after closing Chrome. The receipt is separate from the ordinary listing inbox and campaign adoption. Unpair removes an unchanged registration for this host and leaves saved observations available.
+
+The CLI supports same-origin navigation and bounded visible listing observations. This path does not invoke a model or move application data. A Chrome profile without an approved installed pairing cannot attach. [Native session specification](../../specs/browser-session-host/spec.md)
