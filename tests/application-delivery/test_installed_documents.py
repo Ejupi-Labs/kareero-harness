@@ -113,6 +113,11 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(observed, [{"stage":"cancel_picker","point":"dialog_unavailable","failure":"expected_native_dialog_missing",
                                     "feedback":"CANCELLED_OR_UNAVAILABLE","visibleOwned":False,"eligibleWindows":0,
                                     "uia":"NOT_SEEN","ownedWindow":False}])
+        request = {"stage":"cancel_picker","point":"action_requested","action":"WIN32_BUTTON",
+                   "failure":"dialog_action_unconfirmed","dismissalObserved":None,"nativeButton":True,"uiaButtonCount":0}
+        (self.root / "chooser-checkpoint.json").write_text(json.dumps([request]), encoding="utf-8")
+        observed = launch_diagnostics({}, self.root)["choosers"]
+        self.assertEqual(observed, [{key:value for key, value in request.items() if value is not None}])
 
     def test_interrupted_final_receipt_preserves_checkpoint_without_certifying_success(self):
         checkpoint = {"stage":"imported_PDF", "observed":{"imported_PDF":"PASS"}}

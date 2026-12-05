@@ -12,6 +12,7 @@ public static class InstalledWindow
     static extern bool OpenProcessToken(IntPtr process, uint access, out SafeAccessTokenHandle token);
     [DllImport("user32")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flag);
     [DllImport("user32")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32")] static extern IntPtr GetForegroundWindow();
@@ -25,6 +26,11 @@ public static class InstalledWindow
     delegate bool WindowVisitor(IntPtr hwnd, IntPtr context);
     [DllImport("user32", SetLastError = true)]
     static extern bool EnumWindows(WindowVisitor visitor, IntPtr context);
+    [DllImport("user32")] static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+    [DllImport("user32")] static extern IntPtr GetParent(IntPtr hwnd);
+    [DllImport("user32", SetLastError = true)]
+    static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam,
+        uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32", SetLastError = true)]
     static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
 
@@ -134,6 +140,27 @@ public static class InstalledWindow
         }, IntPtr.Zero)) throw new Win32Exception();
         result.Candidates = eligible.ToArray();
         return result;
+    }
+
+    public static IntPtr ChooserButton(IntPtr dialog, IntPtr owner, int pid, int id)
+    {
+        if ((id != 1 && id != 2) || !IsVisibleOwnedDialog(dialog, owner, pid)) return IntPtr.Zero;
+        IntPtr button = GetDlgItem(dialog, id);
+        if (!HasOwner(button, pid) || GetParent(button) != dialog || !IsWindowVisible(button) || !IsWindowEnabled(button))
+            return IntPtr.Zero;
+        var type = new StringBuilder(32);
+        return GetClassName(button, type, type.Capacity) != 0 && String.Equals(type.ToString(), "Button", StringComparison.OrdinalIgnoreCase)
+            ? button : IntPtr.Zero;
+    }
+
+    public static void ClickChooserButton(IntPtr dialog, IntPtr owner, int pid, int id, IntPtr expected)
+    {
+        if (expected == IntPtr.Zero || ChooserButton(dialog, owner, pid, id) != expected)
+            throw new InvalidOperationException("Native chooser button binding changed.");
+        UIntPtr result;
+        // BM_CLICK operates on the Button itself. The caller still observes dismissal.
+        if (SendMessageTimeout(expected, 0x00F5, IntPtr.Zero, IntPtr.Zero, 3, 3000, out result) == IntPtr.Zero)
+            throw new Win32Exception();
     }
 
     public static IntPtr Main(Process app)

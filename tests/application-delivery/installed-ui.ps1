@@ -317,7 +317,7 @@ function Choose-Original([string]$Path,[switch]$Cancel) {
     $picker = [ordered]@{
         stage=$stage; point='choose_invocation'; failure=$null; feedback='NOT_READ'; ownedWindow=$false
         dialogClass=$false; caption=$false; recognizedDialog=$false; eligibleWindows=0
-        visibleOwned=$false; foreground=$null; uia='NOT_SEEN'
+        visibleOwned=$false; foreground=$null; uia='NOT_SEEN'; action=$null; dismissalObserved=$null
     }
     $choosers.Add($picker)
     Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
@@ -382,23 +382,63 @@ function Choose-Original([string]$Path,[switch]$Cancel) {
         $picker.point = 'dialog_bound'
         $picker.foreground = [InstalledWindow]::IsForeground($hwnd)
         Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
-        $reason = 'dialog_control'
-        $buttons = $dialog.FindAll($scope::Descendants, [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::Button))
-        if ($Cancel) {
-            $dismiss = @($buttons | Where-Object { $_.Current.AutomationId -ceq '2' -and $_.Current.Name -ceq 'Cancel' -and $_.Current.IsEnabled })
-            if ($dismiss.Count -ne 1) { throw 'Native Cancel control unavailable.' }
-            $dismiss[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-            $picker.point = 'cancel_returned'
-        } else {
+        if (!$Cancel) {
+            $reason = 'filename_control'
             $edits = $dialog.FindAll($scope::Descendants, [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::Edit))
-            $field = @($edits | Where-Object { $_.Current.Name.TrimEnd(':') -ceq 'File name' })
+            $field = @($edits | Where-Object {
+                $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and $_.Current.Name.Trim().TrimEnd(':').Trim() -ceq 'File name'
+            })
             if ($field.Count -ne 1) { throw 'File name field unavailable in the English QA account.' }
-            $field[0].GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Path)
-            $confirm = @($buttons | Where-Object { $_.Current.AutomationId -ceq '1' -and $_.Current.IsEnabled })
-            if ($confirm.Count -ne 1) { throw 'Native file-open control unavailable.' }
-            $confirm[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-            $picker.point = 'open_returned'
+            $value = $field[0].GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+            $value.SetValue($Path)
+            if ($value.Current.Value -ine $Path) { throw 'File name field did not retain the selected path.' }
+            $picker.point = 'filename_verified'
+            Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
         }
+        $reason = 'dialog_control_lookup'
+        $id = if ($Cancel) { 2 } else { 1 }
+        $label = if ($Cancel) { 'Cancel' } else { 'Open' }
+        $pattern = $null
+        $matches = @()
+        $deadline = [DateTime]::UtcNow.AddSeconds(3)
+        do {
+            $nativeButton = [InstalledWindow]::ChooserButton($hwnd,$mainHwnd,$proc.Id,$id)
+            try {
+                $buttons = $dialog.FindAll($scope::Descendants, [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::Button))
+                $matches = @($buttons | Where-Object {
+                    $info = $_.Current
+                    $info.IsEnabled -and !$info.IsOffscreen -and
+                        ($info.Name.Trim().Replace('&','') -ceq $label -or
+                            ($nativeButton -ne [IntPtr]::Zero -and [IntPtr]$info.NativeWindowHandle -eq $nativeButton))
+                })
+                if ($matches.Count -eq 1) {
+                    $null = $matches[0].TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)
+                }
+            } catch { $picker['uiaButtonUnavailable'] = $true }
+            if ($pattern) { break }
+            Start-Sleep -Milliseconds 125
+        } while ([DateTime]::UtcNow -lt $deadline)
+        $picker['nativeButton'] = $nativeButton -ne [IntPtr]::Zero
+        $picker['uiaButtonCount'] = [Math]::Min(2,$matches.Count)
+        $picker.action = if ($pattern) { 'UIA_INVOKE' } elseif ($hostedUia -and $picker.nativeButton) { 'WIN32_BUTTON' } else { 'UNAVAILABLE' }
+        $picker.point = 'button_observed'
+        Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
+        if ($picker.action -ceq 'UNAVAILABLE') { throw 'No verified native chooser action was available.' }
+        if (![InstalledWindow]::IsVisibleOwnedDialog($hwnd,$mainHwnd,$proc.Id)) { throw 'Native file chooser binding changed.' }
+        $reason = 'dialog_action_unconfirmed'
+        $picker.point = 'action_requested'
+        Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
+        if ($pattern) { $pattern.Invoke() }
+        else { [InstalledWindow]::ClickChooserButton($hwnd,$mainHwnd,$proc.Id,$id,$nativeButton) }
+        $picker.point = if ($Cancel) { 'cancel_returned' } else { 'open_returned' }
+        Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
+        $reason = 'dialog_dismissal_not_observed'
+        $deadline = [DateTime]::UtcNow.AddSeconds(6)
+        do {
+            if (![InstalledWindow]::IsVisibleOwnedDialog($hwnd,$mainHwnd,$proc.Id)) { $picker.dismissalObserved = $true; break }
+            Start-Sleep -Milliseconds 125
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if (!$picker.dismissalObserved) { throw 'The verified file chooser did not dismiss after the single action.' }
         Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
     } catch {
         $original = $_

@@ -73,23 +73,26 @@ def launch_diagnostics(final, evidence):
         projected.append(item)
     chooser_values = {
         "point":("choose_invocation", "choose_returned", "native_window_observed", "dialog_unavailable", "dialog_bound",
-                 "cancel_returned", "open_returned"),
+                 "filename_verified", "button_observed", "action_requested", "cancel_returned", "open_returned"),
         "failure":("choose_invocation", "native_dialog_enumeration", "multiple_visible_dialogs", "dialog_foreground_not_observed",
                    "dialog_uia_not_bound", "dialog_not_visible", "expected_native_dialog_missing", "dialog_binding_changed",
-                   "dialog_control"),
+                   "dialog_control", "filename_control", "dialog_control_lookup", "dialog_action_unconfirmed",
+                   "dialog_dismissal_not_observed"),
         "feedback":("NOT_READ", "APP_WINDOW_UNAVAILABLE", "CANCELLED_OR_UNAVAILABLE", "CANCELLED", "INSPECTION_UNAVAILABLE",
                     "CHOICE_PENDING", "NO_KNOWN_FEEDBACK"),
         "uia":("NOT_SEEN", "UNAVAILABLE", "BOUND"),
+        "action":("UIA_INVOKE", "WIN32_BUTTON", "UNAVAILABLE"),
     }
     dialogs = []
     for row in (choosers[:3] if isinstance(choosers, list) else []):
         if not isinstance(row, dict) or row.get("stage") not in ("cancel_picker", "choose_PDF", "choose_DOCX", "import_originals"):
             continue
         dialog = {"stage":row["stage"]} | facts(row, ("visibleOwned", "foreground", "ownedWindow", "dialogClass", "caption",
-                                                      "recognizedDialog"))
+                                                      "recognizedDialog", "nativeButton", "uiaButtonUnavailable", "dismissalObserved"))
         dialog.update({key:row[key] for key, allowed in chooser_values.items() if row.get(key) in allowed})
-        if type(row.get("eligibleWindows")) is int and 0 <= row["eligibleWindows"] <= 2:
-            dialog["eligibleWindows"] = row["eligibleWindows"]
+        for field in ("eligibleWindows", "uiaButtonCount"):
+            if type(row.get(field)) is int and 0 <= row[field] <= 2:
+                dialog[field] = row[field]
         dialogs.append(dialog)
     cleanup = final.get("cleanup")
     return {"seat":seat, "launches":projected, "choosers":dialogs,
