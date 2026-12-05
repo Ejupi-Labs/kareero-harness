@@ -1,4 +1,7 @@
-use crate::{Error, Registration, RegistrationState, Result, Scheduler, WORKER_ARGUMENT};
+use crate::{
+    BootstrapFailure, BootstrapStage, Error, Registration, RegistrationState, Result, Scheduler,
+    WORKER_ARGUMENT,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -24,7 +27,11 @@ impl<'a> WindowsScheduler<'a> {
         Self { profile_identifier }
     }
 
-    fn call(&self, action: Action, expected: Option<&Registration>) -> Result<Reply> {
+    fn call<T: serde::de::DeserializeOwned>(
+        &self,
+        action: Action,
+        expected: Option<&Registration>,
+    ) -> std::result::Result<T, BootstrapStage> {
         let request = Request {
             action,
             profile_identifier: self.profile_identifier,
@@ -32,56 +39,68 @@ impl<'a> WindowsScheduler<'a> {
             executable: expected.map(|registration| registration.worker.executable.as_path()),
             worker_argument: WORKER_ARGUMENT,
         };
-        let bytes = serde_json::to_vec(&request).map_err(|_| Error::SchedulerUnavailable)?;
+        let bytes = serde_json::to_vec(&request).map_err(|_| BootstrapStage::SchedulerRequest)?;
         if bytes.len() > 3500 {
-            return Err(Error::InstallationUnavailable);
+            return Err(BootstrapStage::SchedulerRequest);
         }
-        let script = SCRIPT
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>();
-        let mut child = Command::new(system_powershell()?)
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-EncodedCommand",
-                &STANDARD.encode(script),
-            ])
-            .creation_flags(NO_WINDOW)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| Error::SchedulerUnavailable)?;
-        let wrote = child
-            .stdin
-            .take()
-            .is_some_and(|mut input| input.write_all(&bytes).is_ok());
-        let deadline = Instant::now() + Duration::from_secs(8);
-        if wrote {
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) => {
-                        let output = child
-                            .wait_with_output()
-                            .map_err(|_| Error::SchedulerUnavailable)?;
-                        if !output.status.success() || output.stdout.len() > 512 {
-                            return Err(Error::SchedulerUnavailable);
-                        }
-                        return serde_json::from_slice(&output.stdout)
-                            .map_err(|_| Error::SchedulerUnavailable);
+        powershell_reply(SCRIPT, &bytes, Duration::from_secs(8))
+    }
+}
+
+fn powershell_reply<T: serde::de::DeserializeOwned>(
+    script: &str,
+    bytes: &[u8],
+    timeout: Duration,
+) -> std::result::Result<T, BootstrapStage> {
+    let script = script
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    let mut child = Command::new(system_powershell().map_err(|_| BootstrapStage::SchedulerLaunch)?)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            &STANDARD.encode(script),
+        ])
+        .creation_flags(NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| BootstrapStage::SchedulerLaunch)?;
+    let wrote = child
+        .stdin
+        .take()
+        .is_some_and(|mut input| input.write_all(bytes).is_ok());
+    let deadline = Instant::now() + timeout;
+    let failure = if wrote {
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    let output = child
+                        .wait_with_output()
+                        .map_err(|_| BootstrapStage::SchedulerWait)?;
+                    if !output.status.success() {
+                        return Err(BootstrapStage::SchedulerExit);
                     }
-                    Ok(None) if Instant::now() < deadline => {
-                        thread::sleep(Duration::from_millis(25))
+                    if output.stdout.len() > 512 {
+                        return Err(BootstrapStage::SchedulerReply);
                     }
-                    _ => break,
+                    return serde_json::from_slice(&output.stdout)
+                        .map_err(|_| BootstrapStage::SchedulerReply);
                 }
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
+                Ok(None) => break BootstrapStage::SchedulerTimeout,
+                Err(_) => break BootstrapStage::SchedulerWait,
             }
         }
-        let _ = child.kill();
-        let _ = child.wait();
-        Err(Error::SchedulerUnavailable)
-    }
+    } else {
+        BootstrapStage::SchedulerInput
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(failure)
 }
 
 fn system_powershell() -> Result<PathBuf> {
@@ -124,11 +143,31 @@ enum Reply {
     Missing,
     Foreign,
     Unavailable,
+    AccessDenied,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Observation {
+    Simple(Reply),
+    Owned {
+        status: RegistrationState,
+        #[serde(rename = "lastResult")]
+        last_result: u32,
+    },
+}
+
+fn launcher_error(stage: BootstrapStage) -> Error {
+    if stage == BootstrapStage::SchedulerRequest {
+        Error::InstallationUnavailable
+    } else {
+        Error::SchedulerUnavailable
+    }
 }
 
 impl WindowsScheduler<'_> {
     fn change(&self, action: Action, expected: &Registration) -> Result<()> {
-        match self.call(action, Some(expected))? {
+        match self.call(action, Some(expected)).map_err(launcher_error)? {
             Reply::Ok => Ok(()),
             Reply::Foreign => Err(Error::ForeignRegistration),
             _ => Err(Error::SchedulerUnavailable),
@@ -138,13 +177,17 @@ impl WindowsScheduler<'_> {
 
 impl Scheduler for WindowsScheduler<'_> {
     fn observe(&self, expected: Option<&Registration>) -> Result<RegistrationState> {
-        Ok(match self.call(Action::Observe, expected)? {
-            Reply::Owned => RegistrationState::Owned,
-            Reply::OwnedDisabled => RegistrationState::OwnedDisabled,
-            Reply::Missing => RegistrationState::Missing,
-            Reply::Foreign => RegistrationState::Foreign,
-            Reply::Unavailable | Reply::Ok => RegistrationState::Unavailable,
-        })
+        self.observation(expected)
+            .map(|(state, _)| state)
+            .map_err(launcher_error)
+    }
+
+    fn observation(
+        &self,
+        expected: Option<&Registration>,
+    ) -> std::result::Result<(RegistrationState, Option<BootstrapFailure>), BootstrapStage> {
+        self.call::<Observation>(Action::Observe, expected)?
+            .into_state()
     }
 
     fn create(&self, desired: &Registration) -> Result<()> {
@@ -158,6 +201,65 @@ impl Scheduler for WindowsScheduler<'_> {
     fn start(&self, expected: &Registration) -> Result<()> {
         self.change(Action::Start, expected)
     }
+}
+
+impl Observation {
+    fn into_state(
+        self,
+    ) -> std::result::Result<(RegistrationState, Option<BootstrapFailure>), BootstrapStage> {
+        let state = match self {
+            Observation::Owned {
+                status: state @ (RegistrationState::Owned | RegistrationState::OwnedDisabled),
+                last_result,
+            } => return Ok((state, crate::from_task_result(last_result))),
+            Observation::Simple(Reply::Owned) => RegistrationState::Owned,
+            Observation::Simple(Reply::OwnedDisabled) => RegistrationState::OwnedDisabled,
+            Observation::Simple(Reply::Missing) => RegistrationState::Missing,
+            Observation::Simple(Reply::Foreign) => RegistrationState::Foreign,
+            Observation::Simple(Reply::Unavailable) => RegistrationState::Unavailable,
+            Observation::Simple(Reply::AccessDenied) => {
+                return Err(BootstrapStage::SchedulerAccessDenied);
+            }
+            _ => return Err(BootstrapStage::SchedulerReply),
+        };
+        Ok((state, None))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn powershell_timeout_exit_and_reply_are_distinct() {
+    let response = |script: &str, timeout: Duration| {
+        powershell_reply::<Observation>(script, b"{}", timeout).and_then(Observation::into_state)
+    };
+    let bound = Duration::from_secs(8);
+    assert_eq!(
+        response("Start-Sleep -Seconds 10", Duration::from_millis(50)),
+        Err(BootstrapStage::SchedulerTimeout)
+    );
+    assert_eq!(
+        response("exit 7", bound),
+        Err(BootstrapStage::SchedulerExit)
+    );
+    assert_eq!(
+        response("'unknown_reply'", bound),
+        Err(BootstrapStage::SchedulerReply)
+    );
+    assert_eq!(
+        response(r#"'"access_denied"'"#, bound),
+        Err(BootstrapStage::SchedulerAccessDenied)
+    );
+    let failure = BootstrapStage::Lease.exit_code(Duration::from_millis(95));
+    let script = format!(r#"'{{"status":"owned","lastResult":{failure}}}'"#);
+    let (state, detail) = response(&script, bound).unwrap();
+    assert_eq!(state, RegistrationState::Owned);
+    assert_eq!(detail.unwrap().stage, BootstrapStage::Lease);
+    assert_eq!(detail.unwrap().elapsed_ms, 95);
+    let script = script.replace("owned", "foreign");
+    assert_eq!(
+        response(&script, bound),
+        Err(BootstrapStage::SchedulerReply)
+    );
 }
 
 #[cfg(test)]

@@ -1584,20 +1584,22 @@ pub fn execute_installed_launcher(input: impl Read) -> std::result::Result<Value
 
 /// Entry for the installed desktop binary's headless sign-in mode.
 #[cfg(windows)]
-pub fn run_installed_sign_in_worker() -> Result<()> {
-    let local = dirs::data_local_dir().ok_or(Error::StoreUnavailable)?;
-    let program = std::env::current_exe().map_err(|_| Error::StoreUnavailable)?;
+pub fn run_installed_sign_in_worker() -> std::result::Result<(), campaign_launcher::BootstrapStage>
+{
+    use campaign_launcher::BootstrapStage as Stage;
+    let local = dirs::data_local_dir().ok_or(Stage::LocalDirectory)?;
+    let program = std::env::current_exe().map_err(|_| Stage::Executable)?;
     let worker =
-        kareero_setup::installed_worker(&program, &local).map_err(|_| Error::ReviewUnavailable)?;
+        kareero_setup::installed_worker(&program, &local).map_err(|_| Stage::InstalledRelease)?;
     let identifier = env!("KAREERO_DESKTOP_IDENTIFIER");
     let root = local.join(identifier);
     let scheduler = campaign_launcher::windows::WindowsScheduler::new(identifier);
-    let managed = match campaign_launcher::enter(&root, &scheduler, &worker, now()) {
+    let managed = match campaign_launcher::enter_with_outcome(&root, &scheduler, &worker, now()) {
         Ok(managed) => managed,
-        Err(campaign_launcher::Error::Busy | campaign_launcher::Error::StaleReview) => {
+        Err((_, campaign_launcher::Error::Busy | campaign_launcher::Error::StaleReview)) => {
             return Ok(());
         }
-        Err(_) => return Err(Error::StoreUnavailable),
+        Err((stage, _)) => return Err(stage),
     };
     tauri::async_runtime::block_on(worker::serve_installed(
         &root,
@@ -1605,6 +1607,7 @@ pub fn run_installed_sign_in_worker() -> Result<()> {
         |expected| kareero_setup::worker_still_active(expected, &local),
         |work| production_discovery(&root, work),
     ))
+    .map_err(|_| Stage::WorkerLoop)
 }
 
 /// Use the configured native connector after the caller has reserved an occurrence.

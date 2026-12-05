@@ -70,6 +70,50 @@ fn opt_in(root: &Path, os: &FixtureScheduler, installed: &InstalledWorker) -> Re
 }
 
 #[test]
+fn bootstrap_distinguishes_an_unavailable_lock_unreadable_activity_and_unrelated_exit_codes() {
+    use std::time::Duration;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let scheduler = FixtureScheduler::default();
+    let active = worker(root, "a");
+    assert_eq!(
+        enter_with_outcome(root, &scheduler, &active, 4).err(),
+        Some((BootstrapStage::ControlLock, Error::StoreUnavailable))
+    );
+    opt_in(root, &scheduler, &active).unwrap();
+    fs::write(root.join(ACTIVITY), b"malformed").unwrap();
+    assert_eq!(
+        enter_with_outcome(root, &scheduler, &active, 5).err(),
+        Some((BootstrapStage::ActivityRead, Error::StoreUnavailable))
+    );
+    assert!(!running(root).unwrap());
+    fs::remove_file(root.join(ACTIVITY)).unwrap();
+    let live = enter_with_outcome(root, &scheduler, &active, 6).unwrap();
+    assert!(status(root, &scheduler, |_| true).unwrap().running);
+    live.drained(7).unwrap();
+    let ended = status(root, &scheduler, |_| true).unwrap();
+    assert!(!ended.running);
+    assert_eq!(ended.activity.last_stop, Some(7));
+    assert!(
+        serde_json::to_value(ended)
+            .unwrap()
+            .get("lastWorkerFailure")
+            .is_none()
+    );
+    let result = BootstrapStage::ActivityRead.exit_code(Duration::from_secs(120)) as u32;
+    assert_eq!(
+        from_task_result(result),
+        Some(BootstrapFailure {
+            stage: BootstrapStage::ActivityRead,
+            elapsed_ms: u16::MAX
+        })
+    );
+    for ordinary in [0_u32, 1, 0x41301, 0x80070005, 0x4bff0001] {
+        assert_eq!(from_task_result(ordinary), None);
+    }
+}
+
+#[test]
 fn opt_in_has_distinct_registration_lease_pause_and_last_execution() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

@@ -58,10 +58,12 @@ fn main() {
         {
             let code = if arguments.next().is_some() {
                 2
-            } else if kareero_lib::campaign::run_installed_sign_in_worker().is_ok() {
-                0
             } else {
-                1
+                let entered = std::time::Instant::now();
+                match kareero_lib::campaign::run_installed_sign_in_worker() {
+                    Ok(()) => 0,
+                    Err(stage) => stage.exit_code(entered.elapsed()),
+                }
             };
             std::process::exit(code);
         }

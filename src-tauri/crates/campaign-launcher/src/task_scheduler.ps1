@@ -93,8 +93,9 @@ function Invoke-Launcher {
     if ($request.action -eq 'observe') {
         if ($null -eq $task) { return 'missing' }
         if (!$owned) { return 'foreign' }
-        if (!$task.Enabled) { return 'owned_disabled' }
-        return 'owned'
+        $status = if ($task.Enabled) { 'owned' } else { 'owned_disabled' }
+        try { return @{status=$status;lastResult=([long]$task.LastTaskResult -band 4294967295L)} }
+        catch { return $status }
     }
     if ($request.action -eq 'create') {
         if ($null -ne $task) { return 'foreign' }
@@ -134,5 +135,12 @@ function Invoke-Launcher {
 }
 
 try { $reply = Invoke-Launcher }
-catch { $reply = 'unavailable' }
+catch {
+    $reply = 'unavailable'
+    $exception = $_.Exception
+    while ($null -ne $exception) {
+        if ($exception.HResult -eq -2147024891) { $reply = 'access_denied'; break }
+        $exception = $exception.InnerException
+    }
+}
 [Console]::WriteLine( (ConvertTo-Json -Compress -InputObject $reply) )

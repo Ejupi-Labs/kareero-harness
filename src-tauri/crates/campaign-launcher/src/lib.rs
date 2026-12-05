@@ -8,8 +8,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod bootstrap;
 #[cfg(windows)]
 pub mod windows;
+pub use bootstrap::{BootstrapFailure, BootstrapStage, from_task_result};
 
 const CONTROL: &str = "campaign-launcher-control.lock";
 const STATE: &str = "campaign-launcher.json";
@@ -53,6 +55,14 @@ pub enum RegistrationState {
 
 pub trait Scheduler {
     fn observe(&self, expected: Option<&Registration>) -> Result<RegistrationState>;
+    fn observation(
+        &self,
+        expected: Option<&Registration>,
+    ) -> std::result::Result<(RegistrationState, Option<BootstrapFailure>), BootstrapStage> {
+        self.observe(expected)
+            .map(|state| (state, None))
+            .map_err(|_| BootstrapStage::SchedulerUnavailable)
+    }
     fn create(&self, desired: &Registration) -> Result<()>;
     fn remove(&self, expected: &Registration) -> Result<()>;
     fn start(&self, expected: &Registration) -> Result<()>;
@@ -111,6 +121,8 @@ pub struct Status {
     pub configured: bool,
     pub installed_release_current: bool,
     pub running: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_worker_failure: Option<BootstrapFailure>,
     pub activity: Activity,
 }
 
@@ -289,18 +301,15 @@ fn state(root: &Path) -> Result<State> {
     state_file(root, STATE)
 }
 
-fn observe(os: &impl Scheduler, expected: Option<&Registration>) -> RegistrationState {
-    os.observe(expected)
-        .unwrap_or(RegistrationState::Unavailable)
-}
-
 pub fn status(
     root: &Path,
     os: &impl Scheduler,
     is_current: impl Fn(&InstalledWorker) -> bool,
 ) -> Result<Status> {
     let state = state(root)?;
-    let registration = observe(os, state.registration.as_ref());
+    let (registration, last_worker_failure) = os
+        .observation(state.registration.as_ref())
+        .unwrap_or((RegistrationState::Unavailable, None));
     let running = running(root)?;
     let installed_release_current = state
         .registration
@@ -315,6 +324,7 @@ pub fn status(
             && installed_release_current,
         installed_release_current,
         running,
+        last_worker_failure,
         activity: state_file(root, ACTIVITY)?,
     })
 }
@@ -505,20 +515,48 @@ pub fn enter(
     worker: &InstalledWorker,
     at: i64,
 ) -> Result<ManagedWorker> {
-    let _control = lock(root, CONTROL, false)?;
-    let current = state(root)?;
-    let registration = current.registration.ok_or(Error::StaleReview)?;
+    enter_with_outcome(root, os, worker, at).map_err(|(_, error)| error)
+}
+
+pub fn enter_with_outcome(
+    root: &Path,
+    os: &impl Scheduler,
+    worker: &InstalledWorker,
+    at: i64,
+) -> std::result::Result<ManagedWorker, (BootstrapStage, Error)> {
+    use BootstrapStage as Stage;
+    let _control = lock(root, CONTROL, false).map_err(|e| (Stage::ControlLock, e))?;
+    let current = state(root).map_err(|e| (Stage::DeviceState, e))?;
+    let registration = current
+        .registration
+        .ok_or((Stage::DeviceState, Error::StaleReview))?;
     if current.intent != Intent::Enabled || &registration.worker != worker {
-        return Err(Error::StaleReview);
+        return Err((Stage::DeviceState, Error::StaleReview));
     }
-    if os.observe(Some(&registration))? != RegistrationState::Owned {
-        return Err(Error::SchedulerUnavailable);
+    let (observed, _) = os
+        .observation(Some(&registration))
+        .map_err(|stage| (stage, Error::SchedulerUnavailable))?;
+    match observed {
+        RegistrationState::Owned => (),
+        RegistrationState::Foreign => {
+            return Err((Stage::RegistrationForeign, Error::SchedulerUnavailable));
+        }
+        RegistrationState::Missing => {
+            return Err((Stage::RegistrationMissing, Error::SchedulerUnavailable));
+        }
+        RegistrationState::OwnedDisabled => {
+            return Err((Stage::RegistrationDisabled, Error::SchedulerUnavailable));
+        }
+        RegistrationState::Unavailable => {
+            return Err((Stage::SchedulerUnavailable, Error::SchedulerUnavailable));
+        }
     }
-    let lease = lock(root, LEASE, true)?;
-    let mut activity: Activity = state_file(root, ACTIVITY)?;
+    let lease = lock(root, LEASE, true).map_err(|e| (Stage::Lease, e))?;
+    let mut activity: Activity =
+        state_file(root, ACTIVITY).map_err(|e| (Stage::ActivityRead, e))?;
     activity.last_start = Some(at);
     activity.last_stop = None;
-    save(root, ACTIVITY, &activity)?;
+    save(root, ACTIVITY, &activity).map_err(|e| (Stage::ActivityWrite, e))?;
     Ok(ManagedWorker {
         root: root.into(),
         _lease: lease,
