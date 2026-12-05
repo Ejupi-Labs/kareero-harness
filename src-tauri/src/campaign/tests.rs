@@ -53,6 +53,101 @@ fn accept(_: &Path, _: &Plan) -> Result<()> {
 }
 
 #[test]
+fn distinct_gmail_employers_share_one_search_and_take_fair_turns() {
+    use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};
+
+    tauri::async_runtime::block_on(async {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let at = now();
+        let goal = Uuid::new_v4();
+        let campaign = Uuid::new_v4();
+        GoalStore::new(root)
+            .create_goal(crate::goals::CreateGoalInput {
+                id: goal.to_string(),
+                title: "Synthetic bakery goal".into(),
+                aim: None,
+            })
+            .unwrap();
+        let mut plan = review_input(
+            goal,
+            campaign,
+            "part-time baking",
+            "boards.greenhouse.io",
+            at,
+        );
+        plan.max_candidates = 3;
+        plan.matching = Some(stored(&json!({
+            "criteria":[{"key":"hours","label":"Weekly hours","mode":"required","rule":{"kind":"offer",
+                "phrases":[{"kind":"capture","prefix":"Weekly hours: ","suffix":""}],"accepted":"20 hours",
+                "values":{"kind":"number","unit":"hours","rangeSeparator":" to "}}}],
+            "selectedFacts":[],"unknownEvidence":"skip","coverage":{
+                "headings":["Requirements"],"obligationMarkers":["must"],
+                "contextSentences":[],"noRequirementsSentences":["None"]
+            }
+        }).to_string()).unwrap());
+        authorize_plan(root, plan, at);
+        change_control(root, campaign, 1, 0, "enable_background").unwrap();
+        let applicants = [
+            ("new-bakery", "41", "jobs@new.example.invalid"),
+            ("first-bakery", "42", "cv@first.example.invalid"),
+            ("second-bakery", "43", "hire@second.example.invalid"),
+        ];
+        let operations = Cell::new(0);
+        let unconfigured = Cell::new(Uuid::nil());
+        crate::goal_agent::gmail_mandate::worker_tests::exercise_distinct_employers(
+            root, goal, campaign, at, || async {
+                let discovery = run_due(root, RunDue { version: 1 }, worker::Mode::Background,
+                    || at + 1, accept, |_| async {
+                        operations.set(operations.get() + 1);
+                        completed(applicants.into_iter().map(|(board, posting, _)| Lead {
+                            source_url: format!("https://boards.greenhouse.io/{board}/jobs/{posting}"),
+                            title: format!("Synthetic role at {board}"),
+                        }).collect())
+                    }).await.unwrap();
+                for (board, posting, mailbox) in applicants {
+                    let source_url = format!("https://boards.greenhouse.io/{board}/jobs/{posting}");
+                    let input = stored(&json!({"version":1,"campaignId":campaign,
+                        "operationId":discovery["operationId"],"sourceUrl":source_url,
+                        "allowedHosts":["boards.greenhouse.io","boards-api.greenhouse.io"],
+                    }).to_string()).unwrap();
+                    let verification = verify::execute(root, input, || at + 2, |_| async {
+                        verify::RouteOutcome::Greenhouse(VerifyOutcome::Verified(Box::new(PostingObservation {
+                            source_url, api_url: format!("https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{posting}"),
+                            tenant: board.into(), posting_id: posting.into(), title: format!("Synthetic role at {board}"),
+                            company_name: None, location: None,
+                            content: format!("<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p><h2>How to apply</h2><p>To apply, email your CV to {mailbox}.</p>"),
+                            response_sha256: "a".repeat(64), contact_hints: Vec::new(), reported_posting_url: None,
+                        })))
+                    }).await.unwrap();
+                    let assessment = Uuid::new_v4();
+                    let input = stored(&json!({"version":1,"requestId":assessment,"campaignId":campaign,
+                        "expectedRevision":1,"operationId":discovery["operationId"],"verificationId":verification["verificationId"],
+                    }).to_string()).unwrap();
+                    assert_eq!(matching::assess(root, input, at + 3).unwrap()["assessment"]["status"], "eligible");
+                    if board == "new-bakery" { unconfigured.set(assessment); }
+                }
+                unconfigured.get()
+            }
+        ).await;
+        assert_eq!(operations.get(), 1);
+        let candidate = packet_picker::execute(
+            root,
+            packet_picker::Input::Get {
+                version: 1,
+                goal_id: goal,
+                campaign_id: campaign,
+                assessment_id: unconfigured.get(),
+            },
+            at + 10,
+        )
+        .unwrap();
+        assert_eq!(candidate["status"], "candidate");
+        assert_eq!(candidate["officialIdentity"]["tenant"], "new-bakery");
+    });
+}
+
+#[test]
 fn delegated_gmail_worker_uses_one_review_and_never_resends_uncertain() {
     use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};
 

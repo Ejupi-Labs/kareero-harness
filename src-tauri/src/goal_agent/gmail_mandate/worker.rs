@@ -73,7 +73,8 @@ fn next_ready(root: &Path, at: i64) -> Result<Option<Ready>> {
              AND json_extract(record,'$.nextAt')<=?1
              AND json_extract(record,'$.review.draft.expiresAt')>?1
              AND json_extract(record,'$.used')<json_extract(record,'$.review.draft.maxAttempts')
-             ORDER BY json_extract(record,'$.nextAt'),rowid",
+             ORDER BY COALESCE(json_extract(record,'$.lastCheck.pollOrder'),0),
+                      json_extract(record,'$.nextAt'),rowid",
             )?;
             let rows = query.query_map([at], |row| row.get::<_, String>(0))?;
             rows.map(|row| load(conn, &row?)).collect()
@@ -97,6 +98,17 @@ fn next_ready(root: &Path, at: i64) -> Result<Option<Ready>> {
     Ok(None)
 }
 
+fn record_turn(tx: &Transaction<'_>, mandate: &mut Mandate, mut outcome: Value) -> Result<()> {
+    let order: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(json_extract(record,'$.lastCheck.pollOrder')),0) FROM gmail_mandates",
+        [],
+        |row| row.get(0),
+    )?;
+    outcome["pollOrder"] = json!(order.checked_add(1).ok_or_else(unavailable)?);
+    mandate.last_check = Some(outcome);
+    save(tx, mandate)
+}
+
 impl Ready {
     fn report_blocked(&self, root: &Path, error: AgentError, at: i64) -> Result<Value> {
         let outcome =
@@ -105,8 +117,7 @@ impl Ready {
             let mut active = load(tx, &self.mandate.id)?;
             if active == self.mandate && due(&active, at) {
                 active.next_at = at + 60;
-                active.last_check = Some(outcome.clone());
-                save(tx, &active)?;
+                record_turn(tx, &mut active, outcome.clone())?;
             }
             Ok(())
         })?;
@@ -192,9 +203,8 @@ impl Ready {
     ) -> ClaimResult {
         let outcome =
             json!({"status":"held","assessmentId":self.assessment_id,"reason":reason,"at":at});
-        mandate.last_check = Some(outcome.clone());
         mandate.cursor = self.cursor;
-        save(tx, mandate)?;
+        record_turn(tx, mandate, outcome.clone())?;
         Ok(Admission {
             outcome,
             delivery: None,
@@ -303,9 +313,11 @@ impl Ready {
                 active.used += 1;
                 active.next_at = at + i64::from(draft.interval_minutes) * 60;
                 active.cursor = self.cursor;
-                active.last_check =
-                    Some(json!({"status":"uncertain","assessmentId":self.assessment_id,"at":at}));
-                save(tx, &active)?;
+                record_turn(
+                    tx,
+                    &mut active,
+                    json!({"status":"uncertain","assessmentId":self.assessment_id,"at":at}),
+                )?;
                 Ok(Admission {
                     outcome: json!({"status":"uncertain"}),
                     delivery: Some((record, envelope)),
@@ -461,6 +473,181 @@ pub(crate) mod tests {
         async fn reconcile(&self, _: Lookup) -> MailResult {
             MailResult::Uncertain
         }
+    }
+
+    pub(crate) async fn exercise_distinct_employers<F: Future<Output = Uuid>>(
+        root: &Path,
+        goal: Uuid,
+        campaign: Uuid,
+        at: i64,
+        retain_candidates: impl FnOnce() -> F,
+    ) {
+        let mail = SyntheticMail {
+            id: new_id(),
+            generation: new_id(),
+            messages: Mutex::default(),
+        };
+        let inspected = career_documents::inspect(
+            "synthetic-cv.pdf",
+            b"%PDF-1.7\nSynthetic bakery CV".to_vec(),
+        )
+        .unwrap();
+        let original = DocumentStore::new(root)
+            .import(
+                &inspected,
+                &inspected.metadata().token,
+                &inspected.metadata().content_digest,
+                "document",
+                None,
+                &new_id(),
+            )
+            .unwrap();
+        let now = || at + 10;
+        let invoke =
+            |value: Value| execute(root, serde_json::from_value(value).unwrap(), &mail, at);
+        let review = |board: &str, mailbox: &str, interval: u16, cap: u8, subject: &str| {
+            invoke(json!({"version":1,"action":"review","goalId":goal,"requestId":new_id(),"draft":{
+                "campaignId":campaign,"campaignRevision":1,"accountId":mail.id,"accountGeneration":mail.generation,
+                "tenant":board,"mailbox":mailbox,"subject":subject,"body":"Please find my CV attached.",
+                "document":{"fileVersionId":original.file_version_id,"filename":original.filename,
+                            "contentDigest":original.content_digest},
+                "intervalMinutes":interval,"maxAttempts":cap,"expiresAt":at+3500
+            }})).unwrap()
+        };
+        let authorize = |review: &Value, id: &str| {
+            invoke(
+                json!({"version":1,"action":"authorize","goalId":goal,"requestId":id,
+                "reviewId":review["review"]["id"],"reviewDigest":review["reviewDigest"]}),
+            )
+        };
+        let control = |change: &str, id: &str, rev: u64| {
+            invoke(
+                json!({"version":1,"action":"control","goalId":goal,"requestId":new_id(),
+                "mandateId":id,"expectedRevision":rev,"change":change}),
+            )
+            .unwrap()
+        };
+        let first = new_id();
+        let second = new_id();
+        let a = review(
+            "first-bakery",
+            "cv@first.example.invalid",
+            30,
+            2,
+            "First bakery CV",
+        );
+        let b = review(
+            "second-bakery",
+            "hire@second.example.invalid",
+            45,
+            1,
+            "Second bakery CV",
+        );
+        let original_grant = authorize(&a, &first).unwrap();
+        assert_eq!(authorize(&a, &first).unwrap(), original_grant);
+        assert_eq!(
+            authorize(&a, &new_id()).unwrap_err().code,
+            "mandate_already_configured"
+        );
+        authorize(&b, &second).unwrap();
+        let overlapping = review(
+            "first-bakery",
+            "CV@first.example.invalid",
+            60,
+            3,
+            "Changed template",
+        );
+        let reject_overlap = || {
+            assert_eq!(
+                authorize(&overlapping, &new_id()).unwrap_err().code,
+                "mandate_already_configured"
+            );
+        };
+        reject_overlap();
+        control("pause", &first, 1);
+        reject_overlap();
+        control("resume", &first, 2);
+        let new_employer = retain_candidates().await;
+        for (mandate, expected) in [
+            (&first, "held"),
+            (&second, "held"),
+            (&first, "uncertain"),
+            (&second, "held"),
+            (&second, "connector_accepted"),
+        ] {
+            let ready = next_ready(root, now()).unwrap().unwrap();
+            assert_eq!(&ready.mandate.id, mandate);
+            assert_eq!(
+                run(root, &ready, &mail, now, |claim| Some(claim()))
+                    .await
+                    .unwrap()["status"],
+                expected
+            );
+        }
+        let grants = list(root, goal, now()).unwrap();
+        for (id, delta, status) in [(&first, 1800, "active"), (&second, 2700, "cap_reached")] {
+            let row = grants["mandates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == *id)
+                .unwrap();
+            assert_eq!(row["used"], 1);
+            assert_eq!(row["nextAt"], now() + delta);
+            assert_eq!(row["status"], status);
+        }
+        assert!(next_ready(root, now()).unwrap().is_none());
+        control("revoke", &first, 3);
+        authorize(&overlapping, &new_id()).unwrap();
+
+        // A new employer stays in the ordinary packet and individual Gmail-review path.
+        let adopted = matching::adopt_for_packet(root, campaign, new_employer).unwrap();
+        let reviews = campaign_document_packet::Reviews::default();
+        let packet = reviews
+            .review(
+                root,
+                campaign,
+                new_employer,
+                &adopted.selection,
+                &[Member {
+                    role: Role::Cv,
+                    file_version_id: original.file_version_id,
+                    filename: original.filename,
+                    content_digest: original.content_digest,
+                }],
+            )
+            .unwrap();
+        let packet = reviews.save(root, &packet.operation).unwrap();
+        let email = crate::goal_agent::types::CampaignMailPacket {
+            campaign_id: campaign,
+            assessment_id: new_employer,
+            operation: packet.operation,
+        };
+        let mut session = crate::goal_agent::types::Session::empty(&goal.to_string());
+        delivery::review(
+            root,
+            &mut session,
+            &mail,
+            delivery::MailDraft {
+                account_id: &mail.id,
+                account_generation: &mail.generation,
+                recipient: "jobs@new.example.invalid",
+                subject: "Individual bakery application",
+                body: "Please review my CV.",
+                campaign_packet: Some(&email),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            session.applications[0].status,
+            crate::goal_agent::types::DeliveryStatus::Review
+        );
+        let messages = mail.messages.lock().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].recipient, "cv@first.example.invalid");
+        assert_eq!(messages[0].subject, "First bakery CV");
+        assert_eq!(messages[1].recipient, "hire@second.example.invalid");
+        assert_eq!(messages[1].subject, "Second bakery CV");
     }
 
     pub(crate) async fn exercise<F: Future<Output = ()>>(

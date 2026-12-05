@@ -1,10 +1,12 @@
-import type { Campaign } from './local-online-discovery';
 import {
   type CampaignAction, type CampaignSettingsService, type RunSettings,
   type WorkerState, type WorkerReview, type WorkerAction,
 } from './local-campaign-run-settings';
 
-type Options = { campaign: Campaign; service: CampaignSettingsService; makeId: () => string; back: () => void };
+type CampaignSummary = { campaignId: string; revision: number; plan: {
+  goalId: string; query: string; expiresAt: number; maxRuns?: number;
+} };
+type Options = { campaign: CampaignSummary; service: CampaignSettingsService; makeId: () => string; back: () => void; backLabel?: string };
 
 export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
   const { campaign, service } = options;
@@ -39,9 +41,10 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
     return control;
   }
   const refresh = button('Check run settings', reload);
-  const back = button('Back to search', options.back);
+  const back = button(options.backLabel ?? 'Back to search', options.back);
+  const runLimit = campaign.plan.maxRuns === undefined ? '' : ` · ${campaign.plan.maxRuns} maximum runs`;
   root.append(heading, element('p', campaign.plan.query),
-    element('p', `Revision ${scope.revision} · ${campaign.plan.maxRuns} maximum runs · expires ${new Date(campaign.plan.expiresAt * 1000).toLocaleString()}`),
+    element('p', `Revision ${scope.revision}${runLimit} · expires ${new Date(campaign.plan.expiresAt * 1000).toLocaleString()}`),
     notice, refresh, body, back);
   host.replaceChildren(root);
   heading.focus();
@@ -72,7 +75,7 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
       campaignState = local.status === 'fulfilled' ? local.value : null;
       device = worker.status === 'fulfilled' ? worker.value : null;
       deviceAvailable = worker.status === 'fulfilled';
-      return campaignState ? '' : 'The campaign has changed or could not be read. Return to search to reopen it.';
+      return campaignState ? '' : 'The campaign revision has changed or could not be read. Return and refresh to check its current settings.';
     }, 'Run settings could not be read.');
   }
   function change(action: CampaignAction) {
@@ -133,9 +136,9 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
       if (!current.revoked) {
         plan.append(button(current.paused ? 'Resume campaign' : 'Pause campaign',
           () => change(current.paused ? 'resume' : 'pause')));
+        plan.append(element('p', current.backgroundEnabled ? 'Background search is allowed.' : 'Background search is off.'));
         if (current.backgroundEnabled || device) {
-          plan.append(element('p', current.backgroundEnabled ? 'Background search is allowed.' : 'Background search is off.'),
-            button(current.backgroundEnabled ? 'Turn off background search' : 'Allow background search',
+          plan.append(button(current.backgroundEnabled ? 'Turn off background search' : 'Allow background search',
               () => change(current.backgroundEnabled ? 'disable_background' : 'enable_background')));
         }
         if (confirmRevoke) {
@@ -156,7 +159,8 @@ export function mountCampaignRunSettings(host: HTMLElement, options: Options) {
     body.append(plan);
 
     const worker = element('section');
-    worker.append(element('h2', 'Worker on this device'));
+    worker.append(element('h2', 'Worker on this device'),
+      element('p', 'Device controls apply to all campaigns authorized to run in the background on this device.'));
     if (!device) {
       worker.append(element('p', deviceAvailable ? 'Automatic start is available on an installed Windows release.'
         : 'Worker status unavailable.'));

@@ -370,8 +370,13 @@ fn list(root: &Path, goal: Uuid, at: i64) -> Result<Value> {
                 return Ok(Vec::new());
             }
             let mut query = conn.prepare(
-                "SELECT id FROM gmail_mandates WHERE goal=?1
-                ORDER BY json_extract(record,'$.state')='revoked',rowid DESC LIMIT 20",
+                "SELECT id FROM gmail_mandates WHERE goal=?1 AND (
+                    json_extract(record,'$.state')!='revoked' OR id IN (
+                        SELECT id FROM gmail_mandates WHERE goal=?1
+                          AND json_extract(record,'$.state')='revoked'
+                        ORDER BY rowid DESC LIMIT 20
+                    )
+                ) ORDER BY json_extract(record,'$.state')='revoked',rowid DESC",
             )?;
             let mut out = Vec::new();
             for id in query.query_map([goal.to_string()], |r| r.get::<_, String>(0))? {
@@ -435,12 +440,17 @@ fn mutate(
                 return Err(AgentError::new("review_changed"));
             }
             let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM gmail_mandates WHERE review=?1 OR
-                 (goal=?2 AND campaign=?3 AND json_extract(record,'$.state')!='revoked'))",
+                "SELECT EXISTS(SELECT 1 FROM gmail_mandates WHERE review=?1 OR (
+                    goal=?2 AND campaign=?3 AND json_extract(record,'$.state')!='revoked'
+                    AND json_extract(record,'$.review.draft.tenant')=?4
+                    AND lower(json_extract(record,'$.review.draft.mailbox'))=lower(?5)
+                ))",
                 params![
                     review_id,
                     goal.to_string(),
-                    reviewed.class.campaign_id.to_string()
+                    reviewed.class.campaign_id.to_string(),
+                    reviewed.draft.tenant,
+                    reviewed.draft.mailbox
                 ],
                 |r| r.get(0),
             )?;

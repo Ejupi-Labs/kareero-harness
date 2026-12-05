@@ -167,6 +167,32 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(call.mock.calls.some(([name]) => name.includes('send'))).toBe(false);
   });
 
+  it('opens the installed worker settings from Applications and returns to the same Gmail setup', async () => {
+    const call = vi.fn<Call>(async (name, args) => {
+      const input = args?.input as Record<string, unknown>;
+      if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (name === 'manage_goal_gmail_mandate' && input.action === 'list') return { status: 'listed', mandates: [],
+        campaigns: [{ campaignId: applicationId, goalId, revision: 3, expiresAt: 2000000000, query: 'Morning shifts', matching: { criteria: [] } }] };
+      if (name === 'list_goal_campaign_controls') {
+        expect(input).toEqual({ campaignId: applicationId, goalId });
+        return { version: 1, nextAfterCampaignId: null, campaigns: [{ campaignId: applicationId, revision: 3,
+          controlRevision: 1, backgroundEnabled: false, paused: false, revoked: false, unsettled: false }] };
+      }
+      if (name === 'manage_installed_campaign_worker' && input.action === 'status') throw 'platform_unsupported';
+      throw new Error('Unexpected change or outside call');
+    });
+    const view = setup(async () => empty(), undefined, { careerDocumentsInvoke: call });
+    await view.open();
+    view.button('Manage Gmail approvals').click(); await flush();
+    view.button('Run settings').click(); await flush();
+    expect(view.root.textContent).toContain('Revision 3');
+    expect(view.root.textContent).toContain('Automatic start is available on an installed Windows release');
+    view.button('Back to Gmail approvals').click(); await flush();
+    expect(document.activeElement?.textContent).toBe('Run settings');
+    view.button('Back to agent session').click(); await flush();
+    expect(document.activeElement?.textContent).toBe('Manage Gmail approvals');
+  });
+
   it('moves an exact saved campaign packet into the ordinary Gmail review without sending', async () => {
     const officialIdentity = { authority: 'greenhouse', tenant: 'example-bakery', postingId: '42' };
     const candidate = { campaignId: requestId, assessmentId: applicationId, candidateDigest: 'a'.repeat(64),

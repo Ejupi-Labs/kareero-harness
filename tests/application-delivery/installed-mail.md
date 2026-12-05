@@ -38,7 +38,7 @@ python -B -m unittest discover -s tests/application-delivery -p test_installed_m
 
 `installed-ui.ps1` operates the accessible controls of the ordinary Kareero window in an interactive disposable Windows account. Prepare the owner-controlled publication and receiving mailbox first. Run the normal installer and verify the desktop and CLI digests against the approved package. The driver requires a fresh standard Known Folder profile. It stops on the first missing control or evidence and writes the completed stages to the fresh evidence directory.
 
-The case file supplied at launch contains the expected desktop and CLI SHA-256 values as `desktopSha256` and `cliSha256`, the disposable account's `disposableUserSid`, ownership attestations `controlledPosting` and `controlledRecipient`, synthetic `goalTitle`, `aim`, `query`, discovery `model`, accepted `weeklyHours` (for example 18–22), and the title and organization prefix the picker shows in `pickerLabel`. Put `sourceUrl`, `sender`, `recipient`, `subject`, `body` and `documents` in the same file. Place the original synthetic PDF and DOCX in that directory in CV and letter order. The read-only helper resolves campaign/assessment/packet IDs from the actual outcome. Exact source, published mailbox and packet checks must pass before the delivery control is used.
+The case file supplied at launch contains the package revision as `sourceRevision`, expected hashes of both stable launchers as `launcherSha256` and of their release payloads as `desktopSha256` and `cliSha256`, the disposable account's `disposableUserSid`, ownership attestations `controlledPosting` and `controlledRecipient`, synthetic `goalTitle`, `aim`, `query`, discovery `model`, an explicitly required `skill` and a synthetic `skillSource` that will be confirmed through Career profile, and the title and organization prefix the picker shows in `pickerLabel`. Put `sourceUrl`, `sender`, `recipient`, `subject`, `body` and `documents` in the same file. Place the original synthetic PDF and DOCX in that directory in CV and letter order. The read-only helper resolves campaign/assessment/packet IDs from the actual outcome. Exact source, published mailbox and packet checks must pass before the delivery control is used.
 
 ```powershell
 ./tests/application-delivery/installed-ui.ps1 -InstalledRoot $installed -CaseFile $caseFile -Evidence $freshEvidence -Maildir $testMailbox -SendToOwnedReceiver
@@ -46,7 +46,17 @@ The case file supplied at launch contains the expected desktop and CLI SHA-256 v
 
 The driver pauses for the dedicated provider credentials and independently refreshed recipient mailbox. It selects the agreed original in the English Windows file chooser owned by the app process. It waits for the first process to exit before starting the same image again. Opening the window and protected credential setup require an interactive desktop. On revisions without a registered document picker the run ends at the original-document import stage. The ordinary installer and developer-only library tests have separate qualifications.
 
-To check the installed first launch and two-process local goal readback alone, pass `-FirstRunOnly` in a fresh disposable user. The minimal case fields are `disposableUserSid`, `desktopSha256`, `cliSha256`, `goalTitle` and `aim`. This stage requires neither providers nor a receipt mailbox. It records `qualification: first_launch`.
+To check the installed first launch and two-process local goal readback alone, pass `-FirstRunOnly` in a fresh disposable user. The minimal case fields are `disposableUserSid`, `sourceRevision`, `launcherSha256`, `desktopSha256`, `cliSha256`, `goalTitle` and `aim`. This stage requires neither providers nor a receipt mailbox. It records `qualification: first_launch`.
+
+## Hosted original-document import
+
+Install the accepted ordinary ARM64 ZIP using the existing package carrier. Supply its previously verified release manifest and Setup hash to the following independent step. Use a fresh, disposable English Windows user. The desktop must have an accessible foreground window. A working directory, output and both original files belong only to the fixture. The step has a 180-second UI budget and emits its own result even when launcher, dialog or WebView controls cannot be observed. Preserve the step output on failure.
+
+```powershell
+python -B tests/application-delivery/run_installed_documents.py --installed-root $installed --release-manifest $verifiedManifest --source-revision $revision --launcher-sha256 $verifiedSetupSha256 --disposable-sid $disposableUserSid --evidence $newEvidenceDirectory
+```
+
+The evidence includes the launcher and release payload hashes, PIDs, foreground owners, actual child token measurements, a goal UUID, and both cold file version IDs and byte digests. The GUI path needs no OAuth or ATS. Qualifying search, a live provider account, an employer publication and an actual external application requires its own controlled sender, recipient and permission. The native loopback test below measures synthetic HTTP and MIME independently.
 
 ## Development network journey
 
