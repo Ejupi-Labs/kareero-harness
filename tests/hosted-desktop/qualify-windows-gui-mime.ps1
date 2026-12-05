@@ -37,7 +37,8 @@ function Select-DomControlEvidence($Rows) {
         'run_search_once', 'campaign_packet', 'select_packet_originals', 'review_packet', 'save_packet',
         'application_channels', 'gmail_form', 'review_application', 'individual_approval', 'send_once',
         'close_delivery_window', 'launch_cold', 'cold_today', 'cold_open_goal', 'cold_open_agent', 'cold_readback')
-    $actions = @('press', 'heading', 'text', 'fill', 'select', 'check', 'candidate', 'choice')
+    $actions = @('press', 'heading', 'goal_detail', 'text', 'fill', 'select', 'check', 'candidate', 'choice')
+    $pages = @('today', 'loading', 'missing', 'unavailable', 'detail-ready')
     $statuses = @('requested', 'done', 'ambiguous', 'unavailable', 'uncertain', 'invalid')
     if ($Rows -isnot [System.Collections.IList] -or $Rows.Count -gt 256) { return }
     foreach ($row in $Rows) {
@@ -46,10 +47,12 @@ function Select-DomControlEvidence($Rows) {
         if (($ordinal -isnot [int] -and $ordinal -isnot [long]) -or $ordinal -lt 1 -or $ordinal -gt 256 -or
             $row['instance'] -cnotin @('first', 'cold') -or $row['stage'] -cnotin $stages -or
             $row['action'] -cnotin $actions -or $row['status'] -cnotin $statuses) { continue }
-        [ordered]@{
+        $item = [ordered]@{
             instance = $row['instance']; ordinal = $ordinal; stage = $row['stage']
             action = $row['action']; status = $row['status']
         }
+        if ($row['action'] -ceq 'goal_detail' -and $row['page'] -cin $pages) { $item.page = $row['page'] }
+        $item
     }
 }
 
