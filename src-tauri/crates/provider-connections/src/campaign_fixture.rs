@@ -23,6 +23,37 @@ pub struct Receiver {
 }
 
 impl Receiver {
+    /// Reopen only the original synthetic catalog for a fresh GUI process.
+    pub fn reopen(catalog: &Path, port: u16, ids: [Uuid; 4]) -> Result<Self> {
+        if port < 1024 || !catalog.is_file() {
+            return Err(Failure::InvalidInput);
+        }
+        let store = ProviderStore::open(catalog)?;
+        let provider = store.resolve(ids[0], ids[1])?;
+        let account = store.resolve_gmail(ids[2], ids[3])?;
+        let ProviderRoute::OpenAiApi {
+            model,
+            credential_ref,
+        } = &provider.route
+        else {
+            return Err(Failure::InvalidInput);
+        };
+        if model != "gpt-6.2-sol"
+            || account.google_subject != "synthetic-subject"
+            || account.label != "sender@example.invalid"
+            || account.client_id != "synthetic.apps.googleusercontent.com"
+        {
+            return Err(Failure::InvalidInput);
+        }
+        let key = SecretRef::parse(credential_ref)?;
+        Ok(Self {
+            provider,
+            account,
+            key,
+            port,
+        })
+    }
+
     pub fn configure(catalog: &Path, port: u16) -> Result<Self> {
         if port < 1024 || catalog.exists() {
             return Err(Failure::InvalidInput);

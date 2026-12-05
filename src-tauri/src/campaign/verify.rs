@@ -39,6 +39,13 @@ pub(super) enum RouteOutcome {
 }
 
 pub(super) async fn dispatch(request: RouteRequest) -> RouteOutcome {
+    #[cfg(all(test, windows, feature = "gui-network-qualification"))]
+    if let Some(receiver) = crate::gui_network_qualification::receiver() {
+        let RouteRequest::Greenhouse(source) = request else {
+            panic!("unexpected source in the controlled GUI journey");
+        };
+        return RouteOutcome::Greenhouse(receiver.verify_posting(source).await);
+    }
     match request {
         RouteRequest::OfficialApi(target) => {
             RouteOutcome::OfficialApi(provider_connections::ats_posting::read(target).await)

@@ -22,26 +22,145 @@ def load_optional(path):
     return json.loads(path.read_bytes()) if path.is_file() else {}
 
 
+def two_closed_payloads(processes, allow_visible_uia=False):
+    return (len(processes) == 2 and len({p["desktopPid"] for p in processes}) == 2 and
+            all((p["foregroundOwner"] is True or (allow_visible_uia and p.get("visibleUiaBound") is True)) and
+                p["sameUser"] is True and
+                p.get("normalClose") == {"requested":True,"exitCode":0,"windowReleased":True} for p in processes))
+
+
+def launch_diagnostics(final, evidence):
+    try:
+        retained = load_optional(evidence / "launch-checkpoint.json")
+    except (OSError, ValueError):
+        retained = {}
+    source = final if "launches" in final else retained if isinstance(retained, dict) else {}
+    seat = source.get("seat", {})
+    launches = source.get("launches", [])
+    try:
+        choosers = final.get("choosers") if "choosers" in final else load_optional(evidence / "chooser-checkpoint.json")
+    except (OSError, ValueError):
+        choosers = []
+    try:
+        imports = final.get("imports") if "imports" in final else load_optional(evidence / "import-checkpoint.json")
+    except (OSError, ValueError):
+        imports = []
+    facts = lambda row, keys: {key:row[key] for key in keys if isinstance(row, dict) and type(row.get(key)) is bool}
+    seat = facts(seat, ("sessionKnown", "sameActiveConsole", "inputDesktopOpened", "inputDesktopDefault", "sameThreadDesktop",
+                        "webViewRegistered", "hostedUia"))
+    reasons = {"process_start", "child_enumeration", "multiple_payloads", "process_binding", "payload_lifetime",
+               "payload_exited_early", "payload_token", "window_observation", "window_automation_binding",
+               "exact_payload_missing", "foreground_not_observed", "visible_window_not_observed", "launcher_exit"}
+    values = {"instance":{"first", "cold"}, "mode":{"installed_launcher", "gui_image"},
+              "point":{"start", "process_started", "child_observed", "process_identity", "process_bound", "window_observed",
+                       "focus_requested", "window_bound", "launch_failed"}, "failure":reasons,
+              "candidate":{"NOT_SEEN", "OTHER_CHILD_ONLY", "ONE_EXPECTED", "MULTIPLE_EXPECTED"},
+              "focusRequest":{"NOT_RUN", "RETURNED", "UNAVAILABLE"}, "binding":{"FOREGROUND", "VISIBLE_UIA"}}
+    projected = []
+    for row in (launches[:2] if isinstance(launches, list) else []):
+        if not isinstance(row, dict):
+            continue
+        item = {key:row[key] for key, allowed in values.items() if isinstance(row.get(key), str) and row[key] in allowed}
+        item.update(facts(row, ("sameUser", "sameSession", "foregroundAtBind")))
+        for field in ("launcherExitCode", "payloadExitCode"):
+            if type(row.get(field)) is int and -(2**31) <= row[field] < 2**31:
+                item[field] = row[field]
+        token = row.get("token")
+        if isinstance(token, dict) and type(token.get("integrityRid")) is int and 0 <= token["integrityRid"] <= 0xFFFF:
+            item["token"] = facts(token, ("elevated",)) | {"integrityRid":token["integrityRid"]}
+        window = row.get("window")
+        if isinstance(window, dict):
+            item["window"] = facts(window, ("handle", "owned", "visible", "minimized", "topLevel", "monitor",
+                                             "dwmRead", "cloaked", "foreground"))
+            if window.get("title") in ("MATCH", "OTHER", "UNAVAILABLE"):
+                item["window"]["title"] = window["title"]
+        projected.append(item)
+    chooser_values = {
+        "point":("choose_invocation", "choose_returned", "native_window_observed", "dialog_unavailable", "dialog_bound",
+                 "filename_observed", "filename_write_requested", "filename_verified", "button_observed", "action_requested",
+                 "cancel_returned", "open_returned"),
+        "failure":("choose_invocation", "native_dialog_enumeration", "multiple_visible_dialogs", "dialog_foreground_not_observed",
+                   "dialog_uia_not_bound", "dialog_not_visible", "expected_native_dialog_missing", "dialog_binding_changed",
+                   "dialog_control", "filename_control", "filename_lookup", "filename_write_unconfirmed",
+                   "dialog_control_lookup", "dialog_action_unconfirmed",
+                   "dialog_dismissal_not_observed"),
+        "feedback":("NOT_READ", "APP_WINDOW_UNAVAILABLE", "CANCELLED_OR_UNAVAILABLE", "CANCELLED", "INSPECTION_UNAVAILABLE",
+                    "CHOICE_PENDING", "NO_KNOWN_FEEDBACK"),
+        "uia":("NOT_SEEN", "UNAVAILABLE", "BOUND"),
+        "action":("UIA_INVOKE", "WIN32_BUTTON", "UNAVAILABLE"),
+        "filenameMethod":("UIA_NAMED_EDIT", "UIA_FILENAME_HOST", "WIN32_EDIT", "UNAVAILABLE"),
+    }
+    dialogs = []
+    for row in (choosers[:3] if isinstance(choosers, list) else []):
+        if not isinstance(row, dict) or row.get("stage") not in ("cancel_picker", "choose_PDF", "choose_DOCX", "import_originals"):
+            continue
+        dialog = {"stage":row["stage"]} | facts(row, ("visibleOwned", "foreground", "ownedWindow", "dialogClass", "caption",
+                                                      "recognizedDialog", "nativeButton", "uiaButtonUnavailable", "dismissalObserved",
+                                                      "uiaFilenameUnavailable"))
+        dialog.update({key:row[key] for key, allowed in chooser_values.items() if row.get(key) in allowed})
+        for field in ("eligibleWindows", "uiaButtonCount"):
+            if type(row.get(field)) is int and 0 <= row[field] <= 2:
+                dialog[field] = row[field]
+        dialogs.append(dialog)
+    import_values = {
+        "format":("PDF", "DOCX"), "point":("import_requested", "import_returned", "check_requested", "check_returned"),
+        "feedback":("NOT_SEEN", "SAVED", "UNCONFIRMED", "CONFLICT", "START_UNAVAILABLE", "CHECK_UNAVAILABLE"),
+        "store":("NOT_READ", "EXACT", "ABSENT", "MISMATCH", "UNAVAILABLE"),
+    }
+    documents = [
+        {key:row[key] for key, allowed in import_values.items() if row.get(key) in allowed} |
+        facts(row, ("savedRow", "checkRequested"))
+        for row in (imports[:2] if isinstance(imports, list) else []) if isinstance(row, dict)
+    ]
+    cleanup = final.get("cleanup")
+    return {"seat":seat, "launches":projected, "choosers":dialogs, "imports":documents,
+            "cleanup":cleanup if cleanup in ("NOT_RUN", "NORMAL_CLOSE", "NO_BOUND_WINDOW", "CLOSE_UNCONFIRMED") else "UNMEASURED"}
+
+
+def run_driver(command, logfile, timeout, env=None):
+    with logfile.open("xb") as log, subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT) as driver:
+        try:
+            return driver.wait(timeout=timeout), False
+        except subprocess.TimeoutExpired:
+            try:
+                subprocess.run(["taskkill", "/pid", str(driver.pid), "/t", "/f"], capture_output=True, timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            finally:
+                if driver.poll() is None:
+                    driver.kill()
+            return driver.wait(timeout=10), True
+
+
 def result(evidence, exit_code, timeout):
     last = load_optional(evidence / "last-checkpoint.json")
-    final = load_optional(evidence / "installed-ui.json")
+    try:
+        final = load_optional(evidence / "installed-ui.json")
+        require(isinstance(final, dict), "invalid_final_receipt")
+    except (OSError, ValueError):
+        final = {}
+        missing_reason = "invalid_final_receipt"
+    else:
+        missing_reason = "ui_incomplete"
     checks = final.get("observed", last.get("observed", {}))
     require(isinstance(checks, dict) and checks.keys() <= REQUIRED and
             all(value == "PASS" for value in checks.values()), "invalid_ui_checkpoints")
     complete = not timeout and exit_code == 0 and final.get("outcome") == "PASS" and checks.keys() == REQUIRED
+    diagnostics = launch_diagnostics(final, evidence)
     recorded = load_optional(evidence / "cold-originals.json")
     first = load_optional(evidence / "saved-originals.json")
+    reason = "observed" if complete else "driver_timeout" if timeout else missing_reason
     if complete:
-        require(first == recorded and len(recorded.get("documents", [])) == 2, "cold_evidence_missing")
-        processes = final.get("processes", [])
-        require(len(processes) == 2 and len({p["desktopPid"] for p in processes}) == 2 and
-                all(p["foregroundOwner"] is True and p["sameUser"] is True for p in processes), "foreground_payloads_missing")
+        if first != recorded or len(recorded.get("documents", [])) != 2:
+            complete, reason = False, "cold_evidence_missing"
+        elif not two_closed_payloads(final.get("processes", []), diagnostics["seat"].get("hostedUia") is True):
+            complete, reason = False, "bound_payloads_or_normal_close_missing"
     processes = final.get("processes", [])
     return {"qualification":"installed_documents", "outcome":"PASS" if complete else "INCOMPLETE",
             "stage":final.get("stage", last.get("stage", "preflight")), "observed":checks,
-            "reason":"observed" if complete else "driver_timeout" if timeout else "ui_incomplete",
+            "reason":reason,
             "driverExitCode":exit_code, "snapshot":recorded or first or None, "payloads":processes,
-            "runnerToken":final.get("runnerToken"), "mediumUnelevatedPayloads":
+            "runnerToken":final.get("runnerToken"), "launchDiagnostics":diagnostics, "mediumUnelevatedPayloads":
                 len(processes) == 2 and all(p["elevated"] is False and p["integrityRid"] == 8192 for p in processes)}
 
 
@@ -68,18 +187,7 @@ def run(args):
         command = [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(HERE / "installed-ui.ps1"),
                    "-InstalledRoot", str(args.installed_root.resolve()), "-CaseFile", str(case_file),
                    "-Evidence", str(child_evidence), "-FirstRunWithDocuments"]
-        timed_out = False
-        with (args.evidence / "driver.log").open("xb") as log, subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT) as driver:
-            try:
-                code = driver.wait(timeout=180)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                try:
-                    subprocess.run(["taskkill", "/pid", str(driver.pid), "/t", "/f"], capture_output=True, timeout=10)
-                finally:
-                    if driver.poll() is None:
-                        driver.kill()
-                code = driver.wait(timeout=10)
+        code, timed_out = run_driver(command, args.evidence / "driver.log", 180)
         receipt = result(child_evidence, code, timed_out)
     receipt.update(sourceRevision=args.source_revision, desktopSha256=case["desktopSha256"], cliSha256=case["cliSha256"],
                    launcherSha256=args.launcher_sha256, userTokenQualification="separate", providerDelivery="NOT_RUN")

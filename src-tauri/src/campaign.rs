@@ -1618,6 +1618,20 @@ pub async fn production_discovery(root: &Path, work: Discovery) -> DiscoveryResu
     };
     let vault = SystemVault::default();
     let search_budget = work.plan.effective_search_budget();
+    #[cfg(all(test, windows, feature = "gui-network-qualification"))]
+    if let Some(receiver) = crate::gui_network_qualification::for_profile(root) {
+        return receiver
+            .discover(DiscoveryRequest {
+                operation_id: work.operation_id,
+                connection_id: work.plan.connection_id,
+                connection_generation: work.plan.connection_generation,
+                query: work.plan.query,
+                allowed_domains: work.plan.allowed_domains,
+                max_candidates: u16::from(work.plan.max_candidates),
+                search_budget,
+            })
+            .await;
+    }
     discovery::discover(
         &store,
         &vault,

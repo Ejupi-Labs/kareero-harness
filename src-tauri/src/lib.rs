@@ -258,8 +258,18 @@ async fn get_goal_search(
         .map_err(|_| SearchError::new(SearchErrorCode::StoreUnavailable))?
 }
 
+#[cfg(all(test, windows, feature = "gui-network-qualification"))]
+mod gui_network_qualification;
+
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(all(test, windows, feature = "gui-network-qualification"))]
+    let builder = if gui_network_qualification::receiver().is_some() {
+        builder.any_thread()
+    } else {
+        builder
+    };
+    builder
         .manage(goal_agent::LiveOperations::default())
         .manage(Arc::new(
             companion_delivery_commands::LiveApplication::default(),

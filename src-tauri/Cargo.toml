@@ -6,6 +6,7 @@ description = "A local career goal app"
 edition = "2024"
 
 [features]
+gui-network-qualification = ["tauri/custom-protocol"]
 owned-portal-qualification = ["provider-connections/owned-portal-keychain"]
 
 [workspace]

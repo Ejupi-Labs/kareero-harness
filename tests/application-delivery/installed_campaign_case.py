@@ -32,9 +32,12 @@ def make_binding(cli, case):
     require(state["status"] == "shortlisted" and len(state["shortlist"]) == 1, "missing shortlist")
     [item] = state["candidates"]
     require(item["sourceUrl"] == case["sourceUrl"] and item["assessmentId"] == state["shortlist"][0], "different shortlisted publication")
+    title = item["title"]
+    require(isinstance(title, str) and 0 < len(title.strip()) <= 2000, "missing shortlisted candidate title")
     posting = campaign(cli,"posting",{"campaignId":saved["campaignId"],"operationId":attempt["operationId"],"verificationId":item["verificationId"]})
     require(posting["applicationEmail"]["evidence"]["mailbox"] == case["recipient"] and posting["sourceUrl"] == case["sourceUrl"],"published recipient differs")
-    return {"goalId":plan["goalId"],"campaignId":saved["campaignId"],"assessmentId":item["assessmentId"],"verificationId":item["verificationId"]}
+    return {"goalId":plan["goalId"],"campaignId":saved["campaignId"],"assessmentId":item["assessmentId"],"verificationId":item["verificationId"],
+            "candidateTitle":title}
 
 
 def finish_case(case, binding, database):
@@ -47,7 +50,8 @@ def finish_case(case, binding, database):
     operation, record = rows[0]
     packet = json.loads(record)
     require(packet["eligibility"]["observationRevision"]["verificationId"] == binding["verificationId"],"packet binding changed")
-    return {key:case[key] for key in ("sourceUrl","sender","recipient","subject","body","documents")} | binding | {"packetVersionId":operation}
+    return ({key:case[key] for key in ("sourceUrl","sender","recipient","subject","body","documents")} |
+            {key:binding[key] for key in ("goalId","campaignId","assessmentId","verificationId")} | {"packetVersionId":operation})
 
 
 if __name__ == "__main__":
