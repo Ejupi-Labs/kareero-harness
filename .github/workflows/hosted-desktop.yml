@@ -8,7 +8,7 @@ on:
       operation:
         description: Run desktop checks or packaging, or replay a verified archive
         type: choice
-        options: [standard, archive-browser]
+        options: [standard, archive-browser, archive-browser-pairing]
         default: standard
       package_revision:
         description: Full reviewed product commit to package or verify
@@ -19,7 +19,7 @@ on:
         type: string
         default: main
       archive_run_id:
-        description: Successful official package run ID for archive-browser
+        description: Successful official package run ID for archive replay
         type: string
       archive_artifact_id:
         description: Artifact ID from that package run
@@ -310,7 +310,7 @@ jobs:
           compression-level: 0
 
   archive-browser:
-    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'archive-browser'
+    if: github.event_name == 'workflow_dispatch' && (inputs.operation == 'archive-browser' || inputs.operation == 'archive-browser-pairing')
     name: Installed Chrome QA from verified package
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -322,6 +322,7 @@ jobs:
       ARCHIVE_RUN_ID: ${{ inputs.archive_run_id }}
       ARCHIVE_ARTIFACT_ID: ${{ inputs.archive_artifact_id }}
       ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+      ARCHIVE_BROWSER_OPERATION: ${{ inputs.operation }}
       GIT_CONFIG_COUNT: '2'
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'false'
@@ -382,9 +383,9 @@ jobs:
       - name: Check out the reviewed QA source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: 93df7503ea33cf4167f233beb0b84f27fa8737f8
+          ref: 86afc3fdcaa343e70a6e39c2ed5dc2f57e1057b3
           path: qa-source
-          fetch-depth: 16
+          fetch-depth: 20
           persist-credentials: false
       - name: Check out the carrier dependency lock
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -413,8 +414,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git -C qa-source rev-parse HEAD).Trim() -cne '93df7503ea33cf4167f233beb0b84f27fa8737f8' -or
-              (git -C qa-source rev-parse 'HEAD^{tree}').Trim() -cne '755893388bedcd3e5ef37f870a8a66dd179477a7' -or
+          if ((git -C qa-source rev-parse HEAD).Trim() -cne '86afc3fdcaa343e70a6e39c2ed5dc2f57e1057b3' -or
+              (git -C qa-source rev-parse 'HEAD^{tree}').Trim() -cne '72e6d9cb9e699b78465279055657d026c0496f4b' -or
               (git -C carrier-inputs rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
               (git -C companion-source rev-parse HEAD).Trim() -cne '773b16cfe8128c2d4133d0a33ef9aa014706514f' -or
               (git -C companion-source rev-parse 'HEAD^{tree}').Trim() -cne 'c62af83fc917eeda2f935751f8375cbd4fd6a889') {
@@ -445,12 +446,14 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          rustup toolchain install 1.96.0 --profile minimal
+          $pairingOnly = $env:ARCHIVE_BROWSER_OPERATION -ceq 'archive-browser-pairing'
+          if (!$pairingOnly) { rustup toolchain install 1.96.0 --profile minimal }
           $arguments = @{
             PackageDirectory = Join-Path $env:RUNNER_TEMP 'reviewed-windows-package'
             InputRoot = Join-Path $env:RUNNER_TEMP 'installed-chrome-inputs'
             SourceRevision = $env:PACKAGE_REVISION
           }
+          if ($pairingOnly) { $arguments['PairingOnly'] = $true }
           $result = & ./tests/hosted-desktop/run-installed-chrome-from-archive.ps1 @arguments
           $exitCode = $LASTEXITCODE
           $result
