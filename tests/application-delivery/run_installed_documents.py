@@ -41,6 +41,10 @@ def launch_diagnostics(final, evidence):
         choosers = final.get("choosers") if "choosers" in final else load_optional(evidence / "chooser-checkpoint.json")
     except (OSError, ValueError):
         choosers = []
+    try:
+        imports = final.get("imports") if "imports" in final else load_optional(evidence / "import-checkpoint.json")
+    except (OSError, ValueError):
+        imports = []
     facts = lambda row, keys: {key:row[key] for key in keys if isinstance(row, dict) and type(row.get(key)) is bool}
     seat = facts(seat, ("sessionKnown", "sameActiveConsole", "inputDesktopOpened", "inputDesktopDefault", "sameThreadDesktop",
                         "webViewRegistered", "hostedUia"))
@@ -98,8 +102,18 @@ def launch_diagnostics(final, evidence):
             if type(row.get(field)) is int and 0 <= row[field] <= 2:
                 dialog[field] = row[field]
         dialogs.append(dialog)
+    import_values = {
+        "format":("PDF", "DOCX"), "point":("import_requested", "import_returned", "check_requested", "check_returned"),
+        "feedback":("NOT_SEEN", "SAVED", "UNCONFIRMED", "CONFLICT", "START_UNAVAILABLE", "CHECK_UNAVAILABLE"),
+        "store":("NOT_READ", "EXACT", "ABSENT", "MISMATCH", "UNAVAILABLE"),
+    }
+    documents = [
+        {key:row[key] for key, allowed in import_values.items() if row.get(key) in allowed} |
+        facts(row, ("savedRow", "checkRequested"))
+        for row in (imports[:2] if isinstance(imports, list) else []) if isinstance(row, dict)
+    ]
     cleanup = final.get("cleanup")
-    return {"seat":seat, "launches":projected, "choosers":dialogs,
+    return {"seat":seat, "launches":projected, "choosers":dialogs, "imports":documents,
             "cleanup":cleanup if cleanup in ("NOT_RUN", "NORMAL_CLOSE", "NO_BOUND_WINDOW", "CLOSE_UNCONFIRMED") else "UNMEASURED"}
 
 

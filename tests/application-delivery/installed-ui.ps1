@@ -69,6 +69,7 @@ $seatEvidence = [ordered]@{
 $processes = [Collections.Generic.List[object]]::new()
 $launches = [Collections.Generic.List[object]]::new()
 $choosers = [Collections.Generic.List[object]]::new()
+$imports = [Collections.Generic.List[object]]::new()
 $launchSnapshot = $null
 $ui = [System.Windows.Automation.AutomationElement]
 $types = [System.Windows.Automation.ControlType]
@@ -573,16 +574,86 @@ function Import-Originals {
         $separator = [char]0x00b7
         Observe "$name $separator $format $separator $($file.Length) bytes"
         $script:stage = "import_$format"
-        Press 'Import this file'
-        Observe 'Imported and saved on this device. Nothing has been sent.'
-        Observe "$name $separator $format"
+        $receipt = [ordered]@{format=$format;point='import_requested';feedback='NOT_SEEN';savedRow=$false;checkRequested=$false;store='NOT_READ'}
+        $imports.Add($receipt)
+        Write-Receipt 'import-checkpoint.json' $imports.ToArray()
+        try {
+            Press 'Import this file'
+            $receipt.point = 'import_returned'
+            Write-Receipt 'import-checkpoint.json' $imports.ToArray()
+            Wait-ImportedOriginal "$name $separator $format" $receipt
+        } finally {
+            try {
+                $store = & $python -B (Join-Path $PSScriptRoot 'installed_documents.py') observe-one --profile $localData --case $CaseFile --document $name
+                $receipt.store = if ($LASTEXITCODE -eq 0 -and $store -in @('EXACT','ABSENT','MISMATCH','UNAVAILABLE')) { $store } else { 'UNAVAILABLE' }
+            } catch { $receipt.store = 'UNAVAILABLE' }
+            Write-Receipt 'import-checkpoint.json' $imports.ToArray()
+        }
+        if (!$receipt.savedRow -or $receipt.store -cne 'EXACT') { throw 'Independent evidence did not confirm the imported document and library row.' }
         Record "imported_$format"
     }
+}
+function Has-SavedOriginal($Root,[string]$Label) {
+    $name = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,$Label)
+    foreach ($row in $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$name)) {
+        if ($row.Current.ControlType -in @($types::ListItem,$types::Text)) { return $true }
+    }
+    return $false
+}
+function Read-ImportWindow {
+    if ([InstalledWindow]::Main($proc) -ne $mainHwnd -or (!$hostedUia -and ![InstalledWindow]::IsForeground($mainHwnd))) {
+        throw 'The verified desktop window is no longer available for the document library.'
+    }
+    $root = $ui::FromHandle($mainHwnd)
+    if ($root.Current.ProcessId -ne $proc.Id -or $root.Current.IsOffscreen) { throw 'Document library window owner changed.' }
+    return $root
+}
+function Wait-ImportedOriginal([string]$Label,$Receipt) {
+    $scope = [System.Windows.Automation.TreeScope]::Descendants
+    $known = [ordered]@{
+        SAVED='Imported and saved on this device. Nothing has been sent.'
+        UNCONFIRMED='The import is not confirmed. Check the same request before starting another.'
+        CONFLICT='This import conflicts with the original request. Check the same import before proceeding.'
+        START_UNAVAILABLE='Could not start this import. Try again.'
+        CHECK_UNAVAILABLE='The check is unavailable. You can check the same request again.'
+    }
+    $check = [System.Windows.Automation.AndCondition]::new(
+        [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::Button),
+        [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,'Check import'))
+    $deadline = [DateTime]::UtcNow.AddSeconds(25)
+    do {
+        $root = Read-ImportWindow
+        foreach ($kind in $known.Keys) {
+            $message = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,$known[$kind])
+            if ($root.FindFirst($scope,$message)) { $Receipt.feedback = $kind; break }
+        }
+        $Receipt.savedRow = Has-SavedOriginal $root $Label
+        if ($Receipt.savedRow -or $Receipt.feedback -ceq 'START_UNAVAILABLE') { return }
+        if (!$Receipt.checkRequested -and $Receipt.feedback -in @('UNCONFIRMED','CONFLICT','CHECK_UNAVAILABLE')) {
+            $buttons = @($root.FindAll($scope,$check) | Where-Object { $_.Current.IsEnabled })
+            if ($buttons.Count -gt 1) { throw 'Multiple controls matched the pending import check.' }
+            if ($buttons.Count -eq 1) {
+                $Receipt.checkRequested = $true
+                $Receipt.point = 'check_requested'
+                Write-Receipt 'import-checkpoint.json' $imports.ToArray()
+                $buttons[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                $Receipt.point = 'check_returned'
+                Write-Receipt 'import-checkpoint.json' $imports.ToArray()
+            }
+        }
+        Start-Sleep -Milliseconds 175
+    } while ([DateTime]::UtcNow -lt $deadline)
 }
 function Observe-Originals([string]$Point) {
     foreach ($name in $caseData.documents) {
         $format = [IO.Path]::GetExtension($name).Substring(1).ToUpperInvariant()
-        Observe "$name $([char]0x00b7) $format"
+        $deadline = [DateTime]::UtcNow.AddSeconds(12)
+        do {
+            $saved = Has-SavedOriginal (Read-ImportWindow) "$name $([char]0x00b7) $format"
+            if ($saved) { break }
+            Start-Sleep -Milliseconds 175
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if (!$saved) { throw 'The exact saved library row was unavailable.' }
     }
     $params = @('-B', (Join-Path $PSScriptRoot 'installed_documents.py'), 'observe', '--profile', $localData,
         '--case', $CaseFile, '--output', (Join-Path $Evidence "$Point.json"))
@@ -741,7 +812,7 @@ try {
         Write-Receipt 'installed-ui.json' ([ordered]@{
             qualification=$qualification;outcome=$outcome;stage=$stage;observed=$observed;processes=$processes.ToArray()
             runnerToken=@{elevated=$seat.runnerElevated;integrityRid=$seat.runnerIntegrityRid}
-            seat=$seatEvidence; launches=$launches.ToArray(); choosers=$choosers.ToArray(); cleanup=$cleanup
+            seat=$seatEvidence; launches=$launches.ToArray(); choosers=$choosers.ToArray(); imports=$imports.ToArray(); cleanup=$cleanup
         })
     }
 }
