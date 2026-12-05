@@ -40,6 +40,8 @@ python -B -m unittest discover -s tests/application-delivery -p test_installed_m
 
 The case file supplied at launch contains the package revision as `sourceRevision`, expected hashes of both stable launchers as `launcherSha256` and of their release payloads as `desktopSha256` and `cliSha256`, the disposable account's `disposableUserSid`, ownership attestations `controlledPosting` and `controlledRecipient`, synthetic `goalTitle`, `aim`, `query`, discovery `model`, an explicitly required `skill` and a synthetic `skillSource` that will be confirmed through Career profile, and the title and organization prefix the picker shows in `pickerLabel`. Put `sourceUrl`, `sender`, `recipient`, `subject`, `body` and `documents` in the same file. Place the original synthetic PDF and DOCX in that directory in CV and letter order. The read-only helper resolves campaign/assessment/packet IDs from the actual outcome. Exact source, published mailbox and packet checks must pass before the delivery control is used.
 
+After the packet is saved, the controller verifies both imported file versions and their roles, then writes the filenames in the saved packet’s order to the resolved case for the mail comparator. The launch case retains the order of import.
+
 ```powershell
 ./tests/application-delivery/installed-ui.ps1 -InstalledRoot $installed -CaseFile $caseFile -Evidence $freshEvidence -Maildir $testMailbox -SendToOwnedReceiver
 ```

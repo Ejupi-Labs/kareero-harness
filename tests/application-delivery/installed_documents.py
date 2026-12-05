@@ -46,11 +46,20 @@ def create_originals(directory):
             archive.writestr(zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)), body)
 
 
-def read_rows(database, query):
+def read_rows(database, query, parameters=()):
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
         connection.execute("PRAGMA query_only=ON")
         require(connection.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "store_integrity")
-        return connection.execute(query).fetchall()
+        return connection.execute(query, parameters).fetchall()
+
+
+def exact_document(row, directory):
+    version, filename, kind, interpretation, length, digest, data, parent, duplicate = row
+    original = (directory / filename).read_bytes()
+    require(kind == filename.rsplit(".", 1)[1].lower() and interpretation == "document" and
+            not parent and not duplicate and length == len(original) and data == original and
+            digest == hashlib.sha256(original).hexdigest(), "original_bytes_or_metadata_mismatch")
+    return {"filename":filename, "fileVersionId":str(uuid.UUID(version)), "sha256":digest, "bytes":length}
 
 
 def snapshot(profile, directory, case):
@@ -61,13 +70,7 @@ def snapshot(profile, directory, case):
                      """SELECT version_id,filename,format,interpretation,byte_length,digest,bytes,
                         parent_version_id,duplicate_of FROM document_versions ORDER BY filename LIMIT 3""")
     require(len(rows) == 2 and {row[1] for row in rows} == set(NAMES), "document_count_or_name")
-    documents = []
-    for version, filename, kind, interpretation, length, digest, data, parent, duplicate in rows:
-        original = (directory / filename).read_bytes()
-        require(kind == filename.rsplit(".", 1)[1] and interpretation == "document" and
-                not parent and not duplicate and length == len(original) and data == original and
-                digest == hashlib.sha256(original).hexdigest(), "original_bytes_or_metadata_mismatch")
-        documents.append({"filename":filename, "fileVersionId":str(uuid.UUID(version)), "sha256":digest, "bytes":length})
+    documents = [exact_document(row, directory) for row in rows]
     require(documents[0]["fileVersionId"] != documents[1]["fileVersionId"], "repeated_version")
     return {"goalId":goal, "documents":documents}
 

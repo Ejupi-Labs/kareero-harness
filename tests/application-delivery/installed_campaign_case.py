@@ -6,7 +6,8 @@ import sqlite3
 import subprocess
 from contextlib import closing
 
-from installed_mail_acceptance import require
+from installed_documents import exact_document, read_rows
+from installed_mail_acceptance import digest, require, require_uuid
 
 
 def campaign(cli, verb, input_data, include_version=True):
@@ -37,17 +38,36 @@ def make_binding(cli, case):
     return {"goalId":plan["goalId"],"campaignId":saved["campaignId"],"assessmentId":item["assessmentId"],"verificationId":item["verificationId"]}
 
 
-def finish_case(case, binding, database):
+def packet_members(names, members, document_database, originals):
+    require(len(names) == 2 and all(isinstance(n, str) and pathlib.Path(n).name == n for n in names)
+            and [pathlib.Path(n).suffix.lower() for n in names] == [".pdf", ".docx"], "wrong input originals")
+    expected = {}
+    for name, role in zip(names, ("cv", "cover_letter"), strict=True):
+        rows = read_rows(document_database, """SELECT version_id,filename,format,interpretation,byte_length,
+            digest,bytes,parent_version_id,duplicate_of FROM document_versions WHERE filename=? LIMIT 2""", (name,))
+        require(len(rows) == 1, "original version missing or ambiguous")
+        item = exact_document(rows[0], originals)
+        expected[name] = {"role": role, "filename": name,
+                          "fileVersionId": require_uuid(item["fileVersionId"]), "contentDigest": item["sha256"]}
+    require(len(members) == len(expected) and {m["filename"] for m in members} == set(expected)
+            and all(m == expected[m["filename"]] for m in members), "saved packet members differ from imported originals")
+    return [m["filename"] for m in members]
+
+
+def finish_case(case, binding, database, originals):
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("PRAGMA query_only=ON")
-        rows = db.execute("""SELECT operation,record FROM packet_selections WHERE state='saved' AND goal=?
+        rows = db.execute("""SELECT operation,review_digest,record FROM packet_selections WHERE state='saved' AND goal=?
                           AND json_extract(record,'$.campaignId')=? AND json_extract(record,'$.assessmentId')=?
                           LIMIT 2""", (binding["goalId"],binding["campaignId"],binding["assessmentId"])).fetchall()
     require(len(rows) == 1, "expected exactly one saved packet")
-    operation, record = rows[0]
+    operation, review_digest, record = rows[0]
+    require(review_digest == digest(record.encode()), "saved packet binding digest differs")
     packet = json.loads(record)
     require(packet["eligibility"]["observationRevision"]["verificationId"] == binding["verificationId"],"packet binding changed")
-    return {key:case[key] for key in ("sourceUrl","sender","recipient","subject","body","documents")} | binding | {"packetVersionId":operation}
+    names = packet_members(case["documents"], packet["members"], database.parent / "career-documents.sqlite3", originals)
+    return {key:case[key] for key in ("sourceUrl","sender","recipient","subject","body")} | binding | {
+        "packetVersionId":operation, "packetReviewDigest":review_digest, "documents":names}
 
 
 if __name__ == "__main__":
@@ -60,6 +80,6 @@ if __name__ == "__main__":
     if args.stage == "campaign":
         result, output=make_binding(args.cli,case),args.binding
     else:
-        result, output=finish_case(case,json.loads(args.binding.read_bytes()),args.packet_database),args.resolved_case
+        result, output=finish_case(case,json.loads(args.binding.read_bytes()),args.packet_database,args.case.parent),args.resolved_case
     with output.open("x",encoding="utf-8") as file:
         json.dump(result,file)

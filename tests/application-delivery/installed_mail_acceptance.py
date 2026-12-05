@@ -95,6 +95,8 @@ def native_snapshot(app, case, documents, stage):
     require(re.fullmatch(r"[a-f0-9]{64}", mail["evidenceDigest"]) and mail["excerpt"].strip()
             and re.fullmatch(r"[a-f0-9]{64}", packet["operation"]["reviewDigest"]),
             "missing publication or packet evidence")
+    if "packetReviewDigest" in case:
+        require(packet["operation"]["reviewDigest"] == case["packetReviewDigest"], "different saved packet review digest")
     if stage == "review":
         require(app["mandateId"] is None, "unexpected prior approval")
     else:

@@ -112,6 +112,35 @@ class InstalledMailComparator(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "canonical version 4 ID"):
             self.capture("approved")
 
+    def test_cover_letter_first_from_review_through_cold_receipt(self):
+        self.case["documents"].reverse()
+        self.case["packetReviewDigest"] = self.review["campaignMail"]["packet"]["operation"]["reviewDigest"]
+        self.case_path.write_text(json.dumps(self.case), encoding="utf-8")
+        self.review["attachments"] = self.docs[::-1]
+        self.prepare_to_send()
+        (self.inbox / "new/1").write_bytes(self.received())
+        self.capture("sent")
+        self.capture("cold")
+
+    def test_review_and_received_mime_must_follow_resolved_packet_order(self):
+        self.review["attachments"] = self.docs[::-1]
+        self.state("review")
+        with self.assertRaisesRegex(ValueError, "reviewed documents differ"):
+            self.capture("review")
+        self.review["attachments"] = self.docs
+        self.prepare_to_send()
+        self.case["documents"].reverse()
+        (self.inbox / "new/1").write_bytes(self.received())
+        with self.assertRaisesRegex(ValueError, "wrong received attachment"):
+            self.capture("sent")
+
+    def test_resolved_packet_digest_is_bound_to_the_review(self):
+        self.case["packetReviewDigest"] = "2" * 64
+        self.case_path.write_text(json.dumps(self.case), encoding="utf-8")
+        self.state("review")
+        with self.assertRaisesRegex(ValueError, "different saved packet review digest"):
+            self.capture("review")
+
     def test_delivery_visible_before_individual_send_is_rejected(self):
         self.state("review")
         self.capture("review")
