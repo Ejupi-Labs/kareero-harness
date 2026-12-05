@@ -389,9 +389,9 @@ jobs:
       - name: Check out the reviewed QA source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: 16ca4fdcb48cbd121bb4aca20baa5ec6e5766fb0
+          ref: c9409706d4a2290b79c758957a67bacf532d39f2
           path: qa-source
-          fetch-depth: 3
+          fetch-depth: 5
           persist-credentials: false
       - name: Check out the carrier dependency lock
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -420,8 +420,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git -C qa-source rev-parse HEAD).Trim() -cne '16ca4fdcb48cbd121bb4aca20baa5ec6e5766fb0' -or
-              (git -C qa-source rev-parse 'HEAD^{tree}').Trim() -cne '86de7af182664993e91d7966659a00c4eff2544e' -or
+          if ((git -C qa-source rev-parse HEAD).Trim() -cne 'c9409706d4a2290b79c758957a67bacf532d39f2' -or
+              (git -C qa-source rev-parse 'HEAD^{tree}').Trim() -cne '0c7297a74d5280f6abb6189a9b1cb5091b14280d' -or
               (git -C carrier-inputs rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
               (git -C companion-source rev-parse HEAD).Trim() -cne '1f69c785ff1e90c9923e1319f5a1bf1b32303d28' -or
               (git -C companion-source rev-parse 'HEAD^{tree}').Trim() -cne '1f34b5aa54445bb7baf67aeeeccdc356f87abf9b') {
