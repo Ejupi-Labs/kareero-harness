@@ -1,9 +1,10 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Reader')]
 param(
   [Parameter(Mandatory)][string]$PackageDirectory,
   [Parameter(Mandatory)][string]$InputRoot,
   [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}\z')][string]$SourceRevision,
-  [switch]$PairingOnly
+  [Parameter(ParameterSetName = 'Pairing')][switch]$PairingOnly,
+  [Parameter(ParameterSetName = 'HostChannel')][switch]$HostChannelOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -146,14 +147,17 @@ try {
   $runDriver = {
     $configArgs = @{ InputRoot = $inputs }
     if ($PairingOnly) { $configArgs['PairingOnly'] = $true }
-    else { $configArgs['SeederSha256'] = $seederSha }
+    else {
+      $configArgs['SeederSha256'] = $seederSha
+      if ($HostChannelOnly) { $configArgs['HostChannelOnly'] = $true }
+    }
     $config = & (Join-Path $PSScriptRoot 'prepare-installed-chrome-config.ps1') @configArgs
     Invoke-ChromeQaDriverConfig -Config $config -CleanupStatus ([ref]$driverConfigCleanup) -Action {
       $browserArgs = @{ InstalledRoot = $installRoot; SourceRevision = $SourceRevision; ArchiveSha256 = $archiveSha }
       & (Join-Path $PSScriptRoot 'installed-chrome-reader.ps1') @browserArgs
     }
   }
-  $browserOutput = if ($PairingOnly) { & $runDriver }
+  $browserOutput = if ($PairingOnly -or $HostChannelOnly) { & $runDriver }
   else {
     & (Join-Path $PSScriptRoot 'invoke-with-chrome-fixture-trust.ps1') `
       -InputRoot $inputs -CleanupStatus ([ref]$fixtureTrustCleanup) -Action $runDriver
@@ -168,10 +172,10 @@ try {
 if ($browser -isnot [System.Collections.IDictionary] -or $browser.schema -cne 'installed-chrome-reader-v1' -or
     $browser.sourceRevision -cne $SourceRevision -or
     $browser.archiveSha256 -cne $archiveSha) { throw 'Chrome receipt is not bound to the installed package.' }
-$outcome = Get-ChromeQaOutcome $browser $fixtureTrustCleanup $driverConfigCleanup -PairingOnly:$PairingOnly
+$outcome = Get-ChromeQaOutcome $browser $fixtureTrustCleanup $driverConfigCleanup -PairingOnly:$PairingOnly -HostChannelOnly:$HostChannelOnly
 $report = @{
   qaRevision = $qaRevision
-  qualification = if ($PairingOnly) { 'pairing' } else { 'reader' }
+  qualification = if ($PairingOnly) { 'pairing' } elseif ($HostChannelOnly) { 'host_channel' } else { 'reader' }
   outcome = $outcome
   setupVerification = $setupVerification
   fixtureTrustCleanup = $fixtureTrustCleanup

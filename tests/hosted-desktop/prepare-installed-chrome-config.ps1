@@ -1,8 +1,11 @@
 [CmdletBinding(DefaultParameterSetName = 'Reader')]
 param(
   [Parameter(Mandatory)][string]$InputRoot,
-  [Parameter(Mandatory, ParameterSetName = 'Reader')][ValidatePattern('^[a-f0-9]{64}\z')][string]$SeederSha256,
-  [Parameter(Mandatory, ParameterSetName = 'Pairing')][switch]$PairingOnly
+  [Parameter(Mandatory, ParameterSetName = 'Reader')]
+  [Parameter(Mandatory, ParameterSetName = 'HostChannel')]
+  [ValidatePattern('^[a-f0-9]{64}\z')][string]$SeederSha256,
+  [Parameter(Mandatory, ParameterSetName = 'Pairing')][switch]$PairingOnly,
+  [Parameter(Mandatory, ParameterSetName = 'HostChannel')][switch]$HostChannelOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,9 +47,6 @@ if ($PSCmdlet.ParameterSetName -ceq 'Pairing') {
   $contents['qualification'] = 'pairing'
 } else {
   $seeder = Require-Input 'kareero_lib.exe' $SeederSha256
-  $tlsCert = Require-Input 'fixture-cert.pem'
-  $tlsKey = Require-Input 'fixture-key.pem'
-
   $machine = [System.IO.BinaryReader]::new([IO.File]::OpenRead($seeder))
   try {
     if ($machine.ReadUInt16() -ne 0x5A4D) { throw 'Seeder is not a PE file.' }
@@ -66,16 +66,22 @@ if ($PSCmdlet.ParameterSetName -ceq 'Pairing') {
     throw 'The exact ignored fixture exporter is unavailable.'
   }
 
-  $leaf = [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile($tlsCert, $tlsKey)
-  try {
-    if ($leaf.GetNameInfo('DnsName', $false) -cne 'workshop.example') {
-      throw 'The fixture certificate does not name the synthetic origin.'
-    }
-  } finally { $leaf.Dispose() }
   $contents['origin'] = 'https://workshop.example'
-  $contents['tlsCert'] = $tlsCert
-  $contents['tlsKey'] = $tlsKey
   $contents['seeder'] = @{ path = $seeder; sha256 = $SeederSha256 }
+  if ($PSCmdlet.ParameterSetName -ceq 'HostChannel') {
+    $contents['qualification'] = 'host_channel'
+  } else {
+    $tlsCert = Require-Input 'fixture-cert.pem'
+    $tlsKey = Require-Input 'fixture-key.pem'
+    $leaf = [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile($tlsCert, $tlsKey)
+    try {
+      if ($leaf.GetNameInfo('DnsName', $false) -cne 'workshop.example') {
+        throw 'The fixture certificate does not name the synthetic origin.'
+      }
+    } finally { $leaf.Dispose() }
+    $contents['tlsCert'] = $tlsCert
+    $contents['tlsKey'] = $tlsKey
+  }
 }
 
 $config = Join-Path $root.FullName ('chrome-reader-config-' + [guid]::NewGuid().ToString('N') + '.json')

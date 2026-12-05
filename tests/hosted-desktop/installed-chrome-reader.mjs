@@ -4,11 +4,12 @@ import { once } from 'node:events';
 import { writeSync } from 'node:fs';
 import { lstat, mkdtemp, mkdir, readFile, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:https';
+import { createServer as createTcpServer } from 'node:net';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { actionPopup, chromeQualification, digest, equalReference, extensionId, extensionRevision, extensionSha, fixtures, peMachine, publication, seedReceipt, seederArgs, sha, statuses, validOrigin } from './installed-chrome-reader-contract.mjs';
+import { actionPopup, chromeQualification, digest, equalReference, extensionId, extensionRevision, extensionSha, fixtures, hostOfferMatches, hostStopMatches, peMachine, publication, seedReceipt, seederArgs, sha, statuses, validOrigin } from './installed-chrome-reader-contract.mjs';
 
 const [installedRoot, sourceRevision, archiveSha256, companionRevision, companionArchiveSha256, companionExtensionId, invocationId] = process.argv.slice(2);
 const binding = { sourceRevision, archiveSha256, companionRevision, companionArchiveSha256, companionExtensionId, invocationId };
@@ -98,8 +99,19 @@ async function serve(origin, data, config, temp) {
   return { records, close: async () => { const closed = once(server,'close'); server.close(); server.closeAllConnections(); await closed; } };
 }
 
+async function watchFixtureConnections() {
+  let connections = 0;
+  const listener = createTcpServer(socket => { connections++; socket.destroy(); });
+  listener.listen(443,'127.0.0.1');
+  await once(listener,'listening');
+  return {
+    connections: () => connections,
+    close: () => new Promise((resolve,reject) => listener.close(error => error ? reject(error) : resolve())),
+  };
+}
+
 async function run() {
-  let phase = 'pairing', ownsProfile = false, browser, server, owned, local, temp, profileWitness, ownedWitness;
+  let phase = 'pairing', ownsProfile = false, browser, server, destination, owned, local, temp, profileWitness, ownedWitness;
   const profile = join(env.LOCALAPPDATA,'com.ejupilabs.kareero');
   const required = () => env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' && env.RUNNER_OS === 'Windows' && env.RUNNER_ARCH === 'ARM64' && process.platform === 'win32';
   try {
@@ -115,6 +127,7 @@ async function run() {
     const qualification = chromeQualification(config);
     if (!qualification) stop(phase,'chrome_unavailable');
     const pairingOnly = qualification === 'pairing';
+    const hostChannelOnly = qualification === 'host_channel';
     const chrome = await pinned(temp,config.chrome).catch(() => null);
     const driver = await pinned(temp,config.puppeteer).catch(() => null);
     if (!chrome || !driver) stop(phase,'chrome_unavailable');
@@ -141,8 +154,13 @@ async function run() {
         !await lstat(join(extensionDir,action.leaf)).then(file => file.isFile(), () => false)) stop(phase,'companion_unavailable');
     let resolver = 'MAP * ~NOTFOUND';
     if (!pairingOnly) {
-      server = await serve(config.origin,data,config,temp).catch(() => null);
-      if (!server) stop(phase,'fixture_unavailable');
+      if (hostChannelOnly) {
+        destination = await watchFixtureConnections().catch(() => null);
+        if (!destination) stop(phase,'fixture_unavailable');
+      } else {
+        server = await serve(config.origin,data,config,temp).catch(() => null);
+        if (!server) stop(phase,'fixture_unavailable');
+      }
       resolver = `MAP ${new URL(config.origin).hostname} 127.0.0.1, ${resolver}`;
     }
     const puppeteer = await import(pathToFileURL(driver).href).then(module => module.default ?? module).catch(() => null);
@@ -181,8 +199,13 @@ async function run() {
     phase = 'foreground';
     const start = (await browser.pages())[0] ?? await browser.newPage();
     const focused = () => start.evaluate(() => document.hasFocus() && document.visibilityState === 'visible').catch(() => false);
-    const loaded = await start.goto(config.origin + '/qa/start',{ timeout: 8000, waitUntil:'domcontentloaded' }).catch(() => null);
-    if (loaded?.status() !== 200 || start.url() !== config.origin + '/qa/start') stop(phase,'fixture_unavailable');
+    if (hostChannelOnly) {
+      if (start.url() !== 'about:blank') stop(phase,'focus_unavailable');
+      await start.bringToFront().catch(() => stop(phase,'focus_unavailable'));
+    } else {
+      const loaded = await start.goto(config.origin + '/qa/start',{ timeout: 8000, waitUntil:'domcontentloaded' }).catch(() => null);
+      if (loaded?.status() !== 200 || start.url() !== config.origin + '/qa/start') stop(phase,'fixture_unavailable');
+    }
     if (!await focused()) stop(phase,'focus_unavailable');
     pass(phase);
     phase = 'attachment';
@@ -229,15 +252,50 @@ async function run() {
     };
     const began = await arm(0);
     let view = await popup();
+    const requireNoSitePermission = async () => {
+      const permitted = await view.evaluate(origin => chrome.permissions.contains({ origins:[origin + '/*'] }),config.origin)
+        .catch(() => undefined);
+      if (typeof permitted !== 'boolean') stop(phase,'prompt_unavailable');
+      assert(!permitted,phase);
+      return permitted;
+    };
+    const requirePopupFocus = async () => {
+      if (!await view.evaluate(() => document.hasFocus() && document.visibilityState === 'visible').catch(() => false)) {
+        stop(phase,'focus_unavailable');
+      }
+    };
+    if (hostChannelOnly) {
+      await requireNoSitePermission();
+      await requirePopupFocus();
+    }
     await click(view,'#approved-read','focus_unavailable');
     if (!await view.waitForSelector('#allow-origin',{visible:true,timeout:5000}).catch(() => null)) {
       const message = await view.$eval('#status',node => node.textContent).catch(() => '');
       assert(!/^(?:Kareero browser session unavailable|No active Kareero browser session)/.test(message),phase);
       stop(phase,'prompt_unavailable');
     }
-    assert((await view.$eval('#status',node => node.textContent)) === `Kareero requests read access to ${config.origin}.`,phase);
+    const offerText = await view.$eval('#status',node => node.textContent);
+    if (hostChannelOnly) assert(hostOfferMatches(offerText,config.origin,await requireNoSitePermission()),phase);
+    else assert(offerText === 'Kareero requests read access to ' + config.origin + '.',phase);
     pass(phase);
     phase = 'deniedAccess';
+    if (hostChannelOnly) {
+      await requirePopupFocus();
+      await click(view,'#stop','prompt_unavailable');
+      if (!await view.waitForFunction(() => document.querySelector('#status')?.textContent === 'Browser session ended.',
+        { timeout:5000 }).catch(() => null)) stop(phase,'prompt_unavailable');
+      const denied = await began.child.result();
+      const permitted = await requireNoSitePermission();
+      assert(start.url() === 'about:blank',phase);
+      await view.close();
+      await browser.close(); browser = null;
+      await destination.close();
+      const connections = destination.connections();
+      destination = null;
+      assert(hostStopMatches(denied,began,permitted,connections),phase);
+      pass(phase);
+      return;
+    }
     if (await permit(config.origin) !== false) stop(phase,'prompt_unavailable');
     await click(view,'#stop','prompt_unavailable');
     const denied = await began.child.result();
@@ -288,6 +346,7 @@ async function run() {
       await close(async () => { if (!await poll(() => child.exitCode !== null || child.signalCode !== null,3000)) throw new Error('child alive'); });
     }
     if (server) await close(() => server.close());
+    if (destination) await close(() => destination.close());
     if (ownsProfile) await close(async () => {
       const status = await cli('browser-session','status').result();
       if (status.status === 'paired' && status.extensionId === extensionId) await cli('browser-session','unpair',extensionId).result();

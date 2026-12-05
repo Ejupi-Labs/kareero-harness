@@ -134,7 +134,8 @@ function Test-ChromeQaChecks($Checks) {
   $true
 }
 
-function Get-ChromeQaOutcome($Browser, [string]$FixtureTrustCleanup, [string]$DriverConfigCleanup, [switch]$PairingOnly) {
+function Get-ChromeQaOutcome($Browser, [string]$FixtureTrustCleanup, [string]$DriverConfigCleanup,
+                             [switch]$PairingOnly, [switch]$HostChannelOnly) {
   $checks = $Browser['checks']
   if (!(Test-ChromeQaChecks $checks)) { throw 'Chrome receipt has invalid checkpoints.' }
   if ($Browser.Contains('driverExitCode')) {
@@ -144,14 +145,20 @@ function Get-ChromeQaOutcome($Browser, [string]$FixtureTrustCleanup, [string]$Dr
   }
   $statuses = $checks.get_Values()
   if ($statuses -ccontains 'FAIL') { return 'FAIL' }
-  if ($PairingOnly) {
+  if ($PairingOnly -or $HostChannelOnly) {
+    $required = @('pairing', 'cleanup')
+    if ($HostChannelOnly) { $required += @('foreground', 'attachment', 'deniedAccess') }
     foreach ($name in $checks.get_Keys()) {
-      if ($name -cnotin @('pairing', 'cleanup') -and $checks[$name] -cne 'NOT_RUN') { return 'FAIL' }
+      if ($name -cnotin $required -and $checks[$name] -cne 'NOT_RUN') { return 'FAIL' }
     }
     if ($FixtureTrustCleanup -cne 'NOT_RUN' -or $Browser.Contains('fixtureSha256')) { return 'FAIL' }
-    if ($checks['pairing'] -ceq 'PASS' -and $checks['cleanup'] -ceq 'PASS' -and $DriverConfigCleanup -ceq 'PASS' -and
-        $Browser.Contains('browser') -and $Browser.Contains('companion')) { return 'PASS' }
-    return 'INCOMPLETE'
+    if ($DriverConfigCleanup -cne 'PASS' -or !$Browser.Contains('browser') -or !$Browser.Contains('companion')) {
+      return 'INCOMPLETE'
+    }
+    foreach ($name in $required) {
+      if ($checks[$name] -cne 'PASS') { return 'INCOMPLETE' }
+    }
+    return 'PASS'
   }
   if ($FixtureTrustCleanup -cne 'PASS' -or $DriverConfigCleanup -cne 'PASS' -or $statuses -ccontains 'INCOMPLETE' -or
       $statuses -ccontains 'NOT_RUN') { return 'INCOMPLETE' }
