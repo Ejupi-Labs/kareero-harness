@@ -1,112 +1,23 @@
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+#[cfg(test)]
+use kareero_setup::Binary;
+use kareero_setup::{
+    OWNER, PROGRAMS, Release, State, bounded, digest, read_state, simple, valid, verify_program,
+    verify_release,
+};
 use std::{
     env,
     ffi::OsString,
     fs,
     fs::{File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Component, Path, PathBuf},
     process::{Command, ExitCode},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const PROGRAMS: [&str; 2] = ["kareero.exe", "kareero-cli.exe"];
 const ENTRIES: [&str; 3] = ["Kareero.exe", "kareero-cli.exe", "Kareero Setup.exe"];
-const OWNER: &[u8] = b"Kareero Windows installation v1\n";
 const HELP: &str = "Kareero Setup for Windows ARM64\n\nKareero Setup.exe install [--root DIRECTORY]\nKareero Setup.exe status [--root DIRECTORY]\nKareero Setup.exe rollback [--root DIRECTORY]\n\nInstall defaults to the current user's LocalAppData\\Programs\\Kareero.\nOpen Kareero.exe or run kareero-cli.exe --help in that folder.\nThe desktop requires Microsoft Edge WebView2 Runtime.\nApplication data stays in LocalAppData\\com.ejupilabs.kareero.\nRollback selects the retained earlier program files. It does not roll back application data.";
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Binary {
-    bytes: u64,
-    sha256: String,
-}
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Release {
-    format: u32,
-    revision: String,
-    product_version: String,
-    platform: String,
-    desktop: Binary,
-    cli: Binary,
-}
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct State {
-    format: u32,
-    launcher_sha256: String,
-    active: Release,
-    previous: Option<Release>,
-}
-fn digest(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
-}
-fn is_hex(s: &str, n: usize) -> bool {
-    s.len() == n
-        && s.bytes()
-            .all(|v| v.is_ascii_digit() || matches!(v, b'a'..=b'f'))
-}
-fn valid(r: &Release) -> bool {
-    r.format == 1
-        && r.platform == "windows-arm64"
-        && is_hex(&r.revision, 40)
-        && !r.product_version.is_empty()
-        && r.product_version.len() < 48
-        && [&r.desktop, &r.cli]
-            .iter()
-            .all(|b| b.bytes > 0 && b.bytes <= 150 * 1024 * 1024 && is_hex(&b.sha256, 64))
-}
-fn simple(path: &Path, is_dir: bool) -> Result<()> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink()
-        || if is_dir {
-            !meta.is_dir()
-        } else {
-            !meta.is_file()
-        }
-    {
-        return Err("Expected a regular local file or directory".into());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return Err("Linked directories and files are unavailable for installation".into());
-        }
-    }
-    Ok(())
-}
-fn bounded(p: &Path, limit: u64) -> Result<Vec<u8>> {
-    simple(p, false)?;
-    let mut buffer = Vec::new();
-    let file = File::open(p)?;
-    if file.metadata()?.len() > limit {
-        return Err("File exceeds expected size".into());
-    }
-    file.take(limit + 1).read_to_end(&mut buffer)?;
-    if buffer.len() as u64 > limit {
-        return Err("File exceeds expected size".into());
-    }
-    Ok(buffer)
-}
-fn read_state(root: &Path) -> Result<State> {
-    if bounded(&root.join(".kareero-installation"), 128)? != OWNER {
-        return Err("Invalid installation marker".into());
-    }
-    let s: State = serde_json::from_slice(&bounded(&root.join("active.json"), 12000)?)?;
-    if s.format != 1
-        || !is_hex(&s.launcher_sha256, 64)
-        || !valid(&s.active)
-        || s.previous
-            .as_ref()
-            .is_some_and(|p| !valid(p) || p.revision == s.active.revision)
-    {
-        return Err("Unrecognized installation state".into());
-    }
-    Ok(s)
-}
 fn replace_state(root: &Path, s: &State) -> Result<()> {
     let mut next = tempfile::Builder::new()
         .prefix(".activation-")
@@ -115,34 +26,6 @@ fn replace_state(root: &Path, s: &State) -> Result<()> {
     next.as_file_mut().sync_all()?;
     next.persist(root.join("active.json"))?;
     Ok(())
-}
-fn verify_program(path: &Path, pin: &Binary) -> Result<()> {
-    let raw = bounded(path, 150 * 1024 * 1024)?;
-    let pe = raw
-        .get(60..64)
-        .and_then(|b| b.try_into().ok())
-        .map(u32::from_le_bytes)
-        .map(|p| p as usize);
-    if raw.len() as u64 != pin.bytes
-        || digest(&raw) != pin.sha256
-        || !raw.starts_with(b"MZ")
-        || pe.is_none_or(|p| raw.get(p..p + 6) != Some(b"PE\0\0\x64\xaa"))
-    {
-        return Err(format!("Invalid or damaged ARM64 program: {}", path.display()).into());
-    }
-    Ok(())
-}
-fn verify_release(root: &Path, r: &Release) -> Result<PathBuf> {
-    if !valid(r) {
-        return Err("Invalid release identity".into());
-    }
-    let releases = root.join("releases");
-    simple(&releases, true)?;
-    let dir = releases.join(&r.revision);
-    simple(&dir, true)?;
-    verify_program(&dir.join(PROGRAMS[0]), &r.desktop)?;
-    verify_program(&dir.join(PROGRAMS[1]), &r.cli)?;
-    Ok(dir)
 }
 fn copy_immutable(from: &Path, to: &Path) -> Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(to)?;

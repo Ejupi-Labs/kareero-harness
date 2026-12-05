@@ -2,6 +2,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
 import { agentToolOutcome, createAgentAdapter, type AgentApplication, type AgentChoices, type AgentSnapshot, type AgentTurn } from './local-agent-session';
+import type { BrowserListing } from './browser-listings';
+import type { Goal } from './local-goals';
+import { createOnlineDiscovery, type Campaign, type ReviewRequest } from './local-online-discovery';
 import { createVacancyAdapter, type SavedVacancy, type Vacancy, type VacancyResult } from './vacancy-reads';
 
 const goalId = '123e4567-e89b-42d3-a456-426614174000';
@@ -55,6 +58,7 @@ afterEach(() => {
 function setup(
   native: Call, choices: AgentChoices = { models: [model], accounts: [account] },
   extras: Partial<Parameters<typeof mountApp>[1]> = {},
+  earlierGoal: Goal = earlier,
 ) {
   const root = document.createElement('div');
   document.body.append(root);
@@ -62,8 +66,8 @@ function setup(
     entrance: false, makeId: () => requestId,
     adapter: {
       today: async () => ({ ok: true, value: latest }),
-      listSavedGoals: async () => ({ ok: true, value: { goals: [earlier], nextGoalId: null } }),
-      get: async id => ({ ok: true, value: id === goalId ? earlier : latest }),
+      listSavedGoals: async () => ({ ok: true, value: { goals: [earlierGoal], nextGoalId: null } }),
+      get: async id => ({ ok: true, value: id === goalId ? earlierGoal : latest }),
       create: async () => { throw new Error('Unexpected goal write'); },
     },
     agentAdapter: createAgentAdapter(native), readAgentChoices: async () => choices,
@@ -96,6 +100,142 @@ function edit(root: HTMLElement, id: string, value: string) {
 }
 
 describe('goal agent session through the normal desktop shell', () => {
+  it('opens a campaign packet only from the correlated adoption for the current goal', async () => {
+    const candidate = { campaignId: requestId, assessmentId: applicationId, candidateDigest: 'a'.repeat(64),
+      title: 'Bread production', organization: 'Example bakery',
+      officialIdentity: { authority: 'greenhouse', tenant: 'example-bakery', postingId: '42' } };
+    const other = { ...candidate, assessmentId: mandateId, candidateDigest: 'd'.repeat(64),
+      officialIdentity: { ...candidate.officialIdentity, postingId: '43' } };
+    const label = (id: string) => 'Bread production · Example bakery · Publication greenhouse / example-bakery / ' + id;
+    const selection = { goalId, vacancyId: 'native-vacancy', postingIndex: 2, revision: 'b'.repeat(64) };
+    const file = { fileVersionId: operationId, filename: 'original.pdf', format: 'pdf', interpretation: 'document',
+      byteLength: 18, contentDigest: 'c'.repeat(64), parentVersionId: null };
+    let responseGoal = laterId;
+    let responseIdentity = candidate.officialIdentity;
+    const call = vi.fn<Call>(async (name, args) => {
+      if (name === 'list_career_documents') return { documents: [file], nextBefore: null };
+      if (name === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
+      if (name === 'review_campaign_document_packet') return null;
+      if (name !== 'manage_goal_packet_candidate') throw new Error('Unexpected native call');
+      const input = args?.input as { action: string; goalId: string };
+      if (input.action === 'list') return { version: 1, status: 'candidates', goalId: input.goalId,
+        candidates: [candidate, other], nextBefore: null };
+      const { campaignId, assessmentId, candidateDigest } = candidate;
+      return { version: 1, status: 'adopted', goalId, campaignId, assessmentId, candidateDigest,
+        vacancyId: selection.vacancyId, eligibility: { vacancySourceIdentity: responseIdentity },
+        selection: { ...selection, goalId: responseGoal } };
+    });
+    const view = setup(async () => empty(), undefined, { careerDocumentsInvoke: call });
+    await view.open();
+    view.button('Review campaign documents').click();
+    await flush();
+    expect(document.activeElement?.textContent).toBe('Campaign document packet');
+    expect(call.mock.calls).toEqual([['manage_goal_packet_candidate', { input: { version: 1, action: 'list', goalId, before: null } }]]);
+    expect(view.button(label('42'))).not.toBe(view.button(label('43')));
+    view.button(label('42')).click();
+    await flush();
+    expect(view.root.textContent).toContain('Could not confirm this assessment');
+    expect(view.root.querySelector('[data-packet-focus="heading"]')).toBeNull();
+    view.button('Refresh assessments').click();
+    await flush();
+    responseGoal = goalId;
+    responseIdentity = other.officialIdentity;
+    view.button(label('42')).click();
+    await flush();
+    expect(view.root.querySelector('[data-packet-focus="heading"]')).toBeNull();
+    view.button('Refresh assessments').click();
+    await flush();
+    responseIdentity = candidate.officialIdentity;
+    view.button(label('42')).click();
+    await flush();
+    expect(document.activeElement?.textContent).toBe('Prepare documents');
+    view.root.querySelector<HTMLInputElement>('[data-packet-focus^="doc-"]')!.click();
+    const role = view.root.querySelector<HTMLSelectElement>('[data-packet-focus^="role-"]')!;
+    role.value = 'cv';
+    role.dispatchEvent(new Event('change'));
+    view.button('Review selected documents').click();
+    await flush();
+    expect(call).toHaveBeenLastCalledWith('review_campaign_document_packet', { input: {
+      campaignId: candidate.campaignId, assessmentId: candidate.assessmentId, selection,
+      members: [{ fileVersionId: file.fileVersionId, contentDigest: file.contentDigest, filename: file.filename, role: 'cv' }],
+    } });
+    view.root.querySelector<HTMLButtonElement>('[data-packet-focus="back"]')!.click();
+    expect(document.activeElement?.textContent).toBe(label('42'));
+    view.button('Back to agent session').click();
+    await flush();
+    expect(document.activeElement?.textContent).toBe('Review campaign documents');
+    expect(call.mock.calls.some(([name]) => name.includes('send'))).toBe(false);
+  });
+
+  it('moves an exact saved campaign packet into the ordinary Gmail review without sending', async () => {
+    const officialIdentity = { authority: 'greenhouse', tenant: 'example-bakery', postingId: '42' };
+    const candidate = { campaignId: requestId, assessmentId: applicationId, candidateDigest: 'a'.repeat(64),
+      title: 'Bread production', organization: 'Example bakery', officialIdentity };
+    const selection = { goalId, vacancyId: 'campaign-vacancy', postingIndex: null, revision: 'b'.repeat(64) };
+    const observation = { verificationId: mandateId, responseSha256: 'c'.repeat(64),
+      contentSha256: 'd'.repeat(64), textSha256: 'e'.repeat(64) };
+    const operation = { packetVersionId: operationId, reviewDigest: 'f'.repeat(64) };
+    const packet = { campaignId: candidate.campaignId, assessmentId: candidate.assessmentId, operation };
+    const attachment = { role: 'cv', fileVersionId: laterId, filename: 'original.pdf', contentDigest: 'c'.repeat(64) };
+    const receipt = { operation, state: 'saved', binding: {
+      campaignId: packet.campaignId, assessmentId: packet.assessmentId, selection, members: [attachment],
+      eligibility: { goalId, assessmentId: packet.assessmentId, selectedFacts: [],
+        vacancySourceIdentity: officialIdentity, observationRevision: { identity: officialIdentity, ...observation } },
+      source: { goalId, vacancyId: selection.vacancyId, listingTitle: candidate.title,
+        officialSource: { ...officialIdentity, ...observation } },
+    } };
+    const documents = vi.fn<Call>(async (name, args) => {
+      if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (name === 'list_campaign_document_packets') return { packets: [receipt], nextBefore: null };
+      if (name === 'present_campaign_document_packet') return receipt;
+      if (name !== 'manage_goal_packet_candidate') throw new Error('Unexpected document call');
+      const input = args?.input as { action: string };
+      return input.action === 'list' ? { version: 1, status: 'candidates', goalId, candidates: [candidate], nextBefore: null }
+        : { version: 1, status: 'adopted', goalId, campaignId: packet.campaignId, assessmentId: packet.assessmentId,
+          candidateDigest: candidate.candidateDigest, vacancyId: selection.vacancyId, selection,
+          eligibility: { vacancySourceIdentity: officialIdentity } };
+    });
+    let state = empty();
+    const native = vi.fn<Call>(async (name, args) => {
+      if (name === 'get_goal_agent_session') return state;
+      expect(name).toBe('update_goal_agent_session');
+      expect(args).toEqual({ input: { goalId, requestId, expectedRevision: 0, action: {
+        kind: 'review_application', accountId: account.id, accountGeneration: account.generation,
+        recipient: 'hiring@example.org', subject: 'Application', body: 'Synthetic application', campaignPacket: packet,
+      } } });
+      const application = applicant('review');
+      application.review.campaignMail = { packet, verificationId: observation.verificationId,
+        sourceUrl: 'https://boards.greenhouse.io/example-bakery/jobs/42', evidenceDigest: 'a'.repeat(64),
+        excerpt: 'To apply, send your CV to hiring@example.org.' };
+      application.review.vacancyId = selection.vacancyId;
+      application.review.vacancyTitle = candidate.title;
+      application.review.attachments = [{ name: attachment.filename, sha256: attachment.contentDigest, bytes: 42 }];
+      state = { ...state, revision: 1, applications: [application] };
+      return state;
+    });
+    const view = setup(native, undefined, { careerDocumentsInvoke: documents,
+      companionInvoke: async name => {
+        expect(name).toBe('get_companion_application_context');
+        return { revision: 0, attempt: null, channelReview: null, reference: null, inspectionId: null };
+      },
+    });
+    await view.open();
+    view.button('Review campaign documents').click(); await flush();
+    view.button('Bread production · Example bakery · Publication greenhouse / example-bakery / 42').click(); await flush();
+    view.root.querySelector<HTMLButtonElement>('[data-packet-focus^="open-"]')!.click(); await flush();
+    view.button('Review application channels').click(); await flush();
+    view.button('Review with Gmail').click(); await flush();
+    expect(view.root.textContent).toContain('Selected campaign packet for Bread production.');
+    (view.root.querySelector('#agent-account') as HTMLSelectElement).value = account.generation;
+    edit(view.root, 'agent-recipient', 'hiring@example.org');
+    edit(view.root, 'agent-subject', 'Application');
+    edit(view.root, 'agent-message', 'Synthetic application');
+    view.button('Review application').click(); await flush();
+    expect(view.root.textContent).toContain('To apply, send your CV to hiring@example.org.');
+    expect(view.root.textContent).toContain('original.pdf');
+    expect(native.mock.calls.some(([name]) => name.includes('send'))).toBe(false);
+  });
+
   it('uses the exact earlier goal, saves offline, restores focus, and reopens its own saved note', async () => {
     let saved = empty();
     const native = vi.fn<Call>(async (name, args) => {
@@ -180,7 +320,7 @@ describe('goal agent session through the normal desktop shell', () => {
     } }]);
     expect(native.mock.calls.filter(([name]) => name === 'run_goal_agent_turn')).toHaveLength(1);
     expect(view.root.textContent).toContain('No saved vacancies match yet.');
-    expect(view.button('Search Swiss vacancies')).toBeTruthy();
+    expect(view.button('Choose a source')).toBeTruthy();
   });
 
   it('keeps a false model reply separate from native evidence and application authority', async () => {
@@ -506,12 +646,77 @@ describe('agent review through the existing Panta flow', () => {
     })[name]);
   }
   async function reviewPanta(view: ReturnType<typeof setup>) {
-    view.button('Search Swiss vacancies').click();
+    view.button('Choose a source').click();
+    view.button('Open Panta search').click();
+    expect(view.root.querySelector<HTMLInputElement>('[name=terms]')?.value).toBe('');
     view.root.querySelector<HTMLInputElement>('[name=terms]')!.value = 'research';
     view.root.querySelector('form')!.requestSubmit();
     await flush();
     expect(view.root.textContent).toContain('Review your Panta request');
   }
+
+  it('lets a baking goal search its own saved vacancies before choosing any external source', async () => {
+    const baking = { ...earlier, title: 'Part-time baker', aim: 'Porto, mornings only' };
+    const agent = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? empty()
+      : { ...empty(), revision: 1 });
+    const provider = panta();
+    const view = setup(agent, undefined, { vacancyAdapter: createVacancyAdapter(provider) }, baking);
+    await view.open();
+    const opportunities = () => view.root.querySelector('#agent-opportunities')!.parentElement!;
+    expect(view.root.textContent).toContain(baking.title);
+    expect(opportunities().textContent).not.toMatch(/Swiss|Panta|internship/i);
+    expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('');
+    provider.mockClear();
+    edit(view.root, 'agent-saved-terms', 'bakery Porto');
+    view.button('Choose a source').click();
+    expect(document.activeElement).toBe(view.button('Use saved vacancies'));
+    expect(opportunities().textContent).not.toMatch(/Swiss|internship/i);
+    view.button('Use saved vacancies').click();
+    expect(document.activeElement?.id).toBe('agent-saved-terms');
+    view.button('Search saved vacancies').click();
+    await flush();
+    expect(agent.mock.calls.at(-1)).toEqual(['update_goal_agent_session', { input: {
+      goalId, requestId, expectedRevision: 0, action: { kind: 'search_saved_vacancies', terms: 'bakery Porto' },
+    } }]);
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it('lets the same goal explicitly link a Browser Inbox listing and restores its source selection', async () => {
+    const baking = { ...earlier, title: 'Part-time baker', aim: 'Porto, mornings only' };
+    const item: BrowserListing = {
+      commitReceiptId: requestId, operationId, payloadSha256: 'c'.repeat(64),
+      payload: { schemaVersion: 1, title: 'Morning baker', employer: null, excerpt: null, observedAt: at,
+        source: { origin: 'https://work.example', kind: 'browser', originalUrl: 'https://work.example/jobs/1', listingId: '1' } },
+    };
+    const assign = vi.fn(async () => {});
+    const provider = panta();
+    const view = setup(vi.fn<Call>(async () => empty()), undefined, {
+      vacancyAdapter: createVacancyAdapter(provider),
+      inboxAdapter: { pending: async () => item, forGoal: async () => [], assign },
+    }, baking);
+    await view.open();
+    provider.mockClear();
+    edit(view.root, 'agent-saved-terms', 'bakery Porto');
+    view.button('Choose a source').click();
+    view.button('Open Browser Inbox').click();
+    expect(document.activeElement?.textContent).toBe('Browser inbox');
+    await flush();
+    expect(assign).not.toHaveBeenCalled();
+    view.button('Choose a goal').click();
+    await flush();
+    const choices = view.root.querySelector<HTMLSelectElement>('#browser-listing-goal')!;
+    expect(Array.from(choices.options).map(option => option.value)).toEqual(['', goalId]);
+    choices.value = goalId;
+    choices.dispatchEvent(new Event('change', { bubbles: true }));
+    view.button('Link to selected goal').click();
+    await flush();
+    expect(assign).toHaveBeenCalledExactlyOnceWith(item, goalId);
+    view.button('Back').click();
+    await flush();
+    expect(document.activeElement).toBe(view.button('Open Browser Inbox'));
+    expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('bakery Porto');
+    expect(provider).not.toHaveBeenCalled();
+  });
 
   it('allows declining normal consent and returning to the same editable instruction with no provider call', async () => {
     const agent = vi.fn<Call>(async () => empty());
@@ -524,6 +729,7 @@ describe('agent review through the existing Panta flow', () => {
     view.button('Back to agent session').click();
     await flush();
     expect(view.root.querySelector<HTMLTextAreaElement>('#agent-instruction')?.value).toBe('Private working note');
+    expect(document.activeElement).toBe(view.button('Open Panta search'));
     expect(provider.mock.calls.map(([name]) => name)).not.toContain('confirm_vacancy_read');
     expect(JSON.stringify(provider.mock.calls)).not.toContain('Private working note');
     expect(agent.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
@@ -550,6 +756,168 @@ describe('agent review through the existing Panta flow', () => {
     } }]);
     expect(view.root.textContent).toContain('Selected for this session');
     expect(view.root.textContent).toContain(at);
+  });
+});
+
+describe('goal-scoped online campaign search in the normal desktop shell', () => {
+  const baking = { ...earlier, title: 'Part-time baker', aim: 'Private note about mornings in Porto.' };
+  const connection = { id: applicationId, generation: mandateId, model: 'Configured discovery model' };
+  const budget = { maxWebCalls: 1, maxOutputTokens: 2048 };
+  const nativePlan = (plan: ReviewRequest) => ({
+    goalId: plan.goalId, connectionId: plan.connectionId, connectionGeneration: plan.connectionGeneration,
+    query: plan.query, allowedDomains: plan.allowedDomains, maxCandidates: plan.maxCandidates,
+    intervalMinutes: plan.intervalMinutes, maxRuns: plan.maxRuns, expiresAt: plan.expiresAt, searchBudget: plan.searchBudget,
+  });
+  const agent = () => vi.fn<Call>(async () => empty());
+  async function openOnline(view: ReturnType<typeof setup>) {
+    await view.open();
+    view.button('Choose a source').click();
+    view.button('Search online').click();
+    await flush();
+  }
+  function fakeCampaigns(loseReply: boolean) {
+    const now = Math.floor(Date.now() / 1000);
+    const other: Campaign = {
+      campaignId: mandateId, revision: 1, nextDue: now - 60, used: 0, status: 'active', attempts: [],
+      effectiveSearchBudget: budget, plan: {
+        goalId: laterId, connectionId: connection.id, connectionGeneration: connection.generation,
+        query: 'Helsinki warehouse operations', allowedDomains: [], maxCandidates: 5, maxRuns: 1,
+        intervalMinutes: 60, expiresAt: now + 3600,
+      },
+    };
+    const campaigns = new Map<string, Campaign>([[laterId, other]]);
+    let reviewed: ReviewRequest | undefined;
+    const call = vi.fn<Call>(async (name, args) => {
+      expect(name).toBe('goal_campaign_search');
+      const { action, goalId: from, request } = args!.input as {
+        action: string; goalId: string; request: Record<string, unknown>;
+      };
+      const current = campaigns.get(from);
+      if (action === 'status') return {
+        version: 1, status: 'ok', campaigns: current ? [current] : [],
+        choices: { connections: [connection] },
+      };
+      if (action === 'review') {
+        expect(from).toBe(goalId);
+        reviewed = request as ReviewRequest;
+        return { version: 1, status: 'review', plan: nativePlan(reviewed), revision: 0,
+          campaignId: reviewed.campaignId, reviewDigest: 'a'.repeat(64), effectiveSearchBudget: budget };
+      }
+      if (action === 'authorize') {
+        expect(request).toEqual({ version: 1, requestId, campaignId: operationId,
+          expectedRevision: 0, reviewDigest: 'a'.repeat(64) });
+        const row: Campaign = { campaignId: operationId, plan: nativePlan(reviewed!), revision: 1, status: 'active',
+          nextDue: now - 1, used: 0, attempts: [], effectiveSearchBudget: budget };
+        campaigns.set(from, row);
+        return { version: 1, status: 'authorized', campaignId: operationId, revision: 1, nextDue: row.nextDue };
+      }
+      expect(action).toBe('run_due');
+      expect(from).toBe(goalId);
+      expect(request).toEqual({ version: 1, requestId: applicationId, campaignId: operationId,
+        expectedRevision: 1, expectedDue: now - 1 });
+      campaigns.set(from, { ...current!, nextDue: now + 3600, status: 'budget_exhausted', used: 1,
+        attempts: [{ operationId: applicationId, status: 'completed', startedAt: now,
+          leads: [{ title: 'Morning baker', sourceUrl: 'https://work.example/jobs/1' }] }] });
+      if (loseReply) throw new Error('test public reply lost');
+      return { version: 1, status: 'completed', operationId: applicationId, campaignId: operationId, revision: 1 };
+    });
+    const actions = () => call.mock.calls.map(([, args]) => (args!.input as { action: string }).action);
+    return { call, campaigns, actions };
+  }
+  async function prepare(view: ReturnType<typeof setup>) {
+    expect(view.root.querySelector<HTMLInputElement>('#online-discovery-query')?.value).toBe('');
+    const choice = view.root.querySelector<HTMLSelectElement>('#online-discovery-connection')!;
+    expect(choice.value).toBe('');
+    edit(view.root, 'online-discovery-query', 'Morning bakery work in Porto');
+    edit(view.root, 'online-discovery-domains', 'WORK.EXAMPLE');
+    choice.value = connection.id + ':' + connection.generation;
+    choice.dispatchEvent(new Event('change', { bubbles: true }));
+    view.root.querySelector('form')!.requestSubmit();
+    await flush();
+  }
+
+  it('reviews, authorizes and runs just the chosen goal, with the same result on reopen', async () => {
+    const { call, campaigns, actions } = fakeCampaigns(false);
+    const otherBefore = campaigns.get(laterId);
+    const ids = [laterId, operationId, requestId, applicationId];
+    const options = { makeId: () => ids.shift()!, onlineDiscovery: createOnlineDiscovery(call) };
+    const view = setup(agent(), undefined, options, baking);
+    await openOnline(view);
+    expect(actions()).toEqual(['status']);
+    expect(view.root.textContent).toContain(baking.title);
+    expect(view.root.textContent).not.toMatch(/Swiss|Helsinki/);
+    await prepare(view);
+    expect(actions()).toEqual(['status', 'review']);
+    const reviewed = (call.mock.calls[1][1]!.input as { request: ReviewRequest }).request;
+    expect(reviewed).toMatchObject({ goalId, query: 'Morning bakery work in Porto', allowedDomains: ['work.example'],
+      connectionId: connection.id, connectionGeneration: connection.generation, searchBudget: budget });
+    expect(JSON.stringify(reviewed)).not.toContain(baking.aim);
+    expect(view.root.textContent).toContain('Configured discovery model');
+    expect(view.root.textContent).toContain('api.openai.com');
+    expect(view.root.textContent).toContain('2048');
+    expect(view.root.textContent).not.toContain('Helsinki');
+    view.button('Authorize campaign').click();
+    await flush();
+    expect(actions()).toEqual(['status', 'review', 'authorize', 'status']);
+    view.button('Run due search').click();
+    await flush();
+    expect(actions()).toEqual(['status', 'review', 'authorize', 'status', 'run_due', 'status']);
+    expect(view.root.textContent).toContain('Morning baker');
+    expect(view.root.textContent).toContain('https://work.example/jobs/1');
+    expect(view.root.textContent).toContain('Lead awaiting source verification');
+    expect(campaigns.get(laterId)).toBe(otherBefore);
+    view.button('Back to agent session').click();
+    await flush();
+    expect(document.activeElement).toBe(view.button('Search online'));
+    view.dispose();
+    const reopened = setup(agent(), undefined, options, baking);
+    await openOnline(reopened);
+    expect(reopened.root.textContent).toContain('Morning baker');
+    expect(reopened.button('Run due search').disabled).toBe(true);
+    expect(actions().filter(action => action === 'run_due')).toHaveLength(1);
+  });
+
+  it('requires a read after a lost run reply and never runs again on Check or cold open', async () => {
+    const { call, actions } = fakeCampaigns(true);
+    const ids = [laterId, operationId, requestId, applicationId];
+    const options = { makeId: () => ids.shift()!, onlineDiscovery: createOnlineDiscovery(call) };
+    const view = setup(agent(), undefined, options, baking);
+    await openOnline(view);
+    await prepare(view);
+    view.button('Authorize campaign').click();
+    await flush();
+    view.button('Run due search').click();
+    await flush();
+    expect(view.root.textContent).toContain('This search could not be confirmed.');
+    expect(view.button('Run due search').disabled).toBe(true);
+    expect(actions().at(-1)).toBe('run_due');
+    view.button('Check campaigns').click();
+    await flush();
+    expect(view.root.textContent).toContain('Morning baker');
+    expect(actions().at(-1)).toBe('status');
+    view.dispose();
+    const reopened = setup(agent(), undefined, options, baking);
+    await openOnline(reopened);
+    expect(reopened.root.textContent).toContain('Morning baker');
+    expect(actions().filter(action => action === 'run_due')).toHaveLength(1);
+  });
+
+  it('requires a new review after an edit and withholds an old authorization button', async () => {
+    const { call, actions } = fakeCampaigns(false);
+    const ids = [laterId, operationId];
+    const view = setup(agent(), undefined, {
+      makeId: () => ids.shift()!, onlineDiscovery: createOnlineDiscovery(call),
+    }, baking);
+    await openOnline(view);
+    await prepare(view);
+    const stale = view.button('Authorize campaign');
+    view.button('Edit search').click();
+    edit(view.root, 'online-discovery-query', 'Bread baking in a different market');
+    stale.click();
+    await flush();
+    expect(actions()).toEqual(['status', 'review']);
+    expect(view.root.querySelector('#online-discovery-query')).not.toBeNull();
+    expect(view.root.textContent).not.toContain('Authorize campaign');
   });
 });
 

@@ -9,7 +9,7 @@ edition = "2024"
 owned-portal-qualification = ["provider-connections/owned-portal-keychain"]
 
 [workspace]
-members = ["crates/listing-inbox", "crates/controlled-portal", "crates/windows-distribution", "crates/provider-connections"]
+members = ["crates/listing-inbox", "crates/controlled-portal", "crates/windows-distribution", "crates/provider-connections", "crates/campaign-launcher"]
 exclude = ["crates/panta-source"]
 default-members = ["."]
 resolver = "3"
@@ -29,7 +29,7 @@ base64 = "=0.22.1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-tokio = { version = "1", features = ["net", "time"] }
+tokio = { version = "1", features = ["macros", "net", "signal", "time"] }
 controlled-portal = { path = "crates/controlled-portal" }
 zeroize = "1"
 reqwest = { version = "=0.13.5", default-features = false }
@@ -48,17 +48,20 @@ uuid = { version = "1", features = ["v4"] }
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 sha2 = "=0.10.9"
 webbrowser = { version = "=1.2.8", features = ["hardened"] }
+url = "2"
 zip = { version = "=9.9.0", default-features = false }
 tempfile = "3"
-url = "2"
 
 [dev-dependencies]
 controlled-portal = { path = "crates/controlled-portal", features = ["owned-vault-test"] }
 panta-source = { path = "crates/panta-source", features = ["fixture-responses"] }
-provider-connections = { path = "crates/provider-connections", features = ["owned-portal-keychain"] }
+provider-connections = { path = "crates/provider-connections", features = ["owned-portal-keychain", "campaign-network-fixture"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
+campaign-launcher = { path = "crates/campaign-launcher" }
+kareero-setup = { path = "crates/windows-distribution" }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_IO", "Win32_UI_WindowsAndMessaging"] }
+winreg = "0.56"

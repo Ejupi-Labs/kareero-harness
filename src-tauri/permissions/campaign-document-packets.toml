@@ -1,0 +1,11 @@
+[[permission]]
+identifier = "allow-campaign-document-packets"
+description = "Review, find and save exact local campaign document packet versions."
+commands.allow = [
+  "manage_goal_packet_candidate",
+  "review_campaign_document_packet",
+  "list_campaign_document_packets",
+  "present_campaign_document_packet",
+  "save_campaign_document_packet",
+  "check_campaign_document_packet",
+]

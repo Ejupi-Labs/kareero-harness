@@ -1,0 +1,830 @@
+//! Continue one admitted occurrence. All external work uses an existing child claim.
+use super::retained_browser::Reference;
+use super::*;
+use crate::vacancy_assessment::matching::{AssessmentBinding, Status as DecisionStatus};
+use provider_connections::{ats_posting, greenhouse};
+use serde::de::DeserializeOwned;
+
+const KIND: &str = "candidate_continuation";
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Occurrence {
+    pub version: u8,
+    pub campaign_id: Uuid,
+    pub expected_revision: i64,
+    pub operation_id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Approval {
+    version: u8,
+    campaign_id: Uuid,
+    expected_revision: i64,
+    operation_id: Uuid,
+    review_digest: String,
+}
+
+impl Approval {
+    fn occurrence(&self) -> Occurrence {
+        Occurrence {
+            version: self.version,
+            campaign_id: self.campaign_id,
+            expected_revision: self.expected_revision,
+            operation_id: self.operation_id,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Envelope<T> {
+    pub goal_id: Uuid,
+    pub request: T,
+}
+
+#[derive(Clone)]
+pub(super) struct Permit {
+    goal: Uuid,
+    scope: Occurrence,
+    hash: String,
+    background: bool,
+    children: Vec<(Uuid, Uuid)>,
+}
+
+fn stable_id(domain: &str, data: impl Serialize) -> Result<Uuid> {
+    let bytes = Sha256::digest(wire(&(domain, data))?.as_bytes());
+    let mut id = [0; 16];
+    id.copy_from_slice(&bytes[..16]);
+    Ok(uuid::Builder::from_custom_bytes(id).into_uuid())
+}
+
+impl Permit {
+    fn id(&self) -> Result<Uuid> {
+        stable_id(KIND, (self.goal, self.scope))
+    }
+    fn record(
+        &mut self,
+        tx: &Transaction<'_>,
+        count: usize,
+        source_policy: Option<SourcePolicy>,
+    ) -> Result<()> {
+        self.children = (0..count)
+            .map(|_| (Uuid::new_v4(), Uuid::new_v4()))
+            .collect();
+        let receipt = json!({
+            "version":1,"kind":KIND,"goalId":self.goal,"scope":self.scope,
+            "children":self.children,"sourcePolicy":source_policy
+        });
+        tx.execute(
+            "INSERT INTO requests VALUES(?1,?2,?3)",
+            params![self.id()?.to_string(), self.hash, wire(&receipt)?],
+        )
+        .map_err(database_error)?;
+        Ok(())
+    }
+    fn recorded_children(&self, tx: &Transaction<'_>) -> Result<Option<Vec<(Uuid, Uuid)>>> {
+        let Some(row) = replay(tx, self.id()?, &self.hash)? else {
+            return Ok(None);
+        };
+        if row["kind"] != KIND
+            || row["goalId"] != json!(self.goal)
+            || row["scope"] != json!(self.scope)
+        {
+            return Err(Error::StoreUnavailable);
+        }
+        let children: Vec<(Uuid, Uuid)> = dto(row["children"].clone())?;
+        if children
+            .iter()
+            .any(|(a, b)| ids(1, &[*a, *b]).is_err() || a == b)
+        {
+            return Err(Error::StoreUnavailable);
+        }
+        Ok(Some(children))
+    }
+    pub(super) fn check(&self, tx: &Transaction<'_>, at: i64) -> Result<()> {
+        let (plan, evidence) = load(tx, self.goal, self.scope)?;
+        let hash = review_digest(self.goal, self.scope, &plan, &evidence)?;
+        if hash != self.hash
+            || self.recorded_children(tx)?.as_ref() != Some(&self.children)
+            || blocked(tx, self.scope, &plan, at, self.background)?.is_some()
+        {
+            return Err(Error::ReviewUnavailable);
+        }
+        Ok(())
+    }
+}
+
+fn load(tx: &Transaction<'_>, goal: Uuid, scope: Occurrence) -> Result<(Plan, Evidence)> {
+    ids(
+        scope.version,
+        &[goal, scope.campaign_id, scope.operation_id],
+    )?;
+    if scope.expected_revision < 1 {
+        return Err(Error::InvalidRequest);
+    }
+    let record:Option<(i64,i64,String,String)>=tx.query_row(
+        "SELECT a.revision,c.revision,c.plan,a.evidence FROM attempts a JOIN campaigns c ON c.id=a.campaign WHERE a.id=?1 AND c.id=?2 AND a.status='completed' AND json_extract(c.plan,'$.goalId')=?3",
+        params![scope.operation_id.to_string(),scope.campaign_id.to_string(),goal.to_string()],
+        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(database_error)?;
+    let (observed, current, raw_plan, raw_evidence) = record.ok_or(Error::ReviewUnavailable)?;
+    if observed != current || observed != scope.expected_revision {
+        return Err(Error::StaleRevision);
+    }
+    let plan: Plan = stored(&raw_plan)?;
+    let evidence: Evidence = stored(&raw_evidence)?;
+    if plan.goal_id != goal
+        || evidence.prior_response_rejection().is_some()
+        || evidence.lead_rejection.is_some()
+        || evidence.leads.len() > usize::from(plan.max_candidates)
+        || evidence
+            .leads
+            .iter()
+            .any(|lead| !lead_is_valid(lead, &plan))
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok((plan, evidence))
+}
+
+fn blocked(
+    tx: &Transaction<'_>,
+    scope: Occurrence,
+    plan: &Plan,
+    at: i64,
+    background: bool,
+) -> Result<Option<&'static str>> {
+    let control = worker::settings(tx, &scope.campaign_id.to_string(), scope.expected_revision)?;
+    Ok(if control.revoked {
+        Some("revoked")
+    } else if control.paused {
+        Some("paused")
+    } else if plan.expires_at <= at {
+        Some("expired")
+    } else if background && !control.background_enabled {
+        Some("background_disabled")
+    } else {
+        None
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Route {
+    Greenhouse,
+    OfficialApi,
+    Unsupported,
+}
+fn route(url: &str) -> (Route, Option<String>) {
+    if let Some((tenant, id)) = greenhouse::publication_identity(url) {
+        (
+            Route::Greenhouse,
+            Some(format!(
+                "https://boards-api.greenhouse.io/v1/boards/{tenant}/jobs/{id}"
+            )),
+        )
+    } else if let Some(t) = ats_posting::target(url) {
+        (Route::OfficialApi, Some(t.api_url))
+    } else {
+        (Route::Unsupported, None)
+    }
+}
+fn review_digest(
+    goal: Uuid,
+    scope: Occurrence,
+    plan: &Plan,
+    evidence: &Evidence,
+) -> Result<String> {
+    let targets = evidence
+        .leads
+        .iter()
+        .map(|lead| (&lead.title, &lead.source_url, route(&lead.source_url)))
+        .collect::<Vec<_>>();
+    digest(&("candidate-continuation-v1", goal, scope, plan, targets))
+}
+
+/// This policy covers the job boards named in the search review. Extending the
+/// general reader registry does not widen existing plans.
+fn official_boards_v1(url: &str) -> bool {
+    greenhouse::publication_identity(url).is_some()
+        || ats_posting::target(url).is_some_and(|target| {
+            matches!(
+                target.authority.as_str(),
+                "lever" | "lever_eu" | "smartrecruiters"
+            )
+        })
+}
+
+pub(super) fn admit_from_search_plan(
+    tx: &Transaction<'_>,
+    claim: &Claim,
+    evidence: &Evidence,
+) -> Result<()> {
+    let Some(policy) = claim.plan.source_policy else {
+        return Ok(());
+    };
+    if evidence.leads.is_empty()
+        || evidence.lead_rejection.is_some()
+        || evidence.prior_response_rejection().is_some()
+        || !evidence
+            .leads
+            .iter()
+            .any(|lead| official_boards_v1(&lead.source_url))
+    {
+        return Ok(());
+    }
+    let scope = Occurrence {
+        version: 1,
+        campaign_id: Uuid::parse_str(&claim.campaign).map_err(|_| Error::StoreUnavailable)?,
+        expected_revision: claim.revision,
+        operation_id: claim.id,
+    };
+    let goal = claim.plan.goal_id;
+    let hash = review_digest(goal, scope, &claim.plan, evidence)?;
+    let mut permit = Permit {
+        goal,
+        scope,
+        hash,
+        background: false,
+        children: Vec::new(),
+    };
+    permit.record(tx, evidence.leads.len(), Some(policy))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Candidate<'a> {
+    title: &'a str,
+    source_url: &'a str,
+    api_url: Option<String>,
+    stage: &'static str,
+    reason: &'static str,
+    verification_id: Option<Uuid>,
+    assessment_id: Option<Uuid>,
+    rank: Option<u8>,
+}
+fn hold_key(child: Uuid) -> Result<(Uuid, String)> {
+    Ok((
+        stable_id("candidate-assessment-hold", child)?,
+        digest(&("candidate-assessment-hold", child))?,
+    ))
+}
+fn held(tx: &Transaction<'_>, child: Uuid) -> Result<bool> {
+    let (id, hash) = hold_key(child)?;
+    Ok(replay(tx, id, &hash)?.is_some())
+}
+fn complete_assessment(
+    root: &Path,
+    permit: &Permit,
+    child: Uuid,
+    result: Result<Value>,
+    at: i64,
+) -> Result<()> {
+    let reason = match result {
+        Ok(_) => return Ok(()),
+        Err(Error::ReviewUnavailable) => "evaluation_unavailable",
+        Err(Error::ConnectionUnavailable) => "connection_unavailable",
+        Err(error) => return Err(error),
+    };
+    let mut db = open(root, false)?.ok_or(Error::StoreUnavailable)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database_error)?;
+    permit.check(&tx, at)?;
+    let (id, hash) = hold_key(child)?;
+    if replay(&tx, id, &hash)?.is_none() {
+        record(
+            tx,
+            id,
+            &hash,
+            json!({"version":1,"kind":"candidate_assessment_hold","childId":child,"reason":reason}),
+        )?;
+    }
+    Ok(())
+}
+enum Work {
+    Read(verify::Input),
+    Api(Reference),
+    Assess(matching::Assess),
+    Semantic(matching::Assess),
+}
+fn dto<T: DeserializeOwned>(v: Value) -> Result<T> {
+    serde_json::from_value(v).map_err(|_| Error::StoreUnavailable)
+}
+
+fn candidate<'a>(
+    tx: &Transaction<'_>,
+    root: &Path,
+    permit: &Permit,
+    plan: &Plan,
+    evidence: &'a Evidence,
+    index: usize,
+    at: i64,
+) -> Result<(Candidate<'a>, Option<Work>)> {
+    let lead = &evidence.leads[index];
+    let (route, api_url) = route(&lead.source_url);
+    let s = permit.scope;
+    let mut c = Candidate {
+        title: &lead.title,
+        source_url: &lead.source_url,
+        api_url,
+        stage: "blocked",
+        reason: "unsupported_source",
+        verification_id: None,
+        assessment_id: None,
+        rank: None,
+    };
+    if plan.source_policy == Some(SourcePolicy::OfficialBoardsV1)
+        && !official_boards_v1(&lead.source_url)
+    {
+        return Ok((c, None));
+    }
+    let parent = evidence
+        .postings
+        .iter()
+        .find(|r| r.official_api.is_none() && r.source_url == lead.source_url);
+    let Some(parent) = parent else {
+        let host = reqwest::Url::parse(&lead.source_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned));
+        let (Some(host), true) = (host, !matches!(route, Route::Unsupported)) else {
+            return Ok((c, None));
+        };
+        let (hosts, reader) = match route {
+            Route::Greenhouse => (vec![host, "boards-api.greenhouse.io".into()], None),
+            Route::OfficialApi => (vec![host], Some("job_posting")),
+            Route::Unsupported => unreachable!(),
+        };
+        c.stage = "pending_source";
+        c.reason = "source_read_pending";
+        return Ok((
+            c,
+            Some(Work::Read(dto(
+                json!({"version":1,"campaignId":s.campaign_id,"operationId":s.operation_id,"sourceUrl":lead.source_url,"allowedHosts":hosts,"sourceReader":reader}),
+            )?)),
+        ));
+    };
+    let reference = Reference {
+        goal_id: permit.goal,
+        campaign_id: s.campaign_id,
+        operation_id: s.operation_id,
+        verification_id: parent.id,
+    };
+    let mut children = evidence.postings.iter().filter(|r| {
+        r.official_api
+            .as_ref()
+            .is_some_and(|a| a.reference == reference)
+    });
+    let child = children.next();
+    if children.next().is_some() {
+        return Err(Error::StoreUnavailable);
+    }
+    let row = child.unwrap_or(parent);
+    c.verification_id = Some(row.id);
+    let mut observation = row.id;
+    use verify::State;
+    match row.state {
+        State::Verified
+            if row
+                .observation
+                .as_ref()
+                .is_some_and(|o| o.has_adoptable_identity()) => {}
+        State::Verified => {
+            c.reason = "unverified_publication_identity";
+            return Ok((c, None));
+        }
+        State::NeedsReview | State::RequiresCompanion
+            if child.is_none() && matches!(route, Route::OfficialApi) =>
+        {
+            c.stage = "pending_source";
+            c.reason = "official_api_pending";
+            return Ok((c, Some(Work::Api(reference))));
+        }
+        State::Pending => {
+            c.reason = "source_read_unconfirmed";
+            return Ok((c, None));
+        }
+        _ => {
+            if parent.state != State::RequiresCompanion {
+                c.reason = match row.state {
+                    State::Unavailable => "source_unavailable",
+                    State::Refused => "source_refused",
+                    State::InvalidResponse => "invalid_source_response",
+                    _ => "source_needs_review",
+                };
+                return Ok((c, None));
+            }
+            let read = retained_browser::settled_publication(tx, reference, s.expected_revision)?;
+            let Some(id) = read else {
+                c.stage = "waiting_for_companion";
+                c.reason = "companion_read_required";
+                return Ok((c, None));
+            };
+            observation = id;
+            c.verification_id = Some(id);
+        }
+    }
+    let binding = AssessmentBinding {
+        goal_id: permit.goal,
+        campaign_id: s.campaign_id,
+        revision: s.expected_revision,
+        operation_id: s.operation_id,
+        verification_id: observation,
+    };
+    let prior = matching::decision_for(tx, &binding)?;
+    let Some(decision) = prior else {
+        if plan.matching.is_none() {
+            c.reason = "matching_review_required";
+            return Ok((c, None));
+        }
+        c.stage = "pending_assessment";
+        c.reason = "assessment_pending";
+        let id = permit
+            .children
+            .get(index)
+            .map(|ids| ids.0)
+            .unwrap_or_default();
+        if held(tx, id)? {
+            c.stage = "needs_review";
+            c.reason = "assessment_unavailable";
+            return Ok((c, None));
+        }
+        let input = dto(
+            json!({"version":1,"requestId":id,"campaignId":s.campaign_id,"operationId":s.operation_id,"expectedRevision":s.expected_revision,"verificationId":observation}),
+        )?;
+        return Ok((c, Some(Work::Assess(input))));
+    };
+    c.assessment_id = Some(decision.assessment_id);
+    c.rank = Some(decision.rank);
+    match decision.status {
+        DecisionStatus::Eligible => {
+            match matching::eligible(root, tx, s.campaign_id, decision.assessment_id, at) {
+                Ok(_) => {
+                    c.stage = "eligible";
+                    c.reason = "eligible";
+                }
+                Err(
+                    Error::ReviewUnavailable | Error::ConnectionUnavailable | Error::StaleRevision,
+                ) => {
+                    c.reason = "eligibility_requires_review";
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        DecisionStatus::Skipped => {
+            c.stage = "skipped";
+            c.reason = "matching_skipped";
+        }
+        DecisionStatus::NeedsReview => {
+            c.stage = "needs_review";
+            c.reason = "matching_needs_review";
+            if plan.matching.as_ref().is_some_and(|m| m.semantic.is_some())
+                && decision.interpretation.is_none()
+            {
+                let id = permit
+                    .children
+                    .get(index)
+                    .map(|ids| ids.1)
+                    .unwrap_or_default();
+                if held(tx, id)? {
+                    c.reason = "semantic_assessment_unavailable";
+                    return Ok((c, None));
+                }
+                if !tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM requests WHERE id=?1)",
+                        [id.to_string()],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .map_err(database_error)?
+                {
+                    c.stage = "pending_assessment";
+                    c.reason = "semantic_assessment_pending";
+                    return Ok((
+                        c,
+                        Some(Work::Semantic(dto(
+                            json!({"version":1,"requestId":id,"campaignId":s.campaign_id,"operationId":s.operation_id,"expectedRevision":s.expected_revision,"verificationId":observation}),
+                        )?)),
+                    ));
+                }
+            }
+        }
+    }
+    Ok((c, None))
+}
+
+pub(super) struct Snapshot {
+    reply: Value,
+    work: Option<Work>,
+    permit: Permit,
+}
+fn snapshot(
+    root: &Path,
+    goal: Uuid,
+    scope: Occurrence,
+    at: i64,
+    approval: Option<&str>,
+    review: bool,
+    background: bool,
+) -> Result<Snapshot> {
+    GoalStore::new(root)
+        .get_existing_goal(&goal.to_string())
+        .map_err(|_| Error::GoalUnavailable)?;
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db
+        .transaction_with_behavior(if approval.is_some() {
+            TransactionBehavior::Immediate
+        } else {
+            TransactionBehavior::Deferred
+        })
+        .map_err(database_error)?;
+    let (plan, evidence) = load(&tx, goal, scope)?;
+    let hash = review_digest(goal, scope, &plan, &evidence)?;
+    let mut permit = Permit {
+        goal,
+        scope,
+        hash,
+        background,
+        children: Vec::new(),
+    };
+    let prior = permit.recorded_children(&tx)?;
+    let mut authorized = prior.is_some();
+    if let Some(children) = prior {
+        if children.len() != evidence.leads.len() {
+            return Err(Error::StoreUnavailable);
+        }
+        permit.children = children;
+    }
+    let stop = blocked(&tx, scope, &plan, at, background)?;
+    if let Some(wanted) = approval {
+        if wanted != permit.hash {
+            return Err(Error::ReviewUnavailable);
+        }
+        if !authorized && !background && stop.is_none() {
+            permit.record(&tx, evidence.leads.len(), None)?;
+            authorized = true;
+        }
+    }
+    let mut rows = Vec::new();
+    let mut work = None;
+    for index in 0..evidence.leads.len() {
+        let (mut row, next) = candidate(&tx, root, &permit, &plan, &evidence, index, at)?;
+        if let Some(reason) = stop {
+            row.stage = "blocked";
+            row.reason = reason;
+        } else if work.is_none() {
+            work = next;
+        }
+        rows.push(row);
+    }
+    let mut ranks = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.stage == "eligible")
+        .collect::<Vec<_>>();
+    ranks.sort_by_key(|(index, row)| (std::cmp::Reverse(row.rank), *index));
+    let shortlist = ranks
+        .iter()
+        .filter_map(|(_, r)| r.assessment_id)
+        .collect::<Vec<_>>();
+    let status = if review {
+        "review"
+    } else if stop.is_some() {
+        "blocked"
+    } else if work.is_some() {
+        "progressed"
+    } else if rows.iter().any(|r| r.stage == "waiting_for_companion") {
+        "waiting_for_companion"
+    } else if !shortlist.is_empty() {
+        "shortlisted"
+    } else if rows
+        .iter()
+        .any(|r| matches!(r.stage, "needs_review" | "blocked"))
+    {
+        "blocked"
+    } else {
+        "exhausted"
+    };
+    let reply = json!({"version":1,"goalId":goal,"campaignId":scope.campaign_id,"expectedRevision":scope.expected_revision,"operationId":scope.operation_id,
+        "reviewDigest":permit.hash,"authorized":authorized,"expiresAt":plan.expires_at,"hasMatching":plan.matching.is_some(),"matching":plan.matching,"status":status,
+        "candidates":rows,"shortlist":shortlist});
+    tx.commit().map_err(database_error)?;
+    Ok(Snapshot {
+        reply,
+        work,
+        permit,
+    })
+}
+const GRANT_PAGE: usize = 16;
+
+struct QueuedGrant {
+    last_admission: i64,
+    row_id: i64,
+    goal: Uuid,
+    scope: Occurrence,
+}
+
+fn grant_page(db: &Connection, at: i64, cursor: (i64, i64)) -> Result<Vec<QueuedGrant>> {
+    // Drop the read statement before reserving any step on another connection.
+    let mut stmt = db
+        .prepare(
+            "WITH grants AS (
+             SELECT COALESCE(json_extract(r.receipt,'$.lastWorkerAdmission'),0) AS last_admission,
+                    r.rowid AS row_id, json_extract(r.receipt,'$.goalId') AS goal,
+                    json_extract(r.receipt,'$.scope') AS scope
+             FROM requests r JOIN campaigns c ON c.id=json_extract(r.receipt,'$.scope.campaignId')
+             WHERE json_extract(r.receipt,'$.kind')=?1
+               AND c.revision=json_extract(r.receipt,'$.scope.expectedRevision')
+               AND json_extract(c.plan,'$.expiresAt')>?2)
+         SELECT last_admission,row_id,goal,scope FROM grants
+           WHERE (last_admission,row_id)>(?3,?4)
+         ORDER BY last_admission,row_id LIMIT ?5",
+        )
+        .map_err(database_error)?;
+    let records = stmt
+        .query_map(
+            params![KIND, at, cursor.0, cursor.1, GRANT_PAGE as i64],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .map_err(database_error)?;
+    records
+        .map(|r| {
+            let (last_admission, row_id, goal, scope) = r.map_err(database_error)?;
+            Ok(QueuedGrant {
+                last_admission,
+                row_id,
+                goal: Uuid::parse_str(&goal).map_err(|_| Error::StoreUnavailable)?,
+                scope: stored(&scope)?,
+            })
+        })
+        .collect()
+}
+
+// The UI needs explicit scope errors. A worker can move on from an obsolete scope,
+// but a damaged goal or campaign store must remain an operational failure.
+fn current_work<T>(root: &Path, goal: Uuid, result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(Error::ReviewUnavailable | Error::StaleRevision) => Ok(None),
+        Err(Error::GoalUnavailable) => {
+            match GoalStore::new(root).get_existing_goal(&goal.to_string()) {
+                Err(e) if e.code != crate::goals::ErrorCode::GoalNotFound => {
+                    Err(Error::StoreUnavailable)
+                }
+                _ => Ok(None),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// A managed worker calls this synchronously under its launcher's admission lock.
+pub(super) fn background_step(root: &Path, at: i64) -> Result<Option<Snapshot>> {
+    let Some(mut db) = open(root, false)? else {
+        return Ok(None);
+    };
+    let mut cursor = (-1, 0);
+    loop {
+        let grants = grant_page(&db, at, cursor)?;
+        let last_page = grants.len() < GRANT_PAGE;
+        for g in grants {
+            cursor = (g.last_admission, g.row_id);
+            let Some(state) = current_work(
+                root,
+                g.goal,
+                snapshot(root, g.goal, g.scope, at, None, false, true),
+            )?
+            else {
+                continue;
+            };
+            if state.work.is_none() {
+                continue;
+            }
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(database_error)?;
+            if current_work(root, g.goal, state.permit.check(&tx, at))?.is_none() {
+                continue;
+            }
+            let changed = tx
+                .execute(
+                    "UPDATE requests SET receipt=json_set(receipt,'$.lastWorkerAdmission',?2) WHERE id=?1",
+                    params![state.permit.id()?.to_string(), at],
+                )
+                .map_err(database_error)?;
+            if changed != 1 {
+                return Err(Error::StoreUnavailable);
+            }
+            tx.commit().map_err(database_error)?;
+            return Ok(Some(state));
+        }
+        if last_page {
+            return Ok(None);
+        }
+    }
+}
+
+pub(super) async fn run_background<F>(
+    root: &Path,
+    step: Snapshot,
+    clock: impl Fn() -> i64,
+    reader: impl FnOnce(verify::RouteRequest) -> F,
+) -> Result<()>
+where
+    F: Future<Output = verify::RouteOutcome>,
+{
+    let goal = step.permit.goal;
+    current_work(root, goal, act(root, step, clock, reader).await)?;
+    Ok(())
+}
+pub(super) fn inspect(
+    root: &Path,
+    goal: Uuid,
+    scope: Occurrence,
+    at: i64,
+    review: bool,
+) -> Result<Value> {
+    Ok(snapshot(root, goal, scope, at, None, review, false)?.reply)
+}
+pub(super) async fn execute<F>(
+    root: &Path,
+    goal: Uuid,
+    auth: Approval,
+    clock: impl Fn() -> i64,
+    reader: impl FnOnce(verify::RouteRequest) -> F,
+) -> Result<Value>
+where
+    F: Future<Output = verify::RouteOutcome>,
+{
+    let scope = auth.occurrence();
+    let first = snapshot(
+        root,
+        goal,
+        scope,
+        clock(),
+        Some(&auth.review_digest),
+        false,
+        false,
+    )?;
+    act(root, first, clock, reader).await
+}
+pub(super) async fn act<F>(
+    root: &Path,
+    first: Snapshot,
+    clock: impl Fn() -> i64,
+    reader: impl FnOnce(verify::RouteRequest) -> F,
+) -> Result<Value>
+where
+    F: Future<Output = verify::RouteOutcome>,
+{
+    let permit = first.permit;
+    match first.work {
+        None => return Ok(first.reply),
+        Some(_) if !first.reply["authorized"].as_bool().unwrap_or(false) => return Ok(first.reply),
+        Some(Work::Read(input)) => {
+            verify::execute_guarded(root, input, &clock, reader, Some(&permit)).await?;
+        }
+        Some(Work::Api(reference)) => {
+            let review = verify::official_api::review(
+                root,
+                dto(json!({"version":1,"reference":reference}))?,
+            )?;
+            let input = dto(
+                json!({"version":1,"reference":reference,"reviewDigest":review["reviewDigest"]}),
+            )?;
+            verify::official_api::read_guarded(root, input, &clock, reader, Some(&permit)).await?;
+        }
+        Some(Work::Assess(input)) => {
+            let child = input.request_id;
+            let result = matching::assess_guarded(root, input, clock(), Some(&permit));
+            complete_assessment(root, &permit, child, result, clock())?;
+        }
+        Some(Work::Semantic(input)) => {
+            let child = input.request_id;
+            let result =
+                matching::production_assessment_guarded(root, input, &clock, Some(&permit)).await;
+            complete_assessment(root, &permit, child, result, clock())?;
+        }
+    }
+    let after = snapshot(
+        root,
+        permit.goal,
+        permit.scope,
+        clock(),
+        None,
+        false,
+        permit.background,
+    )?;
+    Ok(after.reply)
+}
+
+#[cfg(test)]
+mod worker_tests;

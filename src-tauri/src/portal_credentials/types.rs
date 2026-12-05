@@ -19,7 +19,10 @@ pub enum Failure {
     Disabled,
     AuthorityRequired,
     AuthorityExpired,
+    Revoked,
+    BudgetExhausted,
     ScopeMismatch,
+    StalePage,
     Uncertain,
 }
 
@@ -182,6 +185,9 @@ impl Policy {
 pub enum RegistrationStatus {
     None,
     Proposed,
+    Pending,
+    Confirmed,
+    Uncertain,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]

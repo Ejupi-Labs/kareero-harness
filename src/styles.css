@@ -149,6 +149,11 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 @media (prefers-color-scheme: dark) { .profile select { border-color: #bba89a; } }
 
 .profile .button:disabled { background: var(--soft); color: var(--muted); border-color: var(--border); cursor: not-allowed; }
+.campaign-document-packet .button[aria-disabled="true"], .history-draft-staging .button[aria-disabled="true"] { background: var(--soft); color: var(--muted); border-color: var(--border); cursor: not-allowed; }
+.history-draft-staging, .campaign-document-packet > section, .history-draft-staging > section { margin-top: 1.75rem; }
+.history-draft-staging > div { padding: .8rem 0; border-top: 1px solid var(--border); }
+.history-draft-staging li { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (forced-colors: active) { .campaign-document-packet .button[aria-disabled="true"], .history-draft-staging .button[aria-disabled="true"] { color: GrayText; border-color: GrayText; } }
 @media (forced-colors: active) { .profile .button:disabled { color: GrayText; border-color: GrayText; } }
 
 .profile-fact .button[aria-disabled="true"] { background: var(--soft); color: var(--muted); border-color: var(--border); cursor: wait; }

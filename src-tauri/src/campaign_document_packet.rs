@@ -1,0 +1,671 @@
+//! Reviewed original documents for an eligible campaign vacancy.
+//! This module neither shares documents nor authorizes an application.
+use crate::{
+    application_packet::evidence_digest,
+    assessment_store,
+    campaign::{self, Error},
+    career_document_db::{self, BoundDatabase, StoreKind},
+    career_documents::{DocumentMember, DocumentStore, VerifiedMember},
+    goal_store::GoalStore,
+    vacancies::{GetInput, OfficialVacancySource},
+    vacancy_assessment::{
+        EvidenceSource, Selection, matching::Eligibility, official_observation::OfficialObservation,
+    },
+};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use uuid::Uuid;
+
+const FILE: &str = "campaign-document-packets.sqlite3";
+const APP: i64 = 0x4b434450;
+const SCHEMA: &str = "CREATE TABLE packet_selections(operation TEXT PRIMARY KEY NOT NULL,goal TEXT NOT NULL,review_digest TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('reviewed','saved')),record TEXT NOT NULL) STRICT";
+const RECORD_LIMIT: usize = 256 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Role {
+    Cv,
+    CoverLetter,
+    Other,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Member {
+    pub role: Role,
+    pub file_version_id: String,
+    pub filename: String,
+    pub content_digest: String,
+}
+impl Member {
+    fn document(&self) -> DocumentMember {
+        DocumentMember {
+            file_version_id: self.file_version_id.clone(),
+            filename: self.filename.clone(),
+            content_digest: self.content_digest.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Operation {
+    pub packet_version_id: Uuid,
+    pub review_digest: String,
+}
+impl Operation {
+    fn valid(&self) -> bool {
+        self.packet_version_id.get_version_num() == 4
+            && self.packet_version_id.get_variant() == uuid::Variant::RFC4122
+            && self.review_digest.len() == 64
+            && self
+                .review_digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Binding {
+    campaign_id: Uuid,
+    assessment_id: Uuid,
+    eligibility: Value,
+    selection: Selection,
+    source: EvidenceSource,
+    members: Vec<Member>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Receipt {
+    pub operation: Operation,
+    pub state: State,
+    binding: Binding,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum State {
+    Reviewed,
+    Saved,
+}
+impl Receipt {
+    pub(crate) fn belongs_to(&self, goal_id: Uuid, campaign_id: Uuid, assessment_id: Uuid) -> bool {
+        self.state == State::Saved
+            && self.binding.campaign_id == campaign_id
+            && self.binding.assessment_id == assessment_id
+            && self.binding.selection.goal_id == goal_id.to_string()
+    }
+
+    pub(crate) fn selection(&self) -> &Selection {
+        &self.binding.selection
+    }
+    pub(crate) fn source(&self) -> &EvidenceSource {
+        &self.binding.source
+    }
+    pub(crate) fn members(&self) -> &[Member] {
+        &self.binding.members
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Reviews {
+    presented: Mutex<VecDeque<(PathBuf, Operation)>>,
+}
+
+fn digest(binding: &Binding) -> Result<String, Error> {
+    evidence_digest(binding).map_err(|_| Error::StoreUnavailable)
+}
+
+fn current_binding(
+    root: &Path,
+    campaign_id: Uuid,
+    eligibility: &Eligibility,
+    observation: &OfficialObservation,
+    selection: &Selection,
+    members: &[Member],
+) -> Result<Binding, Error> {
+    read_binding(
+        root,
+        campaign_id,
+        eligibility,
+        observation,
+        selection,
+        members,
+    )
+    .map(|(binding, _)| binding)
+}
+
+fn read_binding(
+    root: &Path,
+    campaign_id: Uuid,
+    eligibility: &Eligibility,
+    observation: &OfficialObservation,
+    selection: &Selection,
+    members: &[Member],
+) -> Result<(Binding, Vec<VerifiedMember>), Error> {
+    if selection.goal_id != eligibility.goal_id.to_string()
+        || eligibility.vacancy_source_identity != observation.identity
+        || members.is_empty()
+        || members.len() > 32
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    let choices = assessment_store::choices(
+        root,
+        GetInput {
+            goal_id: selection.goal_id.clone(),
+            vacancy_id: selection.vacancy_id.clone(),
+        },
+    )
+    .map_err(|_| Error::ReviewUnavailable)?;
+    let [choice] = choices.as_slice() else {
+        return Err(Error::ReviewUnavailable);
+    };
+    let expected = OfficialVacancySource {
+        authority: observation.identity.authority.clone(),
+        tenant: observation.identity.tenant.clone(),
+        posting_id: observation.identity.posting_id.clone(),
+        verification_id: observation.verification_id,
+        response_sha256: observation.response_sha256.clone(),
+        content_sha256: observation.content_sha256.clone(),
+        text_sha256: observation.text_sha256.clone(),
+    };
+    if choice.selection != *selection || choice.source.official_source.as_ref() != Some(&expected) {
+        return Err(Error::ReviewUnavailable);
+    }
+    let references: Vec<_> = members.iter().map(Member::document).collect();
+    let verified = DocumentStore::new(root)
+        .read_verified_members(&references)
+        .map_err(|_| Error::ReviewUnavailable)?;
+    let binding = Binding {
+        campaign_id,
+        assessment_id: eligibility.assessment_id,
+        eligibility: serde_json::to_value(eligibility).map_err(|_| Error::StoreUnavailable)?,
+        selection: selection.clone(),
+        source: choice.source.clone(),
+        members: members.to_vec(),
+    };
+    Ok((binding, verified))
+}
+
+/// Bind the separately approved class's exact materials to this native selection.
+pub(crate) fn bind_delegated(
+    root: &Path,
+    campaign_id: Uuid,
+    eligibility: &Eligibility,
+    observation: &OfficialObservation,
+    selection: &Selection,
+    member: &Member,
+) -> Result<(EvidenceSource, String, Vec<VerifiedMember>), Error> {
+    let (binding, files) = read_binding(
+        root,
+        campaign_id,
+        eligibility,
+        observation,
+        selection,
+        std::slice::from_ref(member),
+    )?;
+    let packet_digest = digest(&binding)?;
+    Ok((binding.source, packet_digest, files))
+}
+
+fn store(root: &Path, write: bool) -> Result<Option<BoundDatabase>, Error> {
+    let Some(mut bound) = career_document_db::open(root, FILE, write, StoreKind::Packet)
+        .map_err(|_| Error::StoreUnavailable)?
+    else {
+        return Ok(None);
+    };
+    let tx = bound
+        .db
+        .transaction_with_behavior(if write {
+            TransactionBehavior::Immediate
+        } else {
+            TransactionBehavior::Deferred
+        })
+        .map_err(|_| Error::StoreUnavailable)?;
+    let (app, version, count): (i64, i64, i64) = tx.query_row(
+        "SELECT application_id,user_version,(SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL) FROM pragma_application_id,pragma_user_version", [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).map_err(|_| Error::StoreUnavailable)?;
+    if write && (app, version, count) == (0, 0, 0) {
+        tx.execute(SCHEMA, [])
+            .map_err(|_| Error::StoreUnavailable)?;
+        tx.pragma_update(None, "application_id", APP)
+            .map_err(|_| Error::StoreUnavailable)?;
+        tx.pragma_update(None, "user_version", 1)
+            .map_err(|_| Error::StoreUnavailable)?;
+    } else {
+        let schema: Option<String> = tx
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name='packet_selections'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| Error::StoreUnavailable)?;
+        if (app, version, count) != (APP, 1, 1) || schema.as_deref() != Some(SCHEMA) {
+            return Err(Error::StoreUnavailable);
+        }
+    }
+    career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
+        .map_err(|_| Error::StoreUnavailable)?;
+    tx.commit().map_err(|_| Error::StoreUnavailable)?;
+    bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+    Ok(Some(bound))
+}
+
+fn lookup(db: &rusqlite::Connection, operation: &Operation) -> Result<Option<Receipt>, Error> {
+    let row: Option<(String, String, String, Option<String>)> = db.query_row(
+        "SELECT goal,review_digest,state,CASE WHEN length(CAST(record AS BLOB))<=?2 THEN record ELSE NULL END FROM packet_selections WHERE operation=?1",
+        params![operation.packet_version_id.to_string(), RECORD_LIMIT as u32], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    ).optional().map_err(|_| Error::StoreUnavailable)?;
+    let Some((goal, saved_digest, state, record)) = row else {
+        return Ok(None);
+    };
+    if saved_digest != operation.review_digest {
+        return Err(Error::RequestConflict);
+    }
+    let binding: Binding = serde_json::from_str(&record.ok_or(Error::StoreUnavailable)?)
+        .map_err(|_| Error::StoreUnavailable)?;
+    let state = match state.as_str() {
+        "reviewed" => State::Reviewed,
+        "saved" => State::Saved,
+        _ => return Err(Error::StoreUnavailable),
+    };
+    if binding.selection.goal_id != goal || digest(&binding)? != operation.review_digest {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(Some(Receipt {
+        operation: operation.clone(),
+        state,
+        binding,
+    }))
+}
+
+pub(crate) fn check(root: &Path, operation: &Operation) -> Result<Option<Receipt>, Error> {
+    if !operation.valid() {
+        return Err(Error::InvalidRequest);
+    }
+    let Some(bound) = store(root, false)? else {
+        return Ok(None);
+    };
+    let receipt = lookup(&bound.db, operation)?;
+    bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+    Ok(receipt)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GoalPackets {
+    pub packets: Vec<Receipt>,
+    pub next_before: Option<Uuid>,
+}
+
+/// Historical discovery only: neither a reviewed nor a missing row grants a retry.
+pub(crate) fn list_goal(
+    root: &Path,
+    goal_id: Uuid,
+    before: Option<Uuid>,
+) -> Result<GoalPackets, Error> {
+    let valid_id =
+        |id: Uuid| id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122;
+    if !valid_id(goal_id) || before.is_some_and(|id| !valid_id(id)) {
+        return Err(Error::InvalidRequest);
+    }
+    GoalStore::new(root)
+        .get_existing_goal(&goal_id.to_string())
+        .map_err(|_| Error::GoalUnavailable)?;
+    let Some(mut bound) = store(root, false)? else {
+        return if before.is_none() {
+            Ok(GoalPackets {
+                packets: Vec::new(),
+                next_before: None,
+            })
+        } else {
+            Err(Error::ReviewUnavailable)
+        };
+    };
+    let tx = bound
+        .db
+        .transaction_with_behavior(TransactionBehavior::Deferred)
+        .map_err(|_| Error::StoreUnavailable)?;
+    let boundary: Option<i64> = match before {
+        Some(id) => Some(
+            tx.query_row(
+                "SELECT rowid FROM packet_selections WHERE goal=?1 AND operation=?2",
+                params![goal_id.to_string(), id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| Error::StoreUnavailable)?
+            .ok_or(Error::ReviewUnavailable)?,
+        ),
+        None => None,
+    };
+    let rows: Vec<(String, String)> = {
+        let mut statement = tx.prepare("SELECT operation,review_digest FROM packet_selections WHERE goal=?1 AND (?2 IS NULL OR rowid<?2) ORDER BY rowid DESC LIMIT 51")
+            .map_err(|_| Error::StoreUnavailable)?;
+        let rows = statement
+            .query_map(params![goal_id.to_string(), boundary], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .map_err(|_| Error::StoreUnavailable)?;
+        rows.collect::<Result<_, _>>()
+            .map_err(|_| Error::StoreUnavailable)?
+    };
+    let more = rows.len() > 50;
+    let mut packets = Vec::new();
+    for (id, review_digest) in rows.into_iter().take(50) {
+        let packet_version_id = Uuid::parse_str(&id).map_err(|_| Error::StoreUnavailable)?;
+        if packet_version_id.to_string() != id {
+            return Err(Error::StoreUnavailable);
+        }
+        let operation = Operation {
+            packet_version_id,
+            review_digest,
+        };
+        if !operation.valid() {
+            return Err(Error::StoreUnavailable);
+        }
+        let receipt = lookup(&tx, &operation)?.ok_or(Error::StoreUnavailable)?;
+        if receipt.binding.selection.goal_id != goal_id.to_string() {
+            return Err(Error::StoreUnavailable);
+        }
+        packets.push(receipt);
+    }
+    let next_before = if more {
+        packets
+            .last()
+            .map(|packet| packet.operation.packet_version_id)
+    } else {
+        None
+    };
+    career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
+        .map_err(|_| Error::StoreUnavailable)?;
+    tx.commit().map_err(|_| Error::StoreUnavailable)?;
+    bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+    Ok(GoalPackets {
+        packets,
+        next_before,
+    })
+}
+
+impl Reviews {
+    fn remember_presented(&self, root: &Path, operation: &Operation) -> Result<(), Error> {
+        let mut presented = self.presented.lock().map_err(|_| Error::StoreUnavailable)?;
+        let key = (root.to_owned(), operation.clone());
+        if !presented.contains(&key) {
+            if presented.len() == 16 {
+                presented.pop_front();
+            }
+            presented.push_back(key);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn review(
+        &self,
+        root: &Path,
+        campaign_id: Uuid,
+        assessment_id: Uuid,
+        selection: &Selection,
+        members: &[Member],
+    ) -> Result<Receipt, Error> {
+        let receipt = campaign::with_eligible_vacancy(
+            root,
+            campaign_id,
+            assessment_id,
+            |eligibility, observation| {
+                let binding = current_binding(
+                    root,
+                    campaign_id,
+                    eligibility,
+                    observation,
+                    selection,
+                    members,
+                )?;
+                let operation = Operation {
+                    packet_version_id: Uuid::new_v4(),
+                    review_digest: digest(&binding)?,
+                };
+                let record =
+                    serde_json::to_string(&binding).map_err(|_| Error::StoreUnavailable)?;
+                if record.len() > RECORD_LIMIT {
+                    return Err(Error::ReviewUnavailable);
+                }
+                let mut bound = store(root, true)?.ok_or(Error::StoreUnavailable)?;
+                let tx = bound
+                    .db
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|_| Error::StoreUnavailable)?;
+                tx.execute(
+                    "INSERT INTO packet_selections(operation,goal,review_digest,state,record) VALUES(?,?,?,'reviewed',?)",
+                    params![operation.packet_version_id.to_string(), selection.goal_id, operation.review_digest, record],
+                ).map_err(|_| Error::StoreUnavailable)?;
+                career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
+                    .map_err(|_| Error::StoreUnavailable)?;
+                tx.commit().map_err(|_| Error::StoreUnavailable)?;
+                bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+                Ok(Receipt {
+                    operation,
+                    state: State::Reviewed,
+                    binding,
+                })
+            },
+        )?;
+        let latest = check(root, &receipt.operation)?.ok_or(Error::ReviewUnavailable)?;
+        if latest.binding != receipt.binding {
+            return Err(Error::ReviewUnavailable);
+        }
+        if latest.state == State::Reviewed {
+            self.remember_presented(root, &receipt.operation)?;
+        }
+        Ok(latest)
+    }
+
+    /// Re-present a durable review after restart; this never saves a packet.
+    pub(crate) fn present(&self, root: &Path, operation: &Operation) -> Result<Receipt, Error> {
+        let receipt = check(root, operation)?.ok_or(Error::ReviewUnavailable)?;
+        if receipt.state == State::Saved {
+            return Ok(receipt);
+        }
+        campaign::with_eligible_vacancy(
+            root,
+            receipt.binding.campaign_id,
+            receipt.binding.assessment_id,
+            |eligibility, observation| {
+                let current = current_binding(
+                    root,
+                    receipt.binding.campaign_id,
+                    eligibility,
+                    observation,
+                    &receipt.binding.selection,
+                    &receipt.binding.members,
+                )?;
+                if current != receipt.binding || digest(&current)? != operation.review_digest {
+                    return Err(Error::ReviewUnavailable);
+                }
+                Ok(())
+            },
+        )?;
+        let latest = check(root, operation)?.ok_or(Error::ReviewUnavailable)?;
+        if latest.binding != receipt.binding {
+            return Err(Error::ReviewUnavailable);
+        }
+        if latest.state == State::Reviewed {
+            self.remember_presented(root, operation)?;
+        }
+        Ok(latest)
+    }
+
+    pub(crate) fn save(&self, root: &Path, operation: &Operation) -> Result<Receipt, Error> {
+        let reviewed = check(root, operation)?.ok_or(Error::ReviewUnavailable)?;
+        if reviewed.state == State::Saved {
+            return Ok(reviewed);
+        }
+        if !self
+            .presented
+            .lock()
+            .map_err(|_| Error::StoreUnavailable)?
+            .contains(&(root.to_owned(), operation.clone()))
+        {
+            return Err(Error::ReviewUnavailable);
+        }
+        campaign::with_eligible_vacancy(
+            root,
+            reviewed.binding.campaign_id,
+            reviewed.binding.assessment_id,
+            |eligibility, observation| {
+                let current = current_binding(
+                    root,
+                    reviewed.binding.campaign_id,
+                    eligibility,
+                    observation,
+                    &reviewed.binding.selection,
+                    &reviewed.binding.members,
+                )?;
+                if current != reviewed.binding || digest(&current)? != operation.review_digest {
+                    return Err(Error::ReviewUnavailable);
+                }
+                let mut bound = store(root, true)?.ok_or(Error::StoreUnavailable)?;
+                let tx = bound
+                    .db
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|_| Error::StoreUnavailable)?;
+                let found = lookup(&tx, operation)?.ok_or(Error::ReviewUnavailable)?;
+                if found.binding != reviewed.binding {
+                    return Err(Error::ReviewUnavailable);
+                }
+                if found.state == State::Reviewed {
+                    let changed = tx.execute(
+                        "UPDATE packet_selections SET state='saved' WHERE operation=? AND review_digest=? AND state='reviewed'",
+                        params![operation.packet_version_id.to_string(), operation.review_digest],
+                    ).map_err(|_| Error::StoreUnavailable)?;
+                    if changed != 1 {
+                        return Err(Error::StoreUnavailable);
+                    }
+                }
+                career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
+                    .map_err(|_| Error::StoreUnavailable)?;
+                tx.commit().map_err(|_| Error::StoreUnavailable)?;
+                bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+                Ok(Receipt {
+                    state: State::Saved,
+                    ..reviewed.clone()
+                })
+            },
+        )
+    }
+}
+
+/// Called only by the native claim owner while it holds its own eligibility gate.
+pub(crate) fn verify_for_claim(
+    root: &Path,
+    campaign_id: Uuid,
+    operation: &Operation,
+    eligibility: &Eligibility,
+    observation: &OfficialObservation,
+) -> Result<(Receipt, Vec<VerifiedMember>), Error> {
+    let receipt = check(root, operation)?.ok_or(Error::ReviewUnavailable)?;
+    if receipt.binding.campaign_id != campaign_id || receipt.state != State::Saved {
+        return Err(Error::ReviewUnavailable);
+    }
+    let current = current_binding(
+        root,
+        receipt.binding.campaign_id,
+        eligibility,
+        observation,
+        &receipt.binding.selection,
+        &receipt.binding.members,
+    )?;
+    if current != receipt.binding {
+        return Err(Error::ReviewUnavailable);
+    }
+    let members: Vec<_> = receipt
+        .binding
+        .members
+        .iter()
+        .map(Member::document)
+        .collect();
+    let bytes = DocumentStore::new(root)
+        .read_verified_members(&members)
+        .map_err(|_| Error::ReviewUnavailable)?;
+    Ok((receipt, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cold_goal_discovery_child() {
+        let Some(root) = std::env::var_os("KAREERO_PACKET_TEST_ROOT") else {
+            return;
+        };
+        let goal = Uuid::parse_str(&std::env::var("KAREERO_PACKET_TEST_GOAL").unwrap()).unwrap();
+        let saved = Uuid::parse_str(&std::env::var("KAREERO_PACKET_TEST_SAVED").unwrap()).unwrap();
+        let reviewed =
+            Uuid::parse_str(&std::env::var("KAREERO_PACKET_TEST_REVIEWED").unwrap()).unwrap();
+        let root = Path::new(&root);
+        let found = list_goal(root, goal, None).unwrap();
+        assert!(found.next_before.is_none());
+        assert_eq!(found.packets.len(), 2);
+        let saved_row = found
+            .packets
+            .iter()
+            .find(|row| row.operation.packet_version_id == saved)
+            .unwrap();
+        let reviewed_row = found
+            .packets
+            .iter()
+            .find(|row| row.operation.packet_version_id == reviewed)
+            .unwrap();
+        assert_eq!(saved_row.state, State::Saved);
+        assert_eq!(reviewed_row.state, State::Reviewed);
+        assert_eq!(saved_row.members()[0].filename, "synthetic.pdf");
+        assert_eq!(reviewed_row.members()[0].filename, "synthetic-v2.pdf");
+        assert_ne!(
+            saved_row.members()[0].content_digest,
+            reviewed_row.members()[0].content_digest
+        );
+        assert_eq!(
+            check(root, &saved_row.operation).unwrap(),
+            Some(saved_row.clone())
+        );
+        assert_eq!(
+            check(root, &reviewed_row.operation).unwrap(),
+            Some(reviewed_row.clone())
+        );
+        if std::env::var_os("KAREERO_PACKET_TEST_VERIFY").is_some() {
+            let campaign_id = saved_row.binding.campaign_id;
+            let assessment_id = saved_row.binding.assessment_id;
+            let (_, bytes) = campaign::with_eligible_vacancy(
+                root,
+                campaign_id,
+                assessment_id,
+                |eligibility, observation| {
+                    verify_for_claim(
+                        root,
+                        campaign_id,
+                        &saved_row.operation,
+                        eligibility,
+                        observation,
+                    )
+                },
+            )
+            .unwrap();
+            assert_eq!(bytes.len(), 1);
+            assert_eq!(
+                bytes[0].bytes.as_slice(),
+                b"%PDF-1.7\nSynthetic original for this vacancy"
+            );
+        }
+    }
+}

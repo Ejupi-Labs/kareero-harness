@@ -1,4 +1,4 @@
-use super::{store::sha_hex, types::*};
+use super::types::*;
 use crate::{
     application_packet::{FactWording, PacketDraft, VersionId},
     assessment_store,
@@ -321,28 +321,19 @@ pub(super) fn use_packet(
     Ok(())
 }
 
-pub(super) fn attachments(docs: &VersionDocuments) -> Vec<Attachment> {
-    [("CV.docx", &docs.cv), ("Cover letter.docx", &docs.letter)]
-        .into_iter()
-        .map(|(name, bytes)| Attachment {
-            name: name.into(),
-            sha256: sha_hex(bytes),
-            bytes: bytes.len(),
-        })
-        .collect()
-}
-
 pub(super) fn posting_identity(source: &EvidenceSource) -> Result<String> {
+    if let Some(official) = &source.official_source {
+        let authority = format!("{}:{}", official.authority, official.tenant);
+        return super::history::posting_key(&authority, &official.posting_id)
+            .ok_or_else(|| AgentError::new("invalid_selection"));
+    }
     let authority = source
         .browser_observation
         .as_ref()
         .map(|item| item.payload.source.origin.as_str())
         .unwrap_or(&source.provider);
-    if authority.is_empty() || source.listing_id.is_empty() {
-        return Err(AgentError::new("invalid_selection"));
-    }
-    let key = serde_json::to_vec(&(authority, &source.listing_id)).map_err(|_| unavailable())?;
-    Ok(sha_hex(&key))
+    super::history::posting_key(authority, &source.listing_id)
+        .ok_or_else(|| AgentError::new("invalid_selection"))
 }
 
 #[derive(Deserialize, Serialize)]

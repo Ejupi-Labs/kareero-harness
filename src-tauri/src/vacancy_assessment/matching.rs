@@ -262,10 +262,11 @@ pub(crate) enum Reason {
     SemanticInterpretation,
     SemanticReview,
     SemanticEvidenceUnverified,
+    UnverifiedPublicationIdentity,
 }
 
 impl Reason {
-    fn text(self) -> &'static str {
+    pub(crate) fn text(self) -> &'static str {
         match self {
             Self::Match => "The confirmed evidence satisfies the criterion.",
             Self::Gap => "The confirmed evidence establishes a gap.",
@@ -287,6 +288,9 @@ impl Reason {
             Self::SemanticEvidenceUnverified => {
                 "The cited evidence does not establish this condition and comparison."
             }
+            Self::UnverifiedPublicationIdentity => {
+                "The browser observation has an unverified publication identity."
+            }
         }
     }
 }
@@ -305,6 +309,8 @@ pub(crate) struct ObservationVersion {
     pub title: String,
     pub organization: Option<String>,
     pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<super::official_observation::EvidenceTransport>,
 }
 
 impl From<&OfficialObservation> for ObservationVersion {
@@ -321,6 +327,7 @@ impl From<&OfficialObservation> for ObservationVersion {
             title: source.title.clone(),
             organization: source.organization.clone(),
             location: source.location.clone(),
+            transport: source.transport,
         }
     }
 }
@@ -444,6 +451,7 @@ impl Decision {
             || expires_at <= now
             || &self.plan != plan
             || !latest.validate()
+            || !latest.has_adoptable_identity()
             || !plan.has_all_facts(facts)
         {
             return None;
@@ -963,6 +971,9 @@ pub(crate) fn evaluate(
         return Err(EvaluationError::RejectedProposal);
     }
     let mut holds = Vec::new();
+    if observation.is_some_and(|source| source.transport.is_some()) {
+        holds.push(Reason::UnverifiedPublicationIdentity);
+    }
     if !plan.has_all_facts(facts) {
         holds.push(Reason::ChangedProfile);
     }
@@ -986,7 +997,7 @@ pub(crate) fn evaluate(
         if !complete {
             holds.push(Reason::UncoveredRequirements);
         }
-        let findings = plan
+        let mut findings = plan
             .criteria
             .iter()
             .map(|criterion| match &criterion.rule {
@@ -1003,6 +1014,13 @@ pub(crate) fn evaluate(
                 Rule::Employer { .. } => employer(source, criterion, &sentences, &selected),
             })
             .collect::<Vec<_>>();
+        if source.transport.is_some() {
+            for item in &mut findings {
+                if item.finding.quote.is_some() {
+                    item.finding.origin = "Observed in the paired browser".into();
+                }
+            }
+        }
         (findings, unresolved)
     } else {
         holds.push(Reason::MissingObservation);

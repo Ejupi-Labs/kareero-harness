@@ -1,0 +1,779 @@
+//! The native interface used by the installed Companion session.
+use super::{
+    companion_application::{self as ledger, Binding, ConfirmedEvidence, RequestBinding, State},
+    store::sha_hex,
+    types::{AgentError, text},
+};
+use crate::{
+    campaign::{application_channel::current_inspection, retained_browser::Reference},
+    campaign_document_packet::{Member, Operation, Role},
+    career_documents::VerifiedMember,
+};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, path::Path};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+const MAX_FILE_BYTES: usize = 1_048_576;
+const MAX_FIELD_BYTES: usize = 2_000;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Error {
+    code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<u64>,
+}
+
+impl Error {
+    pub(crate) fn new(code: &'static str) -> Self {
+        AgentError::new(code).into()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn from_host(code: &'static str, revision: Option<u64>) -> Self {
+        Self { code, revision }
+    }
+}
+
+impl From<AgentError> for Error {
+    fn from(error: AgentError) -> Self {
+        Self {
+            code: error.code,
+            revision: error.revision,
+        }
+    }
+}
+
+fn changed() -> Error {
+    AgentError::new("application_review_changed").into()
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Selection {
+    pub reference: Reference,
+    pub assessment_id: Uuid,
+    pub inspection_id: Uuid,
+    pub packet: Packet,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Packet {
+    pub packet_version_id: Uuid,
+    pub review_digest: String,
+}
+
+impl From<Packet> for Operation {
+    fn from(value: Packet) -> Self {
+        Self {
+            packet_version_id: value.packet_version_id,
+            review_digest: value.review_digest,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PacketContextInput {
+    pub goal_id: Uuid,
+    pub campaign_id: Uuid,
+    pub assessment_id: Uuid,
+    pub packet: Packet,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PacketContext {
+    pub reference: Option<Reference>,
+    pub inspection_id: Option<Uuid>,
+    pub channel_review: Option<serde_json::Value>,
+    #[serde(flatten)]
+    pub status: Status,
+}
+
+pub fn packet_context(root: &Path, input: PacketContextInput) -> Result<PacketContext> {
+    let PacketContextInput {
+        goal_id,
+        campaign_id,
+        assessment_id,
+        packet,
+    } = input;
+    crate::goal_store::GoalStore::new(root)
+        .get_existing_goal(&goal_id.to_string())
+        .map_err(|_| Error::new("goal_unavailable"))?;
+    let packet: Operation = packet.into();
+    let status = ledger::packet_status(root, goal_id, campaign_id, assessment_id, &packet)?.into();
+    let saved = crate::campaign_document_packet::check(root, &packet)
+        .map_err(|_| Error::new("store_unavailable"))?;
+    let channel = if saved
+        .is_some_and(|receipt| receipt.belongs_to(goal_id, campaign_id, assessment_id))
+    {
+        match crate::campaign::application_channel::for_packet(
+            root,
+            goal_id,
+            campaign_id,
+            assessment_id,
+        ) {
+            Ok(channel) => channel,
+            Err(
+                crate::campaign::Error::ReviewUnavailable | crate::campaign::Error::StaleRevision,
+            ) => None,
+            Err(_) => return Err(Error::new("store_unavailable")),
+        }
+    } else {
+        None
+    };
+    Ok(PacketContext {
+        reference: channel.as_ref().map(|item| item.reference),
+        inspection_id: channel.as_ref().and_then(|item| item.inspection_id),
+        channel_review: channel.map(|item| item.review),
+        status,
+    })
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlKind {
+    Text,
+    Email,
+    Tel,
+    Url,
+    Textarea,
+    File,
+    Activate,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+pub enum MediaType {
+    #[serde(rename = "application/pdf")]
+    Pdf,
+    #[serde(rename = "application/vnd.openxmlformats-officedocument.wordprocessingml.document")]
+    Docx,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Control {
+    pub id: String,
+    pub kind: ControlKind,
+    pub label: String,
+    pub required: bool,
+    pub accepted_media_types: Vec<MediaType>,
+}
+
+/// This object is built by the installed browser adapter from the correlated
+/// live frame. It is not a request from the renderer.
+#[derive(Clone, Eq, PartialEq)]
+pub struct WitnessedForm {
+    pub session_id: Uuid,
+    pub grant_revision: u32,
+    pub inspection_sequence: u32,
+    pub witness: Uuid,
+    pub form_digest: String,
+    pub destination: String,
+    pub controls: Vec<Control>,
+    pub expires_at: i64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Choice {
+    Answer {
+        control_id: String,
+        value: String,
+    },
+    Document {
+        control_id: String,
+        file_version_id: String,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum Disclosure {
+    Answer {
+        control_id: String,
+        label: String,
+        value: String,
+    },
+    Document {
+        control_id: String,
+        label: String,
+        file_version_id: String,
+        role: &'static str,
+        filename: String,
+        media_type: MediaType,
+        size: usize,
+        sha256: String,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewedDocument {
+    pub control_id: String,
+    pub role: String,
+    pub file_version_id: String,
+    pub filename: String,
+    pub content_digest: String,
+}
+
+pub(super) fn role_name(role: &Role) -> &'static str {
+    match role {
+        Role::Cv => "cv",
+        Role::CoverLetter => "cover_letter",
+        Role::Other => "other",
+    }
+}
+
+impl Disclosure {
+    fn control(&self) -> &str {
+        match self {
+            Self::Answer { control_id, .. } | Self::Document { control_id, .. } => control_id,
+        }
+    }
+
+    fn document(&self) -> Option<ReviewedDocument> {
+        match self {
+            Self::Document {
+                control_id,
+                role,
+                file_version_id,
+                filename,
+                sha256,
+                ..
+            } => Some(ReviewedDocument {
+                control_id: control_id.clone(),
+                role: (*role).into(),
+                file_version_id: file_version_id.clone(),
+                filename: filename.clone(),
+                content_digest: sha256.clone(),
+            }),
+            Self::Answer { .. } => None,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Review<'a> {
+    pub attempt_id: Uuid,
+    pub expected_revision: u64,
+    pub review_digest: &'a str,
+    pub destination: &'a str,
+    pub expires_at: i64,
+    pub disclosures: &'a [Disclosure],
+}
+
+/// The UI supplies this binding only after the person confirms the named action.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Approval {
+    pub request_id: Uuid,
+    pub attempt_id: Uuid,
+    pub expected_revision: u64,
+    pub review_digest: String,
+}
+
+impl From<Approval> for RequestBinding {
+    fn from(value: Approval) -> Self {
+        Self {
+            request_id: value.request_id,
+            attempt_id: value.attempt_id,
+            expected_revision: value.expected_revision,
+            review_digest: value.review_digest,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub revision: u64,
+    pub attempt: Option<Attempt>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attempt {
+    pub attempt_id: Uuid,
+    pub review_digest: String,
+    pub provider_reference: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub documents: Vec<ReviewedDocument>,
+    pub state: &'static str,
+}
+
+impl From<ledger::Status> for Status {
+    fn from(value: ledger::Status) -> Self {
+        Self {
+            revision: value.revision,
+            attempt: value.receipt.map(|row| Attempt {
+                attempt_id: row.attempt_id,
+                review_digest: row.review_digest,
+                provider_reference: row.confirmation.map(|receipt| receipt.provider_reference),
+                documents: row.documents,
+                state: match row.state {
+                    State::PlacementUncertain => "placement_uncertain",
+                    State::Placed => "placed",
+                    State::PlacementStopped => "placement_stopped",
+                    State::Approved => "approved",
+                    State::Stopped => "stopped",
+                    State::Uncertain => "uncertain",
+                    State::Confirmed => "confirmed",
+                },
+            }),
+        }
+    }
+}
+
+/// Bytes exist in this frame only after the durable placement reservation.
+pub struct Placement<'a> {
+    pub disclosure: &'a Disclosure,
+    pub bytes: Option<&'a [u8]>,
+}
+
+/// The native adapter constructs this only from positive provider evidence.
+pub struct ProviderReceipt {
+    pub attempt_id: Uuid,
+    pub provider_reference: String,
+}
+
+pub struct ReviewedApplication {
+    goal: String,
+    attempt: Uuid,
+    form: WitnessedForm,
+    binding: Binding,
+    review_digest: String,
+    disclosures: Vec<Disclosure>,
+}
+
+fn stable_digest(value: &impl Serialize) -> Result<String> {
+    Ok(sha_hex(&serde_json::to_vec(value).map_err(|_| changed())?))
+}
+
+fn validate_form(form: &WitnessedForm, expected_destination: &str) -> Result<()> {
+    let mut ids = HashSet::new();
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    if form.session_id.get_version_num() != 4
+        || form.witness.get_version_num() != 4
+        || form.grant_revision == 0
+        || form.inspection_sequence == 0
+        || form.expires_at <= now
+        || form.expires_at > now.saturating_add(300)
+        || sha_hex(form.destination.as_bytes()) != expected_destination
+        || form.form_digest.len() != 64
+        || !form
+            .form_digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || !(2..=16).contains(&form.controls.len())
+        || form.controls.iter().any(|control| {
+            !ids.insert(control.id.as_str())
+                || text(&control.id, 128, false, false).as_deref() != Ok(control.id.as_str())
+                || text(&control.label, 256, false, false).as_deref() != Ok(control.label.as_str())
+                || control.accepted_media_types.len() > 2
+                || (control.kind != ControlKind::File && !control.accepted_media_types.is_empty())
+        })
+        || form
+            .controls
+            .iter()
+            .filter(|control| control.kind == ControlKind::Activate)
+            .count()
+            != 1
+    {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+fn find_member<'a>(members: &'a [VerifiedMember], version: &str) -> Result<&'a VerifiedMember> {
+    members
+        .iter()
+        .find(|file| file.member.file_version_id == version)
+        .ok_or_else(changed)
+}
+
+fn document_media_type(filename: &str) -> Result<MediaType> {
+    match filename
+        .rsplit_once('.')
+        .map(|(_, suffix)| suffix.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("pdf") => Ok(MediaType::Pdf),
+        Some("docx") => Ok(MediaType::Docx),
+        _ => Err(changed()),
+    }
+}
+
+fn select_disclosures(
+    controls: &[Control],
+    choices: Vec<Choice>,
+    reviewed_members: &[Member],
+    members: &[VerifiedMember],
+) -> Result<Vec<Disclosure>> {
+    if choices.len() > controls.len() {
+        return Err(changed());
+    }
+    let mut selected = Vec::with_capacity(choices.len());
+    for choice in choices {
+        let id = match &choice {
+            Choice::Answer { control_id, .. } | Choice::Document { control_id, .. } => control_id,
+        };
+        let control = controls
+            .iter()
+            .find(|control| control.id == *id)
+            .ok_or_else(changed)?;
+        if selected
+            .iter()
+            .any(|item: &Disclosure| item.control() == id)
+        {
+            return Err(changed());
+        }
+        let label = control.label.clone();
+        let disclosure = match choice {
+            Choice::Answer { control_id, value }
+                if matches!(
+                    control.kind,
+                    ControlKind::Text
+                        | ControlKind::Email
+                        | ControlKind::Tel
+                        | ControlKind::Url
+                        | ControlKind::Textarea
+                ) && value.len() <= MAX_FIELD_BYTES
+                    && text(
+                        &value,
+                        MAX_FIELD_BYTES,
+                        false,
+                        control.kind == ControlKind::Textarea,
+                    )
+                    .as_deref()
+                        == Ok(value.as_str()) =>
+            {
+                Disclosure::Answer {
+                    control_id,
+                    label,
+                    value,
+                }
+            }
+            Choice::Document {
+                control_id,
+                file_version_id,
+            } if control.kind == ControlKind::File => {
+                let file = find_member(members, &file_version_id)?;
+                let member = reviewed_members
+                    .iter()
+                    .find(|member| member.file_version_id == file_version_id)
+                    .ok_or_else(changed)?;
+                let media_type = document_media_type(&file.member.filename)?;
+                if !control.accepted_media_types.contains(&media_type)
+                    || !(1..=MAX_FILE_BYTES).contains(&file.bytes.len())
+                {
+                    return Err(changed());
+                }
+                Disclosure::Document {
+                    control_id,
+                    label,
+                    file_version_id,
+                    role: role_name(&member.role),
+                    filename: file.member.filename.clone(),
+                    media_type,
+                    size: file.bytes.len(),
+                    sha256: file.member.content_digest.clone(),
+                }
+            }
+            _ => return Err(changed()),
+        };
+        selected.push(disclosure);
+    }
+    if controls.iter().any(|control| {
+        control.required
+            && control.kind != ControlKind::Activate
+            && !selected.iter().any(|item| item.control() == control.id)
+    }) || !selected
+        .iter()
+        .any(|item| matches!(item, Disclosure::Document { role: "cv", .. }))
+    {
+        return Err(changed());
+    }
+    Ok(selected)
+}
+
+pub fn page_to_attach(root: &Path, selection: &Selection) -> Result<String> {
+    current_inspection(
+        root,
+        selection.reference,
+        selection.assessment_id,
+        selection.inspection_id,
+    )
+    .map(|inspection| inspection.page_url)
+    .map_err(|_| changed())
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostedRoute {
+    adapter: &'static str,
+    pub page_url: String,
+    pub destination: String,
+    pub title: String,
+}
+
+pub fn hosted_route(root: &Path, selection: &Selection) -> Result<HostedRoute> {
+    let inspection = current_inspection(
+        root,
+        selection.reference,
+        selection.assessment_id,
+        selection.inspection_id,
+    )
+    .map_err(|_| changed())?;
+    let page = lever_page(&inspection.page_url)?;
+    let post = lever_page(&inspection.post_url)?;
+    let expected = format!(
+        "/{}/{}/apply",
+        inspection.identity.tenant, inspection.identity.posting_id
+    );
+    if inspection.identity.authority != "lever"
+        || page.path() != expected
+        || page.origin() != post.origin()
+        || page.path() != post.path()
+        || post.fragment().is_some()
+        || post
+            .query()
+            .is_some_and(|query| Some(query) != page.query())
+        || text(&inspection.title, 200, false, false).as_deref() != Ok(inspection.title.as_str())
+    {
+        return Err(Error::new("unsupported_form"));
+    }
+    Ok(HostedRoute {
+        adapter: "lever_hosted",
+        page_url: inspection.page_url,
+        destination: inspection.post_url,
+        title: inspection.title,
+    })
+}
+
+pub fn lever_page(raw: &str) -> Result<url::Url> {
+    let unavailable = || Error::new("unsupported_form");
+    let parsed = url::Url::parse(raw).map_err(|_| unavailable())?;
+    let Some(segments) = parsed.path_segments() else {
+        return Err(unavailable());
+    };
+    let segments: Vec<_> = segments.take(4).collect();
+    let [tenant, posting, "apply"] = segments.as_slice() else {
+        return Err(unavailable());
+    };
+    if raw.len() > 1024
+        || parsed.as_str() != raw
+        || parsed.scheme() != "https"
+        || !matches!(
+            parsed.host_str(),
+            Some("jobs.lever.co" | "jobs.eu.lever.co")
+        )
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || !(1..=128).contains(&tenant.len())
+        || !tenant
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || !tenant.as_bytes()[0].is_ascii_alphanumeric()
+        || Uuid::parse_str(posting)
+            .ok()
+            .is_none_or(|id| id.to_string() != posting.to_ascii_lowercase())
+    {
+        return Err(unavailable());
+    }
+    Ok(parsed)
+}
+
+impl ReviewedApplication {
+    pub fn review(
+        root: &Path,
+        selection: Selection,
+        form: WitnessedForm,
+        choices: Vec<Choice>,
+    ) -> Result<Self> {
+        let inspection = current_inspection(
+            root,
+            selection.reference,
+            selection.assessment_id,
+            selection.inspection_id,
+        )
+        .map_err(|_| changed())?;
+        validate_form(&form, &inspection.destination_digest)?;
+        let mut binding = Binding {
+            reference: inspection.reference,
+            assessment_id: inspection.assessment_id,
+            inspection_id: inspection.inspection_id,
+            passive_digest: inspection.passive_digest,
+            campaign_revision: inspection.campaign_revision,
+            control_revision: inspection.control_revision,
+            packet: selection.packet.into(),
+            destination_digest: inspection.destination_digest,
+            form_digest: form.form_digest.clone(),
+            form_witness_digest: stable_digest(&(
+                "companion-form-witness-v1",
+                form.session_id,
+                form.grant_revision,
+                form.inspection_sequence,
+                form.witness,
+            ))?,
+            placement_digest: String::new(),
+            expires_at: form.expires_at,
+        };
+        let (packet, members) = binding.materials(root)?;
+        let disclosures = select_disclosures(&form.controls, choices, packet.members(), &members)?;
+        binding.placement_digest = stable_digest(&("companion-form-placement-v1", &disclosures))?;
+        let review_digest = binding.digest()?;
+        Ok(Self {
+            goal: binding.reference.goal_id.to_string(),
+            attempt: Uuid::new_v4(),
+            form,
+            binding,
+            review_digest,
+            disclosures,
+        })
+    }
+
+    pub fn view(&self, root: &Path) -> Result<Review<'_>> {
+        Ok(Review {
+            attempt_id: self.attempt,
+            expected_revision: ledger::status(root, &self.goal, self.attempt)?.revision,
+            review_digest: &self.review_digest,
+            destination: &self.form.destination,
+            expires_at: self.binding.expires_at,
+            disclosures: &self.disclosures,
+        })
+    }
+
+    fn action(&self, current: &WitnessedForm, approval: Approval) -> Result<RequestBinding> {
+        if current != &self.form
+            || approval.attempt_id != self.attempt
+            || approval.review_digest != self.review_digest
+        {
+            return Err(changed());
+        }
+        Ok(approval.into())
+    }
+
+    pub fn place(
+        &self,
+        root: &Path,
+        current: &WitnessedForm,
+        approval: Approval,
+        mut place: impl FnMut(Placement<'_>) -> bool,
+    ) -> Result<Status> {
+        let request = self.action(current, approval)?;
+        let documents = self
+            .disclosures
+            .iter()
+            .filter_map(Disclosure::document)
+            .collect();
+        let Some(reserved) =
+            ledger::reserve_placement(root, &self.goal, &request, self.binding.clone(), documents)?
+        else {
+            return status(root, self.binding.reference.goal_id, self.attempt);
+        };
+        if reserved.receipt.state != State::PlacementUncertain {
+            return Err(changed());
+        }
+        for disclosure in &self.disclosures {
+            let bytes = match disclosure {
+                Disclosure::Document {
+                    file_version_id,
+                    size,
+                    sha256,
+                    ..
+                } => {
+                    let file = find_member(&reserved.members, file_version_id)?;
+                    if file.bytes.len() != *size || &file.member.content_digest != sha256 {
+                        return Err(changed());
+                    }
+                    Some(file.bytes.as_slice())
+                }
+                Disclosure::Answer { .. } => None,
+            };
+            if !place(Placement { disclosure, bytes }) {
+                return status(root, self.binding.reference.goal_id, self.attempt);
+            }
+        }
+        Ok(ledger::complete_placement(
+            root,
+            &self.goal,
+            self.attempt,
+            &self.review_digest,
+            &self.binding.placement_digest,
+        )?
+        .into())
+    }
+
+    pub fn submit(
+        &self,
+        root: &Path,
+        current: &WitnessedForm,
+        approval: Approval,
+        submit: impl FnOnce(Uuid, &[Disclosure]) -> Option<ProviderReceipt>,
+    ) -> Result<Status> {
+        let request = self.action(current, approval)?;
+        let approved = ledger::approve(root, &self.goal, &request, self.binding.clone())?;
+        if approved
+            .receipt
+            .as_ref()
+            .is_none_or(|item| item.state != State::Approved)
+        {
+            return Ok(approved.into());
+        }
+        let claim = RequestBinding {
+            request_id: Uuid::new_v4(),
+            expected_revision: approved.revision,
+            ..request
+        };
+        if ledger::claim(root, &self.goal, &claim, || Ok(self.binding.clone()))?.is_none() {
+            return status(root, self.binding.reference.goal_id, self.attempt);
+        }
+        if let Some(receipt) = submit(self.attempt, &self.disclosures)
+            && receipt.attempt_id == self.attempt
+        {
+            ledger::confirm(
+                root,
+                &self.goal,
+                ConfirmedEvidence {
+                    attempt_id: self.attempt,
+                    review_digest: self.review_digest.clone(),
+                    destination_digest: self.binding.destination_digest.clone(),
+                    provider_reference: receipt.provider_reference,
+                    evidence_kind: Some("lever_application_redirect".into()),
+                },
+            )?;
+        }
+        status(root, self.binding.reference.goal_id, self.attempt)
+    }
+}
+
+pub fn status(root: &Path, goal_id: Uuid, attempt_id: Uuid) -> Result<Status> {
+    if attempt_id.get_version_num() != 4 {
+        return Err(Error::new("validation"));
+    }
+    crate::goal_store::GoalStore::new(root)
+        .get_existing_goal(&goal_id.to_string())
+        .map_err(|_| Error::new("goal_unavailable"))?;
+    Ok(ledger::status(root, &goal_id.to_string(), attempt_id)?.into())
+}
+
+pub fn stop(root: &Path, goal_id: Uuid, approval: Approval) -> Result<Status> {
+    Ok(ledger::stop(root, &goal_id.to_string(), &approval.into())?.into())
+}

@@ -1,0 +1,164 @@
+export type DocumentInterpretation = 'document' | 'narrative' | 'fact_candidate';
+export type InspectedDocument = {
+  token: string;
+  filename: string;
+  format: 'pdf' | 'docx' | 'text' | 'markdown';
+  contentDigest: string;
+  byteLength: number;
+  text?: string;
+  duplicate: { outcome: 'match'; fileVersionId: string; filename: string } | { outcome: 'none' | 'unavailable' };
+};
+export type SavedDocument = Omit<InspectedDocument, 'token' | 'text' | 'format' | 'duplicate'> & {
+  fileVersionId: string;
+  format: InspectedDocument['format'] | 'history_json';
+  interpretation: DocumentInterpretation | 'history';
+  duplicateOf?: string | null;
+  parentVersionId: string | null;
+};
+export type ImportRequest = { token: string; contentDigest: string; interpretation: DocumentInterpretation; parentVersionId: string | null; operationId: string };
+export type DocumentService = {
+  list(before: string | null): Promise<{ outcome: 'available'; documents: SavedDocument[]; nextBefore: string | null } | { outcome: 'unavailable' }>;
+  choose(): Promise<{ outcome: 'inspected'; document: InspectedDocument } | { outcome: 'cancelled' | 'unsupported' | 'unavailable' }>;
+  import(request: ImportRequest): Promise<{ outcome: 'saved'; document: SavedDocument } | { outcome: 'unavailable' | 'conflict' }>;
+  checkImport(request: ImportRequest): Promise<{ outcome: 'saved'; document: SavedDocument } | { outcome: 'absent' | 'pending' | 'unavailable' | 'conflict' }>;
+};
+type Options = { service: DocumentService; onBack: () => void; announce?: (message: string) => void; makeId?: () => string; deadlineMs?: number; allowSelection?: boolean };
+const uuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
+const hash = (value: string) => /^[a-f0-9]{64}$/u.test(value);
+function validDocument(value: InspectedDocument): boolean {
+  if (!value || !uuid(value.token) || !hash(value.contentDigest) || typeof value.filename !== 'string' || !value.filename || value.filename.length > 255 || /[\u0000-\u001f\\/:]/u.test(value.filename)) return false;
+  if (!['pdf', 'docx', 'text', 'markdown'].includes(value.format) || !Number.isSafeInteger(value.byteLength) || value.byteLength <= 0) return false;
+  if (value.byteLength > (value.format === 'text' || value.format === 'markdown' ? 256 * 1024 : 16 * 1024 * 1024)) return false;
+  if (!value.duplicate || (value.duplicate.outcome !== 'none' && value.duplicate.outcome !== 'unavailable' && (value.duplicate.outcome !== 'match' || !uuid(value.duplicate.fileVersionId) || typeof value.duplicate.filename !== 'string' || !value.duplicate.filename || value.duplicate.filename.length > 255 || /[\u0000-\u001f\\/:]/u.test(value.duplicate.filename)))) return false;
+  if (value.format === 'text' || value.format === 'markdown') return typeof value.text === 'string' && new TextEncoder().encode(value.text).length === value.byteLength;
+  return value.text === undefined;
+}
+function matches(saved: SavedDocument, selected: InspectedDocument, request: ImportRequest): boolean {
+  return validSaved(saved) && saved.filename === selected.filename && saved.format === selected.format && saved.contentDigest === request.contentDigest && saved.byteLength === selected.byteLength && saved.interpretation === request.interpretation && saved.parentVersionId === request.parentVersionId;
+}
+function validSaved(value: SavedDocument): boolean {
+  if (!value || !uuid(value.fileVersionId)) return false;
+  const history = value.format === 'history_json';
+  const validMetadata = typeof value.filename === 'string' && !!value.filename && value.filename.length <= 255 && !/[\u0000-\u001f\\/:]/u.test(value.filename) && hash(value.contentDigest) && Number.isSafeInteger(value.byteLength) && value.byteLength > 0 && value.byteLength <= (history ? 1024 * 1024 : ['text', 'markdown'].includes(value.format) ? 256 * 1024 : 16 * 1024 * 1024);
+  return validMetadata &&
+    ((['pdf', 'docx'].includes(value.format) && value.interpretation === 'document') || (['text', 'markdown'].includes(value.format) && ['narrative', 'fact_candidate'].includes(value.interpretation)) || (history && value.interpretation === 'history')) &&
+    (value.duplicateOf == null || (uuid(value.duplicateOf) && value.duplicateOf !== value.fileVersionId)) &&
+    (value.parentVersionId === null || (uuid(value.parentVersionId) && value.parentVersionId !== value.fileVersionId));
+}
+
+/** A persistent controller; the registering owner supplies the native service. */
+export function createCareerDocuments(options: Options) {
+  let host: HTMLElement | null = null, disposed = false, choosing = false, checking = false, waiting = false;
+  let selected: InspectedDocument | null = null, saved: SavedDocument | null = null, pending: ImportRequest | null = null;
+  let library: SavedDocument[] = [], libraryState: 'loading' | 'available' | 'unavailable' = 'loading', nextBefore: string | null = null, listEpoch = 0;
+  let interpretation: DocumentInterpretation = 'document', message = '', epoch = 0;
+  let parentVersionId: string | null = null;
+  let checkEpoch = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const makeId = options.makeId ?? (() => crypto.randomUUID());
+  const announce = (value: string) => { if (host && !disposed) options.announce?.(value); };
+
+  function render(focus?: string, forceFocus = false) {
+    if (!host || disposed) return;
+    const root = host, doc = root.ownerDocument;
+    const old = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement.dataset.documentFocus : undefined;
+    root.replaceChildren();
+    const section = doc.createElement('section'); section.className = 'profile';
+    const heading = doc.createElement('h1'); heading.textContent = 'Career documents'; heading.tabIndex = -1; heading.dataset.documentFocus = 'heading'; section.append(heading);
+    const intro = doc.createElement('p'); intro.className = 'intro'; intro.textContent = 'Bring a document or a text source into your private workspace. Nothing is sent when you import.'; section.append(intro);
+    const actions = doc.createElement('div'); actions.className = 'actions';
+    const button = (label: string, key: string, fn: () => void, disabled = false) => {
+      const b = doc.createElement('button'); b.type = 'button'; b.className = 'button button-secondary'; b.textContent = label; b.dataset.documentFocus = key; if (disabled) b.setAttribute('aria-disabled', 'true'); b.onclick = () => { if (!disabled) fn(); }; return b;
+    };
+    if (options.allowSelection !== false) actions.append(button('Choose a file', 'choose', () => void choose(), choosing || !!pending));
+    actions.append(button('Back', 'back', options.onBack)); section.append(actions);
+    if (options.allowSelection === false) { const note = doc.createElement('p'); note.textContent = 'File selection is not available in this view yet. Sources can be added with the local document import command.'; section.append(note); }
+    if (selected) {
+      const review = doc.createElement('section'); const h = doc.createElement('h2'); h.textContent = 'Review selected file'; review.append(h);
+      const meta = doc.createElement('p'); meta.textContent = `${selected.filename} · ${selected.format.toUpperCase()} · ${selected.byteLength} bytes`; review.append(meta);
+      const duplicate = doc.createElement('p'); duplicate.textContent = selected.duplicate.outcome === 'match' ? `The same bytes are already saved as ${selected.duplicate.filename}. You can still import a separate version.` : selected.duplicate.outcome === 'unavailable' ? 'The duplicate check is unavailable.' : 'No identical source was found.'; review.append(duplicate);
+      if (selected.text !== undefined) { const pre = doc.createElement('pre'); pre.className = 'profile-text'; pre.textContent = selected.text; review.append(pre); }
+      if (selected.format === 'text' || selected.format === 'markdown') {
+        const label = doc.createElement('label'); label.textContent = 'Use this text as';
+        const select = doc.createElement('select'); select.dataset.documentFocus = 'interpretation'; select.disabled = !!pending;
+        for (const [value, text] of [['narrative', 'Narrative'], ['fact_candidate', 'Fact candidate for review']] as const) { const option = doc.createElement('option'); option.value = value; option.textContent = text; select.append(option); }
+        select.value = interpretation; select.onchange = () => { if (!pending) { interpretation = select.value as DocumentInterpretation; parentVersionId = null; render('interpretation'); } }; label.append(select); review.append(label);
+        const hint = doc.createElement('p'); hint.textContent = 'Imported text is not a confirmed fact.'; review.append(hint);
+      }
+      const parents = library.filter(item => item.format === selected!.format && item.interpretation === interpretation);
+      if (parents.length) {
+        const label = doc.createElement('label'); label.textContent = 'This is a new version of'; const select = doc.createElement('select'); select.dataset.documentFocus = 'parent'; select.disabled = !!pending;
+        const none = doc.createElement('option'); none.value = ''; none.textContent = 'A separate source'; select.append(none);
+        for (const item of parents) { const option = doc.createElement('option'); option.value = item.fileVersionId; option.textContent = item.filename; select.append(option); }
+        select.value = parentVersionId ?? ''; select.onchange = () => { if (!pending) parentVersionId = select.value || null; }; label.append(select); review.append(label);
+      }
+      if (!pending && !saved) review.append(button('Import this file', 'import', () => void start()));
+      section.append(review);
+    }
+    if (message) { const status = doc.createElement('div'); status.className = 'feedback'; const p = doc.createElement('p'); p.textContent = message; status.append(p); if (pending && !waiting) status.append(button('Check import', 'check', () => void check(), checking)); section.append(status); }
+    const librarySection = doc.createElement('section'); const libraryHeading = doc.createElement('h2'); libraryHeading.textContent = 'Saved sources'; librarySection.append(libraryHeading);
+    const state = doc.createElement('p'); state.textContent = libraryState === 'loading' ? 'Loading saved sources…' : libraryState === 'unavailable' ? 'Saved sources could not be refreshed.' : library.length ? 'Saved on this device. Importing did not share these sources.' : 'No saved sources yet.'; librarySection.append(state);
+    if (libraryState === 'unavailable') librarySection.append(button('Refresh sources', 'refresh', () => void load()));
+    if (library.length) { const list = doc.createElement('ul'); for (const item of library) { const row = doc.createElement('li'); row.textContent = `${item.filename} · ${item.format === 'history_json' ? 'Application history' : item.format.toUpperCase()}${item.duplicateOf ? ' · same bytes as another saved version' : ''}`; list.append(row); } librarySection.append(list); }
+    if (nextBefore && libraryState === 'available') librarySection.append(button('Load more sources', 'more', () => void load(nextBefore)));
+    section.append(librarySection);
+    root.append(section);
+    const target = old || forceFocus ? focus ?? old : undefined;
+    if (target) root.querySelector<HTMLElement>(`[data-document-focus="${target}"]`)?.focus();
+  }
+  async function load(before: string | null = null) {
+    const current = ++listEpoch; libraryState = 'loading'; render();
+    let response: Awaited<ReturnType<DocumentService['list']>>;
+    try { response = await options.service.list(before); } catch { response = { outcome: 'unavailable' }; }
+    if (disposed || current !== listEpoch) return;
+    if (response?.outcome === 'available' && Array.isArray(response.documents) && response.documents.length <= 100 && response.documents.every(validSaved) && new Set(response.documents.map(item => item.fileVersionId)).size === response.documents.length && (response.nextBefore === null || (response.documents.length === 100 && response.nextBefore === response.documents[response.documents.length - 1].fileVersionId)) && (!before || !response.documents.some(item => library.some(existing => existing.fileVersionId === item.fileVersionId)))) {
+      const combined = before ? [...library, ...response.documents] : response.documents;
+      library = structuredClone(saved && !combined.some(item => item.fileVersionId === saved!.fileVersionId) ? [saved, ...combined] : combined); nextBefore = response.nextBefore; libraryState = 'available';
+    } else { libraryState = 'unavailable'; }
+    render();
+  }
+  async function choose() {
+    if (choosing || pending || disposed) return;
+    choosing = true; const current = ++epoch; render();
+    let response: Awaited<ReturnType<DocumentService['choose']>>;
+    try { response = await options.service.choose(); } catch { response = { outcome: 'unavailable' }; }
+    if (disposed || current !== epoch) return;
+    choosing = false;
+    if (response?.outcome === 'inspected' && validDocument(response.document)) {
+      selected = structuredClone(response.document); saved = null; parentVersionId = null; interpretation = ['text', 'markdown'].includes(selected.format) ? 'narrative' : 'document'; message = ''; render('import');
+    } else { message = response?.outcome === 'cancelled' ? 'No file selected.' : response?.outcome === 'unsupported' ? 'This file format is not supported.' : 'The file could not be inspected. Try choosing it again.'; render('choose'); announce(message); }
+  }
+  function settle(result: { outcome: string; document?: SavedDocument }) {
+    if (!pending || !selected) return;
+    if (result?.outcome === 'saved' && result.document && matches(result.document, selected, pending)) {
+      saved = structuredClone(result.document); pending = null; message = 'Imported and saved on this device. Nothing has been sent.';
+      library = [saved, ...library.filter(item => item.fileVersionId !== saved!.fileVersionId)]; void load();
+    } else if (result?.outcome === 'conflict') message = 'This import conflicts with the original request. Check the same import before proceeding.';
+    else message = 'The import is not confirmed. Check the same request before starting another.';
+    render(pending ? 'check' : 'heading'); announce(message);
+  }
+  async function start() {
+    if (!selected || pending || disposed) return;
+    if (parentVersionId && (libraryState !== 'available' || !library.some(item => item.fileVersionId === parentVersionId && item.format === selected!.format && item.interpretation === interpretation))) { message = 'Refresh saved sources before choosing the earlier version.'; render('refresh'); announce(message); return; }
+    const id = makeId(); if (!uuid(id)) { message = 'Could not start this import. Try again.'; render(); return; }
+    const request = { token: selected.token, contentDigest: selected.contentDigest, interpretation, parentVersionId, operationId: id };
+    pending = request; waiting = true; message = 'Importing on this device…'; render(); announce(message);
+    timer = setTimeout(() => { if (pending !== request || disposed || !waiting) return; waiting = false; message = 'The import is not confirmed. Check the same request before starting another.'; render('check'); announce(message); }, options.deadlineMs ?? 10_000);
+    let result: Awaited<ReturnType<DocumentService['import']>>;
+    try { result = await options.service.import(structuredClone(request)); } catch { result = { outcome: 'unavailable' }; }
+    if (disposed || pending !== request) return; if (timer) clearTimeout(timer); timer = null; waiting = false; settle(result);
+  }
+  async function check() {
+    if (!pending || waiting || checking || disposed) return;
+    const request = pending, current = ++checkEpoch; checking = true; render();
+    const timeout = setTimeout(() => { if (pending !== request || current !== checkEpoch || disposed || !checking) return; checking = false; checkEpoch++; message = 'The check is unavailable. You can check the same request again.'; render('check'); announce(message); }, options.deadlineMs ?? 10_000);
+    let result: Awaited<ReturnType<DocumentService['checkImport']>>;
+    try { result = await options.service.checkImport(structuredClone(request)); } catch { result = { outcome: 'unavailable' }; }
+    clearTimeout(timeout); if (disposed || pending !== request || current !== checkEpoch) return; checking = false; settle(result);
+  }
+  return {
+    mount(target: HTMLElement) { if (disposed) return; host = target; render('heading', true); void load(); },
+    unmount() { host?.replaceChildren(); host = null; },
+    dispose() { disposed = true; epoch++; if (timer) clearTimeout(timer); host?.replaceChildren(); host = null; },
+  };
+}

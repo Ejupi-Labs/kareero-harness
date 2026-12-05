@@ -97,9 +97,23 @@ pub struct KeepInput {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeepPendingInput {
+    pub goal_id: String,
+    pub read_id: String,
+    pub listing_id: String,
+    pub operation_id: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetInput {
     pub goal_id: String,
     pub vacancy_id: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PendingSourceInput {
+    pub goal_id: String,
+    pub pending_id: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -124,6 +138,7 @@ pub struct OpenInput {
 pub enum OpenObservation {
     Read { read_id: String, listing_id: String },
     Saved { vacancy_id: String },
+    Pending { pending_id: String },
 }
 
 #[derive(Debug, Serialize)]
@@ -297,6 +312,110 @@ impl From<&JobLead> for Lead {
     }
 }
 impl Lead {
+    pub(crate) fn pending_links_valid(&self) -> bool {
+        fn bounded(s: &str, max: usize) -> bool {
+            !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control)
+        }
+        fn optional(s: &Option<String>, max: usize) -> bool {
+            s.as_ref().is_none_or(|v| bounded(v, max))
+        }
+        fn date(s: &Option<String>) -> bool {
+            s.as_ref()
+                .is_none_or(|v| v.len() <= 64 && OffsetDateTime::parse(v, &Rfc3339).is_ok())
+        }
+        if !bounded(&self.title, 500)
+            || !bounded(&self.listing_id, 500)
+            || !optional(&self.employer, 500)
+            || !optional(&self.location_text, 500)
+            || !optional(&self.employment_type, 200)
+            || !matches!(
+                self.location_class.as_str(),
+                "physical_ch"
+                    | "remote_ch_eligible"
+                    | "multi_country_ch"
+                    | "ambiguous"
+                    | "not_ch"
+                    | "unknown"
+            )
+            || self.active_in_index.is_some()
+            || self.sources.len() != 1
+            || !self.countries.is_empty()
+        {
+            return false;
+        }
+        let job = SourceLink::from_raw(self.job_url.as_deref());
+        if self.job_url.is_some() && !matches!(&job, SourceLink::Https(_)) {
+            return false;
+        }
+        if self.job_open_key != original_link_key(&["listing", &self.listing_id], &job) {
+            return false;
+        }
+        for source in &self.sources {
+            if !optional(&source.posting_id, 500)
+                || !optional(&source.source_id, 500)
+                || !optional(&source.source_name, 500)
+                || !optional(&source.source_kind, 100)
+                || !optional(&source.freshness, 100)
+                || !matches!(
+                    source.availability.as_str(),
+                    "open" | "uncertain" | "closed" | "unknown"
+                )
+                || ![
+                    &source.observed_open_at,
+                    &source.verified_open_at,
+                    &source.last_seen_at,
+                    &source.published_at,
+                ]
+                .into_iter()
+                .all(date)
+            {
+                return false;
+            }
+            let link = SourceLink::from_raw(source.source_url.as_deref());
+            if source.source_url.is_some() && !matches!(&link, SourceLink::Https(_)) {
+                return false;
+            }
+            let valid_status = match &link {
+                SourceLink::Https(_) => source.link_status == "https",
+                SourceLink::Missing => {
+                    matches!(source.link_status.as_str(), "missing" | "unusable")
+                }
+                SourceLink::Unusable => false,
+            };
+            if !valid_status
+                || source.open_key
+                    != posting_link_key(
+                        source.posting_id.as_deref(),
+                        source.source_id.as_deref(),
+                        &link,
+                    )
+            {
+                return false;
+            }
+        }
+        if let Some(location) = &self.matched_location {
+            if location.canton.len() != 2
+                || !location.canton.bytes().all(|c| c.is_ascii_uppercase())
+                || !matches!(
+                    location.basis.as_str(),
+                    "observation" | "advertised_options" | "legacy_canonical"
+                )
+                || !bounded(&location.source_id, 500)
+                || !bounded(&location.source_job_id, 500)
+                || !optional(&location.location_text, 500)
+            {
+                return false;
+            }
+            if location
+                .source_url
+                .as_ref()
+                .is_some_and(|url| !matches!(SourceLink::from_raw(Some(url)), SourceLink::Https(_)))
+            {
+                return false;
+            }
+        }
+        true
+    }
     /// Look up the exact displayed link. A URL change invalidates a prior selection.
     pub fn original_url(&self, key: &str) -> Option<String> {
         if key.len() != 64 {
@@ -347,18 +466,47 @@ impl Lead {
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UnresolvedLead {
+    pub lead: Lead,
+    pub reasons: Vec<&'static str>,
+}
+
+impl From<&panta_source::UnresolvedLead> for UnresolvedLead {
+    fn from(value: &panta_source::UnresolvedLead) -> Self {
+        use panta_source::UnresolvedReason;
+        Self {
+            lead: Lead::from(&value.lead),
+            reasons: value
+                .reasons
+                .iter()
+                .map(|reason| match reason {
+                    UnresolvedReason::SourceStatus => "source_status",
+                    UnresolvedReason::Workplace => "workplace",
+                    UnresolvedReason::Region => "region",
+                    UnresolvedReason::Engagement => "engagement",
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReadOutcome {
     pub goal_id: String,
     pub read_id: String,
     pub status: &'static str,
     pub received_at: String,
     pub leads: Vec<Lead>,
+    pub unresolved_leads: Vec<UnresolvedLead>,
     pub has_more: bool,
     pub can_read_next: bool,
     pub can_read_detail: bool,
     pub can_retry: bool,
     pub error_code: Option<&'static str>,
     pub provider_request_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_diagnostic: Option<panta_source::ErrorDiagnostic>,
     pub retry_after_ms: Option<i64>,
     pub loaded: Option<usize>,
     pub excluded: Option<usize>,
@@ -381,12 +529,14 @@ impl ReadOutcome {
             status: "failed",
             received_at: stamp(when)?,
             leads: Vec::new(),
+            unresolved_leads: Vec::new(),
             has_more: false,
             can_read_next: false,
             can_read_detail: false,
             can_retry: false,
             error_code: None,
             provider_request_id: None,
+            provider_diagnostic: None,
             retry_after_ms: None,
             loaded: None,
             excluded: None,

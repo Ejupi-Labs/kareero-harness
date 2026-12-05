@@ -215,6 +215,77 @@ fn binding() -> AssessmentBinding {
 }
 
 #[test]
+fn desktop_mandates_match_two_distinct_profiles_and_keep_missing_evidence_in_review() {
+    let plans: [MatchingPlan; 2] =
+        serde_json::from_str(include_str!("tests/desktop-plans.json")).unwrap();
+    let scenarios = [
+        (
+            bakery(),
+            "sourdough baking",
+            "18 to 24",
+            "Prepare the morning bake and check dough temperatures.",
+        ),
+        (
+            technical_operations(),
+            "Linux",
+            "36 to 40",
+            "Help the on-call team diagnose service incidents.",
+        ),
+    ];
+    for (plan, (market, skill, hours, duties)) in plans.into_iter().zip(scenarios) {
+        assert!(plan.validate());
+        let binding = binding();
+        let profile = ProfileFact {
+            id: plan.selected_facts[0].id.clone(),
+            revision: plan.selected_facts[0].revision.clone(),
+            kind: "employment".into(),
+            contribution: format!("I have experience with {skill}."),
+            source: "Synthetic employment record".into(),
+            confirmed_at: "2026-01-01T12:00:00Z".into(),
+        };
+        let posting = format!(
+            "<h2>About the role</h2><p>{duties} The working week is {hours} hours.</p><h2>Qualifications</h2><p>We require experience with {skill}.</p>"
+        );
+        for (detail, expected) in [
+            (posting.clone(), Status::Eligible),
+            (
+                posting + "<p>You must hold an additional qualification.</p>",
+                Status::NeedsReview,
+            ),
+        ] {
+            let source = observation(&market, detail, binding.verification_id);
+            let decision = evaluate(
+                Uuid::new_v4(),
+                binding.clone(),
+                &plan,
+                Some(&source),
+                std::slice::from_ref(&profile),
+                &[],
+            )
+            .unwrap();
+            assert_eq!(
+                decision.status, expected,
+                "{}: {:?}",
+                market.title, decision.findings
+            );
+            assert_eq!(
+                decision
+                    .eligible(
+                        &binding,
+                        30,
+                        11,
+                        &plan,
+                        &source,
+                        std::slice::from_ref(&profile)
+                    )
+                    .is_some(),
+                expected == Status::Eligible
+            );
+        }
+    }
+}
+
+#[test]
 fn realistic_bakery_and_operations_prose_uses_one_matcher() {
     for market in [bakery(), technical_operations()] {
         let (plan, facts) = plan(&market);

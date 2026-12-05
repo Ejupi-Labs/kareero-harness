@@ -11,6 +11,9 @@ use std::{
     process::ExitCode,
 };
 
+#[cfg(any(windows, test))]
+mod browser_session;
+
 fn profile() -> Option<PathBuf> {
     dirs::data_local_dir().map(|directory| directory.join(env!("KAREERO_DESKTOP_IDENTIFIER")))
 }
@@ -24,6 +27,19 @@ fn write_reply(exit: u8, reply: serde_json::Value) -> ExitCode {
 }
 
 fn run_campaign(arguments: &[OsString]) -> ExitCode {
+    if matches!(arguments, [_, command] if command == "launcher") {
+        return match campaign::execute_installed_launcher(io::stdin().lock()) {
+            Ok(reply) => write_reply(0, reply),
+            Err(error) => {
+                let code = match error {
+                    "invalid_request" => 2,
+                    "stale_review" | "stale_revision" | "foreign_registration" | "busy" => 4,
+                    _ => 5,
+                };
+                write_reply(code, json!({"version":1,"status":error}))
+            }
+        };
+    }
     let result = (|| {
         let [_, command] = arguments else {
             return Err(CampaignError::InvalidRequest);
@@ -57,14 +73,42 @@ fn run_campaign(arguments: &[OsString]) -> ExitCode {
 
 fn main() -> ExitCode {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    #[cfg(windows)]
+    if let Some(result) = browser_session::handle(&arguments) {
+        return result;
+    }
     if arguments == ["--help"] || arguments == ["-h"] {
         println!(
-            "Kareero CLI {}\n\nUsage: kareero-cli setup draft-goal\nRead a versioned JSON goal draft from standard input. Review it in the Kareero desktop app before saving.\n\nkareero-cli campaign review|authorize|run-due|status|verify-lead|assess|assess-semantic|assessment|eligibility|adopt-vacancy\nUse versioned JSON on stdin. Assess a verified posting, reopen a saved assessment, or adopt an eligible vacancy for document staging.\nWith campaign status, set includeChoices to true to find goal and model connection IDs.\nUse --version to show the CLI version.",
+            "Kareero CLI {}\n\nUsage: kareero-cli setup draft-goal\nRead a versioned JSON goal draft from standard input. Review it in the Kareero desktop app before saving.\n\nkareero-cli campaign review|authorize|run-due|status|review-candidates|advance-candidates|candidate-status|verify-lead|posting|review-companion-read|companion-read-status|review-browser|review-browser-application|assess|assess-semantic|assessment|eligibility|adopt-vacancy|review-history|stage-history|history-status|review-history-draft|stage-history-draft|history-draft-status|control|worker|launcher\nUse versioned JSON on stdin to review a plan, authorize a reviewed plan, run one due search, read its saved result, or verify one retained citation.\nUse campaign control to enable background work or pause a campaign. The worker runs without a desktop window. On Windows, campaign launcher configures or reads the per-user sign-in worker.\nUse campaign review-auto-companion-read, authorize-auto-companion-read, control-auto-companion-read or auto-companion-grant-status for a one-citation browser grant.\nWith campaign status, set includeChoices to true to find goal and model connection IDs.\nOn Windows: kareero-cli browser-session pair EXTENSION_ID | status | unpair | goals [AFTER_GOAL_ID] | read GOAL_ID HTTPS_ORIGIN [VISIBLE_LINK_URL] | receipt OPERATION_ID\nUse --version to show the CLI version.",
             env!("CARGO_PKG_VERSION")
         );
         #[cfg(unix)]
         println!(
             "Manage local portal passwords with kareero-cli portal-passwords <list|add|replace|check|disable|enable|remove>."
+        );
+        println!("Campaign official posting API: review-official-source, read-official-source.");
+        println!(
+            "Open the retained posting URL in the default browser: campaign open-retained-source."
+        );
+        println!("Campaign readback: posting, review-companion-read, companion-read-status.");
+        println!(
+            "Local evaluation criteria: campaign review-local-context, authorize-local-context, local-context."
+        );
+        #[cfg(windows)]
+        println!(
+            "Read an approved source with kareero-cli browser-session read-configured GOAL_ID. Use probe-configured GOAL_ID to include witnessed rule options. Recover local evidence with reader-receipt OPERATION_ID."
+        );
+        #[cfg(windows)]
+        println!(
+            "Continue one reviewed citation with kareero-cli browser-session read-retained. Supply the reviewed versioned start request on stdin."
+        );
+        #[cfg(windows)]
+        println!(
+            "Open one citation admitted by a reviewed browser grant with kareero-cli browser-session read-approved. Supply the versioned grant start request on stdin."
+        );
+        #[cfg(windows)]
+        println!(
+            "For an eligible official posting: browser-session review-application-channel | inspect-application-form | application-channel-status (versioned JSON on stdin)."
         );
         return ExitCode::SUCCESS;
     }
@@ -116,21 +160,23 @@ fn main() -> ExitCode {
 }
 
 #[cfg(unix)]
-fn portal_passwords(arguments: &[OsString]) -> ExitCode {
+fn portal_passwords(arguments: &[std::ffi::OsString]) -> std::process::ExitCode {
     use kareero_lib::portal_credentials::{Failure, terminal};
 
     let result = (|| {
         let [action] = arguments else {
             return Err(Failure::InvalidInput);
         };
-        let profile = profile().ok_or(Failure::Unavailable)?;
+        let profile = dirs::data_local_dir()
+            .ok_or(Failure::Unavailable)?
+            .join(env!("KAREERO_DESKTOP_IDENTIFIER"));
         terminal::run(profile, action.to_str().ok_or(Failure::InvalidInput)?)
     })();
     match result {
-        Ok(()) | Err(Failure::Cancelled) => ExitCode::SUCCESS,
+        Ok(()) | Err(Failure::Cancelled) => std::process::ExitCode::SUCCESS,
         Err(failure) => {
             eprintln!("{}", terminal::failure_message(failure));
-            ExitCode::FAILURE
+            std::process::ExitCode::FAILURE
         }
     }
 }

@@ -138,8 +138,497 @@ impl Fixture {
 fn page() -> Value {
     json!({"count":null,"page_count":1,"limit":5,"offset":0,"has_more":false,"next_offset":null,"snapshot_at":"2026-10-10T00:00:00Z",
     "query":"environmental","interpreted_terms":["environmental"],"query_truncated":false,
-    "jobs":[{"id":"panta/1","title":"Water quality intern","company":"Synthetic lab","location_class":"physical_ch","source_enabled":true,"matched_posting_id":"lab1",
+    "jobs":[{"id":"panta/1","title":"Water quality intern","company":"Synthetic lab","location_class":"physical_ch","employment_type":"Internship","source_enabled":true,"matched_posting_id":"lab1",
     "source_name":"Synthetic employer board","source_id":"lab","source_url":"https://careers.example.org/water","source_freshness":"stale","verified_open_at":"2026-10-08T09:00:00Z"}]})
+}
+
+#[test]
+fn missing_internship_evidence_remains_partial_at_service_boundary() {
+    let fixture = Fixture::new();
+    let mut body = page();
+    body["jobs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("employment_type");
+    let outcome = fixture.confirm(&fixture.prepare(FIRST), 200, body);
+    assert_eq!(outcome.status, "partial");
+    assert_eq!(outcome.unresolved, Some(1));
+    assert!(outcome.leads.is_empty());
+    assert!(!outcome.can_read_detail);
+    assert_eq!(outcome.unresolved_leads.len(), 1);
+    assert_eq!(outcome.unresolved_leads[0].reasons, ["engagement"]);
+    let row = &outcome.unresolved_leads[0].lead;
+    let key = row.sources[0].open_key.as_ref().unwrap();
+    let input = |goal: &str, listing: &str, source: &str| OpenInput {
+        goal_id: goal.into(),
+        observation: OpenObservation::Read {
+            read_id: outcome.read_id.clone(),
+            listing_id: listing.into(),
+        },
+        source_key: source.into(),
+    };
+    let mut opened = Vec::new();
+    fixture
+        .service
+        .open_source_with(input(FIRST, "panta/1", key), |url| {
+            opened.push(url.to_owned());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(opened, ["https://careers.example.org/water"]);
+    for (goal, listing, source) in [
+        (SECOND, "panta/1", key.as_str()),
+        (FIRST, "other", key.as_str()),
+        (FIRST, "panta/1", "other"),
+    ] {
+        assert!(
+            fixture
+                .service
+                .open_source_with(input(goal, listing, source), |_| panic!("foreign source"))
+                .is_err()
+        );
+    }
+    assert!(
+        fixture
+            .service
+            .keep(KeepInput {
+                goal_id: FIRST.into(),
+                read_id: outcome.read_id.clone(),
+                listing_id: "panta/1".into()
+            })
+            .is_err()
+    );
+    assert!(
+        fixture
+            .service
+            .list(ListInput {
+                goal_id: FIRST.into()
+            })
+            .unwrap()
+            .vacancies
+            .is_empty()
+    );
+}
+
+#[test]
+fn unresolved_source_can_be_explicitly_kept_and_reopened_without_becoming_a_vacancy() {
+    let f = Fixture::new();
+    let mut body = page();
+    body["jobs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("location_class");
+    let read = f.confirm(&f.prepare(FIRST), 200, body);
+    let keep = || KeepPendingInput {
+        goal_id: FIRST.into(),
+        read_id: read.read_id.clone(),
+        listing_id: "panta/1".into(),
+        operation_id: "123e4567-e89b-42d3-a456-426614174000".into(),
+    };
+    let retained = f.service.keep_pending_source(keep()).unwrap();
+    assert_eq!(
+        f.service.keep_pending_source(keep()).unwrap().id,
+        retained.id
+    );
+    let reopened = VacancyService::new(f.dir.path());
+    assert_eq!(
+        reopened.keep_pending_source(keep()).unwrap().id,
+        retained.id
+    );
+    assert_eq!(
+        reopened
+            .list_pending_sources(ListInput {
+                goal_id: FIRST.into()
+            })
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        reopened
+            .list_pending_sources(ListInput {
+                goal_id: SECOND.into()
+            })
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        reopened
+            .list(ListInput {
+                goal_id: FIRST.into()
+            })
+            .unwrap()
+            .vacancies
+            .is_empty()
+    );
+    let key = retained.lead.sources[0].open_key.clone().unwrap();
+    let open = |goal: &str, source: &str| OpenInput {
+        goal_id: goal.into(),
+        observation: OpenObservation::Pending {
+            pending_id: retained.id.clone(),
+        },
+        source_key: source.into(),
+    };
+    let mut url = String::new();
+    assert!(
+        reopened
+            .open_source_with(open(FIRST, &key), |value| {
+                url = value.into();
+                Ok(())
+            })
+            .unwrap()
+    );
+    assert_eq!(url, "https://careers.example.org/water");
+    assert!(
+        reopened
+            .open_source_with(open(SECOND, &key), |_| panic!("wrong goal"))
+            .is_err()
+    );
+    assert!(
+        reopened
+            .open_source_with(open(FIRST, "foreign"), |_| panic!("wrong source"))
+            .is_err()
+    );
+    verify_pending_in_fresh_process(f.dir.path(), &retained, false);
+    let foreign = KeepPendingInput {
+        goal_id: FIRST.into(),
+        read_id: read.read_id.clone(),
+        listing_id: "another".into(),
+        operation_id: retained.operation_id.clone(),
+    };
+    assert_eq!(
+        f.service.keep_pending_source(foreign).unwrap_err().code,
+        "validation"
+    );
+    let competing = || KeepPendingInput {
+        goal_id: FIRST.into(),
+        read_id: read.read_id.clone(),
+        listing_id: "panta/1".into(),
+        operation_id: "223e4567-e89b-42d3-a456-426614174000".into(),
+    };
+    assert_eq!(
+        f.service.keep_pending_source(competing()).unwrap_err().code,
+        "source_already_kept"
+    );
+    assert!(
+        reopened
+            .remove_pending_source(PendingSourceInput {
+                goal_id: FIRST.into(),
+                pending_id: retained.id.clone()
+            })
+            .unwrap()
+    );
+    assert!(
+        reopened
+            .open_source_with(open(FIRST, &key), |_| panic!("deleted source"))
+            .is_err()
+    );
+    verify_pending_in_fresh_process(f.dir.path(), &retained, true);
+    assert_eq!(
+        reopened.keep_pending_source(keep()).unwrap_err().code,
+        "source_removed"
+    );
+    assert_eq!(
+        reopened.keep_pending_source(competing()).unwrap_err().code,
+        "source_already_kept"
+    );
+    let fresh = || KeepPendingInput {
+        goal_id: FIRST.into(),
+        read_id: read.read_id.clone(),
+        listing_id: "panta/1".into(),
+        operation_id: "323e4567-e89b-42d3-a456-426614174000".into(),
+    };
+    assert_eq!(
+        reopened.keep_pending_source(fresh()).unwrap_err().code,
+        "stale_read"
+    );
+    let replacement = f.service.keep_pending_source(fresh()).unwrap();
+    assert_ne!(replacement.id, retained.id);
+    assert!(
+        reopened
+            .open_source_with(open(FIRST, &key), |_| panic!("old ID revived"))
+            .is_err()
+    );
+}
+
+fn verify_pending_in_fresh_process(
+    dir: &std::path::Path,
+    retained: &crate::pending_source_store::PendingSource,
+    removed: bool,
+) {
+    let module = module_path!().split_once("::").unwrap().1;
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            &format!("{module}::read_pending_source_in_fresh_process"),
+        ])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), &(retained, removed)).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed")
+    );
+}
+
+#[test]
+#[ignore = "test-owned fresh process"]
+fn read_pending_source_in_fresh_process() {
+    let (expected, removed): (crate::pending_source_store::PendingSource, bool) =
+        serde_json::from_reader(std::io::stdin()).unwrap();
+    let service = VacancyService::new(std::env::current_dir().unwrap());
+    let replay = || KeepPendingInput {
+        goal_id: FIRST.into(),
+        read_id: expected.read_id.clone(),
+        listing_id: expected.lead.listing_id.clone(),
+        operation_id: expected.operation_id.clone(),
+    };
+    if removed {
+        assert_eq!(
+            service.keep_pending_source(replay()).unwrap_err().code,
+            "source_removed"
+        );
+        assert!(
+            service
+                .list_pending_sources(ListInput {
+                    goal_id: FIRST.into()
+                })
+                .unwrap()
+                .is_empty()
+        );
+        return;
+    }
+    assert_eq!(
+        service.keep_pending_source(replay()).unwrap().id,
+        expected.id
+    );
+    let rows = service
+        .list_pending_sources(ListInput {
+            goal_id: FIRST.into(),
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, expected.id);
+    assert_eq!(rows[0].lead.listing_id, "panta/1");
+    assert_eq!(rows[0].reasons, ["workplace"]);
+    assert!(
+        service
+            .list(ListInput {
+                goal_id: FIRST.into()
+            })
+            .unwrap()
+            .vacancies
+            .is_empty()
+    );
+    let key = rows[0].lead.sources[0].open_key.as_ref().unwrap();
+    let mut opened = String::new();
+    assert!(
+        service
+            .open_source_with(
+                OpenInput {
+                    goal_id: FIRST.into(),
+                    observation: OpenObservation::Pending {
+                        pending_id: expected.id
+                    },
+                    source_key: key.clone()
+                },
+                |url| {
+                    opened = url.into();
+                    Ok(())
+                }
+            )
+            .unwrap()
+    );
+    assert_eq!(opened, "https://careers.example.org/water");
+}
+
+#[test]
+fn concurrent_pending_keeps_fence_the_losing_operation() {
+    let f = Fixture::new();
+    let mut body = page();
+    body["jobs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("location_class");
+    let read = f.confirm(&f.prepare(FIRST), 200, body);
+    let barrier = std::sync::Barrier::new(3);
+    let input = |operation: &str| KeepPendingInput {
+        goal_id: FIRST.into(),
+        read_id: read.read_id.clone(),
+        listing_id: "panta/1".into(),
+        operation_id: operation.into(),
+    };
+    let operations = [
+        "123e4567-e89b-42d3-a456-426614174000",
+        "223e4567-e89b-42d3-a456-426614174000",
+    ];
+    let outcomes = std::thread::scope(|scope| {
+        let threads: Vec<_> = operations
+            .iter()
+            .map(|operation| {
+                let barrier = &barrier;
+                let service = &f.service;
+                let value = input(operation);
+                scope.spawn(move || {
+                    barrier.wait();
+                    service.keep_pending_source(value)
+                })
+            })
+            .collect();
+        barrier.wait();
+        threads
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(outcomes.iter().filter(|v| v.is_ok()).count(), 1);
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|v| v.as_ref().is_err_and(|e| e.code == "source_already_kept"))
+            .count(),
+        1
+    );
+    let winner = outcomes.iter().find_map(|v| v.as_ref().ok()).unwrap();
+    let loser = *operations
+        .iter()
+        .find(|op| **op != winner.operation_id.as_str())
+        .unwrap();
+    assert!(
+        f.service
+            .remove_pending_source(PendingSourceInput {
+                goal_id: FIRST.into(),
+                pending_id: winner.id.clone()
+            })
+            .unwrap()
+    );
+    assert_eq!(
+        f.service
+            .keep_pending_source(input(loser))
+            .unwrap_err()
+            .code,
+        "source_already_kept"
+    );
+    let new = f
+        .service
+        .keep_pending_source(input("323e4567-e89b-42d3-a456-426614174000"))
+        .unwrap();
+    assert_ne!(winner.id, new.id);
+    assert_eq!(
+        f.service
+            .list_pending_sources(ListInput {
+                goal_id: FIRST.into()
+            })
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn corrupted_pending_source_is_not_opened_or_listed() {
+    let f = Fixture::new();
+    let mut body = page();
+    body["jobs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("location_class");
+    let read = f.confirm(&f.prepare(FIRST), 200, body);
+    let saved = f
+        .service
+        .keep_pending_source(KeepPendingInput {
+            goal_id: FIRST.into(),
+            read_id: read.read_id,
+            listing_id: "panta/1".into(),
+            operation_id: "123e4567-e89b-42d3-a456-426614174000".into(),
+        })
+        .unwrap();
+    let db = Connection::open(f.dir.path().join("pending-panta-sources-v2.sqlite3")).unwrap();
+    let original: String = db
+        .query_row(
+            "SELECT record FROM pending_sources WHERE id=?1",
+            [&saved.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut altered: Value = serde_json::from_str(&original).unwrap();
+    altered["lead"]["title"] = json!("Synthetic altered title");
+    db.execute(
+        "UPDATE pending_sources SET record=?1 WHERE id=?2",
+        [&altered.to_string(), &saved.id],
+    )
+    .unwrap();
+    let reopened = VacancyService::new(f.dir.path());
+    assert!(
+        reopened
+            .list_pending_sources(ListInput {
+                goal_id: FIRST.into()
+            })
+            .is_err()
+    );
+    altered = serde_json::from_str(&original).unwrap();
+    altered["lead"]["sources"][0]["sourceUrl"] = json!("https://other.example.org/changed");
+    let inconsistent = altered.to_string();
+    use sha2::{Digest, Sha256};
+    let digest = format!("{:x}", Sha256::digest(inconsistent.as_bytes()));
+    db.execute(
+        "UPDATE pending_sources SET record=?1,digest=?2 WHERE id=?3",
+        [&inconsistent, &digest, &saved.id],
+    )
+    .unwrap();
+    assert!(
+        reopened
+            .list_pending_sources(ListInput {
+                goal_id: FIRST.into()
+            })
+            .is_err()
+    );
+    let oversized = "x".repeat(65537);
+    db.execute(
+        "UPDATE pending_sources SET record=?1 WHERE id=?2",
+        [&oversized, &saved.id],
+    )
+    .unwrap();
+    assert!(
+        reopened
+            .list_pending_sources(ListInput {
+                goal_id: FIRST.into()
+            })
+            .is_err()
+    );
+    assert!(
+        reopened
+            .open_source_with(
+                OpenInput {
+                    goal_id: FIRST.into(),
+                    observation: OpenObservation::Pending {
+                        pending_id: saved.id
+                    },
+                    source_key: "foreign".into()
+                },
+                |_| panic!("corrupt record")
+            )
+            .is_err()
+    );
+    assert_eq!(f.count(), 1);
+}
+
+#[test]
+fn provider_bad_request_exposes_only_closed_diagnostics() {
+    let fixture = Fixture::new();
+    let outcome = fixture.confirm(&fixture.prepare(FIRST), 400,
+        json!({"error":{"code":"invalid_request","message":"limit must be an integer.","request_id":"synthetic-request"}}));
+    assert_eq!(outcome.status, "failed");
+    assert_eq!(outcome.error_code, Some("invalid_brief"));
+    let wire = serde_json::to_value(outcome).unwrap();
+    assert_eq!(wire["providerDiagnostic"]["code"], "invalid_request");
+    assert_eq!(wire["providerDiagnostic"]["parameter"], "limit");
+    assert!(!wire.to_string().contains("limit must be an integer"));
+    assert!(!wire.to_string().contains("synthetic-request"));
 }
 fn detail(title: &str, active: bool) -> Value {
     json!({"job":{"id":"panta/1","title":title,"location_class":"physical_ch","active":active},

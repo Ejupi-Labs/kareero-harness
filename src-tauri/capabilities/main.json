@@ -5,6 +5,12 @@
   "windows": ["main"],
   "permissions": [
     "allow-local-goals",
+    "allow-goal-campaign-controls",
+    "allow-goal-gmail-mandate",
+    "allow-career-document-reads",
+    "allow-history-draft-staging",
+    "allow-history-kind-revision",
+    "allow-campaign-document-packets",
     "allow-provider-connection-status",
     "allow-provider-connection-actions",
     "allow-portal-credentials",

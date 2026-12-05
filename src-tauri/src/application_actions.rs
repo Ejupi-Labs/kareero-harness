@@ -260,7 +260,39 @@ fn confirm_receipt(
     {
         return Err("portal_unconfirmed");
     }
+    crate::goal_agent::history::confirm_portal(dir, &item.attempt_id)
+        .map_err(|error| error.code)?;
     store::confirm(dir, item, &receipt)
+}
+
+pub(crate) fn prior_submission_sources(
+    dir: &Path,
+) -> Result<Vec<crate::vacancy_assessment::EvidenceSource>> {
+    let mut sources = Vec::new();
+    for item in store::submitted(dir)? {
+        let packet = crate::application_packet::get(
+            dir,
+            &crate::application_packet::VersionId {
+                goal_id: item.goal_id,
+                vacancy_id: item.vacancy_id,
+                operation_id: item.packet_version,
+            },
+        )
+        .map_err(|error| error.code)?;
+        if let Some(packet) = packet {
+            sources.push(packet.reviewed.source);
+        }
+    }
+    Ok(sources)
+}
+
+fn exact_stopped(current: &ApplicationSummary, approved: &ApplicationSummary) -> bool {
+    current.state == ActionState::Stopped
+        && current.attempt_id == approved.attempt_id
+        && current.preview_id == approved.preview_id
+        && current.destination_id == approved.destination_id
+        && current.payload_sha256 == approved.payload_sha256
+        && current.generation == approved.generation
 }
 
 pub(crate) async fn dispatch(
@@ -286,7 +318,43 @@ pub(crate) async fn dispatch(
             return Err("checkpoint_required");
         }
     }
-    let body = store::claim(dir, &action.summary)?;
+    let version = crate::application_packet::VersionId {
+        goal_id: action.summary.goal_id.clone(),
+        vacancy_id: action.summary.vacancy_id.clone(),
+        operation_id: action.summary.packet_version.clone(),
+    };
+    let packet = crate::application_packet::get(dir, &version)
+        .map_err(|error| error.code)?
+        .ok_or("packet_not_found")?;
+    crate::application_packet::validate_delivery_source(dir, &packet)
+        .map_err(|error| error.code)?;
+    let saved = store::stored_review(dir, action.attempt_id(), action.preview_id())?;
+    let current =
+        crate::application_commands::review_packet(dir, version, saved.form.clone())?.preview;
+    if current.payload_sha256 != saved.payload_sha256
+        || current.documents != saved.documents
+        || current.role != saved.role
+        || current.source != saved.source
+        || current.observed_at != saved.observed_at
+        || current.destination_id != saved.destination_id
+        || current.destination != saved.destination
+        || current.requires_checkpoint != saved.requires_checkpoint
+        || saved
+            .version_number
+            .is_some_and(|version| current.version_number != Some(version))
+    {
+        return Err("review_changed");
+    }
+    crate::goal_agent::history::claim_portal(dir, &packet.reviewed.source, action.attempt_id())
+        .map_err(|error| error.code)?;
+    let body = match store::claim(dir, &action.summary) {
+        Ok(body) => body,
+        Err("already_attempted") => {
+            release_if_stopped(dir, &action.summary)?;
+            return Err("already_attempted");
+        }
+        Err(error) => return Err(error),
+    };
     match portal.submit(&body).await {
         Ok(v) => confirm_receipt(dir, &action.summary, v),
         Err(_) => Err("portal_unconfirmed"),
@@ -316,8 +384,20 @@ pub(crate) async fn reconcile(
     confirm_receipt(dir, &item, value)
 }
 
+fn release_if_stopped(dir: &Path, approved: &ApplicationSummary) -> Result<()> {
+    crate::goal_agent::history::release_portal_if(dir, &approved.attempt_id, || {
+        let current = store::record(dir, &approved.attempt_id, &approved.preview_id)?;
+        Ok(((), exact_stopped(&current, approved)))
+    })
+    .map_err(|error| error.code)
+}
+
 pub(crate) fn stop(dir: &Path, attempt: &str, preview: &str) -> Result<ApplicationSummary> {
-    store::stop(dir, attempt, preview)
+    let item = store::stop(dir, attempt, preview)?;
+    if item.state == ActionState::Stopped {
+        release_if_stopped(dir, &item)?;
+    }
+    Ok(item)
 }
 
 pub(crate) async fn fence(dir: &Path, attempt: &str, preview: &str) -> Result<ApplicationSummary> {
@@ -342,7 +422,11 @@ pub(crate) async fn fence(dir: &Path, attempt: &str, preview: &str) -> Result<Ap
     {
         return Err("portal_unconfirmed");
     }
-    store::mark_fenced(dir, &item)
+    crate::goal_agent::history::release_portal_if(dir, attempt, || {
+        let checkpoint = store::mark_fenced(dir, &item)?;
+        Ok((checkpoint, true))
+    })
+    .map_err(|error| error.code)
 }
 
 pub(crate) fn allow_retry(
@@ -351,7 +435,16 @@ pub(crate) fn allow_retry(
     preview: &str,
     generation: i64,
 ) -> Result<ApplicationSummary> {
-    store::allow_retry(dir, attempt, preview, generation)
+    if generation <= 0 {
+        return Err("stale_review");
+    }
+    crate::goal_agent::history::release_portal_if(dir, attempt, || {
+        let reapproved = store::allow_retry(dir, attempt, preview, generation)?;
+        // RetryAvailable is persisted only after the controlled receiver fences
+        // the prior generation. CAS above binds recovery to that exact state.
+        Ok((reapproved, true))
+    })
+    .map_err(|error| error.code)
 }
 
 pub(crate) fn stored_review(
@@ -360,4 +453,90 @@ pub(crate) fn stored_review(
     preview: &str,
 ) -> Result<ApplicationPreview> {
     store::stored_review(dir, attempt, preview)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{goal_agent::history, vacancy_assessment::EvidenceSource};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    #[test]
+    fn interrupted_stop_releases_only_a_proven_pre_dispatch_reservation() {
+        for claimed in [false, true] {
+            let profile = tempfile::tempdir().unwrap();
+            let root = profile.path();
+            let source = EvidenceSource {
+                goal_id: Uuid::new_v4().to_string(),
+                goal_title: "Synthetic goal".into(),
+                vacancy_id: Uuid::new_v4().to_string(),
+                listing_id: "synthetic-posting".into(),
+                listing_title: "Synthetic role".into(),
+                provider: "synthetic-source".into(),
+                posting_index: None,
+                source: None,
+                observed_at: "2026-01-01T00:00:00Z".into(),
+                last_checked_at: None,
+                reference_state: "observed".into(),
+                advertised_type: None,
+                browser_observation: None,
+                official_source: None,
+            };
+            let body = b"{}";
+            let review = ReviewedAction {
+                preview: ApplicationPreview {
+                    goal_title: source.goal_title.clone(),
+                    version_number: Some(1),
+                    attempt_id: Uuid::new_v4().to_string(),
+                    preview_id: Uuid::new_v4().to_string(),
+                    goal_id: source.goal_id.clone(),
+                    vacancy_id: source.vacancy_id.clone(),
+                    packet_version: Uuid::new_v4().to_string(),
+                    role: source.listing_title.clone(),
+                    source: source.provider.clone(),
+                    observed_at: source.observed_at.clone(),
+                    destination: "https://example.invalid/applications".into(),
+                    destination_id: Uuid::new_v4().to_string(),
+                    requires_checkpoint: false,
+                    payload_sha256: hash(body),
+                    form: ApplicationForm {
+                        name: "Synthetic applicant".into(),
+                        reply_address: "candidate@example.invalid".into(),
+                        message: String::new(),
+                    },
+                    documents: ["CV.docx", "Cover letter.docx"].map(|filename| DocumentView {
+                        filename: filename.into(),
+                        sha256: hash(body),
+                        paragraphs: Vec::new(),
+                    }),
+                },
+                encoded_payload: STANDARD.encode(body),
+            };
+            let approved = approve(root, &review).unwrap();
+            history::claim_portal(root, &source, &approved.attempt_id).unwrap();
+            if claimed {
+                store::claim(root, &approved).unwrap();
+            }
+            let stop_without_settlement =
+                store::stop(root, &approved.attempt_id, &approved.preview_id).unwrap();
+            let mut other = source.clone();
+            other.goal_id = Uuid::new_v4().to_string();
+            let next = Uuid::new_v4().to_string();
+            let competing_claim = || history::claim_portal(root, &other, &next);
+            assert_eq!(competing_claim().unwrap_err().code, "duplicate_application");
+            assert_eq!(
+                store::claim(root, &approved).unwrap_err(),
+                "already_attempted"
+            );
+            let recovered = stop(root, &approved.attempt_id, &approved.preview_id).unwrap();
+            assert_eq!(recovered.state, stop_without_settlement.state);
+            if claimed {
+                assert_eq!(recovered.state, ActionState::Unconfirmed);
+                assert_eq!(competing_claim().unwrap_err().code, "duplicate_application");
+            } else {
+                assert_eq!(recovered.state, ActionState::Stopped);
+                competing_claim().unwrap();
+            }
+        }
+    }
 }

@@ -4,9 +4,11 @@ use reqwest::{Client, header};
 use time::OffsetDateTime;
 use url::Url;
 
-use crate::{ReadFailure, Response};
+use crate::{ErrorBodyState, ErrorDiagnostic, ReadFailure, Response, error_diagnostic};
 
 const DEADLINE: Duration = Duration::from_secs(8);
+const ERROR_BODY_LIMIT: usize = 4096;
+const ERROR_BODY_BUDGET: Duration = Duration::from_millis(100);
 pub(crate) const MAX_BYTES: usize = 512 * 1024;
 const USER_AGENT: &str = concat!(
     "Kareero/",
@@ -21,6 +23,7 @@ pub(crate) struct Reply {
     pub(crate) request_id: Option<String>,
     pub(crate) received_at: OffsetDateTime,
     pub(crate) body: Vec<u8>,
+    pub(crate) error_diagnostic: Option<ErrorDiagnostic>,
 }
 
 impl Reply {
@@ -93,18 +96,24 @@ async fn get_with_deadline(
     url: Url,
     deadline: Duration,
 ) -> Result<Reply, ReadFailure> {
-    tokio::time::timeout(deadline, read_response(client, url))
-        .await
-        .map_err(|_| ReadFailure::Timeout)?
+    let until = tokio::time::Instant::now() + deadline;
+    let response = tokio::time::timeout_at(
+        until,
+        client
+            .get(url)
+            .header(header::ACCEPT, "application/json")
+            .send(),
+    )
+    .await
+    .map_err(|_| ReadFailure::Timeout)?
+    .map_err(classify_error)?;
+    read_response(response, until).await
 }
 
-async fn read_response(client: &Client, url: Url) -> Result<Reply, ReadFailure> {
-    let mut response = client
-        .get(url)
-        .header(header::ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(classify_error)?;
+async fn read_response(
+    mut response: reqwest::Response,
+    until: tokio::time::Instant,
+) -> Result<Reply, ReadFailure> {
     let received_at = OffsetDateTime::now_utc();
     let headers = response.headers();
     let status = response.status().as_u16();
@@ -132,6 +141,7 @@ async fn read_response(client: &Client, url: Url) -> Result<Reply, ReadFailure> 
         (Some(_), Some(_)) => Some(u128::MAX.to_string()),
     };
     let mut body = Vec::new();
+    let mut error_diagnostic = None;
     if status == 200 {
         if response
             .content_length()
@@ -139,12 +149,35 @@ async fn read_response(client: &Client, url: Url) -> Result<Reply, ReadFailure> 
         {
             return Err(ReadFailure::Source(crate::ProviderFailure::InvalidResponse));
         }
-        while let Some(chunk) = response.chunk().await.map_err(classify_error)? {
+        while let Some(chunk) = tokio::time::timeout_at(until, response.chunk())
+            .await
+            .map_err(|_| ReadFailure::Timeout)?
+            .map_err(classify_error)?
+        {
             if chunk.len() > MAX_BYTES - body.len() {
                 return Err(ReadFailure::Source(crate::ProviderFailure::InvalidResponse));
             }
             body.extend_from_slice(&chunk);
         }
+    } else if status == 400 {
+        let json = content_type
+            .as_deref()
+            .and_then(|v| v.split(';').next())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+        error_diagnostic = Some(if !json {
+            ErrorDiagnostic::unavailable(ErrorBodyState::NotJson)
+        } else if response
+            .content_length()
+            .is_some_and(|v| v > ERROR_BODY_LIMIT as u64)
+        {
+            ErrorDiagnostic::unavailable(ErrorBodyState::TooLarge)
+        } else {
+            let end = until.min(tokio::time::Instant::now() + ERROR_BODY_BUDGET);
+            match tokio::time::timeout_at(end, collect_error_body(&mut response)).await {
+                Ok(diagnostic) => diagnostic,
+                Err(_) => ErrorDiagnostic::unavailable(ErrorBodyState::TimedOut),
+            }
+        });
     }
     Ok(Reply {
         status,
@@ -153,7 +186,28 @@ async fn read_response(client: &Client, url: Url) -> Result<Reply, ReadFailure> 
         request_id,
         received_at,
         body,
+        error_diagnostic,
     })
+}
+
+async fn collect_error_body(response: &mut reqwest::Response) -> ErrorDiagnostic {
+    let mut bytes = Vec::new();
+    let state = loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if chunk.len() <= ERROR_BODY_LIMIT.saturating_sub(bytes.len()) => {
+                bytes.extend_from_slice(&chunk)
+            }
+            Ok(Some(_)) => break Some(ErrorBodyState::TooLarge),
+            Ok(None) => break None,
+            Err(_) => break Some(ErrorBodyState::Unavailable),
+        }
+    };
+    let result = state.map_or_else(
+        || error_diagnostic::parse(&bytes),
+        ErrorDiagnostic::unavailable,
+    );
+    bytes.fill(0);
+    result
 }
 
 #[cfg(test)]
@@ -163,6 +217,116 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+
+    #[tokio::test]
+    async fn bad_request_body_is_bounded_closed_and_never_exposed() {
+        use crate::{ErrorParameter, ProviderErrorCode};
+        for (content_type, payload, expected_body, expected_code, expected_parameter) in [
+            (
+                "application/json",
+                r#"{"error":{"code":"invalid_request","message":"limit must be an integer.","request_id":"synthetic"}}"#,
+                ErrorBodyState::Parsed,
+                ProviderErrorCode::InvalidRequest,
+                ErrorParameter::Limit,
+            ),
+            (
+                "application/json",
+                r#"{"error":{"code":"invalid_request","message":"private query reflected"}}"#,
+                ErrorBodyState::Parsed,
+                ProviderErrorCode::InvalidRequest,
+                ErrorParameter::Unknown,
+            ),
+            (
+                "application/json",
+                r#"{"error":{"code":"new_code","message":"limit must be an integer."}}"#,
+                ErrorBodyState::Parsed,
+                ProviderErrorCode::Other,
+                ErrorParameter::Unknown,
+            ),
+            (
+                "application/json",
+                "not json",
+                ErrorBodyState::Malformed,
+                ProviderErrorCode::Missing,
+                ErrorParameter::Unknown,
+            ),
+            (
+                "text/plain",
+                "private query",
+                ErrorBodyState::NotJson,
+                ProviderErrorCode::Missing,
+                ErrorParameter::Unknown,
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let body = payload.to_owned();
+            let writer = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 1024];
+                let _ = socket.read(&mut request).await;
+                socket.write_all(format!("HTTP/1.1 400 Bad Request\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+                drop(socket);
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                        .await
+                        .is_err()
+                );
+            });
+            let url = Url::parse(&format!("http://{address}/jobs")).unwrap();
+            let reply = get_with_deadline(&builder().build().unwrap(), url, DEADLINE)
+                .await
+                .unwrap();
+            assert_eq!(reply.status, 400);
+            assert!(reply.body.is_empty());
+            let diagnostic = reply.error_diagnostic.unwrap();
+            assert_eq!(
+                (diagnostic.body_state, diagnostic.code, diagnostic.parameter),
+                (expected_body, expected_code, expected_parameter)
+            );
+            assert!(
+                !serde_json::to_string(&diagnostic)
+                    .unwrap()
+                    .contains("private")
+            );
+            writer.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_or_oversized_400_preserves_status_without_retaining_body() {
+        for oversized in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let writer = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 1024];
+                let _ = socket.read(&mut request).await;
+                let length = if oversized { 4097 } else { 100 };
+                socket.write_all(format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n").as_bytes()).await.unwrap();
+                if !oversized {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            });
+            let start = std::time::Instant::now();
+            let url = Url::parse(&format!("http://{address}/jobs")).unwrap();
+            let reply = get_with_deadline(&builder().build().unwrap(), url, Duration::from_secs(2))
+                .await
+                .unwrap();
+            assert_eq!(reply.status, 400);
+            assert!(reply.body.is_empty());
+            assert_eq!(
+                reply.error_diagnostic.unwrap().body_state,
+                if oversized {
+                    ErrorBodyState::TooLarge
+                } else {
+                    ErrorBodyState::TimedOut
+                }
+            );
+            assert!(start.elapsed() < Duration::from_secs(1));
+            writer.await.unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn local_http_observation_measures_one_bounded_get_and_no_redirect_follow() {

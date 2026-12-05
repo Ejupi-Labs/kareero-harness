@@ -146,6 +146,29 @@ fn row(db: &Connection, attempt: &str, preview: &str) -> Result<ApplicationSumma
     }
     Ok(entry)
 }
+pub(super) fn submitted(dir: &Path) -> Result<Vec<ApplicationSummary>> {
+    let Some((db, witness)) = open(dir, false, false)? else {
+        return Ok(Vec::new());
+    };
+    let mut statement = db
+        .prepare("SELECT attempt,preview FROM applications WHERE state IN ('unconfirmed','sent')")
+        .map_err(db_error)?;
+    let keys = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(db_error)?;
+    let mut result = Vec::new();
+    for key in keys {
+        let (attempt, preview) = key.map_err(db_error)?;
+        result.push(row(&db, &attempt, &preview)?);
+    }
+    witness
+        .recheck()
+        .map_err(|_| "application_store_unavailable")?;
+    Ok(result)
+}
+
 pub(super) fn record(dir: &Path, attempt: &str, preview: &str) -> Result<ApplicationSummary> {
     let (db, witness) = open(dir, false, false)?.ok_or("application_not_found")?;
     let value = row(&db, attempt, preview)?;
@@ -307,7 +330,10 @@ pub(super) fn stop(dir: &Path, attempt: &str, preview: &str) -> Result<Applicati
 
 pub(super) fn mark_fenced(dir: &Path, entry: &ApplicationSummary) -> Result<ApplicationSummary> {
     let (db, witness) = open(dir, true, false)?.ok_or("application_not_found")?;
-    db.execute("UPDATE applications SET state='retryAvailable',generation=generation+1 WHERE attempt=? AND preview=? AND digest=? AND generation=? AND state='unconfirmed'",params![entry.attempt_id,entry.preview_id,entry.payload_sha256,entry.generation]).map_err(db_error)?;
+    let changed = db.execute("UPDATE applications SET state='retryAvailable',generation=generation+1 WHERE attempt=? AND preview=? AND digest=? AND generation=? AND state='unconfirmed'",params![entry.attempt_id,entry.preview_id,entry.payload_sha256,entry.generation]).map_err(db_error)?;
+    if changed != 1 {
+        return Err("stale_review");
+    }
     witness
         .recheck()
         .map_err(|_| "application_store_unavailable")?;

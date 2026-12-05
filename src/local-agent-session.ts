@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { PacketOperation } from './campaign-document-packet';
 import type { Finding } from './local-assessments';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
 
@@ -20,6 +21,9 @@ export type AgentTurn = {
   modelCalls: number; toolCalls: number;
   entries: { id: string; kind: string; text: string; createdAt: string; result?: unknown }[];
 };
+export type CampaignMailPacket = { campaignId: string; assessmentId: string; operation: PacketOperation };
+type CampaignMailEvidence = { packet: CampaignMailPacket; verificationId: string; sourceUrl: string; evidenceDigest: string; excerpt: string };
+
 export type AgentApplication = {
   id: string;
   status: 'review' | 'approved' | 'revoked' | 'sending' | 'sent' | 'not_sent' | 'uncertain';
@@ -28,6 +32,7 @@ export type AgentApplication = {
     accountId: string; accountLabel: string; accountGeneration: string; recipient: string; subject: string; body: string;
     vacancyId: string; vacancyTitle: string; postingIdentity: string;
     packetOperationId: string; packetVersion: number; attachments: { name: string; sha256: string; bytes: number }[];
+    campaignMail?: CampaignMailEvidence;
   };
   mandateId: string | null;
   receipt: { attemptId: string; providerRef: string; settledAt: string } | null;
@@ -44,7 +49,7 @@ export type AgentAction =
   | { kind: 'search_saved_vacancies'; terms: string }
   | { kind: 'record_vacancy_search' | 'assess_vacancy' | 'prepare_materials'; vacancyId: string }
   | { kind: 'use_reviewed_packet'; vacancyId: string; packetOperationId: string }
-  | { kind: 'review_application'; accountId: string; accountGeneration: string; recipient: string; subject: string; body: string }
+  | { kind: 'review_application'; accountId: string; accountGeneration: string; recipient: string; subject: string; body: string; campaignPacket?: CampaignMailPacket }
   | { kind: 'approve_application'; applicationId: string; reviewDigest: string }
   | { kind: 'revoke_application'; applicationId: string; mandateId: string }
   | { kind: 'save_followup'; applicationId: string; note: string; reminderOn: string | null };
@@ -58,6 +63,7 @@ type MutationIdentity = { goalId: string; requestId: string; expectedRevision: n
 const refusals = [
   'stale_revision', 'request_conflict', 'validation', 'application_not_found', 'duplicate_application',
   'goal_not_found', 'vacancy_not_found', 'invalid_state', 'model_unavailable', 'connection_unavailable',
+  'application_email_unverified', 'unsupported_mail_attachments',
 ] as const;
 export type AgentResult = { ok: true; value: AgentSnapshot } | { ok: false; code: typeof refusals[number] | 'unavailable' | 'unconfirmed' };
 export type AgentAdapter = ReturnType<typeof createAgentAdapter>;
@@ -103,6 +109,15 @@ function receipt(v: unknown): v is NonNullable<AgentApplication['receipt']> {
 function followup(v: unknown): v is NonNullable<AgentApplication['followup']> {
   return object(v) && text(v.note) && nullable(v.reminderOn, date) && timestamp(v.updatedAt);
 }
+function campaignMail(value: unknown, packetOperationId: string): value is CampaignMailEvidence {
+  if (!object(value) || !object(value.packet) || !object(value.packet.operation)) return false;
+  const { packet } = value;
+  const { operation } = packet;
+  return isGoalId(packet.campaignId) && isGoalId(packet.assessmentId) && object(operation)
+    && operation.packetVersionId === packetOperationId && digest(operation.reviewDigest)
+    && isGoalId(value.verificationId) && text(value.sourceUrl) && value.sourceUrl.startsWith('https://')
+    && value.sourceUrl.length <= 2048 && digest(value.evidenceDigest) && key(value.excerpt);
+}
 function application(v: unknown): v is AgentApplication {
   if (!object(v) || !isGoalId(v.id) || !oneOf(v.status, ['review', 'approved', 'revoked', 'sending', 'sent', 'not_sent', 'uncertain'])
     || !digest(v.reviewDigest) || !nullable(v.mandateId, isGoalId) || !nullable(v.receipt, receipt)
@@ -110,6 +125,7 @@ function application(v: unknown): v is AgentApplication {
   const r = v.review;
   return key(r.accountId) && key(r.accountLabel) && key(r.accountGeneration) && key(r.recipient) && text(r.subject) && text(r.body)
     && key(r.vacancyId) && key(r.vacancyTitle) && key(r.postingIdentity) && isGoalId(r.packetOperationId)
+    && (r.campaignMail === undefined || campaignMail(r.campaignMail, r.packetOperationId))
     && positive(r.packetVersion) && Array.isArray(r.attachments) && r.attachments.length > 0
     && r.attachments.every(item => object(item) && key(item.name) && digest(item.sha256) && positive(item.bytes))
     && (v.status === 'sent') === (v.receipt !== null)

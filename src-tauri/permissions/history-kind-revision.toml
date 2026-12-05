@@ -1,0 +1,8 @@
+[[permission]]
+identifier = "allow-history-kind-revision"
+description = "Preview, save and check a classification revision of a saved history draft."
+commands.allow = [
+  "preview_history_kind_revision",
+  "save_history_kind_revision",
+  "check_history_kind_revision"
+]

@@ -4,7 +4,8 @@ use super::{
     tools,
     types::*,
 };
-use crate::packet_export::VersionDocuments;
+use crate::{campaign, campaign_document_packet, vacancy_assessment::EvidenceSource};
+use provider_connections::gmail;
 use rusqlite::Transaction;
 use std::{collections::HashSet, future::Future, path::Path};
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
@@ -15,9 +16,13 @@ pub(crate) struct Account {
     pub generation: String,
     pub sender_key: String,
 }
+const PDF: &str = "application/pdf";
+const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
 pub(crate) struct MailAttachment {
     pub name: String,
     pub bytes: Vec<u8>,
+    pub content_type: &'static str,
 }
 pub(crate) struct Envelope {
     pub account: Account,
@@ -49,7 +54,7 @@ pub(crate) trait Mail: Sync {
     fn reconcile(&self, lookup: Lookup) -> impl Future<Output = MailResult> + Send;
 }
 
-fn address(input: &str) -> Result<String> {
+pub(super) fn address(input: &str) -> Result<String> {
     let value = input.trim();
     let bad = || AgentError::new("invalid_recipient");
     let (local, domain) = value.split_once('@').ok_or_else(bad)?;
@@ -84,6 +89,129 @@ pub(super) struct MailDraft<'a> {
     pub recipient: &'a str,
     pub subject: &'a str,
     pub body: &'a str,
+    pub campaign_packet: Option<&'a CampaignMailPacket>,
+}
+
+struct Materials {
+    source: EvidenceSource,
+    operation: String,
+    version: u32,
+    files: Vec<MailAttachment>,
+    campaign_mail: Option<Box<CampaignMailEvidence>>,
+}
+
+impl Materials {
+    fn attachments(&self) -> Vec<Attachment> {
+        self.files
+            .iter()
+            .map(|file| Attachment {
+                name: file.name.clone(),
+                sha256: sha_hex(&file.bytes),
+                bytes: file.bytes.len(),
+            })
+            .collect()
+    }
+    fn check_transport(&self, body: &str) -> Result<()> {
+        if self.campaign_mail.is_some()
+            && !gmail::supports_attachments(
+                body.len(),
+                self.files
+                    .iter()
+                    .map(|file| (file.name.as_str(), file.content_type, file.bytes.len())),
+            )
+        {
+            return Err(AgentError::new("unsupported_mail_attachments"));
+        }
+        Ok(())
+    }
+}
+
+fn legacy_materials(root: &Path, goal: &str, vacancy: &str, operation: &str) -> Result<Materials> {
+    let docs = tools::documents(root, goal, vacancy, operation)?;
+    Ok(Materials {
+        source: docs.version.reviewed.source,
+        operation: operation.into(),
+        version: docs.version.version,
+        files: [("CV.docx", docs.cv), ("Cover letter.docx", docs.letter)]
+            .into_iter()
+            .map(|(name, bytes)| MailAttachment {
+                name: name.into(),
+                bytes,
+                content_type: DOCX,
+            })
+            .collect(),
+        campaign_mail: None,
+    })
+}
+
+fn campaign_materials(
+    root: &Path,
+    goal: &str,
+    packet: &CampaignMailPacket,
+    recipient: &str,
+) -> Result<Materials> {
+    campaign::with_eligible_vacancy(
+        root,
+        packet.campaign_id,
+        packet.assessment_id,
+        |eligibility, observation| {
+            if eligibility.goal_id.to_string() != goal {
+                return Err(campaign::Error::ReviewUnavailable);
+            }
+            Ok((|| {
+                let proof = observation
+                    .application_email
+                    .as_ref()
+                    .filter(|proof| proof.mailbox == recipient)
+                    .ok_or(AgentError::new("application_email_unverified"))?;
+                let (saved, members) = campaign_document_packet::verify_for_claim(
+                    root,
+                    packet.campaign_id,
+                    &packet.operation,
+                    eligibility,
+                    observation,
+                )
+                .map_err(|_| AgentError::new("stale_packet"))?;
+                let files = members
+                    .into_iter()
+                    .map(|file| {
+                        let name = file.member.filename;
+                        let content_type = match name
+                            .rsplit_once('.')
+                            .map(|(_, ext)| ext.to_ascii_lowercase())
+                            .as_deref()
+                        {
+                            Some("pdf") => PDF,
+                            Some("docx") => DOCX,
+                            _ => return Err(AgentError::new("unsupported_mail_attachments")),
+                        };
+                        Ok(MailAttachment {
+                            name,
+                            bytes: file.bytes,
+                            content_type,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let evidence = CampaignMailEvidence {
+                    packet: packet.clone(),
+                    verification_id: observation.verification_id,
+                    source_url: observation.source_url.clone(),
+                    evidence_digest: observation
+                        .application_email_digest()
+                        .ok_or_else(unavailable)?,
+                    excerpt: proof.excerpt.clone(),
+                };
+                Ok(Materials {
+                    source: saved.source().clone(),
+                    operation: packet.operation.packet_version_id.to_string(),
+                    version: 1,
+                    files,
+                    campaign_mail: Some(Box::new(evidence)),
+                })
+            })())
+        },
+    )
+    .map_err(|_| AgentError::new("stale_evidence"))?
 }
 
 pub(super) fn review(
@@ -102,16 +230,21 @@ pub(super) fn review(
     if account.id != draft.account_id || account.generation != draft.account_generation {
         return Err(AgentError::new("account_changed"));
     }
-    let packet = session
-        .packet
-        .as_ref()
-        .ok_or(AgentError::new("packet_not_found"))?;
-    let operation = packet
-        .operation_id
-        .as_deref()
-        .ok_or(AgentError::new("packet_not_found"))?;
-    let docs = tools::documents(root, &session.goal_id, &packet.vacancy_id, operation)?;
-    let source = &docs.version.reviewed.source;
+    let docs = if let Some(packet) = draft.campaign_packet {
+        campaign_materials(root, &session.goal_id, packet, &recipient)?
+    } else {
+        let packet = session
+            .packet
+            .as_ref()
+            .ok_or(AgentError::new("packet_not_found"))?;
+        let operation = packet
+            .operation_id
+            .as_deref()
+            .ok_or(AgentError::new("packet_not_found"))?;
+        legacy_materials(root, &session.goal_id, &packet.vacancy_id, operation)?
+    };
+    docs.check_transport(&body)?;
+    let source = &docs.source;
     let review = ApplicationReview {
         account_id: account.id,
         account_label: text(&account.label, 200, false, false)?,
@@ -120,12 +253,13 @@ pub(super) fn review(
         recipient,
         subject,
         body,
-        vacancy_id: packet.vacancy_id.clone(),
+        vacancy_id: source.vacancy_id.clone(),
         vacancy_title: source.listing_title.clone(),
         posting_identity: tools::posting_identity(source)?,
-        packet_operation_id: operation.into(),
-        packet_version: docs.version.version,
-        attachments: tools::attachments(&docs),
+        packet_operation_id: docs.operation.clone(),
+        packet_version: docs.version,
+        attachments: docs.attachments(),
+        campaign_mail: docs.campaign_mail,
     };
     let review_digest = review_digest(&review)?;
     if session.applications.len() >= 128 {
@@ -180,16 +314,24 @@ fn validate_review(
     goal: &str,
     app: &Application,
     mail: &impl Mail,
-) -> Result<(Account, VersionDocuments)> {
+) -> Result<(Account, Materials)> {
     let review = &app.review;
     if review_digest(review)? != app.review_digest {
         return Err(unavailable());
     }
     let account = bound_account(review, mail)?;
-    let docs = tools::documents(root, goal, &review.vacancy_id, &review.packet_operation_id)?;
-    if docs.version.version != review.packet_version
-        || tools::attachments(&docs) != review.attachments
-        || tools::posting_identity(&docs.version.reviewed.source)? != review.posting_identity
+    let docs = if let Some(binding) = &review.campaign_mail {
+        campaign_materials(root, goal, &binding.packet, &review.recipient)?
+    } else {
+        legacy_materials(root, goal, &review.vacancy_id, &review.packet_operation_id)?
+    };
+    docs.check_transport(&review.body)?;
+    if docs.operation != review.packet_operation_id
+        || docs.source.vacancy_id != review.vacancy_id
+        || docs.version != review.packet_version
+        || docs.attachments() != review.attachments
+        || tools::posting_identity(&docs.source)? != review.posting_identity
+        || docs.campaign_mail != review.campaign_mail
     {
         return Err(AgentError::new("stale_packet"));
     }
@@ -251,7 +393,7 @@ pub(super) fn followup(
     Ok(())
 }
 
-fn message_id(attempt: &str) -> String {
+pub(super) fn message_id(attempt: &str) -> String {
     format!("<{attempt}@application.kareero.local>")
 }
 
@@ -281,6 +423,13 @@ fn claim(
     }
     let (account, docs) = validate_review(root, goal, app, mail)?;
     let attempt = new_id();
+    super::history::claim_application(
+        root,
+        tx,
+        &docs.source,
+        &attempt,
+        super::history::SubmissionChannel::Mail,
+    )?;
     store::claim(tx, goal, &delivery_key(&app.review)?, &attempt)?;
     app.attempt_id = Some(attempt.clone());
     // At the durable claim no later observer can safely assume the provider was not contacted.
@@ -293,13 +442,7 @@ fn claim(
         subject: app.review.subject.clone(),
         body: app.review.body.clone(),
         expires_at,
-        attachments: [("CV.docx", docs.cv), ("Cover letter.docx", docs.letter)]
-            .into_iter()
-            .map(|(name, bytes)| MailAttachment {
-                name: name.into(),
-                bytes,
-            })
-            .collect(),
+        attachments: docs.files,
     };
     Ok(message)
 }
@@ -325,6 +468,7 @@ fn settle(
                 MailResult::Sent(reference)
                     if text(&reference, 256, false, false).as_deref() == Ok(reference.as_str()) =>
                 {
+                    super::history::settle_mail(tx, attempt, true)?;
                     app.status = DeliveryStatus::Sent;
                     app.receipt = Some(DeliveryReceipt {
                         attempt_id: attempt.into(),
@@ -335,6 +479,7 @@ fn settle(
                 }
                 MailResult::NotSent if dispatch => {
                     store::release(tx, goal, attempt)?;
+                    super::history::settle_mail(tx, attempt, false)?;
                     app.status = DeliveryStatus::NotSent;
                     "The connector refused the application before submission."
                 }
@@ -370,22 +515,30 @@ pub(super) async fn send(
         return Err(AgentError::new("mandate_unavailable"));
     }
     verify(mail, &validate_review(root, &input.goal_id, app, mail)?.0).await?;
-    let change = store.apply(input.request(), "send", &input, |tx, session| {
-        let message = claim(
-            root,
-            &input.goal_id,
-            tx,
-            session.application(&input.application_id)?,
-            &input.mandate_id,
-            None,
-            mail,
-        )?;
-        session.event(
-            "delivery_claimed",
-            "Kareero claimed the reviewed application for one submission.",
-        )?;
-        Ok(message)
-    })?;
+    let commit = || {
+        store.apply(input.request(), "send", &input, |tx, session| {
+            let message = claim(
+                root,
+                &input.goal_id,
+                tx,
+                session.application(&input.application_id)?,
+                &input.mandate_id,
+                None,
+                mail,
+            )?;
+            session.event(
+                "delivery_claimed",
+                "Kareero claimed the reviewed application for one submission.",
+            )?;
+            Ok(message)
+        })
+    };
+    let change = if app.review.campaign_mail.is_some() {
+        campaign::with_application_claim(root, commit)
+            .map_err(|_| AgentError::new("stale_evidence"))??
+    } else {
+        commit()?
+    };
     let Some(message) = change.effect else {
         return Ok(change.session);
     };
@@ -408,13 +561,13 @@ async fn bounded(operation: impl Future<Output = MailResult>) -> MailResult {
         .unwrap_or(MailResult::Uncertain)
 }
 
-async fn verify(mail: &impl Mail, account: &Account) -> Result<()> {
+pub(super) async fn verify(mail: &impl Mail, account: &Account) -> Result<()> {
     tokio::time::timeout(std::time::Duration::from_secs(12), mail.verify(account))
         .await
         .map_err(|_| AgentError::new("account_unavailable"))?
 }
 
-async fn dispatch(mail: &impl Mail, message: Envelope) -> MailResult {
+pub(super) async fn dispatch(mail: &impl Mail, message: Envelope) -> MailResult {
     let mut limit = std::time::Duration::from_secs(30);
     if let Some(expiry) = message.expires_at {
         let Ok(remaining) = std::time::Duration::try_from(expiry - OffsetDateTime::now_utc())
@@ -538,6 +691,9 @@ pub(super) async fn batch(
                 &item.review_digest,
             )?;
             let app = session.application(&item.application_id)?;
+            if app.review.campaign_mail.is_some() {
+                return Err(AgentError::new("individual_application_required"));
+            }
             let key = delivery_key(&app.review)?;
             if store::claimed(tx, &key)? || !keys.insert(key) {
                 return Err(AgentError::new("duplicate_application"));

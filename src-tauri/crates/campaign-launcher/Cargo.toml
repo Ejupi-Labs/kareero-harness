@@ -1,0 +1,16 @@
+[package]
+name = "campaign-launcher"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+kareero-setup = { path = "../windows-distribution" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+base64 = "=0.22.1"
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }

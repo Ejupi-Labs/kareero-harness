@@ -1,4 +1,7 @@
-use super::types::{AgentError, Request, Result, Session, unavailable, uuid};
+use super::{
+    gmail_mandate::SCHEMA as MANDATE_SCHEMA,
+    types::{AgentError, Request, Result, Session, unavailable, uuid},
+};
 use crate::{store_file, vacancy_store::open_private_database};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
@@ -18,6 +21,22 @@ const SCHEMA: [(&str, &str); 3] = [
     ("sessions", SESSIONS),
     ("requests", REQUESTS),
     ("delivery_claims", CLAIMS),
+];
+const HISTORY_REVIEWS: &str = "CREATE TABLE history_reviews (id TEXT PRIMARY KEY, digest TEXT NOT NULL, expires INTEGER NOT NULL) STRICT";
+const HISTORY_REQUESTS: &str = "CREATE TABLE history_requests (operation TEXT PRIMARY KEY, digest TEXT NOT NULL, receipt TEXT NOT NULL) STRICT";
+const HISTORY_ROWS: &str = "CREATE TABLE history_rows (source TEXT NOT NULL, row_id TEXT NOT NULL, state TEXT NOT NULL, posting_key TEXT, url_key TEXT, PRIMARY KEY(source, row_id)) STRICT";
+const HISTORY_POSTING: &str =
+    "CREATE INDEX history_posting ON history_rows(posting_key) WHERE posting_key IS NOT NULL";
+const HISTORY_URL: &str =
+    "CREATE INDEX history_url ON history_rows(url_key) WHERE url_key IS NOT NULL";
+const SUBMISSION_SOURCES: &str = "CREATE TABLE submission_sources (posting_key TEXT PRIMARY KEY, url_key TEXT UNIQUE, attempt TEXT NOT NULL UNIQUE, goal TEXT NOT NULL, channel TEXT NOT NULL CHECK(channel IN ('mail','portal')), settled INTEGER NOT NULL CHECK(settled IN (0,1))) STRICT";
+const HISTORY_SCHEMA: [(&str, &str); 6] = [
+    ("submission_sources", SUBMISSION_SOURCES),
+    ("history_reviews", HISTORY_REVIEWS),
+    ("history_requests", HISTORY_REQUESTS),
+    ("history_rows", HISTORY_ROWS),
+    ("history_posting", HISTORY_POSTING),
+    ("history_url", HISTORY_URL),
 ];
 
 pub(super) fn digest(value: &impl Serialize) -> Result<[u8; 32]> {
@@ -120,7 +139,7 @@ impl<'a> Store<'a> {
             }
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", 1)?;
-        } else if header != (APPLICATION_ID, 1) {
+        } else if !matches!(header, (APPLICATION_ID, 1..=3)) {
             return Err(unavailable());
         }
         let mut statement =
@@ -129,18 +148,53 @@ impl<'a> Store<'a> {
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         drop(statement);
-        if schema.len() != SCHEMA.len()
-            || !SCHEMA.iter().all(|(name, sql)| {
-                schema
-                    .iter()
-                    .any(|(actual, source)| actual == name && source == sql)
-            })
+        let extensions: &[(&str, &str)] = if header.1 >= 2 { &HISTORY_SCHEMA } else { &[] };
+        let mandates: &[(&str, &str)] = if header.1 == 3 { &MANDATE_SCHEMA } else { &[] };
+        if schema.len() != SCHEMA.len() + extensions.len() + mandates.len()
+            || !SCHEMA
+                .iter()
+                .chain(extensions)
+                .chain(mandates)
+                .all(|(name, sql)| {
+                    schema
+                        .iter()
+                        .any(|(actual, source)| actual == name && source == sql)
+                })
         {
             return Err(unavailable());
         }
         file.recheck().map_err(|_| unavailable())?;
         tx.commit()?;
         Ok(Some((conn, file)))
+    }
+
+    pub(super) fn write_history<T>(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let (mut conn, file) = self.open(true)?.ok_or_else(unavailable)?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure_history(&tx)?;
+        let result = write(&tx)?;
+        file.recheck().map_err(|_| unavailable())?;
+        tx.commit()
+            .map_err(|_| AgentError::new("write_outcome_unknown"))?;
+        Ok(result)
+    }
+
+    pub(super) fn read_history<T>(
+        &self,
+        read: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let Some((conn, file)) = self.open(false)? else {
+            return Ok(None);
+        };
+        if conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? < 2 {
+            return Ok(None);
+        }
+        let result = read(&conn)?;
+        file.recheck().map_err(|_| unavailable())?;
+        Ok(Some(result))
     }
 
     pub fn read(&self, goal: &str) -> Result<Session> {
@@ -233,6 +287,48 @@ impl<'a> Store<'a> {
             .map_err(|_| AgentError::new("write_outcome_unknown"))?;
         Ok((session, result))
     }
+}
+
+pub(super) fn ensure_history(tx: &Transaction<'_>) -> Result<()> {
+    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? == 1 {
+        for (_, sql) in HISTORY_SCHEMA {
+            tx.execute(sql, [])?;
+        }
+        tx.pragma_update(None, "user_version", 2)?;
+    }
+    Ok(())
+}
+
+pub(super) fn ensure_mandates(tx: &Transaction<'_>) -> Result<()> {
+    ensure_history(tx)?;
+    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? == 2 {
+        for (_, schema) in MANDATE_SCHEMA {
+            tx.execute(schema, [])?;
+        }
+        tx.pragma_update(None, "user_version", 3)?;
+    }
+    Ok(())
+}
+
+pub(super) fn prior_delivery_from_sessions(conn: &Connection, source: &str) -> Result<bool> {
+    let mut statement = conn.prepare(
+        "SELECT state FROM sessions WHERE json_array_length(json_extract(state,'$.applications')) > 0"
+    )?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+    for row in rows {
+        let session: Session = serde_json::from_str(&row?).map_err(|_| unavailable())?;
+        if session.applications.iter().any(|app| {
+            use super::types::DeliveryStatus;
+            app.review.posting_identity == source
+                && matches!(
+                    app.status,
+                    DeliveryStatus::Sent | DeliveryStatus::Sending | DeliveryStatus::Uncertain
+                )
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn load(conn: &Connection, goal: &str) -> Result<Session> {

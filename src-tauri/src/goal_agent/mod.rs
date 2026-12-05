@@ -1,8 +1,15 @@
+pub(crate) mod companion_application;
+pub mod companion_delivery;
 mod delivery;
+pub(crate) mod gmail_mandate;
+pub(crate) mod history;
+pub(crate) use types::AgentError;
 mod providers;
 mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+#[cfg(test)]
+pub(crate) use types::CampaignMailPacket;
 mod tools;
 mod turns;
 mod types;
@@ -277,6 +284,7 @@ fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> 
                 recipient,
                 subject,
                 body,
+                campaign_packet,
             } => {
                 delivery::review(
                     root,
@@ -288,6 +296,7 @@ fn update(root: &Path, mail: &impl Mail, input: UpdateInput) -> Result<Session> 
                         recipient,
                         subject,
                         body,
+                        campaign_packet: campaign_packet.as_deref(),
                     },
                 )?;
                 (

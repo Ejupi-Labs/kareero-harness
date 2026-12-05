@@ -2,7 +2,7 @@ import './agent-session.css';
 import {
   agentToolOutcome, type AgentAction, type AgentAdapter, type AgentApplication, type AgentChoices, type AgentContextScope,
   type AgentModelChoice, type AgentMutation, type AgentResult, type AgentSnapshot, type AgentTurn,
-  type AgentVacancy, type ReadAgentChoices, type SavedVacancySearch,
+  type AgentVacancy, type CampaignMailPacket, type ReadAgentChoices, type SavedVacancySearch,
 } from './local-agent-session';
 import type { Goal } from './local-goals';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
@@ -10,6 +10,8 @@ import { trimUnicodeWhitespace } from './unicode-whitespace';
 export type AgentView = {
   instruction?: string; terms?: string; returnFocus?: string; handback?: AgentAction;
   searchSavedVacanciesFirst?: boolean; savedVacancySearchTerms?: string;
+  choosingSource?: boolean;
+  campaignMail?: { packet: CampaignMailPacket; title: string };
 };
 type Options = {
   goal: Goal;
@@ -19,9 +21,13 @@ type Options = {
   view: AgentView;
   back: () => void;
   connections: () => void;
+  inbox: () => void;
+  online: () => void;
   panta: () => void;
   assess: (vacancyId: string) => void;
   packet: (vacancyId: string) => void;
+  campaignPacket?: () => void;
+  gmailApprovals?: () => void;
 };
 type ModelReview = {
   model: AgentModelChoice;
@@ -66,6 +72,8 @@ const failure: Record<Exclude<AgentResult, { ok: true }>['code'], string> = {
   invalid_state: 'This action is unavailable in the current state. Check the session.',
   model_unavailable: 'The model is unavailable. You can continue with the saved goal and manual tools.',
   connection_unavailable: 'The connection is unavailable. Open Connections to check it.',
+  application_email_unverified: 'This address is not evidenced as an application destination on the saved publication.',
+  unsupported_mail_attachments: 'This packet exceeds the Gmail attachment limits or contains an unsupported filename.',
   unavailable: 'Kareero could not check the saved session. Check again or return to the goal.',
   unconfirmed: 'Kareero could not confirm this action. Check the saved session before continuing.',
 };
@@ -550,13 +558,32 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     terms.value = view.terms ?? '';
     terms.maxLength = 150;
     terms.addEventListener('input', () => { view.terms = terms.value; });
+    const chooseSource = button('Choose a source', 'choose-source', () => {
+      view.choosingSource = !view.choosingSource;
+      draw();
+      focusKey(view.choosingSource ? 'source-saved' : 'choose-source');
+    });
+    chooseSource.setAttribute('aria-expanded', String(!!view.choosingSource));
+    chooseSource.setAttribute('aria-controls', 'agent-search-sources');
     research.append(field('Search terms for saved vacancies', terms), actions(
       button('Search saved vacancies', 'search-saved', () => change({ kind: 'search_saved_vacancies', terms: terms.value }), false, !usable()),
-      button('Search Swiss vacancies', 'search-panta', options.panta),
+      chooseSource,
     ));
+    const sources = el('div');
+    sources.id = 'agent-search-sources';
+    sources.hidden = !view.choosingSource;
+    if (view.choosingSource) {
+      sources.append(actions(
+        button('Use saved vacancies', 'source-saved', () => terms.focus()),
+        button('Search online', 'source-online', options.online),
+        button('Open Browser Inbox', 'source-inbox', options.inbox),
+        button('Open Panta search', 'search-panta', options.panta),
+      ));
+    }
+    research.append(sources);
     const choice = selected(state);
     if (!state.vacancies.length) {
-      research.append(el('p', 'There are no saved matches in this session. Search saved vacancies or review a Swiss vacancy request.', 'supporting'));
+      research.append(el('p', 'There are no saved matches in this session.', 'supporting'));
     }
     const matches = choice && !state.vacancies.some(item => item.id === choice.id) ? [choice, ...state.vacancies] : state.vacancies;
     for (const item of matches) {
@@ -591,6 +618,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
 
   function drawPacket(state: AgentSnapshot) {
     const parent = section('Application materials', 'agent-materials');
+    if (options.campaignPacket) {
+      parent.append(actions(button('Review campaign documents', 'open-campaign-packet', options.campaignPacket)));
+    }
     const choice = selected(state);
     const packet = state.packet?.vacancyId === choice?.id ? state.packet : null;
     if (!choice) { parent.append(el('p', 'Select a saved vacancy to prepare materials.', 'supporting')); return parent; }
@@ -630,14 +660,17 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     recipient.addEventListener('input', () => { mailDraft.recipient = recipient.value; });
     subject.addEventListener('input', () => { mailDraft.subject = subject.value; });
     body.addEventListener('input', () => { mailDraft.body = body.value; });
-    parent.append(field('Gmail account', account), field('Recipient email', recipient), field('Subject', subject),
+    const campaign = options.view.campaignMail;
+    parent.append(field('Gmail account', account), field(campaign ? 'Application email published on the vacancy' : 'Recipient email', recipient), field('Subject', subject),
       field('Message', body), actions(button('Review application', 'review-application', () => {
         const selectedAccount = choices.accounts.find(choice => choice.generation === account.value);
         if (!selectedAccount) { setStatus('Choose the Gmail account for this application.'); account.focus(); return; }
         if (!recipient.value.trim() || !recipient.validity.valid) { setStatus('Enter one recipient email address.'); recipient.focus(); return; }
         if (!subject.value.trim()) { setStatus('Enter an email subject.'); subject.focus(); return; }
         if (!body.value.trim()) { setStatus('Enter a message for the recipient.'); body.focus(); return; }
-        change({ kind: 'review_application', accountId: selectedAccount.id, accountGeneration: selectedAccount.generation, recipient: recipient.value.trim(), subject: subject.value, body: body.value });
+        change({ kind: 'review_application', accountId: selectedAccount.id,
+          accountGeneration: selectedAccount.generation, recipient: recipient.value.trim(), subject: subject.value,
+          body: body.value, ...(campaign && { campaignPacket: campaign.packet }) });
       }, true, !usable())));
   }
   function drawFollowup(parent: HTMLElement, item: AgentApplication) {
@@ -659,10 +692,23 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
   function drawApplications(state: AgentSnapshot) {
     const parent = section('Applications', 'agent-applications');
+    if (options.gmailApprovals) {
+      parent.append(actions(button('Manage Gmail approvals', 'open-gmail-approvals', options.gmailApprovals)));
+    }
     const choice = selected(state);
     const packet = state.packet?.vacancyId === choice?.id ? state.packet : null;
-    if (packet?.operationId && choices.accounts.length) drawReviewForm(parent);
-    else parent.append(el('p', packet?.operationId ? 'Connect a Gmail account to review an application.' :
+    const campaign = options.view.campaignMail;
+    const packetSelected = !!campaign || !!packet?.operationId;
+    if (campaign) {
+      parent.append(el('p', 'Selected campaign packet for ' + campaign.title + '.', 'supporting'));
+      parent.append(actions(button('Clear campaign packet', 'clear-campaign-mail', () => {
+        delete options.view.campaignMail;
+        mailDraft.recipient = '';
+        draw();
+      })));
+    }
+    if (packetSelected && choices.accounts.length) drawReviewForm(parent);
+    else parent.append(el('p', packetSelected ? 'Connect a Gmail account to review an application.' :
       'Choose a reviewed packet version to prepare an application.', 'supporting'));
     if (sendStorageUnavailable) parent.append(el('p', 'Kareero could not check the send-attempt record on this device.', 'supporting'));
     for (const item of state.applications) {
@@ -680,16 +726,24 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       record.append(applicationHeading, stateLabel, facts([
         ['Gmail account', reviewed.accountLabel], ['Recipient', reviewed.recipient], ['Subject', reviewed.subject],
         ['Message', reviewed.body], ['Reviewed packet version', String(reviewed.packetVersion)],
+        ...(reviewed.campaignMail ? [
+          ['Publication', reviewed.campaignMail.sourceUrl], ['Published application instructions', reviewed.campaignMail.excerpt],
+          ['Campaign packet', reviewed.campaignMail.packet.operation.packetVersionId],
+        ] as [string, string][] : []),
       ]));
       const files = el('ul');
-      for (const attachment of reviewed.attachments) files.append(el('li', attachment.name + ' · ' + attachment.bytes + ' bytes'));
+      for (const attachment of reviewed.attachments) {
+        const label = attachment.name + ' · ' + attachment.bytes + ' bytes';
+        files.append(el('li', reviewed.campaignMail ? label + ' · SHA-256 ' + attachment.sha256 : label));
+      }
       record.append(el('h4', 'Attachments'), files);
       if (item.receipt) {
         record.append(facts([['Acceptance recorded', item.receipt.settledAt], ['Provider reference', item.receipt.providerRef]]),
           el('p', 'Recipient delivery remains unknown.', 'supporting'));
         drawFollowup(record, item);
       } else if (item.status === 'review') {
-        const exact = reviewed.packetOperationId === packet?.operationId && choices.accounts.some(account => account.id === reviewed.accountId && account.generation === reviewed.accountGeneration);
+        const exact = (!!reviewed.campaignMail || reviewed.packetOperationId === packet?.operationId)
+          && choices.accounts.some(account => account.id === reviewed.accountId && account.generation === reviewed.accountGeneration);
         record.append(actions(button('Approve this application', 'approve-' + item.id,
           () => change({ kind: 'approve_application', applicationId: item.id, reviewDigest: item.reviewDigest }), false, !usable() || !exact)));
       } else if (item.status === 'approved' && item.mandateId) {

@@ -86,7 +86,7 @@ describe('Role terms suggested from a saved goal', () => {
     const mount = mountVacancySearch(host, id, createVacancyAdapter(call));
     clean.push(mount.dispose);
     await flush();
-    action(host, 'Search Swiss vacancies').click();
+    action(host, 'Open Panta search').click();
     const terms = host.querySelector<HTMLInputElement>('[name=terms]')!;
     terms.value = 'research';
     expect(host.querySelector('summary')?.textContent).toBe('Suggest role terms');

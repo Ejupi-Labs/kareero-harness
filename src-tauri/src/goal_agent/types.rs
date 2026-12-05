@@ -180,6 +180,8 @@ pub(crate) enum UpdateAction {
         recipient: String,
         subject: String,
         body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        campaign_packet: Option<Box<CampaignMailPacket>>,
     },
     ApproveApplication {
         application_id: String,
@@ -250,6 +252,24 @@ pub(crate) struct Attachment {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CampaignMailPacket {
+    pub campaign_id: uuid::Uuid,
+    pub assessment_id: uuid::Uuid,
+    pub operation: crate::campaign_document_packet::Operation,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CampaignMailEvidence {
+    pub packet: CampaignMailPacket,
+    pub verification_id: uuid::Uuid,
+    pub source_url: String,
+    pub evidence_digest: String,
+    pub excerpt: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ApplicationReview {
     pub account_id: String,
@@ -265,6 +285,8 @@ pub(crate) struct ApplicationReview {
     pub packet_operation_id: String,
     pub packet_version: u32,
     pub attachments: Vec<Attachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub campaign_mail: Option<Box<CampaignMailEvidence>>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -412,6 +434,8 @@ pub(crate) struct Session {
     pub assessment: Option<Assessment>,
     pub packet: Option<Packet>,
     pub applications: Vec<Application>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companion_applications: Vec<super::companion_application::Receipt>,
     pub batches: Vec<Batch>,
     pub turns: Vec<Turn>,
 }
@@ -428,6 +452,7 @@ impl Session {
             assessment: None,
             packet: None,
             applications: Vec::new(),
+            companion_applications: Vec::new(),
             batches: Vec::new(),
             turns: Vec::new(),
         }

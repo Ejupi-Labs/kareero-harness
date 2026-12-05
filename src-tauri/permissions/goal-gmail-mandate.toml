@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-goal-gmail-mandate"
+description = "Review and manage one goal's Gmail application approvals in the bundled window."
+commands.allow = ["manage_goal_gmail_mandate"]

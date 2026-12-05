@@ -25,4 +25,22 @@ latest data. An older app requires a compatible data schema.
 For a separate installation under your account, supply --root and an empty
 directory beneath LocalAppData. This selects the installed program files.
 Kareero's application data still belongs to the same current-user profile.
-Windows browser pairing is unavailable in this distribution.
+The browserPairing field in Setup status describes the legacy listing inbox,
+whose browser receiver is unavailable on Windows.
+
+To pair Kareero Companion, install the reviewed extension package in the Chrome
+profile you choose for Kareero. Read the extension ID in chrome://extensions,
+then run these commands from the installed program directory:
+
+    .\kareero-cli.exe browser-session status
+    .\kareero-cli.exe browser-session pair EXTENSION_ID
+    .\kareero-cli.exe browser-session status
+
+Status reports the native host registration and its extension ID. Verify that
+the reported ID matches the extension in Chrome before opening an approved
+source with the ordinary Companion control. Pairing is separate from
+authorizing a browser read.
+
+To remove this pairing, run browser-session unpair EXTENSION_ID and then
+browser-session status. A different registration is preserved. Use Chrome's
+extension controls if you also want to remove the extension or its site grants.

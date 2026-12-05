@@ -54,6 +54,7 @@ fn reply(status: u16, wait: Option<&str>, now: i64) -> Reply {
         request_id: Some("fixture-response".into()),
         received_at: at(now),
         body: vec![],
+        error_diagnostic: None,
     }
 }
 fn first_page(now: i64) -> Reply {

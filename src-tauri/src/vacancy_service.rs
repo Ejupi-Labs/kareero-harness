@@ -313,6 +313,7 @@ impl VacancyService {
                     return Err(VacancyError::new("invalid_response"));
                 }
                 reply.provider_request_id = receipt.provider_request_id;
+                reply.provider_diagnostic = receipt.error_diagnostic;
                 match receipt.outcome {
                     Ok(ReadData::Page(p)) => {
                         let parsed = p.page();
@@ -328,6 +329,11 @@ impl VacancyService {
                         reply.has_more = parsed.has_more();
                         reply.can_read_next = p.next().is_some();
                         reply.leads = parsed.leads.iter().map(Lead::from).collect();
+                        reply.unresolved_leads = parsed
+                            .unresolved_leads
+                            .iter()
+                            .map(UnresolvedLead::from)
+                            .collect();
                         reply.can_read_detail = !reply.leads.is_empty() && selection.first_page;
                         reply.loaded = Some(parsed.loaded);
                         reply.excluded = Some(parsed.excluded);
@@ -429,11 +435,11 @@ impl VacancyService {
                 listing_id,
             } => {
                 let session = lock(&self.session)?;
-                session
-                    .recent(&input.goal_id, &read_id)?
-                    .reply
+                let reply = &session.recent(&input.goal_id, &read_id)?.reply;
+                reply
                     .leads
                     .iter()
+                    .chain(reply.unresolved_leads.iter().map(|row| &row.lead))
                     .find(|l| l.listing_id == listing_id)
                     .and_then(|lead| lead.original_url(&input.source_key))
             }
@@ -441,6 +447,10 @@ impl VacancyService {
                 .store()
                 .get(&input.goal_id, &vacancy_id)?
                 .and_then(|saved| saved.lead.original_url(&input.source_key)),
+            OpenObservation::Pending { pending_id } => {
+                crate::pending_source_store::get(&self.dir, &input.goal_id, &pending_id)?
+                    .and_then(|saved| saved.lead.original_url(&input.source_key))
+            }
         }
         .ok_or(VacancyError::new("source_unavailable"))?;
         open(&url).map_err(|_| VacancyError::new("open_unavailable"))?;
@@ -449,5 +459,57 @@ impl VacancyService {
     pub fn get(&self, input: GetInput) -> Result<Option<SavedVacancy>, VacancyError> {
         self.goal(&input.goal_id)?;
         self.store().get(&input.goal_id, &input.vacancy_id)
+    }
+    pub fn keep_pending_source(
+        &self,
+        input: KeepPendingInput,
+    ) -> Result<crate::pending_source_store::PendingSource, VacancyError> {
+        self.goal(&input.goal_id)?;
+        if let Some(saved) =
+            crate::pending_source_store::outcome(crate::pending_source_store::operation(
+                &self.dir,
+                &input.goal_id,
+                &input.read_id,
+                &input.listing_id,
+                &input.operation_id,
+            )?)?
+        {
+            return Ok(saved);
+        }
+        let (lead, reasons, observed) = {
+            let session = lock(&self.session)?;
+            let recent = session.recent(&input.goal_id, &input.read_id)?;
+            let row = recent
+                .reply
+                .unresolved_leads
+                .iter()
+                .find(|r| r.lead.listing_id == input.listing_id)
+                .ok_or(VacancyError::new("unavailable_selection"))?;
+            (
+                row.lead.clone(),
+                row.reasons.iter().map(|r| (*r).to_owned()).collect(),
+                recent.reply.received_at.clone(),
+            )
+        };
+        crate::pending_source_store::keep(
+            &self.dir,
+            &input.goal_id,
+            &input.read_id,
+            &input.operation_id,
+            lead,
+            reasons,
+            observed,
+        )
+    }
+    pub fn list_pending_sources(
+        &self,
+        input: ListInput,
+    ) -> Result<Vec<crate::pending_source_store::PendingSource>, VacancyError> {
+        self.goal(&input.goal_id)?;
+        crate::pending_source_store::list(&self.dir, &input.goal_id)
+    }
+    pub fn remove_pending_source(&self, input: PendingSourceInput) -> Result<bool, VacancyError> {
+        self.goal(&input.goal_id)?;
+        crate::pending_source_store::remove(&self.dir, &input.goal_id, &input.pending_id)
     }
 }

@@ -1,5 +1,7 @@
 use super::delivery::{Account, Envelope, Lookup, MailResult};
 use super::*;
+#[path = "network_mail_journey.rs"]
+mod network_mail_journey;
 use crate::{
     application_packet::PacketReviews,
     goal_store::GoalStore,
@@ -9,6 +11,7 @@ use crate::{
     vacancies::{Lead, SavedVacancy, Source},
     vacancy_store::VacancyStore,
 };
+pub(crate) use network_mail_journey::submit_mail as network_mail_attempt;
 use serde_json::value::to_raw_value;
 use std::{
     collections::VecDeque,
@@ -131,6 +134,7 @@ impl Fixture {
                 recipient: "hiring@example.invalid".into(),
                 subject: "Research application".into(),
                 body: "Please find my materials attached.".into(),
+                campaign_packet: None,
             },
         );
         session.applications.pop().unwrap()
@@ -1566,4 +1570,538 @@ fn selecting_a_then_b_then_a_cannot_reactivate_an_old_start_or_resume_consent() 
         );
         assert_eq!(f.session(FIRST).turns[0].model_calls, 1);
     });
+}
+
+struct CampaignMailFixture {
+    sent: Mutex<Vec<Envelope>>,
+    lost: bool,
+}
+
+impl Mail for CampaignMailFixture {
+    fn account(&self, id: &str, generation: &str) -> Result<Account> {
+        FakeMail::default().account(id, generation)
+    }
+
+    async fn send(&self, envelope: Envelope) -> MailResult {
+        self.sent.lock().unwrap().push(envelope);
+        if self.lost {
+            MailResult::Uncertain
+        } else {
+            MailResult::Sent("synthetic-campaign-receipt".into())
+        }
+    }
+
+    async fn reconcile(&self, _: Lookup) -> MailResult {
+        MailResult::Uncertain
+    }
+}
+
+pub(crate) async fn exercise_campaign_gmail(
+    root: &Path,
+    goal: &str,
+    binding: CampaignMailPacket,
+    source: &crate::vacancy_assessment::EvidenceSource,
+    letter_version: &str,
+    documents: [&[u8]; 2],
+    lost: bool,
+) {
+    let store = Store::new(root);
+    let mail = CampaignMailFixture {
+        sent: Mutex::default(),
+        lost,
+    };
+    let live = LiveOperations::default();
+    let apply = |action| {
+        let input = UpdateInput {
+            goal_id: goal.into(),
+            request_id: new_id(),
+            expected_revision: store.read(goal).unwrap().revision,
+            action,
+        };
+        // Exercise the same wire and application entry as the desktop command.
+        let input = serde_json::from_slice(&serde_json::to_vec(&input).unwrap()).unwrap();
+        update(root, &mail, input)
+    };
+    let review = |packet: CampaignMailPacket, recipient: &str| {
+        apply(UpdateAction::ReviewApplication {
+            account_id: "synthetic-account".into(),
+            account_generation: "original-generation".into(),
+            recipient: recipient.into(),
+            subject: "Application for the synthetic vacancy".into(),
+            body: "Please find both reviewed documents.".into(),
+            campaign_packet: Some(Box::new(packet)),
+        })
+    };
+    let approval = || {
+        let session = review(binding.clone(), "hiring@example.invalid").unwrap();
+        let app = session.applications.last().unwrap();
+        let reviewed = app.review.campaign_mail.as_ref().unwrap();
+        assert_eq!(reviewed.packet, binding);
+        assert!(reviewed.excerpt.contains("hiring@example.invalid"));
+        assert_eq!(app.review.attachments.len(), 2);
+        for (index, attachment) in app.review.attachments.iter().enumerate() {
+            assert_eq!(attachment.sha256, store::sha_hex(documents[index]));
+        }
+        let session = apply(UpdateAction::ApproveApplication {
+            application_id: app.id.clone(),
+            review_digest: app.review_digest.clone(),
+        })
+        .unwrap();
+        let approved = session.applications.last().unwrap();
+        SendInput {
+            goal_id: goal.into(),
+            request_id: new_id(),
+            expected_revision: session.revision,
+            application_id: approved.id.clone(),
+            mandate_id: approved.mandate_id.clone().unwrap(),
+        }
+    };
+    assert_eq!(
+        review(binding.clone(), "other@example.invalid")
+            .err()
+            .unwrap()
+            .code,
+        "application_email_unverified"
+    );
+    let mut stale = binding.clone();
+    stale.operation.review_digest = "0".repeat(64);
+    assert_eq!(
+        review(stale, "hiring@example.invalid").err().unwrap().code,
+        "stale_packet"
+    );
+    let send = approval();
+    assert!(mail.sent.lock().unwrap().is_empty());
+    let send_wire = serde_json::to_string(&send).unwrap();
+    let saved = delivery::send(
+        root,
+        &live,
+        &mail,
+        serde_json::from_str(&send_wire).unwrap(),
+    )
+    .await
+    .unwrap();
+    let app = saved.applications.last().unwrap();
+    assert_eq!(
+        app.status,
+        if lost {
+            DeliveryStatus::Uncertain
+        } else {
+            DeliveryStatus::Sent
+        }
+    );
+    if lost {
+        assert!(app.receipt.is_none());
+    } else {
+        assert_eq!(
+            app.receipt.as_ref().unwrap().provider_ref,
+            "synthetic-campaign-receipt"
+        );
+    }
+    {
+        let messages = mail.sent.lock().unwrap();
+        let [message] = messages.as_slice() else {
+            panic!("expected exactly one message");
+        };
+        assert_eq!(message.account.id, "synthetic-account");
+        assert_eq!(message.account.generation, "original-generation");
+        assert_eq!(message.recipient, "hiring@example.invalid");
+        let files = message
+            .attachments
+            .iter()
+            .map(|file| (file.name.as_str(), file.content_type, file.bytes.as_slice()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            files,
+            [
+                ("synthetic.pdf", "application/pdf", documents[0]),
+                (
+                    "letter.docx",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    documents[1]
+                ),
+            ]
+        );
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "goal_agent::tests::reviewed_campaign_gmail_readback_child",
+        ])
+        .env("KAREERO_SYNTHETIC_GMAIL_ROOT", root)
+        .env("KAREERO_SYNTHETIC_GMAIL_GOAL", goal)
+        .env(
+            "KAREERO_SYNTHETIC_GMAIL_ATTEMPT",
+            app.attempt_id.as_deref().unwrap(),
+        )
+        .env(
+            "KAREERO_SYNTHETIC_GMAIL_LOST",
+            if lost { "yes" } else { "no" },
+        )
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "cold readback failed: {}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+    assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+    let fresh = Store::new(root).read(goal).unwrap();
+    assert_eq!(fresh.applications[0].attempt_id, app.attempt_id);
+    assert_eq!(fresh.applications[0].status, app.status);
+    if lost {
+        let checked = delivery::reconcile(
+            root,
+            &live,
+            &mail,
+            ReconcileInput {
+                goal_id: goal.into(),
+                request_id: new_id(),
+                expected_revision: fresh.revision,
+                application_id: app.id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(checked.applications[0].status, DeliveryStatus::Uncertain);
+    }
+    let replayed = delivery::send(root, &LiveOperations::default(), &mail, send)
+        .await
+        .unwrap();
+    assert_eq!(replayed.applications[0].attempt_id, app.attempt_id);
+    assert_eq!(mail.sent.lock().unwrap().len(), 1);
+    let mut other_goal = source.clone();
+    other_goal.goal_id = new_id();
+    GoalStore::new(root)
+        .create_goal(CreateGoalInput {
+            id: other_goal.goal_id.clone(),
+            title: "Another synthetic goal".into(),
+            aim: None,
+        })
+        .unwrap();
+    assert_eq!(
+        history::claim_portal(root, &other_goal, &new_id())
+            .err()
+            .unwrap()
+            .code,
+        "duplicate_application"
+    );
+    let duplicate = approval();
+    assert_eq!(
+        delivery::send(root, &live, &mail, duplicate)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        "duplicate_application"
+    );
+    let original = approval();
+    let db = rusqlite::Connection::open(root.join("career-documents.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE document_versions SET bytes=?1 WHERE version_id=?2",
+        rusqlite::params![b"bad document".as_slice(), letter_version],
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(
+        delivery::send(root, &live, &mail, original)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        "stale_packet"
+    );
+    assert_eq!(mail.sent.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn reviewed_campaign_gmail_readback_child() {
+    let Some(root) = std::env::var_os("KAREERO_SYNTHETIC_GMAIL_ROOT") else {
+        return;
+    };
+    let goal = std::env::var("KAREERO_SYNTHETIC_GMAIL_GOAL").unwrap();
+    let attempt = std::env::var("KAREERO_SYNTHETIC_GMAIL_ATTEMPT").unwrap();
+    let lost = std::env::var("KAREERO_SYNTHETIC_GMAIL_LOST").unwrap() == "yes";
+    let saved = Store::new(Path::new(&root)).read(&goal).unwrap();
+    let [app] = saved.applications.as_slice() else {
+        panic!("expected exactly one application");
+    };
+    assert_eq!(app.attempt_id.as_deref(), Some(attempt.as_str()));
+    assert_eq!(
+        app.status,
+        if lost {
+            DeliveryStatus::Uncertain
+        } else {
+            DeliveryStatus::Sent
+        }
+    );
+    if lost {
+        assert!(app.receipt.is_none());
+    } else {
+        let receipt = app.receipt.as_ref().unwrap();
+        assert_eq!(receipt.attempt_id, attempt);
+        assert_eq!(receipt.provider_ref, "synthetic-campaign-receipt");
+    }
+}
+
+pub(crate) fn exercise_companion_claim(root: &Path, binding: companion_application::Binding) {
+    use super::companion_delivery::{ReviewedDocument, role_name};
+    use companion_application::{ConfirmedEvidence, RequestBinding, State};
+    use uuid::Uuid;
+    let goal = binding.reference.goal_id.to_string();
+    let review_digest = binding.digest().unwrap();
+    let (reviewed_packet, _) = binding.materials(root).unwrap();
+    let documents: Vec<_> = reviewed_packet
+        .members()
+        .iter()
+        .map(|member| ReviewedDocument {
+            control_id: "cv".into(),
+            role: role_name(&member.role).into(),
+            file_version_id: member.file_version_id.clone(),
+            filename: member.filename.clone(),
+            content_digest: member.content_digest.clone(),
+        })
+        .collect();
+    let request_with = |attempt_id, expected_revision, digest: &str| RequestBinding {
+        request_id: Uuid::new_v4(),
+        attempt_id,
+        expected_revision,
+        review_digest: digest.into(),
+    };
+    let request = |attempt_id, revision| request_with(attempt_id, revision, &review_digest);
+    for changed in [
+        companion_application::Binding {
+            inspection_id: Uuid::new_v4(),
+            ..binding.clone()
+        },
+        companion_application::Binding {
+            passive_digest: "0".repeat(64),
+            ..binding.clone()
+        },
+        companion_application::Binding {
+            destination_digest: "0".repeat(64),
+            ..binding.clone()
+        },
+    ] {
+        let denied = RequestBinding {
+            review_digest: changed.digest().unwrap(),
+            ..request(Uuid::new_v4(), 0)
+        };
+        assert_eq!(
+            companion_application::reserve_placement(
+                root,
+                &goal,
+                &denied,
+                changed,
+                documents.clone()
+            )
+            .err()
+            .unwrap()
+            .code,
+            "application_review_changed"
+        );
+    }
+    let stopped_id = Uuid::new_v4();
+    let stopped_binding = companion_application::Binding {
+        form_witness_digest: "7".repeat(64),
+        ..binding.clone()
+    };
+    let stopped_digest = stopped_binding.digest().unwrap();
+    let stop_request = |revision| request_with(stopped_id, revision, &stopped_digest);
+    let pending = companion_application::reserve_placement(
+        root,
+        &goal,
+        &stop_request(0),
+        stopped_binding.clone(),
+        documents.clone(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(pending.receipt.state, State::PlacementUncertain);
+    let placement = companion_application::status(root, &goal, stopped_id).unwrap();
+    assert!(
+        companion_application::approve(
+            root,
+            &goal,
+            &stop_request(placement.revision),
+            stopped_binding.clone(),
+        )
+        .is_err()
+    );
+    let stopped =
+        companion_application::stop(root, &goal, &stop_request(placement.revision)).unwrap();
+    assert_eq!(stopped.receipt.unwrap().state, State::PlacementStopped);
+    assert!(
+        companion_application::complete_placement(
+            root,
+            &goal,
+            stopped_id,
+            &stopped_digest,
+            &binding.placement_digest,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        companion_application::claim(root, &goal, &stop_request(stopped.revision), || {
+            panic!("a stopped operation cannot rebind the browser")
+        })
+        .err()
+        .unwrap()
+        .code,
+        "mandate_unavailable"
+    );
+
+    let attempt = Uuid::new_v4();
+    let placement = request(attempt, stopped.revision);
+    let reserved = companion_application::reserve_placement(
+        root,
+        &goal,
+        &placement,
+        binding.clone(),
+        documents.clone(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(reserved.receipt.state, State::PlacementUncertain);
+    assert_eq!(reserved.members.len(), 1);
+    assert_eq!(reserved.members[0].member.filename, "synthetic.pdf");
+    assert_eq!(
+        reserved.members[0].bytes,
+        b"%PDF-1.7\nSynthetic CV for the observed form"
+    );
+    assert!(
+        companion_application::reserve_placement(
+            root,
+            &goal,
+            &placement,
+            binding.clone(),
+            documents.clone()
+        )
+        .unwrap()
+        .is_none()
+    );
+    let reservation = companion_application::status(root, &goal, attempt).unwrap();
+    assert!(
+        companion_application::reserve_placement(
+            root,
+            &goal,
+            &request(Uuid::new_v4(), reservation.revision),
+            binding.clone(),
+            documents,
+        )
+        .is_err()
+    );
+    assert!(
+        companion_application::complete_placement(
+            root,
+            &goal,
+            attempt,
+            &review_digest,
+            &"0".repeat(64),
+        )
+        .is_err()
+    );
+    let placed = companion_application::complete_placement(
+        root,
+        &goal,
+        attempt,
+        &review_digest,
+        &binding.placement_digest,
+    )
+    .unwrap();
+    assert_eq!(placed.receipt.unwrap().state, State::Placed);
+    let approved = companion_application::approve(
+        root,
+        &goal,
+        &request(attempt, placed.revision),
+        binding.clone(),
+    )
+    .unwrap();
+    let submission = request(attempt, approved.revision);
+    let mut stale_witness = binding.clone();
+    stale_witness.form_witness_digest = "0".repeat(64);
+    let mut stale_inspection = binding.clone();
+    stale_inspection.passive_digest = "0".repeat(64);
+    for changed in [stale_witness, stale_inspection] {
+        assert_eq!(
+            companion_application::claim(root, &goal, &submission, || Ok(changed))
+                .err()
+                .unwrap()
+                .code,
+            "application_review_changed"
+        );
+    }
+    assert_eq!(
+        companion_application::status(root, &goal, attempt)
+            .unwrap()
+            .revision,
+        approved.revision
+    );
+    let shared_claim = || {
+        Store::new(root)
+            .read_history(|db| {
+                db.query_row(
+                    "SELECT goal,channel,settled FROM submission_sources WHERE attempt=?1",
+                    [attempt.to_string()],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    },
+                )
+                .map_err(Into::into)
+            })
+            .unwrap()
+            .unwrap()
+    };
+    let claimed = companion_application::claim(root, &goal, &submission, || Ok(binding.clone()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.state, State::Uncertain);
+    assert_eq!(shared_claim(), (goal.clone(), "portal".into(), 0));
+    assert!(
+        companion_application::claim(root, &goal, &submission, || {
+            panic!("exact replay cannot rebind the browser")
+        })
+        .unwrap()
+        .is_none()
+    );
+
+    let reopened = companion_application::status(root, &goal, attempt).unwrap();
+    assert_eq!(reopened.receipt.unwrap(), claimed);
+    let evidence = ConfirmedEvidence {
+        attempt_id: attempt,
+        review_digest,
+        destination_digest: binding.destination_digest,
+        provider_reference: "synthetic-portal-confirmation".into(),
+        evidence_kind: None,
+    };
+    let wrong = ConfirmedEvidence {
+        destination_digest: "0".repeat(64),
+        ..evidence.clone()
+    };
+    assert_eq!(
+        companion_application::confirm(root, &goal, wrong)
+            .err()
+            .unwrap()
+            .code,
+        "application_receipt_changed"
+    );
+    let done = companion_application::confirm(root, &goal, evidence.clone()).unwrap();
+    assert_eq!(done.state, State::Confirmed);
+    assert_eq!(done.confirmation, Some(evidence.clone()));
+    assert_eq!(shared_claim(), (goal.clone(), "portal".into(), 1));
+    let verified = companion_application::status(root, &goal, attempt).unwrap();
+    assert_eq!(verified.receipt.unwrap(), done);
+    assert_eq!(
+        companion_application::confirm(root, &goal, evidence).unwrap(),
+        done
+    );
+    assert_eq!(
+        companion_application::status(root, &goal, attempt)
+            .unwrap()
+            .revision,
+        verified.revision
+    );
 }

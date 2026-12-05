@@ -103,6 +103,8 @@ fn immutable_versions_replay_on_cold_return_and_export_the_selected_review() {
     assert!(packet_export::version_documents(dir, &wrong).is_err());
     d.base_version = 1;
     d.narrative = "My edited motivation for the second version.".into();
+    d.facts
+        .push(wording(&fact(&f, None, "Wrote a separate field report.")));
     let p = r.preview(dir, d).unwrap();
     let second = r.save(dir, p.operation.unwrap()).unwrap();
     assert_eq!(second.version, 2);
@@ -113,6 +115,13 @@ fn immutable_versions_replay_on_cold_return_and_export_the_selected_review() {
     );
     let bytes = packet_export::version_documents(dir, &id(&first)).unwrap();
     assert_eq!(bytes.version, first);
+    packet::validate_delivery_source(dir, &bytes.version).unwrap();
+    assert_ne!(
+        bytes.cv,
+        packet_export::version_documents(dir, &id(&second))
+            .unwrap()
+            .cv
+    );
     assert!(!dir.join("application-exports").exists());
     let exported = packet_export::export(dir, &id(&first)).unwrap();
     let copy = packet_export::export(dir, &id(&first)).unwrap();
@@ -173,9 +182,19 @@ fn consent_attaches_to_the_observed_posting_and_stale_or_unassigned_sources_are_
     let mut d = input(&f, scope(&v));
     d.facts
         .push(wording(&fact(&f, None, "Reviewed water samples.")));
-    let op = r.preview(dir, d).unwrap().operation.unwrap();
+    let op = r.preview(dir, d.clone()).unwrap().operation.unwrap();
+    let saved = r.save(dir, op).unwrap();
+    let mut revision = d;
+    revision.base_version = saved.version;
+    let op = r.preview(dir, revision).unwrap().operation.unwrap();
     f.detail(&read, 200, detail("Changed water research role", true));
     assert_eq!(r.save(dir, op).unwrap_err().code, "stale_evidence");
+    assert_eq!(
+        packet::validate_delivery_source(dir, &saved)
+            .unwrap_err()
+            .code,
+        "stale_evidence"
+    );
     let browser =
         super::assessment_tests::sent_browser_listing(&f, Some("Field research on water quality."));
     let scope = || super::assessment_tests::browser_scope(FIRST, &browser);
