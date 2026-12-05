@@ -11,3 +11,9 @@ Run the following command after the first-run controller exits successfully. Use
 ```powershell
 python tests/application-delivery/run_installed_worker.py --installed-root $InstalledRoot --source-revision $Revision --disposable-sid $RunnerSid --first-run-receipt (Join-Path $Evidence 'installed-documents.json') --evidence (Join-Path $Evidence 'installed-worker.json')
 ```
+
+## Independent check after default Setup
+
+A fresh disposable hosted Windows ARM64 user may exercise the same worker immediately after the ordinary stock installer. Supply the stock archive adapter's receipt after it verified the official archive and completed default Setup, along with the independently selected ZIP SHA-256. Require the exact current-user default installation, including the installed Setup image, both stable launchers and both versioned payloads. Reopen the installed Setup status from that root and verify its active release, entry points and data path. Before any campaign operation, require that default profile path to be absent. Read campaign status with zero goals, zero campaigns and zero connections, and observe no desktop process or task. Use the same reviewed scheduler and lease sequence. Record this as a process started without a desktop window; no window close or actual logon is exercised.
+
+The worker creates durable activity under that user's profile. Keep the existing fresh-profile document and close journey in its own user or runner. An isolated worker-only job can reuse the same package and ordinary Setup with no compilation. Its cleanup verifies the worker has drained and the exact registration has been removed. The runner disposes of its synthetic profile after the job.
