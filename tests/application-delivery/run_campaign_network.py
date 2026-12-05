@@ -29,11 +29,13 @@ CONTENT = ("<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p>"
 NAMES = ("synthetic.pdf", "letter.docx")
 NARROW_RECIPIENT = "hiring@example.invalid"
 FUTURE_RECIPIENT = "recruiting@breadworks.example.invalid"
+PORTRAIT_RECIPIENT = "portraits@breadworks.example.invalid"
+PORTRAIT_HOURS = "Weekly hours: 20 hours (include a recent portrait with your CV)"
 
 
 def fixture_ids(delegated, future):
     if future:
-        return ("40", "41", "44", "45", "46", "43")
+        return ("40", "41", "44", "45", "46", "47", "43")
     return ("40", "41", "43") if delegated else ("42",)
 
 
@@ -112,8 +114,12 @@ def discovered_assessments(work, campaign):
             "SELECT receipt FROM requests WHERE json_extract(receipt,'$.kind')='vacancy_assessment'")]
         rows = db.execute("SELECT id,evidence FROM attempts WHERE campaign=? AND status='completed'", (campaign,)).fetchall()
     require(len(rows) == 1 and assessments, "missing discovery or native assessments")
-    postings = {row["id"]: row for row in json.loads(rows[0][1])["postings"]}
+    saved_postings = json.loads(rows[0][1])["postings"]
+    postings = {row["id"]: row for row in saved_postings}
     by_post = {postings[a["binding"]["verificationId"]]["observation"]["identity"]["postingId"]: a for a in assessments}
+    require(len(saved_postings) == len(postings) == len(assessments) == len(by_post) and
+            {a["binding"]["verificationId"] for a in assessments} == set(postings),
+            "expected one source receipt and one assessment per distinct posting")
     return rows[0][0], postings, by_post
 
 
@@ -221,6 +227,9 @@ class Receiver(BaseHTTPRequestHandler):
                     html = html.replace("20 hours","40 hours")
                 if future:
                     email = "recruiting@outsidescope.example.invalid" if i == "41" else FUTURE_RECIPIENT
+                    if i == "47":
+                        email = PORTRAIT_RECIPIENT
+                        html = html.replace("Weekly hours: 20 hours", PORTRAIT_HOURS)
                     html = html.replace(NARROW_RECIPIENT, email)
                     if i in ("44","45"):
                         tag = "del" if i == "44" else "s"
@@ -304,7 +313,7 @@ def run(binary, lost, journey="individual"):
         if delegated:
             provider = cold["providerReference"]
             scope = read(work / "delegation.json")
-            _, _, assessments = discovered_assessments(work, scope["campaignId"])
+            _, postings, assessments = discovered_assessments(work, scope["campaignId"])
             holds = read(work / "held.json")
             withheld = {
                 i: {"assessmentId": assessments[i]["assessmentId"], "verificationId": assessments[i]["binding"]["verificationId"]}
@@ -313,6 +322,17 @@ def run(binary, lost, journey="individual"):
             require(len(holds) == len(withheld) and {h["assessmentId"] for h in holds} ==
                     {item["assessmentId"] for item in withheld.values()} and
                     all(h["reason"] == "candidate_outside_class" for h in holds), "wrong held candidates")
+            if future:
+                source = postings[withheld["47"]["verificationId"]]["observation"]
+                require(source["identity"] == {"authority":"greenhouse","tenant":"synthetic","postingId":"47"} and
+                        PORTRAIT_HOURS in source["text"].splitlines() and source["applicationEmail"]["mailbox"] == PORTRAIT_RECIPIENT,
+                        "held portrait request or published recipient differs from source")
+                received = BytesParser(policy=policy.default).parsebytes((work / "received.eml").read_bytes())
+                recipients = [str(address) for address in received.get_all("To", [])]
+                # All POSTs have been counted and only one MIME was received.
+                require(recipients == [FUTURE_RECIPIENT] and recipients.count(PORTRAIT_RECIPIENT) == 0,
+                        "a held work-hours instruction received a delivery")
+                withheld["47"].update(publishedRecipient=PORTRAIT_RECIPIENT, receivedMessages=recipients.count(PORTRAIT_RECIPIENT))
             expected_status = "uncertain" if lost else "connector_accepted"
             review = read(work / "delegation.json")["review"]["review"]
             doc = review["draft"]["document"]

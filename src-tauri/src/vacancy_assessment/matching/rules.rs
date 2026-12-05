@@ -143,6 +143,16 @@ fn number(value: &str) -> Option<u32> {
     value.parse().ok()
 }
 
+pub(crate) fn bounded_number(value: &str, unit: &str, ranges: &[&str], maximum: u32) -> bool {
+    ranges.iter().any(|range| {
+        let rule = ValueKind::Number {
+            unit: unit.into(),
+            range_separator: Some((*range).into()),
+        };
+        matches!(rule.parse(value), Some(Value::Number { low, high }) if low > 0 && high <= maximum)
+    })
+}
+
 pub(super) fn intersects(wanted: &Value, offered: &Value) -> bool {
     match (wanted, offered) {
         (Value::Choice(wanted), Value::Choice(offered)) => !wanted.is_disjoint(offered),

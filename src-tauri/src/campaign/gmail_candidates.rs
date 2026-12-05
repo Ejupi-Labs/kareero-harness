@@ -1,6 +1,6 @@
 use super::*;
 use crate::vacancy_assessment::{
-    matching::{Citation, Eligibility, evaluate},
+    matching::{Citation, Eligibility, bounded_number, evaluate},
     official_observation::OfficialObservation,
 };
 
@@ -450,57 +450,46 @@ fn occupational_field(line: &str) -> bool {
     let Some((label, value)) = line.split_once(": ") else {
         return false;
     };
-    [
-        "Weekly hours",
-        "Hours per week",
-        "Ore settimanali",
-        "Heures par semaine",
-        "Wochenstunden",
-        "Employment type",
-        "Tipo di contratto",
-        "Type de contrat",
-        "Beschäftigungsart",
-        "Location",
-        "Work location",
-        "Sede di lavoro",
-        "Lieu de travail",
-        "Arbeitsort",
-        "Required language",
-        "Lingua richiesta",
-        "Langue requise",
-        "Erforderliche Sprache",
-        "Required experience",
-        "Esperienza richiesta",
-        "Expérience requise",
-        "Erforderliche Erfahrung",
-        "Required certificate",
-        "Certificato richiesto",
-        "Certificat requis",
-        "Erforderliches Zertifikat",
-    ]
-    .iter()
-    .any(|allowed| allowed.eq_ignore_ascii_case(label))
-        && !value.is_empty()
-        && value.len() <= 120
-        && value
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '–' | ',' | '.' | '+' | '/'))
-        && !value
-            .to_lowercase()
-            .split(|c: char| !c.is_alphabetic())
-            .any(|word| {
-                matches!(
-                    word,
-                    "include"
-                        | "provide"
-                        | "enclose"
-                        | "photo"
-                        | "headshot"
-                        | "fotografia"
-                        | "foto"
-                        | "bewerbungsfoto"
-                )
-            })
+    match label.to_ascii_lowercase().as_str() {
+        "weekly hours" | "hours per week" => {
+            bounded_number(value, "hours", &[" to ", "–", "-"], 168)
+        }
+        "ore settimanali" => bounded_number(value, "ore", &[" a ", "–", "-"], 168),
+        "heures par semaine" => bounded_number(value, "heures", &[" à ", "–", "-"], 168),
+        "wochenstunden" => bounded_number(value, "Stunden", &[" bis ", "–", "-"], 168),
+        "workload"
+        | "employment percentage"
+        | "percentuale di lavoro"
+        | "taux d’activité"
+        | "taux d'activité"
+        | "pensum" => workload(value),
+        "employment type" => ["full-time", "part-time"]
+            .iter()
+            .any(|kind| kind.eq_ignore_ascii_case(value)),
+        "tipo di contratto" => ["tempo pieno", "tempo parziale"]
+            .iter()
+            .any(|kind| kind.eq_ignore_ascii_case(value)),
+        "type de contrat" => ["temps plein", "temps partiel"]
+            .iter()
+            .any(|kind| kind.eq_ignore_ascii_case(value)),
+        "beschäftigungsart" => ["vollzeit", "teilzeit"]
+            .iter()
+            .any(|kind| kind.eq_ignore_ascii_case(value)),
+        _ => false,
+    }
+}
+
+fn workload(value: &str) -> bool {
+    let Some(amount) = value.strip_suffix('%') else {
+        return false;
+    };
+    let amount = amount.strip_suffix(' ').unwrap_or(amount);
+    bounded_number(
+        &format!("{amount} %"),
+        "%",
+        &[" to ", " a ", " à ", " bis ", "–", "-"],
+        100,
+    )
 }
 
 fn covered_heading<'a>(
@@ -551,6 +540,24 @@ fn covered_heading<'a>(
                 .iter()
                 .any(|heading| heading == line)
             {
+                if policy == EvidencePolicy::Future
+                    && ![
+                        "Requirements",
+                        "Qualifications",
+                        "Schedule",
+                        "Work schedule",
+                        "Requisiti",
+                        "Orario",
+                        "Qualifications requises",
+                        "Horaires",
+                        "Anforderungen",
+                        "Arbeitszeit",
+                    ]
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(line))
+                {
+                    return None;
+                }
                 in_application = false;
             } else {
                 return None;

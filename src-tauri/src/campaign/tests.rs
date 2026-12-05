@@ -98,6 +98,13 @@ fn future_employer_consent_uses_only_the_official_cv_mailbox() {
                 "",
             ),
             ("requires-photo", "56", "cv@first.example.invalid", ""),
+            (
+                "hours-with-extra-request",
+                "60",
+                "cv@first.example.invalid",
+                "",
+            ),
+            ("request-as-heading", "61", "cv@first.example.invalid", ""),
             ("first-new-bakery", "57", "cv@first.example.invalid", ""),
             ("second-new-bakery", "58", "hire@second.example.invalid", ""),
             ("outside-cap", "59", "cv@first.example.invalid", ""),
@@ -105,10 +112,14 @@ fn future_employer_consent_uses_only_the_official_cv_mailbox() {
         plan.max_candidates = publications.len().try_into().unwrap();
         plan.matching = Some(stored(&json!({
             "criteria":[{"key":"hours","label":"Weekly hours","mode":"required","rule":{"kind":"offer",
-                "phrases":[{"kind":"capture","prefix":"Weekly hours: ","suffix":""}],"accepted":"20 hours",
+                "phrases":[
+                    {"kind":"exact","text":"Weekly hours: 20 hours","value":"20 hours"},
+                    {"kind":"exact","text":"Weekly hours: 18 to 22 hours","value":"18 to 22 hours"},
+                    {"kind":"capture","prefix":"Weekly hours: ","suffix":" (include a recent portrait with your CV)"}
+                ],"accepted":"20 hours",
                 "values":{"kind":"number","unit":"hours","rangeSeparator":" to "}}}],
             "selectedFacts":[],"unknownEvidence":"skip","coverage":{
-                "headings":["Requirements"],"obligationMarkers":["must"],
+                "headings":["Schedule","Requirements","Include a recent portrait with your CV"],"obligationMarkers":["must"],
                 "contextSentences":["Include a recent photo with your CV."],"noRequirementsSentences":["None"]
             }
         }).to_string()).unwrap());
@@ -137,12 +148,22 @@ fn future_employer_consent_uses_only_the_official_cv_mailbox() {
                         format!("<p>{line}</p>")
                     };
                     let context = if board == "requires-photo" { "<p>Include a recent photo with your CV.</p>" } else { "" };
+                    let schedule = if board == "request-as-heading" {
+                        "Include a recent portrait with your CV"
+                    } else {
+                        "Schedule"
+                    };
+                    let hours = match board {
+                        "hours-with-extra-request" => "20 hours (include a recent portrait with your CV)",
+                        "second-new-bakery" => "18 to 22 hours",
+                        _ => "20 hours",
+                    };
                     let verified = verify::execute(root, input, || at + 2, |_| async {
                         verify::RouteOutcome::Greenhouse(VerifyOutcome::Verified(Box::new(PostingObservation {
                             source_url, api_url: format!("https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{posting}"),
                             tenant: board.into(), posting_id: posting.into(), title: "Synthetic bakery vacancy".into(),
                             company_name: Some(format!("Synthetic {board}")), location: None,
-                            content: format!("{context}<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p><h2>How to apply</h2>{instruction}{extra}"),
+                            content: format!("{context}<h2>{schedule}</h2><p>Weekly hours: {hours}</p><h2>Requirements</h2><p>None</p><h2>How to apply</h2>{instruction}{extra}"),
                             response_sha256: "f".repeat(64), contact_hints: Vec::new(), reported_posting_url: None,
                         })))
                     }).await.unwrap();

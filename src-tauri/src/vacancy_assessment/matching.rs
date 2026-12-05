@@ -13,7 +13,7 @@ pub(crate) mod semantic;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use rules::{ClausePattern, ValueKind};
+pub(crate) use rules::{ClausePattern, ValueKind, bounded_number};
 
 const MAX_CRITERIA: usize = 24;
 const MAX_FACTS: usize = 32;

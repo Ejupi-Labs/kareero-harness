@@ -83,13 +83,22 @@ async fn approve_search(
             aim: Some("Part-time bakery work".into()),
         })
         .unwrap();
+    let hours_phrases = if context.is_empty() {
+        json!([{"kind":"capture","prefix":"Weekly hours: ","suffix":""}])
+    } else {
+        json!([
+            {"kind":"exact","text":"Weekly hours: 20 hours","value":"20 hours"},
+            {"kind":"exact","text":"Weekly hours: 40 hours","value":"40 hours"},
+            {"kind":"capture","prefix":"Weekly hours: ","suffix":" (include a recent portrait with your CV)"}
+        ])
+    };
     let plan = invoke(root, receiver, "review", json!({
             "version":1,"requestId":Uuid::new_v4(),"campaignId":campaign,"expectedRevision":0,
             "goalId":goal,"connectionId":receiver.provider.id,"connectionGeneration":receiver.provider.generation,
             "query":"part-time bakery","allowedDomains":["boards.greenhouse.io"],"maxCandidates":count,"intervalMinutes":15,
             "maxRuns":1,"expiresAt":now()+3600,"sourcePolicy":"official_boards_v1","matching":{
                 "criteria":[{"key":"hours","label":"Weekly hours","mode":"required","rule":{"kind":"offer",
-                    "phrases":[{"kind":"capture","prefix":"Weekly hours: ","suffix":""}],"accepted":"18 to 22 hours",
+                    "phrases":hours_phrases,"accepted":"18 to 22 hours",
                     "values":{"kind":"number","unit":"hours","rangeSeparator":" to "}}}],"selectedFacts":[],
                 "unknownEvidence":"ask","coverage":{"headings":["Requirements"],"obligationMarkers":["must"],
                     "contextSentences":context,"noRequirementsSentences":["None"]}}
@@ -191,7 +200,7 @@ fn delegated() {
     let (work, root, receiver) = setup();
     tauri::async_runtime::block_on(async {
         let future_employers = std::env::var("KAREERO_QA_NETWORK_SCOPE").as_deref() == Ok("future");
-        let count = if future_employers { 6 } else { 3 };
+        let count = if future_employers { 7 } else { 3 };
         let context: &[&str] = if future_employers {
             &["Include a recent photo with your CV."]
         } else {

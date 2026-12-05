@@ -85,6 +85,7 @@ impl Receiver {
                 | "https://boards.greenhouse.io/synthetic/jobs/44"
                 | "https://boards.greenhouse.io/synthetic/jobs/45"
                 | "https://boards.greenhouse.io/synthetic/jobs/46"
+                | "https://boards.greenhouse.io/synthetic/jobs/47"
         ) {
             return VerifyOutcome::Refused;
         }

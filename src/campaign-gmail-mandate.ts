@@ -425,7 +425,9 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       const domainNames = future
         ? [...new Set(domains.value.split(',').map(domain => domain.trim().toLowerCase()).filter(Boolean))]
         : [];
-      const problem = domainNames.length > 20
+      const problem = future && domains.value.length > 0 && domainNames.length === 0
+        ? 'Enter a domain such as example.org or clear this field to allow any domain.'
+        : domainNames.length > 20
         ? 'Enter no more than 20 domain names.'
         : domainNames.some(domain => domain.length > 251 || !domain.includes('.') ||
             domain.split('.').some(part => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(part)))

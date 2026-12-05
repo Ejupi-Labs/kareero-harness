@@ -701,7 +701,7 @@ pub(crate) mod tests {
         let legacy_candidate = Ready {
             mandate: legacy,
             cursor: 1,
-            assessment_id: ids[6],
+            assessment_id: ids[8],
         };
         assert_eq!(
             legacy_candidate.source(root, now()).unwrap_err().code,
@@ -712,26 +712,33 @@ pub(crate) mod tests {
             gmail_candidates::check_future_employer(root, class, ids[2], &[], at, now()).is_ok()
         );
         assert!(
-            gmail_candidates::check_future_employer(root, class, ids[6], &[], at + 2, now())
+            gmail_candidates::check_future_employer(root, class, ids[8], &[], at + 2, now())
                 .is_err()
         );
-        for reason in [
+        for (assessment_id, reason) in ids.iter().zip([
             "employer_has_specific_approval",
             "candidate_outside_class",
             "candidate_outside_class",
             "candidate_outside_class",
             "candidate_outside_class",
             "candidate_outside_class",
-        ] {
+            "candidate_outside_class",
+            "candidate_outside_class",
+        ]) {
             let ready = next_ready(root, now()).unwrap().unwrap();
+            assert_eq!(ready.assessment_id, *assessment_id);
             let held = run(root, &ready, &mail, now, |claim| Some(claim()))
                 .await
                 .unwrap();
             assert_eq!(held["reason"], reason);
         }
         assert!(mail.messages.lock().unwrap().is_empty());
+        assert_eq!(
+            list(root, goal, now()).unwrap()["mandates"][0]["attempts"],
+            json!([])
+        );
         let first = next_ready(root, now()).unwrap().unwrap();
-        assert_eq!(first.assessment_id, ids[6]);
+        assert_eq!(first.assessment_id, ids[8]);
         let control = |change: &str, revision: u64| {
             invoke(json!({
                 "version":1,"action":"control","goalId":goal,"requestId":new_id(),
@@ -769,7 +776,7 @@ pub(crate) mod tests {
         );
         control("resume", 4);
         let second = next_ready(root, at + 910).unwrap().unwrap();
-        assert_eq!(second.assessment_id, ids[7]);
+        assert_eq!(second.assessment_id, ids[9]);
         assert_eq!(
             run(root, &second, &mail, || at + 910, |claim| Some(claim()))
                 .await

@@ -73,6 +73,12 @@ describe('Gmail application approvals', () => {
       host.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
       expect(domainInput.validationMessage).toContain('Remove URLs, email addresses and wildcards');
     }
+    for (const emptyList of [' , , ', '   ']) {
+      domainInput.value = emptyList;
+      domainInput.dispatchEvent(new Event('input'));
+      host.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+      expect(domainInput.validationMessage).toContain('clear this field to allow any domain');
+    }
     domainInput.value = Array.from({ length: 21 }, (_, index) => `domain-${index}.example.invalid`).join(', ');
     domainInput.dispatchEvent(new Event('input'));
     host.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
