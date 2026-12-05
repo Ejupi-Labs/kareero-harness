@@ -78,6 +78,32 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(launch_diagnostics({}, self.root)["imports"],
                          [{key:value for key, value in observed.items() if key != "filename"}])
 
+    def test_control_checkpoint_preserves_an_uncertain_action_and_omits_raw_context(self):
+        heading = {"ordinal": 1, "stage": "campaign_search", "operation": "FIND", "kind": "Heading",
+                   "pattern": "NONE", "point": "found", "enabledMatches": 2}
+        click = {"ordinal": 2, "stage": "send_once", "operation": "PRESS", "kind": "Button",
+                 "pattern": "INVOKE", "point": "requested", "enabledMatches": 1}
+        (self.root / "control-checkpoint.json").write_text(json.dumps([
+            heading | {"name": "raw heading"},
+            click | {"desktopPid": 234, "sid": "raw user"},
+        ]), encoding="utf-8")
+        self.assertEqual(launch_diagnostics({}, self.root)["controls"], [heading, click])
+        final = {"controls": [heading, click | {"point": "returned"}]}
+        self.assertEqual(launch_diagnostics(final, self.root)["controls"][-1]["point"], "returned")
+
+    def test_control_projection_preserves_count_and_rejects_impossible_actions(self):
+        combo = {"ordinal": 1, "stage": "campaign_packet", "operation": "EXPAND", "kind": "ComboBox",
+                 "pattern": "EXPAND_COLLAPSE", "point": "returned", "enabledMatches": 1}
+        match = {"ordinal": 2, "stage": "campaign_packet", "operation": "SELECT", "kind": "Option",
+                 "pattern": "SELECTION_ITEM", "point": "lookup", "enabledMatches": 2}
+        with self.subTest("ambiguous option lookup is reportable"):
+            self.assertEqual(launch_diagnostics({"controls": [combo, match]}, self.root)["controls"], [combo, match])
+        for corrupt in ({"point": "requested"}, {"stage": "raw value"}, {"pattern": "wrong pattern"},
+                        {"enabledMatches": True}, {"ordinal": 3}):
+            with self.subTest(corrupt=corrupt):
+                evidence = {"controls": [combo, match | corrupt]}
+                self.assertEqual(launch_diagnostics(evidence, self.root)["controls"], [combo])
+
     def test_watchdog_retains_observed_stages_and_requires_cold_snapshot(self):
         write = lambda name, data: (self.root / name).write_text(json.dumps(data), encoding="utf-8")
         write("last-checkpoint.json", {"stage":"imported_PDF", "observed":{"imported_PDF":"PASS"}})

@@ -29,6 +29,54 @@ def two_closed_payloads(processes, allow_visible_uia=False):
                 p.get("normalClose") == {"requested":True,"exitCode":0,"windowReleased":True} for p in processes))
 
 
+CONTROL_STAGES = {
+    "first_goal_controls", "open_library", "cancel_picker", "reopen_goal", "reopen_library",
+    "confirm_contribution", "import_originals", "choose_PDF", "choose_DOCX", "review_PDF", "review_DOCX",
+    "import_PDF", "import_DOCX", "open_connection_settings", "leave_connection_settings", "return_to_today",
+    "research_today", "research_open_goal", "research_open_agent", "choose_search_source", "open_online_search",
+    "campaign_search", "review_search", "authorize_search", "run_search_once", "campaign_packet",
+    "select_packet_originals", "review_packet", "save_packet", "application_channels", "gmail_form",
+    "review_application", "individual_approval", "send_once", "cold_today", "cold_open_goal",
+    "cold_open_agent", "cold_readback",
+}
+CONTROL_PATTERNS = {
+    "FIND": {"Text": {"NONE"}, "Heading": {"NONE"}, "Button": {"NONE"}},
+    "PRESS": {"Button": {"INVOKE"}},
+    "CANDIDATE_ACTION": {"Button": {"INVOKE"}},
+    "PACKET_ACTION": {"Button": {"INVOKE"}},
+    "FILL": {"Edit": {"VALUE"}, "Spinner": {"VALUE", "RANGE_VALUE"}},
+    "CHECK": {"CheckBox": {"TOGGLE"}},
+    "EXPAND": {"ComboBox": {"EXPAND_COLLAPSE"}},
+    "SELECT": {"Option": {"SELECTION_ITEM"}},
+}
+
+
+def control_diagnostics(rows):
+    if not isinstance(rows, list) or len(rows) > 160:
+        return []
+    projected = []
+    for ordinal, row in enumerate(rows, 1):
+        keys = ("stage", "operation", "kind", "pattern", "point")
+        if not isinstance(row, dict) or any(type(row.get(key)) is not str for key in keys):
+            break
+        stage, operation, kind, pattern, point = (row[key] for key in keys)
+        count = row.get("enabledMatches")
+        if (type(row.get("ordinal")) is not int or row["ordinal"] != ordinal or stage not in CONTROL_STAGES or
+                pattern not in CONTROL_PATTERNS.get(operation, {}).get(kind, ()) or
+                point not in ("lookup", "found", "requested", "returned")):
+            break
+        if count is None:
+            if point != "lookup":
+                break
+        elif type(count) is not int or not 0 <= count < 2**31:
+            break
+        if (point == "found" and not count) or (point in ("requested", "returned") and
+                                                (count != 1 or operation == "FIND")):
+            break
+        projected.append({key: row[key] for key in keys} | {"ordinal": ordinal, "enabledMatches": count})
+    return projected
+
+
 def launch_diagnostics(final, evidence):
     try:
         retained = load_optional(evidence / "launch-checkpoint.json")
@@ -45,6 +93,10 @@ def launch_diagnostics(final, evidence):
         imports = final.get("imports") if "imports" in final else load_optional(evidence / "import-checkpoint.json")
     except (OSError, ValueError):
         imports = []
+    try:
+        controls = final.get("controls") if "controls" in final else load_optional(evidence / "control-checkpoint.json")
+    except (OSError, ValueError):
+        controls = []
     facts = lambda row, keys: {key:row[key] for key in keys if isinstance(row, dict) and type(row.get(key)) is bool}
     seat = facts(seat, ("sessionKnown", "sameActiveConsole", "inputDesktopOpened", "inputDesktopDefault", "sameThreadDesktop",
                         "webViewRegistered", "hostedUia"))
@@ -114,6 +166,7 @@ def launch_diagnostics(final, evidence):
     ]
     cleanup = final.get("cleanup")
     return {"seat":seat, "launches":projected, "choosers":dialogs, "imports":documents,
+            "controls":control_diagnostics(controls),
             "cleanup":cleanup if cleanup in ("NOT_RUN", "NORMAL_CLOSE", "NO_BOUND_WINDOW", "CLOSE_UNCONFIRMED") else "UNMEASURED"}
 
 

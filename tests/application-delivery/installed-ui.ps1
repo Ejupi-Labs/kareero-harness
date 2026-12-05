@@ -70,6 +70,7 @@ $processes = [Collections.Generic.List[object]]::new()
 $launches = [Collections.Generic.List[object]]::new()
 $choosers = [Collections.Generic.List[object]]::new()
 $imports = [Collections.Generic.List[object]]::new()
+$controlTrace = [Collections.Generic.List[object]]::new()
 $launchSnapshot = $null
 $ui = [System.Windows.Automation.AutomationElement]
 $types = [System.Windows.Automation.ControlType]
@@ -255,23 +256,64 @@ function Close-OwnedWindow {
     $processes[$processes.Count - 1]['normalClose'] = $close
     $script:confirmedClose = $true
 }
-function Find-Control([string]$Name,[string]$Kind,[int]$Timeout = 12) {
+function Start-ControlTrace([string]$Operation,[string]$Kind,[string]$Pattern) {
+    $entry = [ordered]@{
+        ordinal=$controlTrace.Count + 1; stage=$stage; operation=$Operation; kind=$Kind
+        pattern=$Pattern; enabledMatches=$null; point='lookup'
+    }
+    $controlTrace.Add($entry)
+    Write-Receipt 'control-checkpoint.json' $controlTrace.ToArray()
+    return $entry
+}
+function Set-ControlMatch($Entry,[int]$Count) {
+    if ($Entry.enabledMatches -eq $Count) { return }
+    $Entry.enabledMatches = $Count
+    Write-Receipt 'control-checkpoint.json' $controlTrace.ToArray()
+}
+function Set-ControlPoint($Entry,[string]$Point,[string]$Pattern) {
+    if ($Pattern) { $Entry.pattern = $Pattern }
+    $Entry.point = $Point
+    Write-Receipt 'control-checkpoint.json' $controlTrace.ToArray()
+}
+function Read-ControlRoot {
+    if ([InstalledWindow]::Main($proc) -ne $mainHwnd -or (!$hostedUia -and ![InstalledWindow]::IsForeground($mainHwnd))) {
+        throw 'The verified desktop window is no longer available for UI Automation.'
+    }
+    $root = $ui::FromHandle($mainHwnd)
+    if ($root.Current.ProcessId -ne $proc.Id -or $root.Current.IsOffscreen) { throw 'Desktop UI Automation owner changed.' }
+    return $root
+}
+function Name-Condition([string[]]$Names,[string]$Kind) {
+    $conditions = @($Names | ForEach-Object {
+        [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,$_)
+    })
+    $nameCondition = if ($conditions.Count -eq 1) { $conditions[0] } else {
+        [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conditions)
+    }
+    $kinds = if ($Kind -eq 'Heading') { @('Text','Group') } elseif ($Kind -eq 'Option') { @('ListItem','RadioButton') } else { @($Kind) }
+    $properties = @($kinds | ForEach-Object {
+        [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::$_)
+    })
+    $typeCondition = if ($properties.Count -eq 1) { $properties[0] } else {
+        [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$properties)
+    }
+    return [System.Windows.Automation.AndCondition]::new($nameCondition,$typeCondition)
+}
+function Find-Control([string[]]$Names,[string]$Kind,[int]$Timeout = 12,$Trace = $null) {
+    if (!$Trace) { $Trace = Start-ControlTrace 'FIND' $Kind 'NONE' }
     $deadline = [DateTime]::UtcNow.AddSeconds($Timeout)
-    $nameCondition = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,$Name)
-    $typeCondition = [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::$Kind)
-    $condition = [System.Windows.Automation.AndCondition]::new($nameCondition,$typeCondition)
+    $condition = Name-Condition $Names $Kind
     do {
-        if ([InstalledWindow]::Main($proc) -ne $mainHwnd -or (!$hostedUia -and ![InstalledWindow]::IsForeground($mainHwnd))) {
-            throw 'The verified desktop window is no longer available for UI Automation.'
-        }
-        $root = $ui::FromHandle($mainHwnd)
-        if ($root.Current.ProcessId -ne $proc.Id -or $root.Current.IsOffscreen) { throw 'Desktop UI Automation owner changed.' }
-        $found = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
-        $active = @($found | Where-Object { $_.Current.IsEnabled })
-        if ($active.Count -gt 1 -and $Kind -eq 'Text') {
-            # The polite announcer may repeat the exact visible feedback.
-            $onscreen = @($active | Where-Object { !$_.Current.IsOffscreen })
-            if ($onscreen.Count) { return $onscreen[0] }
+        $root = Read-ControlRoot
+        $active = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition) | Where-Object { $_.Current.IsEnabled })
+        Set-ControlMatch $Trace $active.Count
+        if ($Kind -in @('Heading','Text')) {
+            # A heading and its text, or the polite announcer and visible feedback, can have the same name.
+            $observed = @($active | Where-Object { !$_.Current.IsOffscreen })
+            if ($observed.Count) {
+                Set-ControlPoint $Trace 'found'
+                return $observed[0]
+            }
         }
         if ($active.Count -eq 1) {
             $item = $active[0]
@@ -279,19 +321,29 @@ function Find-Control([string]$Name,[string]$Kind,[int]$Timeout = 12) {
                 $scroll = $null
                 if ($item.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) { $scroll.ScrollIntoView() }
             }
+            Set-ControlPoint $Trace 'found'
             return $item
+        } elseif ($active.Count -gt 1 -and $Kind -notin @('Heading','Text')) {
+            throw "Ambiguous $Kind control at $stage."
         }
-        if ($active.Count -gt 1) { throw "Ambiguous $Kind control at $stage." }
         Start-Sleep -Milliseconds 175
     } while ([DateTime]::UtcNow -lt $deadline)
     throw "Required $Kind control missing at $stage."
 }
+function Invoke-Control($Item,$Trace) {
+    $invoke = $Item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+    Set-ControlPoint $Trace 'requested'
+    $invoke.Invoke()
+    Set-ControlPoint $Trace 'returned'
+}
 function Press([string]$Name) {
-    $item = Find-Control $Name Button
-    $item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $trace = Start-ControlTrace 'PRESS' 'Button' 'INVOKE'
+    Invoke-Control (Find-Control $Name Button -Trace $trace) $trace
 }
 function Observe([string]$Name) { $null = Find-Control $Name Text }
+function Observe-Heading([string]$Name,[int]$Timeout = 12) { $null = Find-Control $Name Heading $Timeout }
 function Open-ExpectedCandidate([string]$Title,[string]$Publication) {
+    $trace = Start-ControlTrace 'CANDIDATE_ACTION' 'Button' 'INVOKE'
     $scope = [System.Windows.Automation.TreeScope]::Descendants
     $rowKind = [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::ListItem)
     $titleName = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,$Title)
@@ -301,11 +353,7 @@ function Open-ExpectedCandidate([string]$Title,[string]$Publication) {
         [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,'Prepare application'))
     $deadline = [DateTime]::UtcNow.AddSeconds(12)
     do {
-        if ([InstalledWindow]::Main($proc) -ne $mainHwnd -or (!$hostedUia -and ![InstalledWindow]::IsForeground($mainHwnd))) {
-            throw 'The verified desktop window is no longer available for the candidate.'
-        }
-        $root = $ui::FromHandle($mainHwnd)
-        if ($root.Current.ProcessId -ne $proc.Id -or $root.Current.IsOffscreen) { throw 'Candidate window owner changed.' }
+        $root = Read-ControlRoot
         $actions = @(foreach ($row in $root.FindAll($scope,$rowKind)) {
             $matchingTitle = $row.FindFirst($scope,$titleName)
             $matchingSource = $row.FindFirst($scope,$sourceName)
@@ -313,6 +361,7 @@ function Open-ExpectedCandidate([string]$Title,[string]$Publication) {
                 $row.FindAll($scope,$prepare) | Where-Object { $_.Current.IsEnabled }
             }
         })
+        Set-ControlMatch $trace $actions.Count
         if ($actions.Count -gt 1) { throw 'Multiple candidate actions match the same title and publication.' }
         if ($actions.Count -eq 1) {
             $action = $actions[0]
@@ -320,51 +369,82 @@ function Open-ExpectedCandidate([string]$Title,[string]$Publication) {
                 $scroll = $null
                 if ($action.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) { $scroll.ScrollIntoView() }
             }
-            $action.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Set-ControlPoint $trace 'found'
+            Invoke-Control $action $trace
             return
         }
         Start-Sleep -Milliseconds 175
     } while ([DateTime]::UtcNow -lt $deadline)
     throw 'The expected publication has no unique candidate action.'
 }
-function Observe-Heading([string]$Name,[int]$Timeout = 12) {
-    $deadline = [DateTime]::UtcNow.AddSeconds($Timeout)
-    $condition = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,$Name)
-    do {
-        if ([InstalledWindow]::Main($proc) -ne $mainHwnd -or (!$hostedUia -and ![InstalledWindow]::IsForeground($mainHwnd))) {
-            throw 'The verified heading window is unavailable.'
-        }
-        $root = $ui::FromHandle($mainHwnd)
-        if ($root.Current.ProcessId -ne $proc.Id -or $root.Current.IsOffscreen) { throw 'Heading window owner changed.' }
-        $heading = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition) | Where-Object {
-            !$_.Current.IsOffscreen -and $_.Current.ControlType -in @($types::Text,$types::Group)
-        })
-        if ($heading.Count) { return }
-        Start-Sleep -Milliseconds 175
-    } while ([DateTime]::UtcNow -lt $deadline)
-    throw 'The expected campaign heading is unavailable.'
-}
 function Fill([string]$Name,[string]$Value,[string]$Kind = 'Edit') {
-    $item = Find-Control $Name $Kind
-    if ($Kind -eq 'Spinner') {
-        $range = $null
-        if ($item.TryGetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern,[ref]$range)) {
-            $range.SetValue([double]$Value)
-            return
-        }
+    $pattern = if ($Kind -eq 'Spinner') { 'RANGE_VALUE' } else { 'VALUE' }
+    $trace = Start-ControlTrace 'FILL' $Kind $pattern
+    $item = Find-Control $Name $Kind -Trace $trace
+    $range = $null
+    if ($Kind -eq 'Spinner' -and $item.TryGetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern,[ref]$range)) {
+        Set-ControlPoint $trace 'requested'
+        $range.SetValue([double]$Value)
+    } else {
+        Set-ControlPoint $trace 'found' 'VALUE'
+        $controlValue = $item.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        Set-ControlPoint $trace 'requested'
+        $controlValue.SetValue($Value)
     }
-    $item.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
+    Set-ControlPoint $trace 'returned'
+}
+function Inside-Control($Element,$Container) {
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    for ($i = 0; $Element -and $i -lt 24; $i++) {
+        if ($Element.Equals($Container)) { return $true }
+        $Element = $walker.GetParent($Element)
+    }
+    return $false
 }
 function Select-Option([string]$Name,[string]$Option) {
-    $control = Find-Control $Name ComboBox
-    $control.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    $item = Find-Control $Option ListItem
-    $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $trace = Start-ControlTrace 'EXPAND' 'ComboBox' 'EXPAND_COLLAPSE'
+    $control = Find-Control $Name ComboBox -Trace $trace
+    $expand = $control.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    if ($expand.Current.ExpandCollapseState -ne 'Collapsed') { throw 'The verified combo was not closed.' }
+    Set-ControlPoint $trace 'requested'
+    $expand.Expand()
+    Set-ControlPoint $trace 'returned'
+
+    $trace = Start-ControlTrace 'SELECT' 'Option' 'SELECTION_ITEM'
+    $condition = Name-Condition $Option 'Option'
+    $deadline = [DateTime]::UtcNow.AddSeconds(12)
+    do {
+        $root = Read-ControlRoot
+        if (!($expand.Current.ExpandCollapseState -in @('Expanded','PartiallyExpanded'))) { throw 'The verified combo closed before selection.' }
+        $eligible = @(foreach ($optionItem in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)) {
+            if (!$optionItem.Current.IsEnabled -or $optionItem.Current.IsOffscreen) { continue }
+            $selection = $null
+            $selectable = $optionItem.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection)
+            if ((Inside-Control $optionItem $control) -or ($selectable -and (Inside-Control $selection.Current.SelectionContainer $control))) {
+                @{selection=$selection}
+            }
+        })
+        Set-ControlMatch $trace $eligible.Count
+        if ($eligible.Count -gt 1) { throw 'The verified combo exposes more than one enabled option with that name.' }
+        if ($eligible.Count -eq 1) {
+            Set-ControlPoint $trace 'found'
+            if (!$eligible[0].selection) { throw 'The verified option has no selection pattern.' }
+            Set-ControlPoint $trace 'requested'
+            $eligible[0].selection.Select()
+            Set-ControlPoint $trace 'returned'
+            return
+        }
+        Start-Sleep -Milliseconds 175
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'The verified combo exposes no matching enabled visible option.'
 }
 function Check([string]$Name) {
-    $toggle = (Find-Control $Name CheckBox).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    $trace = Start-ControlTrace 'CHECK' 'CheckBox' 'TOGGLE'
+    $toggle = (Find-Control $Name CheckBox -Trace $trace).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
     if ($toggle.Current.ToggleState -ne 'Off') { throw 'Unexpected previous selection.' }
+    Set-ControlPoint $trace 'requested'
     $toggle.Toggle()
+    Set-ControlPoint $trace 'returned'
 }
 function Choose-Original([string]$Path,[switch]$Cancel) {
     $scope = [System.Windows.Automation.TreeScope]
@@ -570,7 +650,7 @@ function Import-Originals {
         $script:stage = "choose_$format"
         Choose-Original $file.FullName
         $script:stage = "review_$format"
-        Observe 'Review selected file'
+        Observe-Heading 'Review selected file'
         $separator = [char]0x00b7
         Observe "$name $separator $format $separator $($file.Length) bytes"
         $script:stage = "import_$format"
@@ -636,7 +716,10 @@ function Wait-ImportedOriginal([string]$Label,$Receipt) {
                 $Receipt.checkRequested = $true
                 $Receipt.point = 'check_requested'
                 Write-Receipt 'import-checkpoint.json' $imports.ToArray()
-                $buttons[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                $trace = Start-ControlTrace 'PRESS' 'Button' 'INVOKE'
+                Set-ControlMatch $trace $buttons.Count
+                Set-ControlPoint $trace 'found'
+                Invoke-Control $buttons[0] $trace
                 $Receipt.point = 'check_returned'
                 Write-Receipt 'import-checkpoint.json' $imports.ToArray()
             }
@@ -669,7 +752,18 @@ function Capture([string]$Point) {
     if ($LASTEXITCODE) { throw "Independent receiver/native comparison failed at $Point." }
     Record $Point
 }
-function Goal-Session { Press 'Open goal'; Press 'Open agent session' }
+function Goal-Session([string]$Phase) {
+    $script:stage = "${Phase}_today"
+    Observe-Heading 'Today'
+    $script:stage = "${Phase}_open_goal"
+    Press 'Open goal'
+    Observe-Heading $caseData.goalTitle
+    Record "${Phase}GoalOpened"
+    $script:stage = "${Phase}_open_agent"
+    Press 'Open agent session'
+    Observe-Heading 'Agent session'
+    Record "${Phase}AgentOpened"
+}
 $outcome = 'INCOMPLETE'
 $driverFailed = $false
 $cleanup = 'NOT_RUN'
@@ -703,7 +797,7 @@ try {
         $stage = 'reopen_goal'
         Launch
         if ($proc.Id -eq $firstPid) { throw 'Distinct process identity unconfirmed.' }
-        Press 'Open goal'; Observe $caseData.goalTitle; Record 'reopenedGoal'
+        Press 'Open goal'; Observe-Heading $caseData.goalTitle; Record 'reopenedGoal'
         $stage = 'reopen_library'
         Press 'Settings'; Press 'Career documents'
         Observe-Originals 'cold-originals'
@@ -713,7 +807,7 @@ try {
     if ($FirstRunOnly) {
         $stage = 'reopen_goal'
         Close-OwnedWindow; Launch; Press 'Open goal'
-        Observe $caseData.goalTitle
+        Observe-Heading $caseData.goalTitle
         $observed.reopenedGoal = 'PASS'
         $outcome = 'PASS'
         return
@@ -725,15 +819,24 @@ try {
     Fill 'Source reference' $caseData.skillSource
     Press 'Review fact'; Press 'Confirm and save'; Press 'Back to Today'
     $stage = 'import_originals'
-    Press 'Settings'; Press 'Career documents'; Import-Originals; Press 'Back'
-    $stage = 'connections'
-    Press 'Connections'
+    Press 'Settings'; Press 'Career documents'; Import-Originals
     if (!$GuiTestImage) {
+        $stage = 'open_connection_settings'
+        Press 'Back'; Press 'Connections'
+        Observe-Heading 'AI and Gmail connections'
         $null = Read-Host 'Connect the dedicated test Gmail and API accounts using their normal prompts, remain in Connections, then press Enter'
+        $stage = 'leave_connection_settings'
+        Press 'Back to Settings'
     }
-    Press 'Back to Settings'; Press 'Today'
-    Goal-Session
-    Press 'Choose a source'; Press 'Search online'
+    $stage = 'return_to_today'
+    Press 'Today'
+    Goal-Session 'research'
+    $stage = 'choose_search_source'
+    Press 'Choose a source'
+    $stage = 'open_online_search'
+    Press 'Search online'
+    Observe-Heading 'Search online'
+    Record 'onlineSearchOpened'
     $stage = 'campaign_search'
     Fill 'Search query' $caseData.query
     Fill 'Limit to domains (optional, comma separated)' $publicationHost
@@ -744,9 +847,12 @@ try {
     Select-Option 'Compare' 'Skill or experience'
     Fill 'Skill to compare with your contributions' $caseData.skill
     Check "$contribution $([char]0x2014) $($caseData.skillSource)"
+    $stage = 'review_search'
     Press 'Review search'
-    Observe 'Review online search'
+    Observe-Heading 'Review online search'
+    $stage = 'authorize_search'
     Press 'Authorize campaign'
+    $stage = 'run_search_once'
     Press 'Run due search'
     Observe-Heading 'Assessment complete' 100
     & $python -B $caseHelper campaign --case $CaseFile --cli $cli --binding $binding
@@ -756,11 +862,16 @@ try {
     $candidate = Get-Content -Raw -LiteralPath $binding | ConvertFrom-Json
     Open-ExpectedCandidate $candidate.candidateTitle $caseData.sourceUrl
     Observe-Heading 'Campaign document packet'
-    try { $null = Find-Control 'Review documents for this vacancy' Button 2 }
-    catch {
-        Press 'Review adoption of this vacancy'; Press 'Approve adoption'
+    $trace = Start-ControlTrace 'PACKET_ACTION' 'Button' 'INVOKE'
+    $packetAction = Find-Control @('Review documents for this vacancy','Review adoption of this vacancy') Button -Trace $trace
+    $needsAdoption = $packetAction.Current.Name -ceq 'Review adoption of this vacancy'
+    Invoke-Control $packetAction $trace
+    if ($needsAdoption) {
+        Press 'Approve adoption'
+        Press 'Review documents for this vacancy'
     }
-    Press 'Review documents for this vacancy'
+    Observe-Heading 'Prepare documents'
+    $stage = 'select_packet_originals'
     $formats = @('PDF','DOCX')
     $roles = @('CV','Cover letter')
     for ($i = 0; $i -lt 2; $i++) {
@@ -768,19 +879,24 @@ try {
         Check ($name + ' · ' + $formats[$i])
         Select-Option ("Use $name as") $roles[$i]
     }
-    Press 'Review selected documents'; Observe 'Review your packet'
+    $stage = 'review_packet'
+    Press 'Review selected documents'; Observe-Heading 'Review your packet'
     Observe ("Verified source: greenhouse · $tenant · Posting reference: $postingId")
-    Press 'Save this packet'; Observe 'Saved packet'
+    $stage = 'save_packet'
+    Press 'Save this packet'; Observe-Heading 'Saved packet'
     & $python -B $caseHelper packet --case $CaseFile --binding $binding --packet-database (Join-Path $localData 'campaign-document-packets.sqlite3') --resolved-case $resolved
     if ($LASTEXITCODE) { throw 'Could not confirm the saved packet and publication.' }
     Record 'savedPacket'
-    $stage = 'individual_approval'
+    $stage = 'application_channels'
     Press 'Review application channels'; Press 'Review with Gmail'
+    $stage = 'gmail_form'
     Select-Option 'Gmail account' $caseData.sender
     Fill 'Application email published on the vacancy' $caseData.recipient
     Fill 'Subject' $caseData.subject; Fill 'Message' $caseData.body
+    $stage = 'review_application'
     Press 'Review application'; Observe 'Ready for review'
     Capture 'review'
+    $stage = 'individual_approval'
     Press 'Approve this application'; Observe 'Approved to send'
     Capture 'approved'
     if (!$SendToOwnedReceiver) { throw 'Execution ended after individual approval.' }
@@ -789,8 +905,12 @@ try {
     $null = Find-Control 'Gmail accepted the application' Text 45
     if (!$GuiTestImage) { $null = Read-Host 'Wait for the independent dedicated receiver sync to complete, then press Enter' }
     Capture 'sent'
+    $stage = 'close_delivery_window'
+    Close-OwnedWindow
+    $stage = 'launch_cold'
+    Launch
+    Goal-Session 'cold'
     $stage = 'cold_readback'
-    Close-OwnedWindow; Launch; Goal-Session
     Observe 'Gmail accepted the application'; Capture 'cold'
     $outcome = 'PASS'
 } catch {
@@ -812,7 +932,8 @@ try {
         Write-Receipt 'installed-ui.json' ([ordered]@{
             qualification=$qualification;outcome=$outcome;stage=$stage;observed=$observed;processes=$processes.ToArray()
             runnerToken=@{elevated=$seat.runnerElevated;integrityRid=$seat.runnerIntegrityRid}
-            seat=$seatEvidence; launches=$launches.ToArray(); choosers=$choosers.ToArray(); imports=$imports.ToArray(); cleanup=$cleanup
+            seat=$seatEvidence; launches=$launches.ToArray(); choosers=$choosers.ToArray(); imports=$imports.ToArray()
+            controls=$controlTrace.ToArray(); cleanup=$cleanup
         })
     }
 }

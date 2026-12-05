@@ -141,6 +141,8 @@ def run(args):
             final = {}
         observed = final or load_optional(ui / "last-checkpoint.json")
         diagnostics = launch_diagnostics(final, ui)
+        controls = diagnostics["controls"]
+        stage = final.get("stage") or (controls[-1]["stage"] if controls else observed.get("stage"))
         expected = {("POST","/v1/responses"):1, ("GET",OFFER):1, ("POST","/token"):2, ("GET","/userinfo"):2, ("POST",SUBMIT):1}
         complete = not timed_out and code == 0 and not server.errors and final.get("outcome") == "PASS" and server.counts == expected
         if complete:
@@ -150,7 +152,7 @@ def run(args):
                         two_closed_payloads(final["processes"], diagnostics["seat"].get("hostedUia") is True))
         receipt = {"qualification":"gui_with_synthetic_transport", "outcome":"PASS" if complete else "INCOMPLETE",
                    "sourceRevision":args.source_revision,"guiImageSha256":args.gui_test_sha256,"guiImage":staged,
-                   "driverExitCode":code, "driverTimeout":timed_out, "stage":observed.get("stage"), "observed":observed.get("observed",{}),
+                   "driverExitCode":code, "driverTimeout":timed_out, "stage":stage, "observed":observed.get("observed",{}),
                    "launchDiagnostics":diagnostics,
                    "errors":server.errors,
                    "requests":{" ".join(key):value for key,value in server.counts.items()}, "receivedMimeSha256":server.mime_digest,
