@@ -8,3 +8,7 @@ Provide one manually selected qualification on the official ephemeral Windows AR
 4. A closed run summary keeps the last phase, input and fixture digests, bounded controller result, exact known request counts and cold status. Project the foreground payload tokens and the two independent normal-close observations from the controller without retaining process IDs. A positive GUI and receiver result also requires the closed receipt for two distinct foreground payloads of the disposable user. Do not upload whole profiles, temporary documents, raw receiver logs or package artifacts from this case. A missing interactive desktop or incomplete receipt cannot pass.
 
 Check script syntax, workflow syntax and the checkout/timing guards locally. The actual GUI, receiver and process-reopen observations require the authorized hosted qualification.
+
+### Optional test-image DOM controls
+
+The manual controlled GUI job accepts an explicit DOM-controls selection. It forwards the request only to the existing test-image Python driver. The stock Setup, native chooser, process-close, receiver and cold comparison keep the same gates. A DOM selection must be confirmed by the driver's bounded receipt, and the final pass still depends on the receiver and both ordinary process closes. Preserve the control mode and the driver's sanitized observations with the pinned image identity.
