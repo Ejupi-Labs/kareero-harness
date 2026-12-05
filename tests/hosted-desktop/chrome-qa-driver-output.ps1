@@ -60,6 +60,15 @@ function Copy-ChromeQaDriverMeasurements($Final, $Binding, $Receipt) {
       visibility = '\A(?:not_run|visible|hidden)\z'
       focus = '\A(?:not_run|focused|unfocused)\z'
     }
+    attachmentProbe = @{
+      seed = '\A(?:not_run|checking|matched|seeder_unavailable|seed_receipt_mismatch)\z'
+      reference = '\A(?:not_run|checking|matched|posting_(?:unavailable|status_mismatch|citation_mismatch|reference_mismatch))\z'
+      review = '\A(?:not_run|checking|matched|review_(?:unavailable|status_mismatch|origin_mismatch|target_mismatch|budget_mismatch|digest_invalid|reference_mismatch))\z'
+      grant = '\A(?:not_run|checking|matched|grant_(?:unavailable|identity_mismatch|revision_mismatch|state_mismatch|already_used|budget_mismatch|reference_mismatch))\z'
+      listener = '\A(?:not_run|checking|ready|wrong_listener_mode|listener_exited|listener_unobserved)\z'
+      popup = '\A(?:not_run|checking|opened|tab_recheck_failed|popup_(?:target_inventory_failed|focus_unavailable|target_unavailable)|toolbar_action_failed|site_permission_(?:present|unobserved))\z'
+      response = '\A(?:not_run|checking|offer_matched|popup_(?:action_failed|offer_mismatch|offer_unobserved|no_active_session|session_unavailable)|site_permission_(?:present|unobserved))\z'
+    }
     fixtureSha256 = @{ 'QA-101' = $sha256; 'QA-102' = $sha256 }
   }
   foreach ($group in $allowed.GetEnumerator()) {
@@ -80,6 +89,7 @@ function Read-ChromeQaDriverOutput([string]$Output, $Binding, [bool]$TimedOut, [
   $interrupted = $TimedOut -or $ExitCode -ne 0
   $observed = New-ChromeQaChecks
   $final = $null
+  $attachment = @{}
   $lastNewline = $Output.LastIndexOf("`n")
   if ($lastNewline -ge 0) {
     foreach ($line in ($Output.Substring(0, $lastNewline) -split '\r?\n')) {
@@ -94,6 +104,8 @@ function Read-ChromeQaDriverOutput([string]$Output, $Binding, [bool]$TimedOut, [
             $status -is [string] -and $status -cin @('PASS', 'FAIL', 'INCOMPLETE')) {
           Set-ChromeQaObservation $observed $check $status
         }
+      } elseif ($schema -ceq 'installed-chrome-reader-attachment-v1') {
+        Copy-ChromeQaDriverMeasurements @{attachmentProbe = $record['attachmentProbe']} $Binding $attachment
       } elseif ($schema -ceq 'installed-chrome-reader-v1' -and
                 $record['sourceRevision'] -is [string] -and $record['sourceRevision'] -ceq $Binding['sourceRevision'] -and
                 $record['archiveSha256'] -is [string] -and $record['archiveSha256'] -ceq $Binding['archiveSha256'] -and
@@ -112,6 +124,7 @@ function Read-ChromeQaDriverOutput([string]$Output, $Binding, [bool]$TimedOut, [
   $receipt = New-ChromeQaReceipt $Binding['sourceRevision'] $Binding['archiveSha256'] $reason
   if ($interrupted -and $observed['cleanup'] -cne 'FAIL') { $observed['cleanup'] = 'INCOMPLETE' }
   $receipt['checks'] = $observed
+  if ($attachment.Contains('attachmentProbe')) { $receipt['attachmentProbe'] = $attachment['attachmentProbe'] }
   if ($ExitCode -ne 0) { $receipt['driverExitCode'] = $ExitCode }
   if ($final) {
     Copy-ChromeQaDriverMeasurements $final $Binding $receipt

@@ -10,7 +10,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { openHostChannelTab, observeHostChannelTab } from './chrome-qa-host-tab.mjs';
-import { actionPopup, chromeQualification, digest, equalReference, extensionId, extensionRevision, extensionSha, fixtures, hostOfferMatches, hostStopMatches, installReviewedCompanion, isStockPackage, peMachine, publication, seedReceipt, seederArgs, sha, statuses, validOrigin } from './installed-chrome-reader-contract.mjs';
+import { approvedListenerState, grantProblem, popupOfferProblem, postingProblem, reviewProblem } from './chrome-qa-attachment.mjs';
+import { actionPopup, chromeQualification, digest, equalReference, extensionId, extensionRevision, extensionSha, fixtures, hostStopMatches, installReviewedCompanion, isStockPackage, peMachine, publication, seedReceipt, seederArgs, sha, statuses, validOrigin } from './installed-chrome-reader-contract.mjs';
 
 const [installedRoot, sourceRevision, archiveSha256, companionRevision, companionArchiveSha256, companionExtensionId, invocationId] = process.argv.slice(2);
 const binding = { sourceRevision, archiveSha256, companionRevision, companionArchiveSha256, companionExtensionId, invocationId };
@@ -26,6 +27,15 @@ function observe(check, status) {
 }
 function stop(check, reason, status = 'INCOMPLETE') { observe(check,status); result.reason = reason; throw new Error('vector stopped'); }
 function pass(check) { observe(check,'PASS'); }
+function recordAttachment(stage, state) {
+  if (!result.attachmentProbe) return;
+  result.attachmentProbe[stage] = state;
+  report({schema:'installed-chrome-reader-attachment-v1',attachmentProbe:result.attachmentProbe});
+}
+function stopAttachment(stage, check, reason, status = 'INCOMPLETE') {
+  recordAttachment(stage,reason);
+  stop(check,reason,status);
+}
 function assert(value, check) { if (!value) stop(check, null, 'FAIL'); }
 const missing = async path => !(await lstat(path).then(() => true, error => { if (error.code !== 'ENOENT') throw error; return false; }));
 
@@ -43,7 +53,8 @@ function invoke(file, args, input, timeout = 30_000) {
     return out;
   }).finally(() => { clearTimeout(timer); children.delete(child); });
   completion.catch(() => {});
-  return { completion, result: () => completion.then(JSON.parse), waiting: marker => poll(() => err.includes(marker)) };
+  return { completion, result: () => completion.then(JSON.parse),
+    listingListener: () => poll(() => approvedListenerState(err,child.exitCode !== null || child.signalCode !== null)) };
 }
 
 async function poll(observe, milliseconds = 6000) {
@@ -183,12 +194,17 @@ async function run() {
     ownsProfile = true;
     if (config.seeder !== undefined) {
       phase = 'attachment';
+      result.attachmentProbe = Object.fromEntries(
+        ['seed','reference','review','grant','listener','popup','response'].map(stage => [stage,'not_run']));
+      recordAttachment('seed','checking');
       const seeder = await pinned(temp,config.seeder).catch(() => null);
-      if (!seeder) stop(phase,'seeder_unavailable');
+      if (!seeder) stopAttachment('seed',phase,'seeder_unavailable');
       const seedOutput = await invoke(seeder,seederArgs).completion.catch(() => null);
       if (!await missing(profile)) profileWitness = await directoryIdentity(local,profile);
-      if (!seedOutput || !profileWitness) stop(phase,'seeder_unavailable');
-      try { refs = seedReceipt(seedOutput,data); } catch { stop(phase,'seeder_unavailable'); }
+      if (!seedOutput || !profileWitness) stopAttachment('seed',phase,'seeder_unavailable');
+      try { refs = seedReceipt(seedOutput,data); }
+      catch { stopAttachment('seed',phase,'seed_receipt_mismatch','FAIL'); }
+      recordAttachment('seed','matched');
     }
     phase = 'pairing';
     const paired = (await cli('browser-session','pair',extension.id).result()).status === 'paired';
@@ -216,86 +232,118 @@ async function run() {
     }
     pass(phase);
     phase = 'attachment';
-    if (!refs) stop(phase,'seeder_unavailable');
+    if (!refs) stopAttachment('seed',phase,'seeder_unavailable');
     const campaign = (verb, body) => invoke(join(installedRoot,'kareero-cli.exe'),['campaign',verb],{version:1,...body}).result();
     const source = ref => { const { goalId, ...sourceRef } = ref; return campaign('posting',sourceRef); };
-    const original = await Promise.all(refs.map(source));
-    assert(original.every((row,index) => row.status === 'requires_companion' && row.sourceUrl === data[index].citation && row.verificationId === refs[index].verificationId),phase);
+    recordAttachment('reference','checking');
+    const original = await Promise.all(refs.map(source)).catch(() => null);
+    if (!original) stopAttachment('reference',phase,'posting_unavailable');
+    for (const [index,row] of original.entries()) {
+      const problem = postingProblem(row,data[index],refs[index]);
+      if (problem) stopAttachment('reference',phase,problem,'FAIL');
+    }
+    recordAttachment('reference','matched');
     const permit = async origin => {
       const worker = (await extension.workers())[0];
       return worker?.evaluate(scope => chrome.permissions.contains({ origins:[scope + '/*'] }), origin);
     };
     const popup = async () => {
+      recordAttachment('popup','checking');
       let existingTargets;
       if (hostTab) {
         const reason = await observeHostChannelTab(hostTab, result.foregroundTab);
-        if (reason) stop(phase, reason);
+        if (reason) {
+          recordAttachment('popup','tab_recheck_failed');
+          stop(phase,reason);
+        }
         try {
           existingTargets = new Set(browser.targets());
         } catch {
-          stop(phase, 'popup_target_inventory_failed');
+          stopAttachment('popup',phase,'popup_target_inventory_failed');
         }
-      } else if (!await focused()) stop(phase,'focus_unavailable');
+      } else if (!await focused()) stopAttachment('popup',phase,'popup_focus_unavailable');
       const target = browser.waitForTarget(item => item.type() === 'page' && item.url() === action.url &&
         (!hostTab || (item.browserContext() === hostTab.context && !existingTargets.has(item))),{timeout:4500});
       target.catch(() => {});
-      const actionFailure = hostTab ? 'toolbar_action_failed' : 'focus_unavailable';
-      const popupFailure = hostTab ? 'popup_target_unavailable' : 'focus_unavailable';
-      if (!extension.triggerAction) stop(phase, actionFailure);
-      await extension.triggerAction(start).catch(() => stop(phase, actionFailure));
+      if (!extension.triggerAction) stopAttachment('popup',phase,'toolbar_action_failed');
+      await extension.triggerAction(start).catch(() => stopAttachment('popup',phase,'toolbar_action_failed'));
       const match = await target.catch(() => null);
-      if (!match) stop(phase, popupFailure);
+      if (!match) stopAttachment('popup',phase,'popup_target_unavailable');
       const page = await match.asPage().catch(() => null);
-      if (!page) stop(phase, popupFailure);
+      if (!page) stopAttachment('popup',phase,'popup_target_unavailable');
       page.setDefaultTimeout(7500);
+      recordAttachment('popup','opened');
       return page;
     };
-    const click = async (page, selector, reason) => {
+    const click = async (page, selector, reason, attachmentStage) => {
       const deadline = new AbortController();
       try {
         await Promise.race([
           page.click(selector),
-          delay(7500, undefined, { signal:deadline.signal }).then(() => stop(phase,reason)),
+          delay(7500, undefined, { signal:deadline.signal }).then(() => { throw new Error('popup click deadline'); }),
         ]);
+      } catch {
+        if (attachmentStage) stopAttachment(attachmentStage,phase,reason);
+        else stop(phase,reason);
       } finally { deadline.abort(); }
     };
     const arm = async index => {
       const reference = refs[index], expiresAt = Math.floor(Date.now()/1000)+75, grantId = randomUUID(), readId = randomUUID();
-      const review = await campaign('review-auto-companion-read',{reference,expiresAt});
-      assert(review.status === 'review' && review.origin === config.origin && review.displayUrl === data[index].display && review.navigationBudget === 1 && digest(review.reviewDigest) && equalReference(review.reference,reference),phase);
-      const grant = await campaign('authorize-auto-companion-read',{reference,expiresAt,grantId,reviewDigest:review.reviewDigest});
-      assert(grant.grantId === grantId && grant.revision === 1 && grant.state === 'active' && grant.readId === null && grant.navigationBudget === 1 && equalReference(grant.reference,reference),phase);
+      recordAttachment('review','checking');
+      const review = await campaign('review-auto-companion-read',{reference,expiresAt}).catch(() => null);
+      if (!review) stopAttachment('review',phase,'review_unavailable');
+      const invalidReview = reviewProblem(review,data[index],config.origin,reference);
+      if (invalidReview) stopAttachment('review',phase,invalidReview,'FAIL');
+      recordAttachment('review','matched');
+
+      recordAttachment('grant','checking');
+      const grant = await campaign('authorize-auto-companion-read',{reference,expiresAt,grantId,reviewDigest:review.reviewDigest}).catch(() => null);
+      if (!grant) stopAttachment('grant',phase,'grant_unavailable');
+      const invalidGrant = grantProblem(grant,grantId,reference);
+      if (invalidGrant) stopAttachment('grant',phase,invalidGrant,'FAIL');
+      recordAttachment('grant','matched');
+
+      recordAttachment('listener','checking');
       const child = invoke(join(installedRoot,'kareero-cli.exe'),['browser-session','read-approved'],{version:1,reference,grantId,expectedGrantRevision:1,readId},24_000);
-      assert(await child.waiting('Waiting for Open approved page in the paired Companion.'),phase);
+      const listener = await child.listingListener();
+      if (listener !== 'ready') stopAttachment('listener',phase,listener ?? 'listener_unobserved',
+        listener === 'wrong_listener_mode' ? 'FAIL' : 'INCOMPLETE');
+      recordAttachment('listener','ready');
       return { child,reference,grantId,readId };
     };
     const began = await arm(0);
     let view = await popup();
+    const readPopupPermission = () => view.evaluate(origin => chrome.permissions.contains({ origins:[origin + '/*'] }),config.origin)
+      .catch(() => undefined);
     const requireNoSitePermission = async () => {
-      const permitted = await view.evaluate(origin => chrome.permissions.contains({ origins:[origin + '/*'] }),config.origin)
-        .catch(() => undefined);
-      if (typeof permitted !== 'boolean') stop(phase,'prompt_unavailable');
-      assert(!permitted,phase);
+      const permitted = await readPopupPermission();
+      if (typeof permitted !== 'boolean') stop(phase,'site_permission_unobserved');
+      if (permitted) stop(phase,'site_permission_present','FAIL');
       return permitted;
     };
     const requirePopupFocus = async () => {
       if (!await view.evaluate(() => document.hasFocus() && document.visibilityState === 'visible').catch(() => false)) {
+        if (phase === 'attachment') stopAttachment('popup',phase,'popup_focus_unavailable');
         stop(phase,'focus_unavailable');
       }
     };
     if (hostChannelOnly) {
-      await requireNoSitePermission();
+      const permissionBefore = await readPopupPermission();
+      if (typeof permissionBefore !== 'boolean') stopAttachment('popup',phase,'site_permission_unobserved');
+      if (permissionBefore) stopAttachment('popup',phase,'site_permission_present','FAIL');
       await requirePopupFocus();
     }
-    await click(view,'#approved-read','focus_unavailable');
-    if (!await view.waitForSelector('#allow-origin',{visible:true,timeout:5000}).catch(() => null)) {
-      const message = await view.$eval('#status',node => node.textContent).catch(() => '');
-      assert(!/^(?:Kareero browser session unavailable|No active Kareero browser session)/.test(message),phase);
-      stop(phase,'prompt_unavailable');
+    recordAttachment('response','checking');
+    await click(view,'#approved-read','popup_action_failed','response');
+    const offerVisible = !!await view.waitForSelector('#allow-origin',{visible:true,timeout:5000}).catch(() => null);
+    const offerText = await view.$eval('#status',node => node.textContent).catch(() => null);
+    const permissionAfter = hostChannelOnly ? await readPopupPermission() : false;
+    const invalidOffer = popupOfferProblem(offerVisible,offerText,config.origin,permissionAfter);
+    if (invalidOffer) {
+      const incomplete = invalidOffer === 'popup_offer_unobserved' || invalidOffer === 'site_permission_unobserved';
+      stopAttachment('response',phase,invalidOffer,incomplete ? 'INCOMPLETE' : 'FAIL');
     }
-    const offerText = await view.$eval('#status',node => node.textContent);
-    if (hostChannelOnly) assert(hostOfferMatches(offerText,config.origin,await requireNoSitePermission()),phase);
-    else assert(offerText === 'Kareero requests read access to ' + config.origin + '.',phase);
+    recordAttachment('response','offer_matched');
     pass(phase);
     phase = 'deniedAccess';
     if (hostChannelOnly) {

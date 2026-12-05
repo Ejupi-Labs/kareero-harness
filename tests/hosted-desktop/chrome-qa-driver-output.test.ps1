@@ -229,6 +229,25 @@ try {
   Assert-QA ((Get-ChromeQaOutcome $result 'PASS' 'PASS') -ceq 'FAIL') 'An observed cleanup failure must also take precedence.'
   Write-Output 'PASS an explicit cleanup failure also survives the watchdog'
 
+  $attachment = @{seed='matched'; reference='matched'; review='matched'; grant='matched';
+                  listener='checking'; popup='not_run'; response='not_run'}
+  $foreignScope = $binding.Clone(); $foreignScope.invocationId = [guid]::NewGuid().ToString()
+  $foreignAttachment = $attachment.Clone(); $foreignAttachment.listener = 'ready'
+  $badAttachment = $attachment.Clone(); $badAttachment.listener = 'private unbounded text'
+  $observations = @(
+    @{schema='installed-chrome-reader-attachment-v1'; binding=$binding;
+      attachmentProbe=($attachment + @{requestId='synthetic unused field'})},
+    @{schema='installed-chrome-reader-attachment-v1'; binding=$foreignScope; attachmentProbe=$foreignAttachment},
+    @{schema='installed-chrome-reader-attachment-v1'; binding=$binding; attachmentProbe=$badAttachment}
+  )
+  $lines = ($observations | ForEach-Object { ConvertTo-Json -InputObject $_ -Compress }) -join "`n"
+  $result = Read-ChromeQaDriverOutput ($lines + "`n") $binding $true
+  $actual = $result['attachmentProbe']
+  Assert-QA ($result['reason'] -ceq 'driver_timeout' -and $actual.get_Count() -eq $attachment.get_Count() -and
+    $actual['grant'] -ceq 'matched' -and $actual['listener'] -ceq 'checking' -and $actual['popup'] -ceq 'not_run') `
+    'A watchdog stall must preserve only the typed attachment observations from the current invocation.'
+  Write-Output 'PASS typed attachment progress survives the watchdog and ignores invalid or foreign records'
+
   foreach ($case in @('empty-map', 'unknown-status', 'shadow-map', 'duplicate-check')) {
     Assert-Rejected { Invoke-ChromeQaDriver -Node $node -Driver $driver -InstalledRoot $case @pins -TimeoutMilliseconds 5000 } `
       'Chrome driver did not produce a valid final receipt.'
