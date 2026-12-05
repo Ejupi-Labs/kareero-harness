@@ -43,3 +43,22 @@ An agent can propose exact citation locations in the named observation using the
 - Reopen the local store and recover the same assessment, native identities, reasons and citations. Show that each quote resolves to the exact cited version. Replay the same request and reject reuse with changed input. Test a historical receipt without text and a truncated or unrecognized requirement section.
 - Exercise adjusted or foreign spans, an injected page instruction, a caller-inferred value, an unselected fact, conflicting evidence, and a selected fact changed after assessment. None can create an eligible handoff on their own. Reopen through the safe verification view and check that raw HTML, the complete projected text and contact hints stay private.
 - Exercise both unknown-evidence policies, expired or changed revision and newer observation. Show that a surviving eligible handoff contains the expected native IDs and only selected fact revisions. Confirm document or claim intake refuses a held, skipped or stale decision. Verify the covered boundaries with synthetic in-process adapters and local stores.
+
+### Reopen an advisory JobPosting assessment
+
+A campaign can assess the retained normalized text of its own admitted,
+verified JSON-LD JobPosting without another source request. Rejoin the goal,
+campaign, revision, completed discovery operation and single verification
+receipt. The URL-only observation must agree with that receipt's exact citation,
+fetched document when recorded, observation identity, title, time and digests.
+It has no verified employer identity or application destination. A source
+assertion does not supply either. Record unverified publication identity even
+when the text meets the matching criteria, then apply the reviewed choice to
+hold or skip. The result cannot enter the eligible shortlist or be adopted for
+a packet.
+
+Exercise normal verification followed by assessment from a reopened store.
+Prove zero additional source or model requests, refusal of a foreign goal and
+conflicting evidence, and no eligibility or adoption from the weak identity.
+Retain existing behavior for confirmed ATS observations and paired-browser
+evidence.
