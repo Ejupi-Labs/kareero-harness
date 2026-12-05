@@ -47,3 +47,13 @@ An individual Gmail claim, a delegated Gmail claim, and the Companion placement,
 The lock order at admission is the existing campaign reservation, then the goal transaction, then the final facts snapshot. Document and eligibility checks finish before that final snapshot starts. Its callback performs the comparison and the goal commit, and does not open a second connection to the profile. The bytes authorized by the check remain the bytes for placement or dispatch. Public account verification happens before admission and provider or browser I/O after release.
 
 Exercise a fact revision changed between preparation and commit, and a competing fact writer during commit. Check rollback of the complete application transaction on stale facts and preservation of the accepted snapshot after commit. Verify original-only admission without creating a career profile store.
+
+### Recover a committed material review
+
+The desktop creates one UUID for each explicit preparation of a document. The optional operationId in the request binds the immutable operation before the first reply. An exact native replay can return the existing review after eligibility expires or the selected facts change. A different request using the same ID is refused. Records created before operationId was available keep their existing digests and remain readable.
+
+After an unconfirmed reply, the desktop keeps the original request and uses the existing goal-scoped list command with that operation ID and a null cursor to check it. It compares the retained request and operation with the actual response. This passive check creates no review, save permission, document or submission. An absent observation remains unconfirmed. Starting a new review and saving a reviewed document retain their ordinary current-evidence checks.
+
+From the goal detail, the user can open document review history using only that goal's identifier, including when there are no eligible vacancies or current fact and document lists are unavailable. History is paged and shows the retained opportunity, official publication identity, operation identifier, reviewed text, recorded sources, and the saved document version when present. Its rows and detail view are read-only. The same record can be found after reopening the goal. Responses for other goals and malformed or conflicting operations are not shown.
+
+An unavailable document store does not erase the recorded review text or its sources. Until custody confirms the exact saved version, a previously attempted save is shown as unconfirmed and its document field remains empty. Reading history does not relax validation of the stored review or DOCX digest.
