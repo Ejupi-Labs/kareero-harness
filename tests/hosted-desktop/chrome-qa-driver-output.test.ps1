@@ -93,9 +93,15 @@ if (mode === 'measured-exit' || mode === 'measured-stall') {
     browser: {version:'Chrome/151.0.7922.47', architecture:'x64', extra:'synthetic unused field'},
     companion: {revision:companionRevision, archiveSha256:companionArchiveSha256, archiveVersion:'0.1.0',
       loadedVersion:'0.1.0', loadedExtensionId:companionExtensionId, extra:'synthetic unused field'},
+    foregroundTab: {inventory:'pages_failed', selection:'existing', identity:'matched', visibility:'visible',
+      focus:'focused', targetId:'synthetic unused field'},
     fixtureSha256: {'QA-101':'f'.repeat(64), 'QA-102':'1'.repeat(64), 'QA-999':'9'.repeat(64)},
     unrelated: 'synthetic unused field',
   });
+}
+if (mode === 'invalid-tab-measurement') {
+  final(checks, {foregroundTab:{inventory:'pages_ok',selection:'existing',identity:'matched',
+    visibility:'visible',focus:'unexpected evidence'}});
 }
 if (mode === 'two-nodes') {
   const first = basename(dirname(process.execPath)) === 'first-node';
@@ -133,12 +139,17 @@ try {
   }
   Write-Output 'PASS exit 17 preserves the checkpoint and fails the replay'
 
+  $invalidTab = Invoke-ChromeQaDriver -Node $node -Driver $driver -InstalledRoot 'invalid-tab-measurement' @pins -TimeoutMilliseconds 5000
+  Assert-QA (!$invalidTab.Contains('foregroundTab')) 'An invalid foreground measurement must be withheld.'
+  Write-Output 'PASS invalid foreground measurement withheld'
   $normal = Invoke-ChromeQaDriver -Node $node -Driver $driver -InstalledRoot 'measured-exit' @pins -TimeoutMilliseconds 5000
   $stalled = Invoke-ChromeQaDriver -Node $node -Driver $driver -InstalledRoot 'measured-stall' @pins -TimeoutMilliseconds 1800
   $expectedMeasurements = @{
     browser = @{version = 'Chrome/151.0.7922.47'; architecture = 'x64'}
     companion = @{revision = $pins.CompanionRevision; archiveSha256 = $pins.CompanionArchiveSha256;
                   archiveVersion = '0.1.0'; loadedVersion = '0.1.0'; loadedExtensionId = $pins.CompanionExtensionId}
+    foregroundTab = @{inventory = 'pages_failed'; selection = 'existing'; identity = 'matched';
+                      visibility = 'visible'; focus = 'focused'}
     fixtureSha256 = @{'QA-101' = 'f' * 64; 'QA-102' = '1' * 64}
   }
   foreach ($candidate in @($normal, $stalled)) {

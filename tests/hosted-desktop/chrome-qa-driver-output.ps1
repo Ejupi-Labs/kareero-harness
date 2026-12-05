@@ -53,6 +53,13 @@ function Copy-ChromeQaDriverMeasurements($Final, $Binding, $Receipt) {
       archiveVersion = $version
       loadedVersion = $version
     }
+    foregroundTab = @{
+      inventory = '\A(?:pages_ok|pages_failed)\z'
+      selection = '\A(?:not_run|existing|created)\z'
+      identity = '\A(?:not_run|matched|invalid)\z'
+      visibility = '\A(?:not_run|visible|hidden)\z'
+      focus = '\A(?:not_run|focused|unfocused)\z'
+    }
     fixtureSha256 = @{ 'QA-101' = $sha256; 'QA-102' = $sha256 }
   }
   foreach ($group in $allowed.GetEnumerator()) {

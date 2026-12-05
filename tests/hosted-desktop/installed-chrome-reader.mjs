@@ -9,6 +9,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { openHostChannelTab, observeHostChannelTab } from './chrome-qa-host-tab.mjs';
 import { actionPopup, chromeQualification, digest, equalReference, extensionId, extensionRevision, extensionSha, fixtures, hostOfferMatches, hostStopMatches, installReviewedCompanion, isStockPackage, peMachine, publication, seedReceipt, seederArgs, sha, statuses, validOrigin } from './installed-chrome-reader-contract.mjs';
 
 const [installedRoot, sourceRevision, archiveSha256, companionRevision, companionArchiveSha256, companionExtensionId, invocationId] = process.argv.slice(2);
@@ -199,16 +200,20 @@ async function run() {
     pass(phase);
     if (pairingOnly) return;
     phase = 'foreground';
-    const start = (await browser.pages())[0] ?? await browser.newPage();
+    let start, hostTab;
     const focused = () => start.evaluate(() => document.hasFocus() && document.visibilityState === 'visible').catch(() => false);
     if (hostChannelOnly) {
-      if (start.url() !== 'about:blank') stop(phase,'focus_unavailable');
-      await start.bringToFront().catch(() => stop(phase,'focus_unavailable'));
+      const opened = await openHostChannelTab(browser);
+      result.foregroundTab = opened.evidence;
+      if (!opened.tab) stop(phase, opened.reason);
+      hostTab = opened.tab;
+      start = hostTab.page;
     } else {
+      start = (await browser.pages())[0] ?? await browser.newPage();
       const loaded = await start.goto(config.origin + '/qa/start',{ timeout: 8000, waitUntil:'domcontentloaded' }).catch(() => null);
       if (loaded?.status() !== 200 || start.url() !== config.origin + '/qa/start') stop(phase,'fixture_unavailable');
+      if (!await focused()) stop(phase,'focus_unavailable');
     }
-    if (!await focused()) stop(phase,'focus_unavailable');
     pass(phase);
     phase = 'attachment';
     if (!refs) stop(phase,'seeder_unavailable');
@@ -221,15 +226,27 @@ async function run() {
       return worker?.evaluate(scope => chrome.permissions.contains({ origins:[scope + '/*'] }), origin);
     };
     const popup = async () => {
-      if (!await focused()) stop(phase,'focus_unavailable');
-      const target = browser.waitForTarget(item => item.type() === 'page' && item.url() === action.url,{timeout:4500});
+      let existingTargets;
+      if (hostTab) {
+        const reason = await observeHostChannelTab(hostTab, result.foregroundTab);
+        if (reason) stop(phase, reason);
+        try {
+          existingTargets = new Set(browser.targets());
+        } catch {
+          stop(phase, 'popup_target_inventory_failed');
+        }
+      } else if (!await focused()) stop(phase,'focus_unavailable');
+      const target = browser.waitForTarget(item => item.type() === 'page' && item.url() === action.url &&
+        (!hostTab || (item.browserContext() === hostTab.context && !existingTargets.has(item))),{timeout:4500});
       target.catch(() => {});
-      if (!extension.triggerAction) stop(phase,'focus_unavailable');
-      await extension.triggerAction(start).catch(() => stop(phase,'focus_unavailable'));
+      const actionFailure = hostTab ? 'toolbar_action_failed' : 'focus_unavailable';
+      const popupFailure = hostTab ? 'popup_target_unavailable' : 'focus_unavailable';
+      if (!extension.triggerAction) stop(phase, actionFailure);
+      await extension.triggerAction(start).catch(() => stop(phase, actionFailure));
       const match = await target.catch(() => null);
-      if (!match) stop(phase,'focus_unavailable');
+      if (!match) stop(phase, popupFailure);
       const page = await match.asPage().catch(() => null);
-      if (!page) stop(phase,'focus_unavailable');
+      if (!page) stop(phase, popupFailure);
       page.setDefaultTimeout(7500);
       return page;
     };
