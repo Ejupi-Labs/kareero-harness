@@ -1,0 +1,7 @@
+# Installed archive replay for the stock Companion reader
+
+Replay the verified stock Windows ARM64 package through the established archive-browser carrier. Select the reviewed stock Companion package and the two exact local workshop fixtures. The product and Companion stay pinned independently. Check the original ZIP and installed program identity. Build only the fixture seeder from the QA checkout's Rust libtest, using the stock source as its public parent. Leave the normal product build and installer unchanged.
+
+Use only the synthetic HTTPS fixture on workshop.example, resolved to loopback in the disposable Chrome for Testing profile. The existing bounded fixture issuer installation and removal must use ordinary TLS validation. Leave permission and focus checks enabled. Await the real extension installation and distinguish loaded identity, pairing and native attachment. Use the normal approved-read control and permit only the two exact synthetic references. Verify there were no requests to application actions. Preserve any measured stages, timeout reason and cleanup. An inaccessible control or failed fixture trust is incomplete.
+
+Verify the QA source pins, Companion ZIP SHA-256 from the public source package recipe, native seeder source and the pinned browser inputs. Run Node input and receipt tests, PowerShell watchdog tests and action lint before selecting the single hosted archive replay.
