@@ -1,0 +1,446 @@
+name: Historical desktop replays
+
+on:
+  workflow_dispatch:
+    inputs:
+      check:
+        description: Historical desktop check to run
+        type: choice
+        required: true
+        options:
+          - guided-arm64
+          - native-arm64
+          - seeded-arm64
+          - webdriver-x64
+          - macos-installed
+          - macos-keychain
+          - linux-recovery-x64
+          - linux-recovery-arm64
+          - windows-installed-data
+          - offline-observations
+
+permissions:
+  contents: read
+
+env:
+  KAREERO_HISTORICAL_CHECK: ${{ inputs.check }}
+
+jobs:
+  guided-arm64:
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.run_attempt == 1 && inputs.check == 'guided-arm64'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 55
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      RUSTUP_TOOLCHAIN: 1.96.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Install native build and desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential curl pkg-config \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf \
+            libgl1-mesa-dri xvfb xauth xdotool x11-utils dbus-x11 bubblewrap xdg-dbus-proxy \
+            openbox iproute2 tini libglib2.0-bin gsettings-desktop-schemas at-spi2-core python3-gi gir1.2-atspi-2.0
+          rustup toolchain install 1.96.0 --profile minimal
+      - name: Verify the observation seams
+        run: python3 -B -m unittest discover -s tests/linux-guided-model -p '*_test.py'
+      - name: Observe one guided search on the installed desktop
+        run: bash tests/linux-guided-model/qualify.sh
+
+  native-arm64:
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.run_attempt == 1 && inputs.check == 'native-arm64'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 55
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      RUSTUP_TOOLCHAIN: 1.96.0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential curl pkg-config \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf \
+            iproute2 tini
+          rustup toolchain install 1.96.0 --profile minimal
+      - name: Verify the observation seams
+        run: python3 -B -m unittest discover -s tests/linux-guided-model -p '*_test.py'
+      - name: Observe one native guided search and cold read
+        run: bash tests/linux-native-model/qualify.sh
+
+  seeded-arm64:
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.run_attempt == 1 && inputs.check == 'seeded-arm64'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 55
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the reviewed native model result
+        run: |
+          python3 -B tests/linux-guided-model/native_gate.py --check tests/linux-guided-model/native-observation.json
+          cp tests/linux-guided-model/native-observation.json "$RUNNER_TEMP/kareero-native-oracle.json"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Install desktop observation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential curl pkg-config \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf \
+            libgl1-mesa-dri xvfb xauth xdotool x11-utils dbus-x11 bubblewrap xdg-dbus-proxy \
+            openbox iproute2 tini libglib2.0-bin gsettings-desktop-schemas at-spi2-core python3-gi gir1.2-atspi-2.0
+          rustup toolchain install 1.96.0 --profile minimal
+      - name: Verify the observation seams
+        run: python3 -B -m unittest discover -s tests/linux-guided-model -p '*_test.py'
+      - name: Observe the seeded desktop and one real local turn
+        run: bash tests/linux-guided-model/qualify.sh "$RUNNER_TEMP/kareero-native-oracle.json"
+
+  webdriver-x64:
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.run_attempt == 1 && inputs.check == 'webdriver-x64'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 130
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the successful native model observation
+        run: |
+          python3 -B tests/linux-guided-model/native_gate.py --check tests/linux-guided-model/native-observation.json
+          cp tests/linux-guided-model/native-observation.json "$RUNNER_TEMP/kareero-native-oracle.json"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Install Ubuntu x86-64 desktop dependencies
+        timeout-minutes: 70
+        run: |
+          bash tests/linux-webdriver-guided-desktop/provision.sh install
+          bash tests/linux-webdriver-guided-desktop/install-webkit.sh
+          rustup toolchain install 1.96.0 --profile minimal
+      - name: Verify the observation seams
+        timeout-minutes: 1
+        run: |
+          python3 -B -m unittest discover -s tests/linux-guided-model -p '*_test.py'
+          PYTHONPATH=tests/linux-guided-model python3 -B -m unittest discover -s tests/linux-webdriver-guided-desktop -p '*_test.py'
+      - name: Build the pinned desktop once
+        timeout-minutes: 30
+        run: bash tests/linux-webdriver-guided-desktop/qualify.sh build "$RUNNER_TEMP/kareero-native-oracle.json"
+      - name: Check the interface before one live guided search
+        timeout-minutes: 25
+        run: bash tests/linux-webdriver-guided-desktop/qualify.sh observe "$RUNNER_TEMP/kareero-native-oracle.json"
+      - name: Close the private WebDriver scope
+        if: always()
+        timeout-minutes: 2
+        run: bash tests/linux-webdriver-guided-desktop/qualify.sh cleanup
+
+  macos-installed:
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.run_attempt == 1 && inputs.check == 'macos-installed'
+    runs-on: macos-15
+    timeout-minutes: 100
+    env:
+      EARLIER_REVISION: 5d12b0439c704991ef7956d3885c5d006e4016b6
+      LATER_REVISION: 1b06804484e7780fda3b1eec87959176db0f46c7
+      RUSTUP_TOOLCHAIN: 1.96.0
+      CARGO_BUILD_JOBS: '2'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 90ee5dbdc7ce04388cf1951081903698d03aa3e2
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the disposable console session
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 90ee5dbdc7ce04388cf1951081903698d03aa3e2
+          test "$(git rev-parse 'HEAD^{tree}')" = f5d76a6778c511514366c7d6a04cdbb9a5b615f0
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(id -u)" != 0
+          python3 -m unittest discover -s tests/desktop-distribution -p 'test_*.py'
+          test "$(stat -f %u /dev/console)" = "$(id -u)"
+          for path in "$HOME/Applications/Kareero.app" "$HOME/Library/Application Support/com.ejupilabs.kareero"; do
+            test ! -e "$path" && test ! -L "$path" || exit 1
+          done
+          swiftc tests/desktop-distribution/installed_window.swift -o "$RUNNER_TEMP/installed-window-check"
+          "$RUNNER_TEMP/installed-window-check" ready "$HOME/Applications/Kareero.app"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Prepare the locked toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Build exact bundles and exercise installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EARLIER_REVISION" =~ ^[0-9a-f]{40}$ && "$LATER_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          git cat-file -e "$EARLIER_REVISION^{commit}"
+          git merge-base --is-ancestor "$LATER_REVISION" HEAD
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/kareero-cargo"
+          build_bundle() {
+            local revision=$1
+            local folder=$2
+            git worktree add --detach "$RUNNER_TEMP/$folder-source" "$revision"
+            python3 tools/distribution/package_unix.py \
+              --product "$RUNNER_TEMP/$folder-source" --output "$RUNNER_TEMP/$folder-package" \
+              | tee "$RUNNER_TEMP/$folder-build.log"
+            tail -n 1 "$RUNNER_TEMP/$folder-build.log" > "$RUNNER_TEMP/$folder-receipt.json"
+          }
+          build_bundle "$EARLIER_REVISION" earlier
+          build_bundle "$LATER_REVISION" later
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]).resolve()
+          command = [sys.executable, "tests/desktop-distribution/macos_installed.py"]
+          for stage in ("earlier", "later"):
+              receipt = json.loads((root / f"{stage}-receipt.json").read_text())
+              archive = Path(receipt["package"]).resolve(strict=True)
+              if (receipt["product"] != os.environ[f"{stage.upper()}_REVISION"]
+                      or archive.parent != root / f"{stage}-package"
+                      or archive.suffix != ".zip" or archive.stat().st_size != receipt["bytes"]):
+                  raise ValueError(f"{stage} package does not match the builder receipt")
+              command.extend([f"--{stage}", str(archive), f"--{stage}-sha256", receipt["sha256"]])
+          subprocess.run(command, check=True)
+          PY
+          test ! -e "$HOME/Applications/Kareero.app" && test ! -L "$HOME/Applications/Kareero.app"
+          "$RUNNER_TEMP/installed-window-check" ready "$HOME/Applications/Kareero.app"
+          printf '%s\n' 'Owned installed app absent and native session ready after handback.'
+
+  macos-keychain:
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.run_attempt == 1 && inputs.check == 'macos-keychain'
+    runs-on: macos-26
+    timeout-minutes: 100
+    env:
+      EARLIER_REVISION: 5d12b0439c704991ef7956d3885c5d006e4016b6
+      EARLIER_PACKAGER_REVISION: af775fe79dfbf81e37c9221dc6b6072d82ac5236
+      LATER_REVISION: 6d5ab9f82c295ea286f0691b6e0643a9821450a4
+      RUSTUP_TOOLCHAIN: 1.96.0
+      CARGO_BUILD_JOBS: '2'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the disposable console session
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$LATER_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse 'a062bd5b91319fc72cf10d48616b008bbe0c32ae^{tree}')" = b152b088140f8f0c769939fcaeb454467331db7d
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(id -u)" != 0
+          sw_vers
+          uname -m
+          python3 -m unittest discover -s tests/installed-apple-silicon -p 'test_*.py'
+          test "$(stat -f %u /dev/console)" = "$(id -u)"
+          for path in "$HOME/Applications/Kareero.app" "$HOME/Library/Application Support/com.ejupilabs.kareero"; do
+            test ! -e "$path" && test ! -L "$path" || exit 1
+          done
+          swiftc tests/installed-apple-silicon/installed_window.swift -o "$RUNNER_TEMP/installed-window-check"
+          "$RUNNER_TEMP/installed-window-check" ready "$HOME/Applications/Kareero.app"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Prepare the locked toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Build exact bundles and exercise installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EARLIER_REVISION" =~ ^[0-9a-f]{40}$ && "$LATER_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          git cat-file -e "$EARLIER_REVISION^{commit}"
+          git cat-file -e "$EARLIER_PACKAGER_REVISION^{commit}"
+          git merge-base --is-ancestor "$LATER_REVISION" HEAD
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/kareero-cargo"
+          git worktree add --detach "$RUNNER_TEMP/earlier-packager" "$EARLIER_PACKAGER_REVISION"
+          build_bundle() {
+            local revision=$1
+            local folder=$2
+            local packager=$3
+            git worktree add --detach "$RUNNER_TEMP/$folder-source" "$revision"
+            python3 "$packager" \
+              --product "$RUNNER_TEMP/$folder-source" --output "$RUNNER_TEMP/$folder-package" \
+              | tee "$RUNNER_TEMP/$folder-build.log"
+            tail -n 1 "$RUNNER_TEMP/$folder-build.log" > "$RUNNER_TEMP/$folder-receipt.json"
+          }
+          build_bundle "$EARLIER_REVISION" earlier "$RUNNER_TEMP/earlier-packager/tools/distribution/package_unix.py"
+          git worktree add --detach "$RUNNER_TEMP/later-source" "$LATER_REVISION"
+          python3 "$RUNNER_TEMP/later-source/tools/distribution/package_unix.py" \
+            --product "$RUNNER_TEMP/later-source" --output "$RUNNER_TEMP/later-package" \
+            | tee "$RUNNER_TEMP/later-build.log"
+          tail -n 1 "$RUNNER_TEMP/later-build.log" > "$RUNNER_TEMP/later-receipt.json"
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess, sys
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]).resolve()
+          verifier = Path("tests/installed-apple-silicon/installed_connection_secret.py").resolve(strict=True)
+          if hashlib.sha256(verifier.read_bytes()).hexdigest() != "7f874fb1cc37220a9132d855a5b4cf77c8f019b0d871739a20a9d91027c38b75":
+              raise SystemExit("Reviewed verifier identity unavailable.")
+          print("Secure-entry verifier: e16129e134ab2acf11127d4aa8361cb95b0fa434", flush=True)
+          command = [sys.executable, "tests/installed-apple-silicon/macos_installed.py", "--helper-verifier", str(verifier)]
+          for stage in ("earlier", "later"):
+              receipt = json.loads((root / f"{stage}-receipt.json").read_text())
+              archive = Path(receipt["package"]).resolve(strict=True)
+              if (receipt["product"] != os.environ[f"{stage.upper()}_REVISION"]
+                      or archive.parent != root / f"{stage}-package"
+                      or archive.suffix != ".zip" or archive.stat().st_size != receipt["bytes"]):
+                  raise ValueError(f"{stage} package does not match the builder receipt")
+              command.extend([f"--{stage}", str(archive), f"--{stage}-sha256", receipt["sha256"]])
+          if subprocess.run(command, check=False).returncode:
+              raise SystemExit("Installed macOS verification incomplete.")
+          PY
+          test ! -e "$HOME/Applications/Kareero.app" && test ! -L "$HOME/Applications/Kareero.app"
+          "$RUNNER_TEMP/installed-window-check" ready "$HOME/Applications/Kareero.app"
+          printf '%s\n' 'Owned installed app absent and native session ready after handback.'
+
+  linux-installed-recovery:
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.run_attempt == 1 && (inputs.check == 'linux-recovery-x64' || inputs.check == 'linux-recovery-arm64')
+    runs-on: ${{ inputs.check == 'linux-recovery-arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    timeout-minutes: 90
+    env:
+      EARLIER_REVISION: 5d12b0439c704991ef7956d3885c5d006e4016b6
+      LATER_REVISION: d89209adace8bef5b192953571f5c98a33bc076a
+      ARCHITECTURE: ${{ inputs.check == 'linux-recovery-arm64' && 'aarch64' || 'x86_64' }}
+      RUSTUP_TOOLCHAIN: 1.96.0
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - name: Require a fresh native runner
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:26.04
+          test "$(uname -m)" = "$ARCHITECTURE"
+          test "$(id -u)" != 0
+      - name: Check out the package verifier
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: verifier
+          persist-credentials: false
+      - name: Check out the earlier release
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.EARLIER_REVISION }}
+          path: earlier
+          persist-credentials: false
+      - name: Check out the updated release
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.LATER_REVISION }}
+          path: later
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Verify the selected revisions and install build and desktop dependencies
+        run: |
+          set -euo pipefail
+          test "$(git -C verifier rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C earlier rev-parse HEAD)" = "$EARLIER_REVISION"
+          test "$(git -C later rev-parse HEAD)" = "$LATER_REVISION"
+          test "$(git -C earlier rev-parse 'HEAD^{tree}')" = 32d79e1992e54663bca45beb39b166fe0a3cebd0
+          test "$(git -C later rev-parse 'HEAD^{tree}')" = d05b8d86be7fc6c2dcb65436538500ba667c90e2
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev libglib2.0-bin dbus-daemon desktop-file-utils xvfb xauth x11-utils libxres1 openbox wmctrl
+          rustup toolchain install 1.96.0 --profile minimal
+          python3 -B -m unittest discover -s verifier/tests/historical-desktop/linux-recovery/desktop-distribution -p 'test_*.py' -v
+      - name: Build both current-user distributions
+        run: |
+          set -euo pipefail
+          for release in earlier later; do
+            export CARGO_TARGET_DIR="$RUNNER_TEMP/$release-cargo-target"
+            python3 -B "$release/tools/distribution/package_unix.py" --product "$release" --output "$RUNNER_TEMP/packages" | tee "$RUNNER_TEMP/$release-build.log"
+            cargo clean --manifest-path "$release/src-tauri/Cargo.toml" --target-dir "$CARGO_TARGET_DIR"
+          done
+      - name: Install, open the updated desktop and recover the original draft
+        run: |
+          set -euo pipefail
+          python3 -B verifier/tests/historical-desktop/linux-recovery/desktop-distribution/installed_recovery.py \
+            "$RUNNER_TEMP/earlier-build.log" "$RUNNER_TEMP/later-build.log" "$RUNNER_TEMP/packages" \
+            "$EARLIER_REVISION" "$LATER_REVISION" "$ARCHITECTURE"
+
+  windows-installed-data:
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.run_attempt == 1 && inputs.check == 'windows-installed-data'
+    runs-on: windows-11-arm
+    timeout-minutes: 75
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      RUSTUP_TOOLCHAIN: 1.96.0
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - name: Check out the verification source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: verifier
+          persist-credentials: false
+      - name: Check out the earlier release
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 5d12b0439c704991ef7956d3885c5d006e4016b6
+          path: earlier
+          persist-credentials: false
+      - name: Check out its direct successor
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: d89209adace8bef5b192953571f5c98a33bc076a
+          fetch-depth: 2
+          path: later
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Check standard user and CLI data predicates
+        shell: pwsh
+        run: ./verifier/tests/historical-desktop/windows-recovery/tests/windows-distribution/installed-data.test.ps1
+      - name: Install, upgrade and recover the same standard-user draft
+        shell: pwsh
+        run: ./verifier/tests/historical-desktop/windows-recovery/tests/windows-distribution/disposable-user.ps1 -EarlierProduct (Resolve-Path earlier).Path -LaterProduct (Resolve-Path later).Path
+
+  offline-observations:
+    if: github.repository == 'Ejupi-Labs/kareero-harness' && github.run_attempt == 1 && inputs.check == 'offline-observations'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Check startup sampling, the older browser inbox and goal switching
+        run: |
+          python3 -B -m unittest discover -s tests/historical-desktop/startup -p test_logo_samples.py
+          node --test tests/historical-desktop/inbox/paired-popup-witness.seam.mjs tests/linux-desktop/switch-goals.seam.mjs
