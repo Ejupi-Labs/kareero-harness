@@ -428,6 +428,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "campaign-launcher"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "kareero-setup",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "cargo-platform"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2292,20 +2305,25 @@ name = "kareero"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "campaign-launcher",
  "controlled-portal",
  "dirs",
  "dom_query",
  "getrandom 0.4.3",
+ "gtk",
  "http-body-util",
  "hyper",
  "hyper-util",
  "json-patch",
+ "kareero-setup",
  "libc",
  "listing-inbox",
  "panta-source",
  "provider-connections",
+ "raw-window-handle",
  "regex",
  "reqwest",
+ "rfd",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2320,6 +2338,7 @@ dependencies = [
  "uuid",
  "webbrowser",
  "windows-sys 0.61.2",
+ "winreg",
  "zeroize",
  "zip",
 ]
@@ -3344,7 +3363,9 @@ name = "provider-connections"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "copilot-sdk",
+ "html5ever",
  "keyring",
  "reqwest",
  "rpassword",
@@ -3532,6 +3553,29 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams",
  "web-sys",
+]
+
+[[package]]
+name = "rfd"
+version = "0.17.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20dafead71c16a34e1ff357ddefc8afc11e7d51d6d2b9fbd07eaa48e3e540220"
+dependencies = [
+ "block2",
+ "dispatch2",
+ "js-sys",
+ "libc",
+ "log",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "percent-encoding",
+ "raw-window-handle",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

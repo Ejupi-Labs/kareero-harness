@@ -77,6 +77,33 @@ pub async fn list_goal_vacancies(
     local(move || service.list(input)).await
 }
 #[tauri::command]
+pub async fn keep_pending_vacancy_source(
+    app: tauri::AppHandle,
+    state: State<'_, VacancyCommands>,
+    input: KeepPendingInput,
+) -> Result<crate::pending_source_store::PendingSource, VacancyError> {
+    let service = state.service(&app)?;
+    local(move || service.keep_pending_source(input)).await
+}
+#[tauri::command]
+pub async fn list_pending_vacancy_sources(
+    app: tauri::AppHandle,
+    state: State<'_, VacancyCommands>,
+    input: ListInput,
+) -> Result<Vec<crate::pending_source_store::PendingSource>, VacancyError> {
+    let service = state.service(&app)?;
+    local(move || service.list_pending_sources(input)).await
+}
+#[tauri::command]
+pub async fn remove_pending_vacancy_source(
+    app: tauri::AppHandle,
+    state: State<'_, VacancyCommands>,
+    input: PendingSourceInput,
+) -> Result<bool, VacancyError> {
+    let service = state.service(&app)?;
+    local(move || service.remove_pending_source(input)).await
+}
+#[tauri::command]
 pub async fn get_goal_vacancy(
     app: tauri::AppHandle,
     state: State<'_, VacancyCommands>,

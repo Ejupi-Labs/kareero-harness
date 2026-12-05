@@ -491,7 +491,15 @@ fn owned_system_store_recovers_written_slot_without_replacing_it() {
     let exact = run.entry(&row.id);
     assert_eq!(exact.slot, row.pending_slot);
     assert_eq!(exact.attempt_ref, row.attempt_ref);
-    reopened.remove(&row.id, row.revision, &fresh()).unwrap();
+    if let Some(pending) = reopened.remove(&row.id, row.revision, &fresh()).unwrap() {
+        assert_eq!(pending.local_status, LocalStatus::CleanupPending);
+        assert!(
+            reopened
+                .check(&row.id, pending.credential_revision)
+                .unwrap()
+                .is_none()
+        );
+    }
     assert!(
         entry_secret(&reopened.keychain, exact.slot.as_deref().unwrap())
             .unwrap()

@@ -1,3 +1,4 @@
+use super::broker::{Attempt, ClaimRecord, Phase, Purpose};
 use super::inventory::PageRequest;
 use super::types::*;
 use crate::store_file::{StoreFile, directory_exists};
@@ -79,6 +80,7 @@ impl Entry {
 
 pub struct Store {
     database: Connection,
+    version: u32,
     file: StoreFile,
     lease_file: Option<StoreFile>,
     _lease: Option<File>,
@@ -232,13 +234,34 @@ impl Store {
                     COMMIT;",
                 )?;
             }
+            if version <= 1 {
+                database.execute_batch(
+                    "BEGIN IMMEDIATE;
+                    CREATE TABLE credential_attempts(
+                        id TEXT PRIMARY KEY, purpose TEXT NOT NULL, authority_ref TEXT NOT NULL,
+                        origin TEXT NOT NULL, realm TEXT NOT NULL, account TEXT NOT NULL,
+                        holds_registration INTEGER NOT NULL, body TEXT NOT NULL
+                    );
+                    CREATE UNIQUE INDEX credential_registration_identity
+                        ON credential_attempts(origin, realm, account) WHERE holds_registration=1;
+                    CREATE UNIQUE INDEX credential_sign_in_authority
+                        ON credential_attempts(authority_ref) WHERE purpose='sign_in';
+                    CREATE TABLE credential_claims(
+                        action_id TEXT PRIMARY KEY, ready_ref TEXT UNIQUE, attempt_ref TEXT NOT NULL,
+                        operation TEXT NOT NULL, UNIQUE(attempt_ref, operation)
+                    );
+                    PRAGMA user_version=2;
+                    COMMIT;",
+                )?;
+            }
         }
         let version: u32 = database.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version != 1 {
+        if !matches!(version, 1 | 2) {
             return Err(Failure::Unavailable);
         }
         let store = Self {
             database,
+            version,
             file,
             lease_file,
             _lease: lease,
@@ -347,13 +370,19 @@ impl Store {
 
     pub fn save(&mut self, entry: &Entry, mutation: Option<&str>) -> Result<()> {
         self.recheck()?;
-        let body = serde_json::to_string(entry).map_err(|_| Failure::Unavailable)?;
         let tx = self
             .database
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(mutation) = mutation {
             tx.execute("INSERT INTO taken_mutations(id) VALUES (?1)", [mutation])?;
         }
+        Self::write_entry(&tx, entry)?;
+        tx.commit()?;
+        self.recheck()
+    }
+
+    fn write_entry(tx: &rusqlite::Transaction<'_>, entry: &Entry) -> Result<()> {
+        let body = serde_json::to_string(entry).map_err(|_| Failure::Unavailable)?;
         tx.execute(
             "INSERT INTO credentials (id, origin, realm, account, body) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(id) DO UPDATE SET body=excluded.body",
@@ -365,14 +394,199 @@ impl Store {
                 body
             ],
         )?;
+        Ok(())
+    }
+
+    pub fn attempt(&self, reference: &str) -> Result<Option<Attempt>> {
+        self.recheck()?;
+        id(reference)?;
+        if self.version == 1 {
+            return Ok(None);
+        }
+        let body: Option<String> = self
+            .database
+            .query_row(
+                "SELECT body FROM credential_attempts WHERE id=?1",
+                [reference],
+                |row| row.get(0),
+            )
+            .optional()?;
+        self.recheck()?;
+        body.map(|body| {
+            let attempt: Attempt = serde_json::from_str(&body).map_err(|_| Failure::Unavailable)?;
+            attempt.validate().map_err(|_| Failure::Unavailable)?;
+            if attempt.intent.attempt_ref != reference {
+                return Err(Failure::Unavailable);
+            }
+            Ok(attempt)
+        })
+        .transpose()
+    }
+
+    pub fn registration_held(&self, identity: &Identity) -> Result<bool> {
+        self.recheck()?;
+        Ok(self.database.query_row(
+            "SELECT 1 FROM credential_attempts WHERE origin=?1 AND realm=?2 AND account=?3 AND holds_registration=1",
+            params![identity.origin, identity.realm.key(), identity.account], |_| Ok(())
+        ).optional()?.is_some())
+    }
+
+    pub fn sign_in_authority_used(&self, reference: &str) -> Result<bool> {
+        self.recheck()?;
+        Ok(self
+            .database
+            .query_row(
+                "SELECT 1 FROM credential_attempts WHERE purpose='sign_in' AND authority_ref=?1",
+                [reference],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    pub fn save_attempt(
+        &mut self,
+        attempt: &Attempt,
+        entry: Option<&Entry>,
+        claim: Option<ClaimRecord<'_>>,
+    ) -> Result<()> {
+        self.recheck()?;
+        attempt.validate()?;
+        let intent = &attempt.intent;
+        let tx = self
+            .database
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(claim) = claim {
+            let duplicate = tx.query_row(
+                "SELECT 1 FROM credential_claims WHERE action_id=?1 OR ready_ref=?2 OR (attempt_ref=?3 AND operation=?4)",
+                params![claim.action_id, claim.ready_ref, intent.attempt_ref, claim.operation], |_| Ok(())
+            ).optional()?.is_some();
+            if duplicate {
+                return Err(Failure::Conflict);
+            }
+            tx.execute(
+                "INSERT INTO credential_claims(action_id,ready_ref,attempt_ref,operation) VALUES (?1,?2,?3,?4)",
+                params![claim.action_id, claim.ready_ref, intent.attempt_ref, claim.operation],
+            )?;
+        }
+        Self::write_attempt(&tx, attempt)?;
+        if let Some(entry) = entry {
+            Self::write_entry(&tx, entry)?;
+        }
         tx.commit()?;
         self.recheck()
     }
 
+    fn write_attempt(tx: &rusqlite::Transaction<'_>, attempt: &Attempt) -> Result<()> {
+        let intent = &attempt.intent;
+        let body = serde_json::to_string(attempt).map_err(|_| Failure::Unavailable)?;
+        let purpose = match intent.purpose {
+            Purpose::SignIn => "sign_in",
+            Purpose::Registration => "registration",
+        };
+        tx.execute(
+            "INSERT INTO credential_attempts(id,purpose,authority_ref,origin,realm,account,holds_registration,body)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(id) DO UPDATE SET holds_registration=excluded.holds_registration, body=excluded.body",
+            params![intent.attempt_ref, purpose, intent.authority_ref, intent.identity.origin,
+                intent.identity.realm.key(), intent.identity.account, attempt.holds_registration(), body],
+        )?;
+        Ok(())
+    }
+
     pub fn remove(&mut self, reference: &str) -> Result<()> {
         self.recheck()?;
-        self.database
-            .execute("DELETE FROM credentials WHERE id=?1", [reference])?;
+        let entry = self.by_id(reference)?;
+        let mut linked = match entry.as_ref().and_then(|row| row.attempt_ref.as_deref()) {
+            Some(attempt_ref) => self.attempt(attempt_ref)?,
+            None => None,
+        };
+        let tx = self
+            .database
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let (Some(entry), Some(attempt)) = (&entry, &mut linked)
+            && attempt.credential.credential_ref == entry.id
+            && attempt.intent.identity == entry.identity
+            && attempt.phase == Phase::Proposed
+        {
+            // A proposed reservation has never obtained a browser write claim.
+            attempt.phase = Phase::NotDispatched;
+            Self::write_attempt(&tx, attempt)?;
+        }
+        tx.execute("DELETE FROM credentials WHERE id=?1", [reference])?;
+        tx.commit()?;
         self.recheck()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_one_catalog_upgrades_without_rewriting_existing_credentials() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("portal-credentials");
+        fs::create_dir(&root).unwrap();
+        let leaf = root.join(DATABASE);
+        new_file(&leaf).unwrap();
+        let database = Connection::open(leaf).unwrap();
+        database
+            .execute_batch(
+                "CREATE TABLE credentials(
+                 id TEXT PRIMARY KEY, origin TEXT NOT NULL, realm TEXT NOT NULL,
+                 account TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(origin, realm, account)
+             );
+             CREATE TABLE taken_mutations(id TEXT PRIMARY KEY);
+             PRAGMA user_version=1;",
+            )
+            .unwrap();
+        let row = Entry {
+            id: fresh(),
+            identity: Identity {
+                origin: "https://careers.example.test".into(),
+                realm: Realm::Single,
+                account: "Candidate".into(),
+            },
+            revision: 3,
+            enabled: true,
+            policy: Policy::uniform(Decision::Manual),
+            registration: RegistrationStatus::None,
+            attempt_ref: None,
+            slot: Some(fresh()),
+            pending_slot: None,
+            retired_slot: None,
+            removed: false,
+        };
+        let encoded = serde_json::to_string(&row).unwrap();
+        database
+            .execute(
+                "INSERT INTO credentials VALUES (?1,?2,?3,?4,?5)",
+                params![
+                    row.id,
+                    row.identity.origin,
+                    row.identity.realm.key(),
+                    row.identity.account,
+                    encoded
+                ],
+            )
+            .unwrap();
+        drop(database);
+        let original = Store::open(temp.path(), false).unwrap().unwrap();
+        assert_eq!(original.version, 1);
+        assert_eq!(original.by_id(&row.id).unwrap().unwrap().slot, row.slot);
+        drop(original);
+        let migrated = Store::open(temp.path(), true).unwrap().unwrap();
+        assert_eq!(migrated.version, 2);
+        let retained: String = migrated
+            .database
+            .query_row(
+                "SELECT body FROM credentials WHERE id=?1",
+                [&row.id],
+                |entry| entry.get(0),
+            )
+            .unwrap();
+        assert_eq!(retained, encoded);
+        assert!(migrated.attempt(&fresh()).unwrap().is_none());
     }
 }

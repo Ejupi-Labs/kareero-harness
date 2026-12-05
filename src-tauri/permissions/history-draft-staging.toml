@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-history-draft-staging"
+description = "Review, stage and check a saved application history draft in the main window."
+commands.allow = ["manage_history_draft"]

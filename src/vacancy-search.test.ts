@@ -17,19 +17,21 @@ const lead: Vacancy = {
   matchedLocation: { canton: 'BS', basis: 'observation', sourceId: 'original-32', sourceJobId: 'posting-1', sourceUrl: null, locationText: 'Basel' },
 };
 const brief: ReadRequest = { operation: 'search', goalId: goal, terms: 'environmental', canton: 'BS', location: 'physical_ch', internshipOnly: true };
-const fields = [{ name: 'q', value: 'environmental' }, { name: 'canton', value: 'BS' }, { name: 'contract_type', value: 'internship' },
-  { name: 'location_class', value: 'physical_ch' }, { name: 'limit', value: '5' }];
+const fields = [{ name: 'q', value: 'environmental' }, { name: 'region', value: 'BS' },
+  { name: 'engagement', value: 'internship' }, { name: 'limit', value: '5' }];
 const review = { goalId: goal, reviewId: 'review:1', provider: 'Panta', operation: 'search', retry: false, fields };
 const page: VacancyResult = { goalId: goal, readId: 'review:1', status: 'matches', receivedAt: at, leads: [lead],
   hasMore: true, canReadNext: true, canReadDetail: true, canRetry: false, errorCode: null, retryAfterMs: null,
   loaded: 1, excluded: 0, unresolved: 0, duplicates: 0, snapshotAt: null, interpretedTerms: ['environmental'], queryChanged: false, localUpdate: null };
 const kept = { goalId: goal, vacancyId: 'saved:1', provider: 'Panta', lead, observedAt: at, lastCheckedAt: at,
   state: 'observed', previousObservation: null, lastCheckErrorCode: null };
+const pending = { id: 'a'.repeat(64), goalId: goal, readId: 'review:1', operationId: '123e4567-e89b-42d3-a456-426614174000', lead, reasons: ['workplace'], observedAt: at };
 
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 function localReplies(): Record<string, unknown> {
   return { list_goal_vacancies: { vacancies: [] }, prepare_vacancy_read: review, dismiss_vacancy_read: true,
-    confirm_vacancy_read: page, keep_goal_vacancy: kept, get_goal_vacancy: kept, open_vacancy_source: true };
+    confirm_vacancy_read: page, keep_goal_vacancy: kept, get_goal_vacancy: kept, open_vacancy_source: true,
+    keep_pending_vacancy_source: pending, list_pending_vacancy_sources: [pending], remove_pending_vacancy_source: true };
 }
 function deferred() {
   let resolve!: (value: unknown) => void;
@@ -55,11 +57,12 @@ function setup(replies = localReplies(), goalId = goal, root = document.createEl
 }
 afterEach(() => {
   for (const dispose of cleanups.splice(0)) dispose();
+  vi.restoreAllMocks();
   document.body.replaceChildren();
 });
 type View = ReturnType<typeof setup>;
 function enter(view: View) {
-  view.button('Search Swiss vacancies').click();
+  view.button('Open Panta search').click();
   view.root.querySelector<HTMLInputElement>('[name=terms]')!.value = 'environmental';
   view.root.querySelector<HTMLSelectElement>('[name=canton]')!.value = 'BS';
   view.root.querySelector<HTMLSelectElement>('[name=location]')!.value = 'physical_ch';
@@ -75,6 +78,120 @@ async function search(view: View) {
 const calls = (view: View, name: string) => view.call.mock.calls.filter(([cmd]) => cmd === name);
 
 describe('Swiss vacancy review and local goal references', () => {
+  it('explicitly retains an unresolved source and reopens it locally without making it a saved vacancy', async () => {
+    vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce('123e4567-e89b-42d3-a456-426614174000')
+      .mockReturnValueOnce('223e4567-e89b-42d3-a456-426614174000');
+    const view = setup();
+    view.replies.confirm_vacancy_read = { ...page, status: 'partial', leads: [], unresolved: 1,
+      unresolvedLeads: [{ lead, reasons: ['workplace'] }], canReadDetail: false };
+    await search(view);
+    view.button('Keep source to verify').click(); await flush();
+    expect(calls(view, 'keep_pending_vacancy_source')[0][1]).toEqual({ input: { goalId: goal, readId: 'review:1', listingId: lead.listingId, operationId: pending.operationId } });
+    expect(calls(view, 'keep_goal_vacancy')).toHaveLength(0);
+    view.button('Back to saved vacancies').click(); await flush();
+    view.button('Sources to verify').click(); await flush();
+    expect(view.root.textContent).toContain('have not been verified');
+    view.button('Open source listing').click(); await flush();
+    expect(calls(view, 'open_vacancy_source').at(-1)?.[1]).toEqual({ input: { goalId: goal,
+      observation: { kind: 'pending', pendingId: pending.id }, sourceKey: 'key-92' } });
+    view.button('Remove source').click(); await flush();
+    expect(calls(view, 'remove_pending_vacancy_source')[0][1]).toEqual({ input: { goalId: goal, pendingId: pending.id } });
+    expect(view.root.textContent).toContain('No sources kept');
+    view.button('Back to search results').click(); await flush();
+    view.replies.keep_pending_vacancy_source = { ...pending, id: 'b'.repeat(64), operationId: '223e4567-e89b-42d3-a456-426614174000' };
+    view.button('Keep source to verify').click(); await flush();
+    expect(calls(view, 'keep_pending_vacancy_source')[1][1]).toEqual({ input: { goalId: goal, readId: 'review:1', listingId: lead.listingId,
+      operationId: '223e4567-e89b-42d3-a456-426614174000' } });
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+  it('reuses the keep operation after an uncertain response', async () => {
+    const uuid = vi.spyOn(crypto, 'randomUUID').mockReturnValue('123e4567-e89b-42d3-a456-426614174000');
+    const view = setup();
+    view.replies.confirm_vacancy_read = { ...page, status: 'partial', leads: [], unresolved: 1,
+      unresolvedLeads: [{ lead, reasons: ['workplace'] }], canReadDetail: false };
+    await search(view);
+    let reject!: (e: Error) => void;
+    view.replies.keep_pending_vacancy_source = new Promise((_, no) => { reject = no; });
+    view.button('Keep source to verify').click(); await flush(); reject(new Error('synthetic response lost')); await flush();
+    view.replies.keep_pending_vacancy_source = pending;
+    view.button('Keep source to verify').click(); await flush();
+    const keeps = calls(view, 'keep_pending_vacancy_source');
+    expect(keeps).toHaveLength(2); expect(keeps[0][1]).toEqual(keeps[1][1]);
+    expect(uuid).toHaveBeenCalledTimes(1); expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+  it('allows a new deliberate keep after a removed operation is confirmed following a lost remove reply', async () => {
+    vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce('123e4567-e89b-42d3-a456-426614174000')
+      .mockReturnValueOnce('223e4567-e89b-42d3-a456-426614174000');
+    const view = setup();
+    view.replies.confirm_vacancy_read = { ...page, status: 'partial', leads: [], unresolved: 1,
+      unresolvedLeads: [{ lead, reasons: ['workplace'] }], canReadDetail: false };
+    await search(view); view.button('Keep source to verify').click(); await flush();
+    view.button('Back to saved vacancies').click(); await flush(); view.button('Sources to verify').click(); await flush();
+    let rejectRemove!: (e: unknown) => void;
+    view.replies.remove_pending_vacancy_source = new Promise((_, reject) => { rejectRemove = reject; });
+    view.button('Remove source').click(); await flush(); rejectRemove({ code: 'store_unavailable' }); await flush();
+    view.button('Back to search results').click(); await flush();
+    let rejectKeep!: (e: unknown) => void;
+    view.replies.keep_pending_vacancy_source = new Promise((_, reject) => { rejectKeep = reject; });
+    view.button('Keep source to verify').click(); await flush(); rejectKeep({ code: 'source_removed' }); await flush();
+    expect(view.root.textContent).toContain('That keep operation was removed');
+    view.replies.keep_pending_vacancy_source = { ...pending, id: 'b'.repeat(64), operationId: '223e4567-e89b-42d3-a456-426614174000' };
+    view.button('Keep source to verify').click(); await flush();
+    const keeps = calls(view, 'keep_pending_vacancy_source');
+    expect(keeps).toHaveLength(3); expect(keeps[0][1]).toEqual(keeps[1][1]);
+    expect(keeps[2][1]).toEqual({ input: { goalId: goal, readId: 'review:1', listingId: lead.listingId,
+      operationId: '223e4567-e89b-42d3-a456-426614174000' } });
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+  it('closes a definitively rejected already-kept operation before a new deliberate click', async () => {
+    vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce('123e4567-e89b-42d3-a456-426614174000')
+      .mockReturnValueOnce('223e4567-e89b-42d3-a456-426614174000');
+    const view = setup();
+    view.replies.confirm_vacancy_read = { ...page, status: 'partial', leads: [], unresolved: 1,
+      unresolvedLeads: [{ lead, reasons: ['workplace'] }], canReadDetail: false };
+    await search(view);
+    let reject!: (e: unknown) => void;
+    view.replies.keep_pending_vacancy_source = new Promise((_, no) => { reject = no; });
+    view.button('Keep source to verify').click(); await flush(); reject({ code: 'source_already_kept' }); await flush();
+    expect(view.root.textContent).toContain('Another request had already kept this source. Check Sources to verify for its current state.');
+    view.replies.keep_pending_vacancy_source = { ...pending, id: 'b'.repeat(64), operationId: '223e4567-e89b-42d3-a456-426614174000' };
+    view.button('Keep source to verify').click(); await flush();
+    const keeps = calls(view, 'keep_pending_vacancy_source');
+    expect(keeps).toHaveLength(2); expect(keeps[0][1]).not.toEqual(keeps[1][1]);
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+  it('shows an unresolved row and its bound source without making it eligible to save or use', async () => {
+    const view = setup();
+    view.replies.confirm_vacancy_read = { ...page, status: 'partial', leads: [], unresolved: 1,
+      unresolvedLeads: [{ lead, reasons: ['workplace'] }], canReadDetail: false };
+    await search(view);
+    expect(view.root.textContent).toContain('Sources to check');
+    expect(view.root.textContent).toContain('not confirmed matches');
+    expect(view.root.textContent).toContain(lead.title);
+    expect(view.root.textContent).not.toContain('Save with this goal');
+    expect(view.root.textContent).not.toContain('Use in agent session');
+    expect(view.root.textContent).not.toContain('Review detail request');
+    expect(calls(view, 'open_vacancy_source')).toHaveLength(0);
+    view.button('Open source listing').click(); await flush();
+    expect(calls(view, 'open_vacancy_source')).toEqual([['open_vacancy_source', { input: {
+      goalId: goal, observation: { kind: 'read', readId: 'review:1', listingId: lead.listingId }, sourceKey: 'key-92',
+    } }]]);
+    expect(calls(view, 'keep_goal_vacancy')).toHaveLength(0);
+  });
+  it('rejects forged unresolved results and never offers missing or unsafe source links', async () => {
+    const view = setup();
+    view.replies.confirm_vacancy_read = { ...page, status: 'partial', leads: [], unresolved: 1,
+      unresolvedLeads: [{ lead: { ...lead, sources: [{ ...lead.sources[0], sourceUrl: null, linkStatus: 'missing' }] },
+        reasons: ['workplace'] }], canReadDetail: false };
+    await search(view);
+    expect(view.root.textContent).toContain('Sources to check');
+    expect(view.root.textContent).toContain('Missing');
+    expect(view.root.textContent).not.toContain('Open source listing');
+    expect(calls(view, 'open_vacancy_source')).toHaveLength(0);
+    const adapter = createVacancyAdapter(vi.fn(async () => ({ ...page, status: 'matches', unresolved: 1,
+      unresolvedLeads: [{ lead, reasons: ['workplace'] }] })));
+    await expect(adapter.confirm({ ...review, provider: 'Panta', operation: 'search' })).rejects.toThrow();
+  });
   it('enters from a confirmed saved goal and clears its pending consent on return to Today', async () => {
     const root = document.createElement('div');
     document.body.append(root);
@@ -92,7 +209,7 @@ describe('Swiss vacancy review and local goal references', () => {
     expect(native).not.toHaveBeenCalled();
     root.querySelector<HTMLButtonElement>('[data-action=open-recent]')!.click(); await flush();
     expect(root.textContent).toContain(heldGoal.title);
-    const launch = Array.from(root.querySelectorAll('button')).find(b => b.textContent === 'Search Swiss vacancies')!;
+    const launch = Array.from(root.querySelectorAll('button')).find(b => b.textContent === 'Open Panta search')!;
     launch.click();
     const terms = root.querySelector<HTMLInputElement>('[name=terms]')!;
     expect(terms.value).toBe('');
@@ -115,10 +232,27 @@ describe('Swiss vacancy review and local goal references', () => {
     for (const value of ['Panta', 'environmental', 'Basel-Stadt (BS)', 'physical_ch', 'internship', '5']) {
       expect(view.root.textContent).toContain(value);
     }
+    expect(view.root.querySelector('dl')?.textContent).not.toContain('physical_ch');
+    expect(view.root.textContent).toContain('Applied locally, not sent to Panta: work location');
+    expect(view.root.textContent).toContain('Listings without sufficient workplace evidence remain unresolved');
     expect(document.activeElement?.textContent).toBe('Review your Panta request');
     view.button('Keep working locally').click();
     await flush();
     expect(calls(view, 'dismiss_vacancy_read')).toEqual([['dismiss_vacancy_read', { input: { goalId: goal, reviewId: 'review:1' } }]]);
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(0);
+  });
+
+  it('dismisses an obsolete initial provider preview before any provider read', async () => {
+    const view = setup();
+    view.replies.prepare_vacancy_read = { ...review, fields: [
+      { name: 'q', value: 'environmental' }, { name: 'limit', value: '5' },
+      { name: 'canton', value: 'BS' }, { name: 'location_class', value: 'physical_ch' },
+      { name: 'contract_type', value: 'internship' },
+    ] };
+    enter(view); await flush();
+    expect(view.root.textContent).toContain('could not verify');
+    expect(view.root.textContent).not.toContain('Search with Panta');
+    expect(calls(view, 'dismiss_vacancy_read')).toHaveLength(1);
     expect(calls(view, 'confirm_vacancy_read')).toHaveLength(0);
   });
 
@@ -205,12 +339,25 @@ describe('Swiss vacancy review and local goal references', () => {
     view.replies.prepare_vacancy_read = { ...review, reviewId: 'review:2', operation: 'next_page', fields: [...fields, { name: 'offset', value: '5' }] };
     view.button('Review next page').click(); await flush();
     expect(view.root.textContent).toContain('Starting offset5');
+    expect(view.root.textContent).toContain('Applied locally, not sent to Panta: work location');
     expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
     view.replies.confirm_vacancy_read = { ...page, readId: 'review:2', duplicates: 1, canReadNext: false, canReadDetail: false, hasMore: false };
     view.button('Read next page with Panta').click(); await flush();
     expect(view.root.querySelectorAll('article')).toHaveLength(1);
     expect(view.root.textContent).toContain('1 duplicates');
     expect(view.root.textContent).not.toContain('Review next page');
+  });
+
+  it('refuses obsolete continuation fields without confirming a second read', async () => {
+    const view = setup(); await search(view);
+    view.replies.prepare_vacancy_read = { ...review, reviewId: 'review:2', operation: 'next_page', fields: [
+      { name: 'q', value: 'environmental' }, { name: 'limit', value: '5' },
+      { name: 'canton', value: 'BS' }, { name: 'offset', value: '5' },
+    ] };
+    view.button('Review next page').click(); await flush();
+    expect(view.root.textContent).toContain('could not verify');
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+    expect(calls(view, 'dismiss_vacancy_read').at(-1)?.[1]).toEqual({ input: { goalId: goal, reviewId: 'review:2' } });
   });
 
   it('rejects another read from the same goal after consent', async () => {
@@ -262,10 +409,46 @@ describe('Swiss vacancy review and local goal references', () => {
     expect(view.root.textContent).toContain(new Date(until).toISOString());
     view.replies.prepare_vacancy_read = { ...review, retry: true, reviewId: 'retry:1' };
     view.button('Review retry').click(); await flush();
+    expect(view.root.textContent).toContain('Applied locally, not sent to Panta: work location');
     expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
     expect(calls(view, 'prepare_vacancy_read').at(-1)?.[1]).toEqual({ input: { goalId: goal, fromReadId: 'review:1', operation: 'retry' } });
     view.button('Edit search').click();
     expect(view.root.querySelector<HTMLInputElement>('[name=terms]')?.value).toBe('environmental');
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+
+  it('displays only the closed recognized provider diagnostic', async () => {
+    const view = setup();
+    view.replies.confirm_vacancy_read = { ...page, status: 'failed', errorCode: 'invalid_brief',
+      leads: [], hasMore: false, canReadNext: false, canReadDetail: false,
+      loaded: null, excluded: null, unresolved: null, duplicates: null,
+      providerDiagnostic: { bodyState: 'parsed', code: 'invalid_request', parameter: 'limit' } };
+    await search(view);
+    expect(view.root.textContent).toContain('Panta reported an invalid request. Panta identified the result limit.');
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+
+  it('shows no parameter for an unrecognized provider diagnostic', async () => {
+    const view = setup();
+    view.replies.confirm_vacancy_read = { ...page, status: 'failed', errorCode: 'invalid_brief',
+      leads: [], hasMore: false, canReadNext: false, canReadDetail: false,
+      loaded: null, excluded: null, unresolved: null, duplicates: null,
+      providerDiagnostic: { bodyState: 'parsed', code: 'other', parameter: 'unknown' } };
+    await search(view);
+    expect(view.root.textContent).toContain('Panta did not provide a recognized error code');
+    expect(view.root.textContent).not.toContain('identified the result limit');
+    expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
+  });
+
+  it('refuses a diagnostic with additional free-form provider content', async () => {
+    const view = setup();
+    view.replies.confirm_vacancy_read = { ...page, status: 'failed', errorCode: 'invalid_brief',
+      leads: [], hasMore: false, canReadNext: false, canReadDetail: false,
+      loaded: null, excluded: null, unresolved: null, duplicates: null,
+      providerDiagnostic: { bodyState: 'parsed', code: 'invalid_request', parameter: 'limit', message: 'synthetic secret' } };
+    await search(view);
+    expect(view.root.textContent).toContain('could not verify');
+    expect(view.root.textContent).not.toContain('synthetic secret');
     expect(calls(view, 'confirm_vacancy_read')).toHaveLength(1);
   });
 

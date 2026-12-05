@@ -44,6 +44,8 @@ pub(super) struct Connections<'a> {
     root: &'a Path,
     goal: &'a str,
     vault: SystemVault,
+    #[cfg(test)]
+    receiver: Option<&'a provider_connections::campaign_fixture::Receiver>,
 }
 
 impl<'a> Connections<'a> {
@@ -52,6 +54,20 @@ impl<'a> Connections<'a> {
             root,
             goal,
             vault: SystemVault::default(),
+            #[cfg(test)]
+            receiver: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_receiver(
+        root: &'a Path,
+        goal: &'a str,
+        receiver: &'a provider_connections::campaign_fixture::Receiver,
+    ) -> Self {
+        Self {
+            receiver: Some(receiver),
+            ..Self::new(root, goal)
         }
     }
 
@@ -187,6 +203,10 @@ impl Mail for Connections<'_> {
         if sender_key(&account) != selected.sender_key || account.label != selected.label {
             return Err(AgentError::new("account_changed"));
         }
+        #[cfg(test)]
+        if let Some(receiver) = self.receiver {
+            return receiver.verify_account().await.map_err(connection_error);
+        }
         gmail::verify_account(&account, &self.vault)
             .await
             .map_err(connection_error)
@@ -221,14 +241,19 @@ impl Mail for Connections<'_> {
                 .into_iter()
                 .map(|file| gmail::Attachment {
                     filename: file.name,
-                    content_type:
-                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                            .into(),
+                    content_type: file.content_type.into(),
                     bytes: file.bytes,
                 })
                 .collect(),
         };
-        match gmail::send_claimed(&account, &email, &self.vault).await {
+        #[cfg(test)]
+        let response = match self.receiver {
+            Some(receiver) => receiver.send(&email).await,
+            None => gmail::send_claimed(&account, &email, &self.vault).await,
+        };
+        #[cfg(not(test))]
+        let response = gmail::send_claimed(&account, &email, &self.vault).await;
+        match response {
             DeliveryOutcome::Sent { provider_ref } => MailResult::Sent(provider_ref),
             DeliveryOutcome::NotSent => MailResult::NotSent,
             DeliveryOutcome::Uncertain => MailResult::Uncertain,

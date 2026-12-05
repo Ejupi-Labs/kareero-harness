@@ -1,0 +1,189 @@
+import { rowPacketNavigation, type RowPacketMount } from './campaign-packet-row';
+import { invoke } from '@tauri-apps/api/core';
+import type { Finding } from './local-assessments';
+import './vacancy-search.css';
+
+type Citation =
+  | { kind: 'source_text' | 'source_field'; quote: string; verificationId: string; textSha256: string }
+  | { kind: 'profile'; quote: string; fact: { id: string; revision: string } };
+
+type Requirement = {
+  key: string;
+  mode: 'required' | 'preferred';
+  finding: Finding;
+  citations: Citation[];
+};
+
+type Disposition = 'eligible' | 'adoption_review' | 'needs_review' | 'skipped' | 'historical';
+type ShortlistEntry = {
+  assessmentId: string;
+  campaignId?: string;
+  title: string | null;
+  location: string | null;
+  sourceHost: string | null;
+  disposition: Disposition;
+  rank: number;
+  findings: Requirement[];
+  holds: string[];
+  unresolvedCitations: Citation[];
+};
+
+export type CampaignShortlist = {
+  goalId: string;
+  eligible: ShortlistEntry[];
+  otherDecisions: ShortlistEntry[];
+};
+
+export type ReadCampaignShortlist = (goalId: string) => Promise<CampaignShortlist>;
+
+const readLocalShortlist: ReadCampaignShortlist = goalId =>
+  invoke<CampaignShortlist>('list_goal_campaign_shortlist', { goalId });
+
+const dispositionLabel: Record<Disposition, string> = {
+  eligible: 'Eligible',
+  adoption_review: 'Evaluation complete · adoption requires approval',
+  needs_review: 'Needs review',
+  skipped: 'Skipped',
+  historical: 'Historical',
+};
+
+const findingLabel: Record<Finding['outcome'], string> = {
+  match: 'Match',
+  gap: 'Gap',
+  unknown: 'Unknown',
+};
+
+export function mountCampaignShortlist(
+  host: HTMLElement,
+  goalId: string,
+  read: ReadCampaignShortlist = readLocalShortlist,
+  openPacket?: RowPacketMount,
+) {
+  const document = host.ownerDocument;
+  const region = host.ownerDocument.createElement('section');
+  region.className = 'campaign-shortlist vacancy-search vacancy-assessment';
+  region.setAttribute('aria-label', 'Campaign shortlist');
+  let live = true;
+  const navigation = rowPacketNavigation(host, region, openPacket);
+
+  function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+
+  const status = element('p', '', 'supporting');
+  status.setAttribute('role', 'status');
+  const content = element('div');
+  region.append(element('h2', 'Campaign shortlist'), status, content);
+  host.replaceChildren(region);
+
+  function evidence(citation: Citation) {
+    const area = element('div', undefined, 'shortlist-citation');
+    const profile = citation.kind === 'profile';
+    const label = element('p', profile ? 'Confirmed profile fact' : 'Posting evidence', 'supporting');
+    const quote = element('blockquote', citation.quote);
+    const reference = element('details', undefined, 'vacancy-evidence');
+    reference.append(
+      element('summary', 'Evidence reference'),
+      element('p', profile ? 'Fact revision ' + citation.fact.revision : 'Observation ' + citation.verificationId),
+    );
+    if (!profile) reference.append(element('p', 'Text digest ' + citation.textSha256));
+    area.append(label, quote, reference);
+    return area;
+  }
+
+  function requirementRow(requirement: Requirement, heading: 'h4' | 'h5') {
+    const { finding, mode, citations } = requirement;
+    const row = element('li');
+    const terms = element('dl', undefined, 'vacancy-facts');
+    terms.append(
+      element('dt', 'Requirement'), element('dd', finding.expected),
+      element('dt', 'Observed'), element('dd', finding.observed ?? 'Unknown'),
+    );
+    row.append(
+      element(heading, finding.criterion),
+      element('p', (mode === 'required' ? 'Required' : 'Preferred') + ' · ' + findingLabel[finding.outcome], 'supporting'),
+      terms,
+      element('p', finding.reason),
+      ...citations.map(evidence),
+    );
+    if (finding.followUp) row.append(element('p', finding.followUp));
+    return row;
+  }
+
+  function posting(entry: ShortlistEntry, heading: 'h3' | 'h4') {
+    const row = element('li', undefined, 'vacancy-item');
+    row.dataset.assessmentId = entry.assessmentId;
+    const location = [entry.location, entry.sourceHost].filter(Boolean).join(' · ');
+    const summary = element('p', dispositionLabel[entry.disposition], 'supporting');
+    if (entry.disposition === 'eligible' && entry.rank > 0) {
+      summary.append(' · ', entry.rank + (entry.rank === 1 ? ' preferred match' : ' preferred matches'));
+    }
+    row.append(element(heading, entry.title ?? 'Earlier verified vacancy'), summary);
+    if (location) row.append(element('p', location, 'supporting'));
+    const details = element('details', undefined, 'vacancy-evidence');
+    const gaps = entry.findings.filter(item => item.finding.outcome !== 'match').length;
+    details.append(element('summary', 'Requirements and evidence' + (gaps ? ' · ' + gaps + (gaps === 1 ? ' gap or unknown' : ' gaps or unknowns') : '')));
+    const findings = element('ul', undefined, 'shortlist-findings');
+    const detailHeading = heading === 'h3' ? 'h4' : 'h5';
+    findings.append(...entry.findings.map(requirement => requirementRow(requirement, detailHeading)));
+    details.append(...entry.holds.map(reason => element('p', reason)), findings);
+    if (entry.unresolvedCitations.length) {
+      details.append(
+        element(detailHeading, 'Unresolved evidence'),
+        ...entry.unresolvedCitations.map(evidence),
+      );
+    }
+    row.append(details);
+    if (entry.campaignId && (entry.disposition === 'eligible' || entry.disposition === 'adoption_review')) {
+      const open = navigation.button({ goalId, campaignId: entry.campaignId, assessmentId: entry.assessmentId },
+        entry.disposition === 'eligible' ? 'Prepare application' : 'Review adoption');
+      if (open) row.append(open);
+    }
+    return row;
+  }
+
+  async function load() {
+    status.textContent = 'Opening saved campaign assessments…';
+    content.replaceChildren();
+    region.setAttribute('aria-busy', 'true');
+    try {
+      const saved = await read(goalId);
+      if (!live) return;
+      if (saved.goalId !== goalId) throw new Error('Different goal');
+      if (saved.eligible.length === 0) {
+        status.textContent = saved.otherDecisions.length
+          ? 'No current eligible vacancies. Open the saved decisions to see why.'
+          : 'Verified vacancies appear here after Kareero assesses them for this goal.';
+      } else {
+        status.textContent = '';
+        const ranked = element('ol', undefined, 'shortlist-postings');
+        ranked.setAttribute('role', 'list');
+        ranked.setAttribute('aria-label', 'Eligible vacancies in ranked order');
+        ranked.append(...saved.eligible.map(entry => posting(entry, 'h3')));
+        content.append(ranked);
+      }
+      if (saved.otherDecisions.length) {
+        const other = element('section', undefined, 'vacancy-shelf');
+        const list = element('ul', undefined, 'shortlist-postings');
+        list.append(...saved.otherDecisions.map(entry => posting(entry, 'h4')));
+        other.append(element('h3', 'Other decisions'), list);
+        content.append(other);
+      }
+    } catch {
+      if (!live) return;
+      status.textContent = 'Kareero could not open the saved shortlist.';
+      const retry = element('button', 'Check saved shortlist again', 'button button-secondary');
+      retry.type = 'button';
+      retry.addEventListener('click', () => void load(), { once: true });
+      content.replaceChildren(retry);
+    } finally {
+      if (live) region.removeAttribute('aria-busy');
+    }
+  }
+
+  void load();
+  return { dispose() { live = false; navigation.dispose(); } };
+}

@@ -2,6 +2,10 @@
 identifier = "allow-goal-agent-session"
 description = "Use the saved goal agent session and explicitly reviewed application mandates."
 commands.allow = [
+  "get_companion_application_status",
+  "get_companion_application_context",
+  "manage_companion_connection",
+  "manage_companion_application",
   "get_goal_agent_session",
   "get_goal_agent_choices",
   "update_goal_agent_session",

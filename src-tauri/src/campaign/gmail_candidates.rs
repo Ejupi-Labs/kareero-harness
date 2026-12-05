@@ -1,0 +1,609 @@
+use super::*;
+use crate::vacancy_assessment::{
+    matching::{Citation, Eligibility, bounded_number, evaluate},
+    official_observation::OfficialObservation,
+};
+
+const APPLICATION_HEADING: &str = "How to apply";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Class {
+    pub goal_id: Uuid,
+    pub campaign_id: Uuid,
+    pub revision: i64,
+    pub query: String,
+    pub expires_at: i64,
+    pub matching: MatchingPlan,
+}
+
+pub(crate) fn class(root: &Path, goal: Uuid, campaign: Uuid, revision: i64) -> Result<Class> {
+    let db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let row: Option<(i64, String)> = db
+        .query_row(
+            "SELECT revision,plan FROM campaigns WHERE id=?1",
+            [campaign.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(database_error)?;
+    let (active, plan) = row.ok_or(Error::ReviewUnavailable)?;
+    let plan: Plan = stored(&plan)?;
+    if active != revision || plan.goal_id != goal {
+        return Err(Error::ReviewUnavailable);
+    }
+    if worker::settings(&db, &campaign.to_string(), revision)?.revoked {
+        return Err(Error::ReviewUnavailable);
+    }
+    GoalStore::new(root)
+        .get_existing_goal(&goal.to_string())
+        .map_err(|_| Error::GoalUnavailable)?;
+    let matching = plan
+        .matching
+        .filter(MatchingPlan::validate)
+        .ok_or(Error::ReviewUnavailable)?;
+    if matching.coverage.headings.is_empty()
+        || matching
+            .coverage
+            .headings
+            .iter()
+            .any(|name| name == APPLICATION_HEADING)
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(Class {
+        goal_id: goal,
+        campaign_id: campaign,
+        revision,
+        query: plan.query,
+        expires_at: plan.expires_at,
+        matching,
+    })
+}
+
+pub(crate) fn options(root: &Path, goal: Uuid) -> Result<Vec<Class>> {
+    let Some(db) = open(root, false)? else {
+        return Ok(Vec::new());
+    };
+    let mut statement = db
+        .prepare(
+            "SELECT id,revision FROM campaigns WHERE json_extract(plan,'$.goalId')=?1
+         AND json_type(plan,'$.matching')='object' AND json_extract(plan,'$.expiresAt')>?2
+         ORDER BY rowid DESC LIMIT 20",
+        )
+        .map_err(database_error)?;
+    let rows = statement
+        .query_map(params![goal.to_string(), now()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })
+        .map_err(database_error)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, revision) = row.map_err(database_error)?;
+        let campaign = Uuid::parse_str(&id).map_err(|_| Error::StoreUnavailable)?;
+        match class(root, goal, campaign, revision) {
+            Ok(value) => out.push(value),
+            Err(Error::ReviewUnavailable) => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn next(root: &Path, approved: &Class, after: i64) -> Result<Option<(i64, Uuid)>> {
+    let db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let row: Option<(i64, String)> = db
+        .query_row(
+            "SELECT cursor,assessment FROM (
+                SELECT rowid AS cursor,id AS assessment FROM requests WHERE rowid>?1
+                  AND json_extract(receipt,'$.kind')='vacancy_assessment'
+                  AND json_extract(receipt,'$.assessment.binding.goalId')=?2
+                  AND json_extract(receipt,'$.assessment.binding.campaignId')=?3
+                  AND json_extract(receipt,'$.assessment.binding.revision')=?4
+                  AND json_extract(receipt,'$.assessmentOnlyReviewId') IS NULL
+                  AND COALESCE(json_extract(receipt,'$.semanticState'),'')!='uncertain'
+                UNION ALL
+                SELECT rowid AS cursor,json_extract(receipt,'$.adoptAssessmentOnly.assessmentId')
+                  FROM requests WHERE rowid>?1
+                  AND json_extract(receipt,'$.kind')='retained_vacancy_adoption'
+                  AND json_extract(receipt,'$.adoptAssessmentOnly.goalId')=?2
+                  AND json_extract(receipt,'$.adoptAssessmentOnly.campaignId')=?3
+            ) ORDER BY cursor LIMIT 1",
+            params![
+                after,
+                approved.goal_id.to_string(),
+                approved.campaign_id.to_string(),
+                approved.revision
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(database_error)?;
+    row.map(|(cursor, id)| {
+        Ok((
+            cursor,
+            Uuid::parse_str(&id).map_err(|_| Error::StoreUnavailable)?,
+        ))
+    })
+    .transpose()
+}
+
+pub(crate) fn current(root: &Path, approved: &Class, at: i64) -> Result<()> {
+    let db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let control = worker::settings(&db, &approved.campaign_id.to_string(), approved.revision)?;
+    if control.paused
+        || control.revoked
+        || !control.background_enabled
+        || approved.expires_at <= at
+        || &class(
+            root,
+            approved.goal_id,
+            approved.campaign_id,
+            approved.revision,
+        )? != approved
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ObservedInstruction {
+    pub campaign_id: Uuid,
+    pub assessment_id: Uuid,
+    pub verification_id: Uuid,
+    pub posting_id: String,
+    pub title: String,
+    pub tenant: String,
+    pub mailbox: String,
+    pub proof_digest: String,
+    pub heading: String,
+    pub excerpt: String,
+}
+
+pub(crate) struct InstructionPolicy<'a> {
+    pub tenant: &'a str,
+    pub mailbox: &'a str,
+    pub observed: Option<&'a ObservedInstruction>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EvidencePolicy {
+    Legacy,
+    Reviewed,
+    Future,
+}
+
+pub(crate) fn check(
+    root: &Path,
+    approved: &Class,
+    assessment_id: Uuid,
+    policy: InstructionPolicy<'_>,
+    authorized_at: i64,
+    at: i64,
+) -> Result<(Eligibility, OfficialObservation)> {
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    let (eligible, source, instruction) = qualified(
+        root,
+        &tx,
+        approved,
+        assessment_id,
+        at,
+        if policy.observed.is_some() {
+            EvidencePolicy::Reviewed
+        } else {
+            EvidencePolicy::Legacy
+        },
+    )?;
+    if source.observed_at < authorized_at
+        || instruction.tenant != policy.tenant
+        || instruction.mailbox != policy.mailbox
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    let approved_wording = match policy.observed {
+        Some(example) => {
+            example.tenant == instruction.tenant
+                && example.mailbox == instruction.mailbox
+                && example.campaign_id == instruction.campaign_id
+                && example.excerpt == instruction.excerpt
+                && example.heading == instruction.heading
+        }
+        None => {
+            instruction.heading == APPLICATION_HEADING
+                && instruction
+                    .excerpt
+                    .strip_suffix('.')
+                    .unwrap_or(&instruction.excerpt)
+                    == format!("To apply, email your CV to {}", policy.mailbox)
+        }
+    };
+    if !approved_wording {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok((eligible, source))
+}
+
+pub(crate) fn check_future_employer(
+    root: &Path,
+    approved: &Class,
+    assessment_id: Uuid,
+    domains: &[String],
+    authorized_at: i64,
+    at: i64,
+) -> Result<(Eligibility, OfficialObservation)> {
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    let (eligible, source, instruction) = qualified(
+        root,
+        &tx,
+        approved,
+        assessment_id,
+        at,
+        EvidencePolicy::Future,
+    )?;
+    let (_, domain) = instruction
+        .mailbox
+        .rsplit_once('@')
+        .ok_or(Error::ReviewUnavailable)?;
+    if source.observed_at <= authorized_at
+        || source.transport.is_some()
+        || !provider_connections::greenhouse::publication_identity(&source.source_url).is_some_and(
+            |(tenant, posting)| {
+                tenant == source.identity.tenant && posting == source.identity.posting_id
+            },
+        )
+        || !domains.is_empty() && !domains.iter().any(|allowed| allowed == domain)
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok((eligible, source))
+}
+
+pub(crate) fn example(
+    root: &Path,
+    approved: &Class,
+    id: Uuid,
+    at: i64,
+) -> Result<ObservedInstruction> {
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    Ok(qualified(root, &tx, approved, id, at, EvidencePolicy::Reviewed)?.2)
+}
+
+pub(crate) fn examples(
+    root: &Path,
+    goal: Uuid,
+    classes: &[Class],
+    at: i64,
+) -> Result<Vec<ObservedInstruction>> {
+    let Some(mut db) = open(root, false)? else {
+        return Ok(Vec::new());
+    };
+    let tx = db.transaction().map_err(database_error)?;
+    let mut stmt = tx
+        .prepare(
+            "SELECT id,json_extract(receipt,'$.assessment.binding.campaignId') FROM requests
+          WHERE json_extract(receipt,'$.kind')='vacancy_assessment'
+            AND json_extract(receipt,'$.assessment.binding.goalId')=?1
+            AND json_extract(receipt,'$.assessment.status')='eligible'
+          ORDER BY rowid DESC LIMIT 64",
+        )
+        .map_err(database_error)?;
+    let rows = stmt
+        .query_map([goal.to_string()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(database_error)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, campaign) = row.map_err(database_error)?;
+        let campaign = Uuid::parse_str(&campaign).map_err(|_| Error::StoreUnavailable)?;
+        let id = Uuid::parse_str(&id).map_err(|_| Error::StoreUnavailable)?;
+        let Some(class) = classes.iter().find(|class| class.campaign_id == campaign) else {
+            continue;
+        };
+        match qualified(root, &tx, class, id, at, EvidencePolicy::Reviewed) {
+            Ok((_, _, example)) => out.push(example),
+            Err(Error::ReviewUnavailable | Error::StaleRevision | Error::ConnectionUnavailable) => {
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(out)
+}
+
+fn qualified(
+    root: &Path,
+    tx: &Transaction<'_>,
+    approved: &Class,
+    assessment_id: Uuid,
+    at: i64,
+    policy: EvidencePolicy,
+) -> Result<(Eligibility, OfficialObservation, ObservedInstruction)> {
+    let (eligible, source) =
+        matching::eligible_source(root, tx, approved.campaign_id, assessment_id, at)?;
+    if eligible.goal_id != approved.goal_id
+        || eligible.interpretation_id.is_some()
+        || eligible.selected_facts != approved.matching.selected_facts
+        || source.identity.authority != "greenhouse"
+        || !source.text_complete
+        || source.observed_at > at
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    let recorded = matching::read_receipt(tx, approved.campaign_id, assessment_id)?.assessment;
+    if recorded.binding.revision != approved.revision || recorded.plan != approved.matching {
+        return Err(Error::ReviewUnavailable);
+    }
+    let evaluated = evaluate(
+        assessment_id,
+        recorded.binding,
+        &approved.matching,
+        Some(&source),
+        &matching::selected_snapshot(root)?,
+        &[],
+    )
+    .map_err(|_| Error::ReviewUnavailable)?;
+    if evaluated.status != crate::vacancy_assessment::matching::Status::Eligible {
+        return Err(Error::ReviewUnavailable);
+    }
+    let cites = evaluated
+        .findings
+        .iter()
+        .flat_map(|finding| &finding.citations)
+        .filter_map(|cite| {
+            if let Citation::SourceText { span, .. } = cite {
+                Some(*span)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    let proof = source
+        .application_email
+        .as_ref()
+        .ok_or(Error::ReviewUnavailable)?;
+    let line = match policy {
+        EvidencePolicy::Legacy => proof.cv_only_line(true),
+        EvidencePolicy::Reviewed => proof.cv_only_line(false),
+        EvidencePolicy::Future => proof.active_cv_only_line(),
+    }
+    .ok_or(Error::ReviewUnavailable)?;
+    if policy == EvidencePolicy::Legacy && line != "To apply, email your CV to [contact omitted]" {
+        return Err(Error::ReviewUnavailable);
+    }
+    let heading = covered_heading(&source, &approved.matching, &cites, &line, policy)
+        .ok_or(Error::ReviewUnavailable)?;
+    let example = ObservedInstruction {
+        campaign_id: approved.campaign_id,
+        assessment_id,
+        verification_id: source.verification_id,
+        title: source.title.clone(),
+        posting_id: source.identity.posting_id.clone(),
+        tenant: source.identity.tenant.clone(),
+        mailbox: proof.mailbox.clone(),
+        proof_digest: source
+            .application_email_digest()
+            .ok_or(Error::ReviewUnavailable)?,
+        excerpt: proof.excerpt.clone(),
+        heading: heading.to_owned(),
+    };
+    Ok((eligible, source, example))
+}
+
+// A matching rule may classify source prose as context. A request to an applicant still
+// needs its own review, even if the same sentence was allowed as matching context.
+fn other_application_request(line: &str) -> bool {
+    let line = line.to_lowercase();
+    line.contains('?')
+        || [
+            "cover letter",
+            "salary expectation",
+            "salary requirement",
+            "application form",
+            "lettera di presentazione",
+            "lettera motivazionale",
+            "aspettative salariali",
+            "lettre de motivation",
+            "prétentions salariales",
+            "motivationsschreiben",
+            "gehaltsvorstellung",
+        ]
+        .iter()
+        .any(|term| line.contains(term))
+        || line.split(|c: char| !c.is_alphabetic()).any(|word| {
+            matches!(
+                word,
+                "attach"
+                    | "enclose"
+                    | "submit"
+                    | "send"
+                    | "upload"
+                    | "answer"
+                    | "allega"
+                    | "allegare"
+                    | "invia"
+                    | "inviare"
+                    | "carica"
+                    | "rispondi"
+                    | "rispondere"
+                    | "joignez"
+                    | "joindre"
+                    | "envoyez"
+                    | "envoyer"
+                    | "répondez"
+                    | "répondre"
+                    | "senden"
+                    | "schicken"
+                    | "beifügen"
+                    | "beantworten"
+                    | "hochladen"
+            )
+        })
+}
+
+fn occupational_field(line: &str) -> bool {
+    let Some((label, value)) = line.split_once(": ") else {
+        return false;
+    };
+    match label.to_ascii_lowercase().as_str() {
+        "weekly hours" | "hours per week" => {
+            bounded_number(value, "hours", &[" to ", "–", "-"], 168)
+        }
+        "ore settimanali" => bounded_number(value, "ore", &[" a ", "–", "-"], 168),
+        "heures par semaine" => bounded_number(value, "heures", &[" à ", "–", "-"], 168),
+        "wochenstunden" => bounded_number(value, "Stunden", &[" bis ", "–", "-"], 168),
+        "workload"
+        | "employment percentage"
+        | "percentuale di lavoro"
+        | "taux d’activité"
+        | "taux d'activité"
+        | "pensum" => workload(value),
+        "employment type" => ["full-time", "part-time"]
+            .iter()
+            .any(|kind| kind.eq_ignore_ascii_case(value)),
+        "tipo di contratto" => ["tempo pieno", "tempo parziale"]
+            .iter()
+            .any(|kind| kind.eq_ignore_ascii_case(value)),
+        "type de contrat" => ["temps plein", "temps partiel"]
+            .iter()
+            .any(|kind| kind.eq_ignore_ascii_case(value)),
+        "beschäftigungsart" => ["vollzeit", "teilzeit"]
+            .iter()
+            .any(|kind| kind.eq_ignore_ascii_case(value)),
+        _ => false,
+    }
+}
+
+fn workload(value: &str) -> bool {
+    let Some(amount) = value.strip_suffix('%') else {
+        return false;
+    };
+    let amount = amount.strip_suffix(' ').unwrap_or(amount);
+    bounded_number(
+        &format!("{amount} %"),
+        "%",
+        &[" to ", " a ", " à ", " bis ", "–", "-"],
+        100,
+    )
+}
+
+fn covered_heading<'a>(
+    source: &'a OfficialObservation,
+    matching: &MatchingPlan,
+    cites: &[crate::vacancy_assessment::official_observation::TextSpan],
+    instruction_line: &str,
+    policy: EvidencePolicy,
+) -> Option<&'a str> {
+    let mut offset = 0;
+    let mut in_application = false;
+    let mut application_heading = None;
+    let mut saw_instruction = false;
+    for full in source.text.split_inclusive('\n') {
+        let line = full.trim_end_matches('\n');
+        let start = offset;
+        offset += full.len();
+        if source.heading_spans.iter().any(|span| span.start == start) {
+            let application_section = [
+                APPLICATION_HEADING,
+                "Application instructions",
+                "Apply by email",
+                "Come candidarsi",
+                "Candidatura",
+                "Modalità di candidatura",
+                "Your application",
+                "Application",
+                "Comment postuler",
+                "Candidature",
+                "Postuler",
+                "Bewerbung",
+                "So bewerben Sie sich",
+                "Ihre Bewerbung",
+            ]
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(line));
+            if application_section {
+                if application_heading.is_some()
+                    || matching.coverage.headings.iter().any(|h| h == line)
+                {
+                    return None;
+                }
+                application_heading = Some(line);
+                in_application = true;
+            } else if matching
+                .coverage
+                .headings
+                .iter()
+                .any(|heading| heading == line)
+            {
+                if policy == EvidencePolicy::Future
+                    && ![
+                        "Requirements",
+                        "Qualifications",
+                        "Schedule",
+                        "Work schedule",
+                        "Requisiti",
+                        "Orario",
+                        "Qualifications requises",
+                        "Horaires",
+                        "Anforderungen",
+                        "Arbeitszeit",
+                    ]
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(line))
+                {
+                    return None;
+                }
+                in_application = false;
+            } else {
+                return None;
+            }
+        } else if in_application {
+            if saw_instruction || line != instruction_line {
+                return None;
+            }
+            saw_instruction = true;
+        } else {
+            let no_requirements = matching
+                .coverage
+                .no_requirements_sentences
+                .iter()
+                .any(|text| text == line);
+            let context = match policy {
+                EvidencePolicy::Future => {
+                    no_requirements
+                        && [
+                            "None",
+                            "No requirements",
+                            "Nessun requisito",
+                            "Aucun prérequis",
+                            "Keine Voraussetzungen",
+                        ]
+                        .iter()
+                        .any(|text| text.eq_ignore_ascii_case(line))
+                }
+                _ => {
+                    no_requirements
+                        || matching
+                            .coverage
+                            .context_sentences
+                            .iter()
+                            .any(|text| text == line)
+                }
+            };
+            let cited = cites
+                .iter()
+                .any(|span| span.start == start && span.end == start + line.len());
+            let professional =
+                cited && (policy != EvidencePolicy::Future || occupational_field(line));
+            if other_application_request(line) || !(context || professional) {
+                return None;
+            }
+        }
+    }
+    application_heading.filter(|_| saw_instruction)
+}

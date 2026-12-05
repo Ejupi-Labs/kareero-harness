@@ -20,6 +20,10 @@
 .vacancy-assessment legend { color: var(--ink); font-weight: 600; }
 .vacancy-assessment blockquote { margin: .75rem 0; border-inline-start: .2rem solid var(--border); padding-inline-start: .85rem; white-space: pre-wrap; }
 .vacancy-assessment [hidden] { display: none; }
+.campaign-shortlist .shortlist-postings, .campaign-shortlist .shortlist-findings { list-style: none; padding-inline-start: 0; }
+.campaign-shortlist .shortlist-findings > li { margin-block: 1rem; }
+.campaign-shortlist .shortlist-citation p { margin-block: .4rem; }
+.campaign-shortlist [role=status]:empty { margin: 0; }
 @media (max-width: 30rem) {
   .vacancy-facts { grid-template-columns: 1fr; gap: .125rem; }
   .vacancy-facts dd { margin-bottom: .5rem; }

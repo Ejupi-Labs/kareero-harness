@@ -2,6 +2,9 @@
 //! This crate does not register renderer commands or grant email authority.
 
 pub mod actions;
+pub mod ats_posting;
+#[cfg(feature = "campaign-network-fixture")]
+pub mod campaign_fixture;
 pub mod config;
 pub mod copilot;
 pub mod discovery;
@@ -9,7 +12,10 @@ pub mod discovery_diagnostics;
 pub mod generation;
 pub mod gmail;
 pub mod greenhouse;
+pub mod job_posting;
 pub mod oauth;
+mod official_get;
+pub mod source_text;
 pub mod vault;
 
 use serde::{Deserialize, Serialize};

@@ -114,3 +114,23 @@ fn foreign_paths_and_unsafe_manifest_names_cannot_be_claimed() {
     altered.revision = "../other".into();
     assert!(!valid(&altered));
 }
+
+#[test]
+fn worker_executable_is_pinned_to_the_installed_active_release() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("Programs");
+    let a = package(t.path(), 'a', 1);
+    let b = package(t.path(), 'b', 2);
+    stage(&root, &a).unwrap();
+    let program = root.join("releases").join(&a.1.revision).join(PROGRAMS[1]);
+    let worker = kareero_setup::installed_worker(&program, t.path()).unwrap();
+    assert_eq!(worker.revision, a.1.revision);
+    assert_eq!(worker.executable.file_name().unwrap(), PROGRAMS[0]);
+    assert!(kareero_setup::worker_still_active(&worker, t.path()));
+    assert!(kareero_setup::installed_worker(&root.join(PROGRAMS[1]), t.path()).is_err());
+    stage(&root, &b).unwrap();
+    assert!(!kareero_setup::worker_still_active(&worker, t.path()));
+    assert!(kareero_setup::installed_worker(&program, t.path()).is_err());
+    rollback(&root).unwrap();
+    assert!(kareero_setup::worker_still_active(&worker, t.path()));
+}

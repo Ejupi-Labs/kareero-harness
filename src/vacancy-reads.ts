@@ -35,6 +35,16 @@ export interface VacancyResult {
   loaded: number | null; excluded: number | null; unresolved: number | null; duplicates: number | null;
   localUpdate: 'updated' | 'not_kept' | 'unconfirmed' | null;
   snapshotAt: string | null; interpretedTerms: string[]; queryChanged: boolean;
+  providerDiagnostic?: ProviderDiagnostic;
+  unresolvedLeads?: UnresolvedLead[];
+}
+export type UnresolvedReason = 'source_status' | 'workplace' | 'region' | 'engagement';
+export interface UnresolvedLead { lead: Vacancy; reasons: UnresolvedReason[] }
+export interface PendingSource { id: string; goalId: string; readId: string; operationId: string; lead: Vacancy; reasons: UnresolvedReason[]; observedAt: string }
+export interface ProviderDiagnostic {
+  bodyState: 'parsed' | 'missing' | 'malformed' | 'not_json' | 'too_large' | 'timed_out' | 'unavailable';
+  code: 'invalid_request' | 'other' | 'missing';
+  parameter: 'limit' | 'unknown';
 }
 export interface SavedVacancy {
   goalId: string; vacancyId: string; provider: 'Panta'; lead: Vacancy;
@@ -43,7 +53,8 @@ export interface SavedVacancy {
 }
 export type SourceObservation =
   | { kind: 'read'; readId: string; listingId: string }
-  | { kind: 'saved'; vacancyId: string };
+  | { kind: 'saved'; vacancyId: string }
+  | { kind: 'pending'; pendingId: string };
 
 type NativeInvoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 type ObjectValue = Record<string, unknown>;
@@ -79,15 +90,21 @@ function validSaved(v: unknown, goalId: string): v is SavedVacancy {
     && (v.previousObservation === null || object(v.previousObservation) && timestamp(v.previousObservation.observedAt)
       && validVacancy(v.previousObservation.lead) && v.previousObservation.lead.listingId === v.lead.listingId);
 }
+const reasonsValid = (v: unknown): v is UnresolvedReason[] => Array.isArray(v) && v.length > 0 && v.length <= 4
+  && v.every(r => oneOf(r, ['source_status','workplace','region','engagement'])) && new Set(v).size === v.length;
+function validPending(v: unknown, goalId: string): v is PendingSource {
+  return object(v) && v.goalId === goalId && typeof v.id === 'string' && /^[a-f0-9]{64}$/u.test(v.id)
+    && text(v.readId, 512) && typeof v.operationId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(v.operationId)
+    && validVacancy(v.lead) && timestamp(v.observedAt) && reasonsValid(v.reasons);
+}
 
 export function sameFields(left: ReviewField[], right: ReviewField[]): boolean {
   return left.length === right.length && left.every(f => right.some(g => g.name === f.name && g.value === f.value));
 }
 export function briefFields(brief: VacancyBrief): ReviewField[] {
   const values = [{ name: 'q', value: brief.terms }, { name: 'limit', value: '5' }];
-  if (brief.canton) values.push({ name: 'canton', value: brief.canton });
-  if (brief.location) values.push({ name: 'location_class', value: brief.location });
-  if (brief.internshipOnly) values.push({ name: 'contract_type', value: 'internship' });
+  if (brief.canton) values.push({ name: 'region', value: brief.canton });
+  if (brief.internshipOnly) values.push({ name: 'engagement', value: 'internship' });
   return values;
 }
 function validReview(v: unknown, request: ReadRequest): v is VacancyReview {
@@ -99,7 +116,7 @@ function validReview(v: unknown, request: ReadRequest): v is VacancyReview {
   if (new Set(fields.map(f => f.name)).size !== fields.length) return false;
   if (request.operation === 'search') return sameFields(fields, briefFields(request));
   if (request.operation === 'detail') return sameFields(fields, [{ name: 'id', value: request.listingId }]);
-  return fields.every(f => ['q','limit','canton','location_class','contract_type','offset','id'].includes(f.name));
+  return fields.every(f => ['q','limit','region','engagement','offset','id'].includes(f.name));
 }
 function validResult(v: unknown, goalId: string): v is VacancyResult {
   if (!object(v) || v.goalId !== goalId || !text(v.readId, 512) || !timestamp(v.receivedAt)
@@ -110,12 +127,27 @@ function validResult(v: unknown, goalId: string): v is VacancyResult {
     || !(v.localUpdate === null || oneOf(v.localUpdate,['updated','not_kept','unconfirmed']))
     || !(v.retryAfterMs === null || count(v.retryAfterMs) && v.retryAfterMs <= 8_640_000_000_000_000)
     || !maybeTime(v.snapshotAt) || !Array.isArray(v.interpretedTerms) || !v.interpretedTerms.every(t => text(t,200))) return false;
+  if (v.unresolvedLeads !== undefined) {
+    if (!Array.isArray(v.unresolvedLeads) || v.unresolvedLeads.length > 5
+      || !v.unresolvedLeads.every((row: unknown) => object(row) && validVacancy(row.lead) && reasonsValid(row.reasons))) return false;
+    const ids = [...v.leads, ...v.unresolvedLeads.map((row: UnresolvedLead) => row.lead)].map((row: Vacancy) => row.listingId);
+    if (new Set(ids).size !== ids.length || (v.unresolvedLeads.length > 0
+      && (v.status !== 'partial' || !count(v.unresolved) || v.unresolved < v.unresolvedLeads.length))) return false;
+  }
+  if (v.providerDiagnostic !== undefined && (!validDiagnostic(v.providerDiagnostic) || v.status !== 'failed' || v.errorCode !== 'invalid_brief')) return false;
   if (v.status === 'empty') return !v.hasMore && v.leads.length === 0 && v.loaded === 0 && v.unresolved === 0 && v.excluded === 0;
   if (v.status === 'detail') return v.leads.length === 1;
   if (v.status === 'failed') return v.leads.length === 0 && text(v.errorCode);
   if (![v.loaded,v.excluded,v.unresolved,v.duplicates].every(count)) return false;
   if (v.status === 'matches') return v.leads.length > 0;
   return true;
+}
+function validDiagnostic(v: unknown): v is ProviderDiagnostic {
+  if (!object(v) || Object.keys(v).sort().join(',') !== 'bodyState,code,parameter'
+    || !oneOf(v.bodyState, ['parsed','missing','malformed','not_json','too_large','timed_out','unavailable'])
+    || !oneOf(v.code, ['invalid_request','other','missing']) || !oneOf(v.parameter, ['limit','unknown'])) return false;
+  if (v.bodyState !== 'parsed') return v.code === 'missing' && v.parameter === 'unknown';
+  return v.parameter !== 'limit' || v.code === 'invalid_request';
 }
 export class VacancyError extends Error {
   constructor(public readonly code: string, public readonly retryAfterMs: number | null = null) { super(code); }
@@ -168,6 +200,20 @@ export function createVacancyAdapter(call: NativeInvoke = invoke) {
       if (v === null) return null;
       if (!validSaved(v, goalId) || v.vacancyId !== vacancyId) throw new VacancyError('invalid_response');
       return v;
+    },
+    async keepPending(goalId: string, readId: string, listingId: string, operationId: string): Promise<PendingSource> {
+      const v = await local('keep_pending_vacancy_source', { goalId, readId, listingId, operationId });
+      if (!validPending(v, goalId) || v.operationId !== operationId || v.readId !== readId || v.lead.listingId !== listingId) throw new VacancyError('invalid_response');
+      return v;
+    },
+    async listPending(goalId: string): Promise<PendingSource[]> {
+      const v = await local('list_pending_vacancy_sources', { goalId });
+      if (!Array.isArray(v) || v.length > 1000 || !v.every(row => validPending(row, goalId))) throw new VacancyError('invalid_response');
+      return v;
+    },
+    async removePending(goalId: string, pendingId: string): Promise<void> {
+      const v = await local('remove_pending_vacancy_source', { goalId, pendingId });
+      if (v !== true) throw new VacancyError('source_unavailable');
     },
     async openSource(goalId: string, observation: SourceObservation, sourceKey: string): Promise<void> {
       if (!text(sourceKey, 512)) throw new VacancyError('source_unavailable');

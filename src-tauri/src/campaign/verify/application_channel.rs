@@ -1,0 +1,1072 @@
+//! Passive application-channel review and observation on the normal paired reader.
+use super::*;
+use crate::campaign::retained_browser::Reference;
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use url::{Host, Url};
+
+const KIND: &str = "official_application_form_inspection";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewInput {
+    version: u8,
+    reference: Reference,
+    assessment_id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StatusInput {
+    version: u8,
+    reference: Reference,
+    assessment_id: Uuid,
+    request_id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StartInput {
+    version: u8,
+    reference: Reference,
+    assessment_id: Uuid,
+    request_id: Uuid,
+    review_digest: String,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum FieldKind {
+    Text,
+    Email,
+    Tel,
+    Url,
+    File,
+    Textarea,
+    Select,
+    Checkbox,
+    Radio,
+    Number,
+    Date,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Field {
+    kind: FieldKind,
+    required: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Form {
+    action: String,
+    fields: Vec<Field>,
+}
+
+impl Form {
+    pub fn valid_for(&self, origin: &str) -> bool {
+        canonical(&self.action).is_some_and(|url| {
+            url.origin().ascii_serialization() == origin
+                && url.query().is_none()
+                && url.fragment().is_none()
+        }) && (2..=16).contains(&self.fields.len())
+            && self.fields.iter().any(|f| f.kind == FieldKind::Email)
+            && self.fields.iter().any(|f| f.kind == FieldKind::File)
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Pending,
+    Observed,
+    Ambiguous,
+    NoForm,
+    AwaitingPerson,
+    PermissionRequired,
+    WrongDocument,
+    Unavailable,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Record {
+    version: u8,
+    kind: String,
+    reference: Reference,
+    assessment_id: Uuid,
+    request_id: Uuid,
+    source_url: String,
+    destination: String,
+    revision: i64,
+    expires_at: i64,
+    dispatched: bool,
+    status: Outcome,
+    form: Option<Form>,
+    authorizes_send: bool,
+}
+
+struct Target {
+    revision: i64,
+    source: String,
+    address: Option<Url>,
+    digest: String,
+    identity: crate::vacancy_assessment::official_observation::OfficialIdentity,
+    title: String,
+}
+
+fn canonical(raw: &str) -> Option<Url> {
+    if raw.len() > 1024
+        || raw
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    (url.scheme() == "https"
+        && matches!(url.host(), Some(Host::Domain(_)))
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url.as_str() == raw)
+        .then_some(url)
+}
+
+fn display(address: &Url) -> String {
+    let mut address = address.clone();
+    address.set_query(None);
+    address.set_fragment(None);
+    address.to_string()
+}
+
+fn resolve(
+    root: &Path,
+    tx: &Transaction<'_>,
+    reference: Reference,
+    assessment_id: Uuid,
+) -> Result<Target> {
+    let (observed, revision, evidence) =
+        posting_evidence(tx, &reference.posting(), Some(reference.goal_id))?;
+    if observed != revision {
+        return Err(Error::StaleRevision);
+    }
+    let control =
+        crate::campaign::worker::settings(tx, &reference.campaign_id.to_string(), revision)?;
+    if control.paused || control.revoked || evidence.prior_response_rejection().is_some() {
+        return Err(Error::ReviewUnavailable);
+    }
+    let row = evidence
+        .postings
+        .iter()
+        .find(|row| row.id == reference.verification_id)
+        .ok_or(Error::ReviewUnavailable)?;
+    let api = row
+        .official_api
+        .as_ref()
+        .filter(|_| row.state == State::Verified)
+        .ok_or(Error::ReviewUnavailable)?;
+    official_api::validate_saved(
+        row,
+        &evidence,
+        reference.campaign_id,
+        reference.operation_id,
+        revision,
+        Some(reference.goal_id),
+    )?;
+    let obs = row.observation.as_ref().ok_or(Error::StoreUnavailable)?;
+    let (eligibility, current) = crate::campaign::matching::eligible_source(
+        root,
+        tx,
+        reference.campaign_id,
+        assessment_id,
+        now(),
+    )?;
+    if eligibility.goal_id != reference.goal_id
+        || current.verification_id != reference.verification_id
+        || current.identity != obs.identity
+        || current.response_sha256 != obs.response_sha256
+        || current.content_sha256 != obs.content_sha256
+        || current.text_sha256 != obs.text_sha256
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    let source = canonical(&row.source_url)
+        .map(|url| display(&url))
+        .ok_or(Error::ReviewUnavailable)?;
+    let address = api.apply_url.as_deref().and_then(canonical);
+    let hash = digest(&(
+        KIND,
+        reference,
+        assessment_id,
+        revision,
+        &row.approval,
+        &obs.response_sha256,
+        &obs.content_sha256,
+        &obs.text_sha256,
+        &eligibility.selected_facts,
+        eligibility.interpretation_id,
+        address.as_ref().map(Url::as_str),
+    ))?;
+    Ok(Target {
+        revision,
+        source,
+        address,
+        digest: hash,
+        identity: obs.identity.clone(),
+        title: obs.title.clone(),
+    })
+}
+
+pub fn review(root: &Path, input: impl Read) -> Result<Value> {
+    let input: ReviewInput = read(input)?;
+    input.reference.validate(input.version)?;
+    ids(input.version, &[input.assessment_id])?;
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    let target = resolve(root, &tx, input.reference, input.assessment_id)?;
+    Ok(channel_view(input.reference, input.assessment_id, target))
+}
+
+fn channel_view(reference: Reference, assessment_id: Uuid, target: Target) -> Value {
+    json!({"version":1,"status":"channel_review","reference":reference,"assessmentId":assessment_id,
+        "campaignRevision":target.revision,"sourceUrl":target.source,"identity":target.identity,"grade":"source_reported",
+        "authorizesSend":false,"reason":if target.address.is_some() {"form_observation_required"} else {"no_safe_official_application_link"},
+        "destination":target.address.as_ref().map(display),"reviewDigest":target.address.as_ref().map(|_| target.digest)})
+}
+
+pub(crate) struct PacketChannel {
+    pub reference: Reference,
+    pub review: Value,
+    pub inspection_id: Option<Uuid>,
+}
+
+pub(crate) fn for_packet(
+    root: &Path,
+    goal_id: Uuid,
+    campaign_id: Uuid,
+    assessment_id: Uuid,
+) -> Result<Option<PacketChannel>> {
+    ids(1, &[goal_id, campaign_id, assessment_id])?;
+    let Some(mut db) = open(root, false)? else {
+        return Ok(None);
+    };
+    let tx = db.transaction().map_err(database_error)?;
+    let reference =
+        crate::campaign::matching::assessment_reference(&tx, campaign_id, assessment_id)?;
+    if reference.goal_id != goal_id {
+        return Err(Error::ReviewUnavailable);
+    }
+    let target = resolve(root, &tx, reference, assessment_id)?;
+    let selected: Option<String> = tx.query_row(
+        "SELECT id FROM requests WHERE digest=?1 AND json_extract(receipt,'$.kind')=?2
+          AND json_extract(receipt,'$.assessmentId')=?3 AND json_extract(receipt,'$.status')='observed'
+         ORDER BY rowid DESC LIMIT 1",
+        params![target.digest, KIND, assessment_id.to_string()],
+        |row| row.get(0),
+    ).optional().map_err(database_error)?;
+    let review = channel_view(reference, assessment_id, target);
+    drop(tx);
+    let inspection_id = if let Some(selected) = selected {
+        let id = Uuid::parse_str(&selected).map_err(|_| Error::StoreUnavailable)?;
+        match current_inspection(root, reference, assessment_id, id) {
+            Ok(_) => Some(id),
+            Err(Error::ReviewUnavailable | Error::StaleRevision) => None,
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
+    Ok(Some(PacketChannel {
+        reference,
+        review,
+        inspection_id,
+    }))
+}
+
+fn saved(tx: &Connection, id: Uuid) -> Result<Option<(String, Record)>> {
+    let row: Option<(String, String)> = tx
+        .query_row(
+            "SELECT digest,receipt FROM requests WHERE id=?1",
+            [id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(database_error)?;
+    row.map(|(hash, raw)| {
+        let record: Record = stored(&raw).map_err(|_| Error::RequestConflict)?;
+        if record.kind != KIND
+            || record.version != 1
+            || record.request_id != id
+            || record.authorizes_send
+        {
+            return Err(Error::RequestConflict);
+        }
+        Ok((hash, record))
+    })
+    .transpose()
+}
+
+fn current_status(mut record: Record) -> Record {
+    if record.status == Outcome::Pending && record.expires_at <= now() {
+        record.status = Outcome::Unavailable;
+    }
+    record
+}
+
+pub fn status(root: &Path, input: impl Read) -> Result<Value> {
+    let input: StatusInput = read(input)?;
+    input.reference.validate(input.version)?;
+    ids(input.version, &[input.assessment_id, input.request_id])?;
+    match open(root, false)?
+        .map(|db| saved(&db, input.request_id))
+        .transpose()?
+        .flatten()
+    {
+        Some((_, record))
+            if record.reference == input.reference
+                && record.assessment_id == input.assessment_id =>
+        {
+            serde_json::to_value(current_status(record)).map_err(|_| Error::StoreUnavailable)
+        }
+        Some(_) => Err(Error::RequestConflict),
+        None => Ok(json!({"version":1,"status":"not_observed","requestId":input.request_id})),
+    }
+}
+
+pub struct Lease {
+    record: Record,
+    digest: String,
+    address: Url,
+}
+impl Lease {
+    pub fn request_id(&self) -> Uuid {
+        self.record.request_id
+    }
+    pub fn goal_id(&self) -> Uuid {
+        self.record.reference.goal_id
+    }
+    pub fn expires_at(&self) -> i64 {
+        self.record.expires_at
+    }
+    pub fn origin(&self) -> String {
+        self.address.origin().ascii_serialization()
+    }
+    pub fn selection_digest(&self) -> String {
+        format!(
+            "{:x}",
+            Sha256::digest(
+                format!(
+                    "kareero-retained-tab-v1\0{}\0{}",
+                    self.request_id(),
+                    self.address
+                )
+                .as_bytes()
+            )
+        )
+    }
+}
+
+pub enum Admission {
+    Ready(Box<Lease>),
+    Existing(Box<Record>),
+}
+
+pub fn admit(root: &Path, input: impl Read) -> Result<Admission> {
+    let input: StartInput = read(input)?;
+    input.reference.validate(input.version)?;
+    ids(input.version, &[input.assessment_id, input.request_id])?;
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database_error)?;
+    if let Some((hash, record)) = saved(&tx, input.request_id)? {
+        if hash != input.review_digest
+            || record.reference != input.reference
+            || record.assessment_id != input.assessment_id
+        {
+            return Err(Error::RequestConflict);
+        }
+        return Ok(Admission::Existing(Box::new(current_status(record))));
+    }
+    let target = resolve(root, &tx, input.reference, input.assessment_id)?;
+    if target.digest != input.review_digest {
+        return Err(Error::ReviewUnavailable);
+    }
+    let address = target.address.ok_or(Error::ReviewUnavailable)?;
+    let pending: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM requests WHERE digest=?1 AND json_extract(receipt,'$.kind')=?2
+        AND json_extract(receipt,'$.status')='pending' AND json_extract(receipt,'$.expiresAt')>?3)",
+        params![target.digest, KIND, now()], |row| row.get(0)).map_err(database_error)?;
+    if pending {
+        return Err(Error::ReviewUnavailable);
+    }
+    let record = Record {
+        version: 1,
+        kind: KIND.into(),
+        reference: input.reference,
+        assessment_id: input.assessment_id,
+        request_id: input.request_id,
+        source_url: target.source,
+        destination: display(&address),
+        revision: target.revision,
+        expires_at: now() + 60,
+        dispatched: false,
+        status: Outcome::Pending,
+        form: None,
+        authorizes_send: false,
+    };
+    tx.execute(
+        "INSERT INTO requests VALUES(?1,?2,?3)",
+        params![input.request_id.to_string(), target.digest, wire(&record)?],
+    )
+    .map_err(database_error)?;
+    tx.commit().map_err(database_error)?;
+    Ok(Admission::Ready(Box::new(Lease {
+        record,
+        digest: target.digest,
+        address,
+    })))
+}
+
+fn still_current(tx: &Transaction<'_>, root: &Path, lease: &Lease) -> Result<bool> {
+    if lease.expires_at() <= now() {
+        return Ok(false);
+    }
+    match resolve(root, tx, lease.record.reference, lease.record.assessment_id) {
+        Ok(target) => {
+            Ok(target.digest == lease.digest && target.address.as_ref() == Some(&lease.address))
+        }
+        Err(Error::ReviewUnavailable | Error::StaleRevision | Error::GoalUnavailable) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn update(tx: Transaction<'_>, record: &Record) -> Result<()> {
+    tx.execute(
+        "UPDATE requests SET receipt=?2 WHERE id=?1",
+        params![record.request_id.to_string(), wire(record)?],
+    )
+    .map_err(database_error)?;
+    tx.commit().map_err(database_error)
+}
+
+pub fn claim_navigation<'a>(root: &Path, lease: &'a Lease) -> Result<&'a str> {
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database_error)?;
+    let (hash, mut record) = saved(&tx, lease.request_id())?.ok_or(Error::ReviewUnavailable)?;
+    if hash != lease.digest
+        || record.status != Outcome::Pending
+        || record.dispatched
+        || !still_current(&tx, root, lease)?
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    record.dispatched = true;
+    update(tx, &record)?;
+    Ok(lease.address.as_str())
+}
+
+pub fn finish(root: &Path, lease: Lease, outcome: Outcome, form: Option<Form>) -> Result<Record> {
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database_error)?;
+    let (hash, mut record) = saved(&tx, lease.request_id())?.ok_or(Error::ReviewUnavailable)?;
+    if hash != lease.digest || record.status != Outcome::Pending || outcome == Outcome::Pending {
+        return Err(Error::RequestConflict);
+    }
+    if outcome == Outcome::Observed
+        && form.as_ref().is_some_and(|f| f.valid_for(&lease.origin()))
+        && record.dispatched
+        && still_current(&tx, root, &lease)?
+    {
+        record.status = Outcome::Observed;
+        record.form = form;
+    } else if outcome != Outcome::Observed
+        && form.is_none()
+        && (record.dispatched
+            || matches!(outcome, Outcome::PermissionRequired | Outcome::Unavailable))
+    {
+        record.status = outcome;
+    } else {
+        record.status = Outcome::Unavailable;
+    }
+    update(tx, &record)?;
+    Ok(record)
+}
+
+/// Local view for the claim owner. It contains no live browser witness or raw address.
+#[derive(PartialEq, Eq)]
+pub(crate) struct CurrentInspection {
+    pub reference: Reference,
+    pub assessment_id: Uuid,
+    pub inspection_id: Uuid,
+    pub campaign_revision: i64,
+    pub control_revision: i64,
+    pub passive_digest: String,
+    pub destination_digest: String,
+    pub page_url: String,
+    pub post_url: String,
+    pub title: String,
+    pub identity: crate::vacancy_assessment::official_observation::OfficialIdentity,
+}
+
+pub(crate) fn current_inspection(
+    root: &Path,
+    reference: Reference,
+    assessment_id: Uuid,
+    inspection_id: Uuid,
+) -> Result<CurrentInspection> {
+    reference.validate(1)?;
+    ids(1, &[assessment_id, inspection_id])?;
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    let (review_digest, record) = saved(&tx, inspection_id)?.ok_or(Error::ReviewUnavailable)?;
+    if record.status != Outcome::Observed
+        || !record.dispatched
+        || record.reference != reference
+        || record.assessment_id != assessment_id
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    let target = resolve(root, &tx, reference, assessment_id)?;
+    let address = target.address.as_ref().ok_or(Error::ReviewUnavailable)?;
+    let origin = address.origin().ascii_serialization();
+    let form = record
+        .form
+        .as_ref()
+        .filter(|form| form.valid_for(&origin))
+        .ok_or(Error::ReviewUnavailable)?;
+    if review_digest != target.digest
+        || record.revision != target.revision
+        || record.source_url != target.source
+        || record.destination != display(address)
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    let control = crate::campaign::worker::settings(
+        &tx,
+        &reference.campaign_id.to_string(),
+        target.revision,
+    )?;
+    Ok(CurrentInspection {
+        reference,
+        assessment_id,
+        inspection_id,
+        campaign_revision: target.revision,
+        control_revision: control.control_revision,
+        passive_digest: digest(&(
+            "official-application-inspection-v1",
+            &review_digest,
+            &record,
+        ))?,
+        destination_digest: format!("{:x}", Sha256::digest(form.action.as_bytes())),
+        page_url: address.to_string(),
+        post_url: form.action.clone(),
+        title: target.title,
+        identity: target.identity,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{campaign_document_packet, career_documents, goal_agent};
+    use provider_connections::ats_posting;
+    use provider_connections::discovery_diagnostics::{
+        EnvelopeState, ProviderStatus, ResponseDiagnostic,
+    };
+
+    const SOURCE: &str = "https://jobs.lever.co/fixture/3e4be417-5d1b-4797-a7fe-48ef6c20f5aa";
+    const APPLY: &str = "https://jobs.lever.co/fixture/3e4be417-5d1b-4797-a7fe-48ef6c20f5aa/apply?source=official#form";
+    const POST: &str = "https://jobs.lever.co/fixture/3e4be417-5d1b-4797-a7fe-48ef6c20f5aa/apply";
+
+    async fn call(root: &Path, command: &str, body: Value) -> Result<Value> {
+        crate::campaign::execute_with_reader(
+            root,
+            crate::campaign::Command::from_name(command).unwrap(),
+            body.to_string().as_bytes(),
+            |_| async { panic!("the fixture has no discovery transport") },
+            |request| async move {
+                match request {
+                    RouteRequest::JobPosting(_) => {
+                        RouteOutcome::JobPosting(ReadOutcome::NeedsReview)
+                    }
+                    RouteRequest::OfficialApi(target) => RouteOutcome::OfficialApi(
+                        ats_posting::Outcome::Verified(Box::new(ats_posting::Posting {
+                            target,
+                            title: "Synthetic bakery".into(),
+                            organization: None,
+                            location: None,
+                            content:
+                                "<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p>"
+                                    .into(),
+                            response_sha256: "d".repeat(64),
+                            apply_url: Some(APPLY.into()),
+                        })),
+                    ),
+                    RouteRequest::Greenhouse(_) => panic!("foreign transport"),
+                }
+            },
+        )
+        .await
+    }
+
+    fn exercise_bound_claim(root: &Path, inspection: CurrentInspection, delivery: Option<bool>) {
+        let CurrentInspection {
+            reference,
+            assessment_id,
+            inspection_id,
+            campaign_revision,
+            control_revision,
+            passive_digest,
+            destination_digest,
+            ..
+        } = inspection;
+        let adopted =
+            crate::campaign::matching::adopt_for_packet(root, reference.campaign_id, assessment_id)
+                .unwrap();
+        let document = career_documents::inspect(
+            "synthetic.pdf",
+            b"%PDF-1.7\nSynthetic CV for the observed form".to_vec(),
+        )
+        .unwrap();
+        let saved = career_documents::DocumentStore::new(root)
+            .import(
+                &document,
+                &document.metadata().token,
+                &document.metadata().content_digest,
+                "document",
+                None,
+                &Uuid::new_v4().to_string(),
+            )
+            .unwrap();
+        let member = campaign_document_packet::Member {
+            role: campaign_document_packet::Role::Cv,
+            file_version_id: saved.file_version_id.clone(),
+            filename: saved.filename,
+            content_digest: saved.content_digest,
+        };
+        let reviews = campaign_document_packet::Reviews::default();
+        let reviewed = reviews
+            .review(
+                root,
+                reference.campaign_id,
+                assessment_id,
+                &adopted.selection,
+                &[member],
+            )
+            .unwrap();
+        let packet = reviews.save(root, &reviewed.operation).unwrap().operation;
+        if let Some(accepted) = delivery {
+            exercise_reviewed_delivery(
+                root,
+                reference,
+                assessment_id,
+                inspection_id,
+                packet,
+                &saved.file_version_id,
+                accepted,
+            );
+            return;
+        }
+        goal_agent::tests::exercise_companion_claim(
+            root,
+            goal_agent::companion_application::Binding {
+                reference,
+                assessment_id,
+                inspection_id,
+                campaign_revision,
+                control_revision,
+                passive_digest,
+                destination_digest,
+                packet,
+                form_digest: "b".repeat(64),
+                form_witness_digest: "c".repeat(64),
+                placement_digest: "d".repeat(64),
+                expires_at: now() + 120,
+            },
+        );
+    }
+
+    #[test]
+    fn official_channel_reopens_form_and_guards_the_native_claim() {
+        exercise_official_channel(None);
+    }
+
+    #[test]
+    fn reviewed_companion_delivery_verifies_placement_and_settles_only_a_matching_receipt() {
+        exercise_official_channel(Some(true));
+        exercise_official_channel(Some(false));
+    }
+
+    fn exercise_reviewed_delivery(
+        root: &Path,
+        reference: Reference,
+        assessment_id: Uuid,
+        inspection_id: Uuid,
+        packet: campaign_document_packet::Operation,
+        file_version_id: &str,
+        accepted: bool,
+    ) {
+        use crate::reviewed_application::{
+            self as delivery, Approval, Choice, Control, ControlKind, Disclosure, MediaType,
+            Packet, PacketContextInput, ProviderReceipt, ReviewedApplication, Selection,
+            WitnessedForm,
+        };
+        let selection = Selection {
+            reference,
+            assessment_id,
+            inspection_id,
+            packet: Packet {
+                packet_version_id: packet.packet_version_id,
+                review_digest: packet.review_digest,
+            },
+        };
+        let form = WitnessedForm {
+            session_id: Uuid::new_v4(),
+            grant_revision: 1,
+            inspection_sequence: 1,
+            witness: Uuid::new_v4(),
+            form_digest: "0".repeat(64),
+            destination: POST.into(),
+            controls: vec![
+                Control {
+                    id: "email".into(),
+                    kind: ControlKind::Email,
+                    label: "Contact email".into(),
+                    required: true,
+                    accepted_media_types: Vec::new(),
+                },
+                Control {
+                    id: "cv".into(),
+                    kind: ControlKind::File,
+                    label: "Resume".into(),
+                    required: true,
+                    accepted_media_types: vec![MediaType::Pdf],
+                },
+                Control {
+                    id: "submit".into(),
+                    kind: ControlKind::Activate,
+                    label: "Submit".into(),
+                    required: false,
+                    accepted_media_types: Vec::new(),
+                },
+            ],
+            expires_at: now() + 90,
+        };
+        let choices = || {
+            vec![
+                Choice::Answer {
+                    control_id: "email".into(),
+                    value: "candidate@example.invalid".into(),
+                },
+                Choice::Document {
+                    control_id: "cv".into(),
+                    file_version_id: file_version_id.into(),
+                },
+            ]
+        };
+        assert_eq!(delivery::page_to_attach(root, &selection).unwrap(), APPLY);
+        let route = delivery::hosted_route(root, &selection).unwrap();
+        assert_eq!(route.page_url, APPLY);
+        assert_eq!(route.destination, POST);
+        let expected_packet = selection.packet.clone();
+        let context_input = || PacketContextInput {
+            goal_id: reference.goal_id,
+            campaign_id: reference.campaign_id,
+            assessment_id,
+            packet: expected_packet.clone(),
+        };
+        let context = delivery::packet_context(root, context_input()).unwrap();
+        assert_eq!(context.reference, Some(reference));
+        assert_eq!(context.inspection_id, Some(inspection_id));
+        assert_eq!(context.channel_review.unwrap()["authorizesSend"], false);
+        assert!(context.status.attempt.is_none());
+        assert!(
+            ReviewedApplication::review(root, selection.clone(), form.clone(), Vec::new()).is_err()
+        );
+        let session =
+            ReviewedApplication::review(root, selection, form.clone(), choices()).unwrap();
+        let review = session.view(root).unwrap();
+        let grant = |request_id, expected_revision| Approval {
+            request_id,
+            attempt_id: review.attempt_id,
+            expected_revision,
+            review_digest: review.review_digest.to_owned(),
+        };
+        let mut stale = form.clone();
+        stale.witness = Uuid::new_v4();
+        assert!(
+            session
+                .place(
+                    root,
+                    &stale,
+                    grant(Uuid::new_v4(), review.expected_revision),
+                    |_| { panic!("changed witness reached the browser") }
+                )
+                .is_err()
+        );
+        let place_id = Uuid::new_v4();
+        let mut placements = 0;
+        let placed = session
+            .place(
+                root,
+                &form,
+                grant(place_id, review.expected_revision),
+                |item| {
+                    placements += 1;
+                    match item.disclosure {
+                        Disclosure::Document { role, sha256, .. } => {
+                            assert_eq!(*role, "cv");
+                            assert_eq!(
+                                item.bytes,
+                                Some(b"%PDF-1.7\nSynthetic CV for the observed form".as_slice())
+                            );
+                            assert_eq!(
+                                *sha256,
+                                format!("{:x}", Sha256::digest(item.bytes.unwrap()))
+                            );
+                        }
+                        Disclosure::Answer { value, .. } => {
+                            assert_eq!(value, "candidate@example.invalid");
+                            assert!(item.bytes.is_none());
+                        }
+                    }
+                    true
+                },
+            )
+            .unwrap();
+        assert_eq!(placements, 2);
+        assert_eq!(placed.attempt.unwrap().state, "placed");
+        session
+            .place(
+                root,
+                &form,
+                grant(place_id, review.expected_revision),
+                |_| panic!("placement replay reached the browser"),
+            )
+            .unwrap();
+        let send_id = Uuid::new_v4();
+        let sent = session
+            .submit(
+                root,
+                &form,
+                grant(send_id, placed.revision),
+                |attempt, disclosures| {
+                    assert_eq!(attempt, review.attempt_id);
+                    assert_eq!(disclosures.len(), 2);
+                    Some(ProviderReceipt {
+                        attempt_id: if accepted { attempt } else { Uuid::new_v4() },
+                        provider_reference: "synthetic-acceptance".into(),
+                    })
+                },
+            )
+            .unwrap();
+        let observed = if accepted { "confirmed" } else { "uncertain" };
+        assert_eq!(sent.attempt.unwrap().state, observed);
+        let cold = delivery::packet_context(root, context_input()).unwrap();
+        let cold_attempt = cold.status.attempt.unwrap();
+        assert_eq!(cold_attempt.state, observed);
+        assert_eq!(cold_attempt.documents.len(), 1);
+        assert_eq!(cold_attempt.documents[0].file_version_id, file_version_id);
+        assert_eq!(cold_attempt.documents[0].filename, "synthetic.pdf");
+        assert_eq!(
+            delivery::status(root, reference.goal_id, review.attempt_id)
+                .unwrap()
+                .attempt
+                .unwrap()
+                .state,
+            observed
+        );
+        assert_eq!(
+            session
+                .submit(root, &form, grant(send_id, placed.revision), |_, _| {
+                    panic!("submission replay reached the browser")
+                })
+                .unwrap()
+                .attempt
+                .unwrap()
+                .state,
+            observed
+        );
+        open(root, false)
+            .unwrap()
+            .unwrap()
+            .execute(
+                "UPDATE campaigns SET revision=2 WHERE id=?1",
+                [reference.campaign_id.to_string()],
+            )
+            .unwrap();
+        let archived = delivery::packet_context(root, context_input()).unwrap();
+        assert!(archived.reference.is_none());
+        assert!(archived.inspection_id.is_none());
+        assert_eq!(archived.status.attempt.unwrap().state, observed);
+    }
+
+    fn exercise_official_channel(delivery: Option<bool>) {
+        tauri::async_runtime::block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let goal_id = Uuid::new_v4();
+            let campaign_id = Uuid::new_v4();
+            let operation_id = Uuid::new_v4();
+            let assessment_id = Uuid::new_v4();
+            GoalStore::new(root)
+                .create_goal(crate::goals::CreateGoalInput {
+                    id: goal_id.to_string(),
+                    title: "Synthetic bakery goal".into(),
+                    aim: None,
+                })
+                .unwrap();
+            let plan = Plan { goal_id, connection_id: Uuid::new_v4(), connection_generation: Uuid::new_v4(),
+                query: "synthetic bakery".into(), allowed_domains: vec!["jobs.lever.co".into()], max_candidates: 1,
+                interval_minutes: 15, max_runs: 1, expires_at: now() + 900, search_budget: None, source_policy: None,
+                matching: Some(stored(&json!({"criteria":[{"key":"hours","label":"Weekly hours","mode":"required",
+                    "rule":{"kind":"offer","phrases":[{"kind":"capture","prefix":"Weekly hours: ","suffix":""}],
+                    "accepted":"18 to 22 hours","values":{"kind":"number","unit":"hours","rangeSeparator":" to "}}}],
+                    "selectedFacts":[],"unknownEvidence":"ask","coverage":{"headings":["Requirements"],
+                        "obligationMarkers":["must"],"contextSentences":[],"noRequirementsSentences":["None"]}}).to_string()).unwrap()),
+            };
+            let db = open(root, true).unwrap().unwrap();
+            let at = now();
+            db.execute(
+                "INSERT INTO campaigns VALUES(?1,1,?2,?3,1)",
+                params![campaign_id.to_string(), wire(&plan).unwrap(), at],
+            )
+            .unwrap();
+            let evidence = Evidence {
+                leads: vec![Lead {
+                    source_url: SOURCE.into(),
+                    title: "Synthetic bakery".into(),
+                }],
+                discovery_diagnostic: Some(ResponseDiagnostic {
+                    provider_status: ProviderStatus::Completed,
+                    envelope_state: Some(EnvelopeState::Consistent),
+                    ..ResponseDiagnostic::default()
+                }),
+                ..Evidence::default()
+            };
+            db.execute(
+                "INSERT INTO attempts VALUES(?1,?2,1,?3,?3,'completed',?4)",
+                params![
+                    operation_id.to_string(),
+                    campaign_id.to_string(),
+                    at,
+                    wire(&evidence).unwrap()
+                ],
+            )
+            .unwrap();
+            drop(db);
+            let html = call(
+                root,
+                "verify-lead",
+                json!({"version":1,"campaignId":campaign_id,"operationId":operation_id,
+                "sourceUrl":SOURCE,"sourceReader":"job_posting","allowedHosts":["jobs.lever.co"]}),
+            )
+            .await
+            .unwrap();
+            let reference = Reference {
+                goal_id,
+                campaign_id,
+                operation_id,
+                verification_id: serde_json::from_value(html["verificationId"].clone()).unwrap(),
+            };
+            let official_review = call(
+                root,
+                "review-official-source",
+                json!({"version":1,"reference":reference}),
+            )
+            .await
+            .unwrap();
+            let official = call(
+                root,
+                "read-official-source",
+                json!({"version":1,"reference":reference,
+                "reviewDigest":official_review["reviewDigest"]}),
+            )
+            .await
+            .unwrap();
+            let reference = Reference {
+                verification_id: serde_json::from_value(official["verificationId"].clone())
+                    .unwrap(),
+                ..reference
+            };
+            let assessed = call(root, "assess", json!({"version":1,"campaignId":campaign_id,"requestId":assessment_id,
+                "expectedRevision":1,"operationId":operation_id,"verificationId":reference.verification_id})).await.unwrap();
+            assert_eq!(assessed["assessment"]["status"], "eligible");
+            let selection = json!({"version":1,"reference":reference,"assessmentId":assessment_id});
+            let reviewed = review(root, selection.to_string().as_bytes()).unwrap();
+            assert_eq!(reviewed["identity"]["authority"], "lever");
+            assert_eq!(reviewed["destination"], APPLY.split_once('?').unwrap().0);
+            assert!(!reviewed.to_string().contains("source=official"));
+            assert_eq!(reviewed["authorizesSend"], false);
+            let mut foreign = selection.clone();
+            foreign["reference"]["goalId"] = json!(Uuid::new_v4());
+            assert!(review(root, foreign.to_string().as_bytes()).is_err());
+            let mut wrong_assessment = selection.clone();
+            wrong_assessment["assessmentId"] = json!(Uuid::new_v4());
+            assert!(review(root, wrong_assessment.to_string().as_bytes()).is_err());
+            let mut start = selection.clone();
+            start["requestId"] = json!(Uuid::new_v4());
+            start["reviewDigest"] = reviewed["reviewDigest"].clone();
+            let Admission::Ready(lease) = admit(root, start.to_string().as_bytes()).unwrap() else {
+                panic!("expected one inspection")
+            };
+            assert!(matches!(
+                admit(root, start.to_string().as_bytes()).unwrap(),
+                Admission::Existing(_)
+            ));
+            assert_eq!(claim_navigation(root, &lease).unwrap(), APPLY);
+            assert!(claim_navigation(root, &lease).is_err());
+            let settled = finish(root, *lease, Outcome::Ambiguous, None).unwrap();
+            let mut lookup = selection;
+            lookup["requestId"] = start["requestId"].clone();
+            let reopened = status(root, lookup.to_string().as_bytes()).unwrap();
+            assert_eq!(reopened, serde_json::to_value(settled).unwrap());
+            assert_eq!(reopened["status"], "ambiguous");
+            assert_eq!(reopened["authorizesSend"], false);
+            assert!(reopened["form"].is_null());
+            let withheld = serde_json::from_value(lookup["requestId"].clone()).unwrap();
+            assert!(current_inspection(root, reference, assessment_id, withheld).is_err());
+
+            let inspection_id = Uuid::new_v4();
+            start["requestId"] = json!(inspection_id);
+            let Admission::Ready(lease) = admit(root, start.to_string().as_bytes()).unwrap() else {
+                panic!("expected a new synthetic inspection")
+            };
+            assert_eq!(claim_navigation(root, &lease).unwrap(), APPLY);
+            let form: Form = serde_json::from_value(json!({"action":POST,"fields":[
+                {"kind":"email","required":true},{"kind":"file","required":true}]}))
+            .unwrap();
+            finish(root, *lease, Outcome::Observed, Some(form)).unwrap();
+            let current =
+                current_inspection(root, reference, assessment_id, inspection_id).unwrap();
+            assert_eq!(
+                current.destination_digest,
+                format!("{:x}", Sha256::digest(POST.as_bytes()))
+            );
+            assert_ne!(
+                current.destination_digest,
+                format!("{:x}", Sha256::digest(APPLY.as_bytes()))
+            );
+            assert_eq!(current.passive_digest.len(), 64);
+            assert!(
+                current
+                    == current_inspection(root, reference, assessment_id, inspection_id).unwrap()
+            );
+            assert!(current_inspection(root, reference, Uuid::new_v4(), inspection_id).is_err());
+            exercise_bound_claim(root, current, delivery);
+            let db = open(root, false).unwrap().unwrap();
+            db.execute(
+                "UPDATE campaigns SET revision=2 WHERE id=?1",
+                [campaign_id.to_string()],
+            )
+            .unwrap();
+            assert!(current_inspection(root, reference, assessment_id, inspection_id).is_err());
+        });
+    }
+}

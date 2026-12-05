@@ -13,7 +13,7 @@ pub(crate) mod semantic;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use rules::{ClausePattern, ValueKind};
+pub(crate) use rules::{ClausePattern, ValueKind, bounded_number};
 
 const MAX_CRITERIA: usize = 24;
 const MAX_FACTS: usize = 32;
@@ -239,6 +239,31 @@ pub(crate) struct AssessmentBinding {
     pub verification_id: Uuid,
 }
 
+/// A local evaluation context is not a search campaign or discovery attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct LocalAssessmentBinding {
+    pub goal_id: Uuid,
+    pub context_id: Uuid,
+    pub context_revision: i64,
+    pub operation_id: Uuid,
+    pub verification_id: Uuid,
+}
+
+pub(crate) trait MatchingBinding {
+    fn verification_id(&self) -> Uuid;
+}
+impl MatchingBinding for AssessmentBinding {
+    fn verification_id(&self) -> Uuid {
+        self.verification_id
+    }
+}
+impl MatchingBinding for LocalAssessmentBinding {
+    fn verification_id(&self) -> Uuid {
+        self.verification_id
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Status {
@@ -262,10 +287,11 @@ pub(crate) enum Reason {
     SemanticInterpretation,
     SemanticReview,
     SemanticEvidenceUnverified,
+    UnverifiedPublicationIdentity,
 }
 
 impl Reason {
-    fn text(self) -> &'static str {
+    pub(crate) fn text(self) -> &'static str {
         match self {
             Self::Match => "The confirmed evidence satisfies the criterion.",
             Self::Gap => "The confirmed evidence establishes a gap.",
@@ -287,6 +313,9 @@ impl Reason {
             Self::SemanticEvidenceUnverified => {
                 "The cited evidence does not establish this condition and comparison."
             }
+            Self::UnverifiedPublicationIdentity => {
+                "The browser observation has an unverified publication identity."
+            }
         }
     }
 }
@@ -305,6 +334,8 @@ pub(crate) struct ObservationVersion {
     pub title: String,
     pub organization: Option<String>,
     pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<super::official_observation::EvidenceTransport>,
 }
 
 impl From<&OfficialObservation> for ObservationVersion {
@@ -321,6 +352,7 @@ impl From<&OfficialObservation> for ObservationVersion {
             title: source.title.clone(),
             organization: source.organization.clone(),
             location: source.location.clone(),
+            transport: source.transport,
         }
     }
 }
@@ -395,9 +427,9 @@ impl CriterionFinding {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Decision {
+pub(crate) struct Decision<B = AssessmentBinding> {
     pub assessment_id: Uuid,
-    pub binding: AssessmentBinding,
+    pub binding: B,
     pub observation: Option<ObservationVersion>,
     pub plan: MatchingPlan,
     pub status: Status,
@@ -444,6 +476,7 @@ impl Decision {
             || expires_at <= now
             || &self.plan != plan
             || !latest.validate()
+            || !latest.has_adoptable_identity()
             || !plan.has_all_facts(facts)
         {
             return None;
@@ -483,6 +516,57 @@ impl Decision {
                 .interpretation
                 .as_ref()
                 .map(|proposal| proposal.operation_id),
+        })
+    }
+}
+
+impl Decision<LocalAssessmentBinding> {
+    /// Re-evaluate the exact reviewed local criteria and current official
+    /// observation. Local evaluation does not authorize a semantic model.
+    pub(crate) fn eligible_local(
+        &self,
+        active: &LocalAssessmentBinding,
+        expires_at: i64,
+        now: i64,
+        plan: &MatchingPlan,
+        latest: &OfficialObservation,
+        facts: &[ProfileFact],
+    ) -> Option<Eligibility> {
+        if self.status != Status::Eligible
+            || &self.binding != active
+            || expires_at <= now
+            || &self.plan != plan
+            || self.interpretation.is_some()
+            || plan.semantic.is_some()
+            || !latest.validate()
+            || !latest.has_adoptable_identity()
+            || !plan.has_all_facts(facts)
+        {
+            return None;
+        }
+        let version = self.observation.as_ref()?;
+        if version != &ObservationVersion::from(latest) {
+            return None;
+        }
+        let current = evaluate(
+            self.assessment_id,
+            self.binding.clone(),
+            plan,
+            Some(latest),
+            facts,
+            &[],
+        )
+        .ok()?;
+        if current.status != Status::Eligible {
+            return None;
+        }
+        Some(Eligibility {
+            goal_id: self.binding.goal_id,
+            assessment_id: self.assessment_id,
+            vacancy_source_identity: version.identity.clone(),
+            observation_revision: version.clone(),
+            selected_facts: plan.selected_facts.clone(),
+            interpretation_id: None,
         })
     }
 }
@@ -939,19 +1023,19 @@ impl ProposedQuote {
     }
 }
 
-pub(crate) fn evaluate(
+pub(crate) fn evaluate<B: MatchingBinding>(
     assessment_id: Uuid,
-    binding: AssessmentBinding,
+    binding: B,
     plan: &MatchingPlan,
     observation: Option<&OfficialObservation>,
     facts: &[ProfileFact],
     proposals: &[ProposedQuote],
-) -> Result<Decision, EvaluationError> {
+) -> Result<Decision<B>, EvaluationError> {
     if !plan.validate() {
         return Err(EvaluationError::InvalidPlan);
     }
     if observation.is_some_and(|source| {
-        source.verification_id != binding.verification_id || !source.validate()
+        source.verification_id != binding.verification_id() || !source.validate()
     }) {
         return Err(EvaluationError::InvalidObservation);
     }
@@ -963,6 +1047,9 @@ pub(crate) fn evaluate(
         return Err(EvaluationError::RejectedProposal);
     }
     let mut holds = Vec::new();
+    if observation.is_some_and(|source| source.transport.is_some()) {
+        holds.push(Reason::UnverifiedPublicationIdentity);
+    }
     if !plan.has_all_facts(facts) {
         holds.push(Reason::ChangedProfile);
     }
@@ -986,7 +1073,7 @@ pub(crate) fn evaluate(
         if !complete {
             holds.push(Reason::UncoveredRequirements);
         }
-        let findings = plan
+        let mut findings = plan
             .criteria
             .iter()
             .map(|criterion| match &criterion.rule {
@@ -1003,6 +1090,13 @@ pub(crate) fn evaluate(
                 Rule::Employer { .. } => employer(source, criterion, &sentences, &selected),
             })
             .collect::<Vec<_>>();
+        if source.transport.is_some() {
+            for item in &mut findings {
+                if item.finding.quote.is_some() {
+                    item.finding.origin = "Observed in the paired browser".into();
+                }
+            }
+        }
         (findings, unresolved)
     } else {
         holds.push(Reason::MissingObservation);

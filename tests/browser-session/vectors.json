@@ -1,0 +1,60 @@
+[
+  {
+    "version": 1,
+    "type": "hello",
+    "origin": "https://jobs.example",
+    "url": "https://jobs.example/list"
+  },
+  {
+    "version": 1,
+    "type": "attached"
+  },
+  {
+    "version": 1,
+    "type": "command",
+    "sequence": 1,
+    "action": {
+      "kind": "navigate",
+      "url": "https://jobs.example/detail"
+    }
+  },
+  {
+    "version": 1,
+    "type": "result",
+    "sequence": 1,
+    "outcome": "ok",
+    "url": "https://jobs.example/detail",
+    "listings": []
+  },
+  {
+    "version": 1,
+    "type": "command",
+    "sequence": 2,
+    "action": {
+      "kind": "observe",
+      "limit": 8
+    }
+  },
+  {
+    "version": 1,
+    "type": "result",
+    "sequence": 2,
+    "outcome": "ok",
+    "url": "https://jobs.example/detail",
+    "listings": [
+      {
+        "url": "https://jobs.example/detail",
+        "title": "Synthetic role",
+        "observedAt": "2026-01-10T00:00:00.000Z"
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "type": "result",
+    "sequence": 1,
+    "outcome": "unknown",
+    "url": null,
+    "listings": []
+  }
+]

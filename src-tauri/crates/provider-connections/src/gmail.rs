@@ -22,10 +22,10 @@ const SEND_URL: &str = "https://gmail.googleapis.com/gmail/v1/users/me/messages/
 const MAX_REPLY: usize = 64 * 1024;
 const MAX_MAIL: usize = 10 * 1024 * 1024;
 
-struct Endpoints<'a> {
-    token: &'a str,
-    userinfo: &'a str,
-    send: &'a str,
+pub(crate) struct Endpoints<'a> {
+    pub(crate) token: &'a str,
+    pub(crate) userinfo: &'a str,
+    pub(crate) send: &'a str,
 }
 const GOOGLE: Endpoints<'static> = Endpoints {
     token: TOKEN_URL,
@@ -266,41 +266,64 @@ fn encoded_subject(subject: &str) -> String {
     chunks.join("\r\n ")
 }
 
+pub fn supports_attachments<'a>(
+    body_bytes: usize,
+    attachments: impl ExactSizeIterator<Item = (&'a str, &'a str, usize)>,
+) -> bool {
+    if attachments.len() > 8 {
+        return false;
+    }
+    let mut total = body_bytes;
+    for (name, content_type, length) in attachments {
+        let Some(next) = total.checked_add(length) else {
+            return false;
+        };
+        total = next;
+        if total > MAX_MAIL
+            || !valid_header(name, 128)
+            || !name.is_ascii()
+            || name.bytes().any(|b| b"\\/\";".contains(&b))
+            || !matches!(
+                content_type,
+                "application/pdf"
+                    | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn mime(account: &GmailAccount, message: &ClaimedEmail) -> Result<Zeroizing<Vec<u8>>> {
     if account.id != message.account_id
         || account.generation != message.account_generation
         || message.attempt_id.get_version_num() != 4
         || !valid_message_id(&message.message_id)
+        || !valid_recipient(&account.label)
         || !valid_recipient(&message.recipient)
         || !valid_header(&message.subject, 512)
         || message.body.is_empty()
         || message.body.len() > 64 * 1024
         || message.body.contains('\0')
-        || message.attachments.len() > 8
+        || !supports_attachments(
+            message.body.len(),
+            message.attachments.iter().map(|file| {
+                (
+                    file.filename.as_str(),
+                    file.content_type.as_str(),
+                    file.bytes.len(),
+                )
+            }),
+        )
     {
         return Err(Failure::InvalidInput);
     }
-    let mut total = message.body.len();
-    for attachment in &message.attachments {
-        total = total
-            .checked_add(attachment.bytes.len())
-            .ok_or(Failure::InvalidInput)?;
-        if total > MAX_MAIL
-            || !valid_header(&attachment.filename, 128)
-            || !attachment.filename.is_ascii()
-            || attachment.filename.bytes().any(|b| b"\\/\";".contains(&b))
-            || !matches!(
-                attachment.content_type.as_str(),
-                "application/pdf"
-                    | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            )
-        {
-            return Err(Failure::InvalidInput);
-        }
-    }
     let boundary = format!("kareero-{}", Uuid::new_v4().simple());
     let mut raw = Zeroizing::new(format!(
-        "To: {}\r\nSubject: {}\r\nMessage-ID: {}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"{}\"\r\n\r\n--{}\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
+        "From: {}\r\nDate: {}\r\nTo: {}\r\nSubject: {}\r\nMessage-ID: {}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"{}\"\r\n\r\n--{}\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
+        account.label,
+        chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).to_rfc2822(),
         message.recipient,
         encoded_subject(&message.subject),
         message.message_id,
@@ -315,7 +338,7 @@ fn mime(account: &GmailAccount, message: &ClaimedEmail) -> Result<Zeroizing<Vec<
     Ok(Zeroizing::new(raw.as_bytes().to_vec()))
 }
 
-async fn access_token<V: Vault>(
+pub(crate) async fn access_token<V: Vault>(
     account: &GmailAccount,
     vault: &V,
     client: &Client,
@@ -395,7 +418,7 @@ pub async fn send_claimed<V: Vault>(
     send_with(account, message, vault, &GOOGLE).await
 }
 
-async fn send_with<V: Vault>(
+pub(crate) async fn send_with<V: Vault>(
     account: &GmailAccount,
     message: &ClaimedEmail,
     vault: &V,
@@ -582,9 +605,6 @@ mod tests {
                     .unwrap()
                     .to_string();
                 observed.lock().unwrap().push(path.clone());
-                if path == "/send" && drop_send {
-                    break;
-                }
                 let body = match path.as_str() {
                     "/token" => r#"{"access_token":"synthetic-access"}"#,
                     "/userinfo" if identity_mismatch => {
@@ -600,8 +620,34 @@ mod tests {
                             .decode(json["raw"].as_str().unwrap())
                             .unwrap();
                         let text = String::from_utf8(raw).unwrap();
+                        assert!(text.starts_with("From: owner@example.org\r\nDate: "));
                         assert!(text.contains("To: recipient@example.org\r\n"));
                         assert!(text.contains("Message-ID: <synthetic@example.org>\r\n"));
+                        let formats = [
+                            (
+                                "reviewed.pdf",
+                                "application/pdf",
+                                b"%PDF-1.7\nSynthetic CV".as_slice(),
+                            ),
+                            (
+                                "reviewed.docx",
+                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                b"synthetic Word bytes".as_slice(),
+                            ),
+                        ];
+                        assert_eq!(
+                            text.matches("Content-Disposition: attachment").count(),
+                            formats.len()
+                        );
+                        for (name, mime, bytes) in formats {
+                            assert!(text.contains(&format!(
+                                "Content-Type: {mime}\r\nContent-Disposition: attachment; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
+                                lines(bytes)
+                            )));
+                        }
+                        if drop_send {
+                            break;
+                        }
                         r#"{"id":"synthetic-provider-id"}"#
                     }
                     _ => panic!("unexpected path"),
@@ -642,7 +688,21 @@ mod tests {
                 userinfo: &userinfo,
                 send: &send,
             };
-            let (account, message) = account_and_message();
+            let (account, mut message) = account_and_message();
+            message.attachments = vec![
+                Attachment {
+                    filename: "reviewed.pdf".into(),
+                    content_type: "application/pdf".into(),
+                    bytes: b"%PDF-1.7\nSynthetic CV".to_vec(),
+                },
+                Attachment {
+                    filename: "reviewed.docx".into(),
+                    content_type:
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                            .into(),
+                    bytes: b"synthetic Word bytes".to_vec(),
+                },
+            ];
             let outcome = send_with(&account, &message, &FakeVault, &endpoints).await;
             handle.join().unwrap();
             assert_eq!(

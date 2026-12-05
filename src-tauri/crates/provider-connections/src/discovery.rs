@@ -496,7 +496,7 @@ pub fn discover<'a, V: Vault + 'a>(
     }
 }
 
-async fn discover_with_transport<V, F, Fut>(
+pub(crate) async fn discover_with_transport<V, F, Fut>(
     connection: ProviderConnection,
     vault: &V,
     request: DiscoveryRequest,

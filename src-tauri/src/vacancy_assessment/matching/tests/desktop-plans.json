@@ -1,0 +1,328 @@
+[
+  {
+    "criteria": [
+      {
+        "key": "criterion_1",
+        "label": "sourdough baking",
+        "mode": "required",
+        "rule": {
+          "kind": "employer",
+          "values": {
+            "kind": "choice",
+            "terms": [
+              "sourdough baking"
+            ],
+            "alternativeSeparator": null
+          },
+          "factExhaustive": false,
+          "clauses": [
+            {
+              "force": "required",
+              "phrase": {
+                "kind": "exact",
+                "text": "Experience with sourdough baking is required.",
+                "value": "sourdough baking"
+              }
+            },
+            {
+              "force": "required",
+              "phrase": {
+                "kind": "exact",
+                "text": "We require experience with sourdough baking.",
+                "value": "sourdough baking"
+              }
+            },
+            {
+              "force": "required",
+              "phrase": {
+                "kind": "exact",
+                "text": "Required skill: sourdough baking",
+                "value": "sourdough baking"
+              }
+            },
+            {
+              "force": "preferred",
+              "phrase": {
+                "kind": "exact",
+                "text": "Familiarity with sourdough baking is desirable.",
+                "value": "sourdough baking"
+              }
+            },
+            {
+              "force": "preferred",
+              "phrase": {
+                "kind": "exact",
+                "text": "Preferred skill: sourdough baking",
+                "value": "sourdough baking"
+              }
+            }
+          ],
+          "factPhrases": [
+            {
+              "kind": "exact",
+              "text": "I have experience with sourdough baking.",
+              "value": "sourdough baking"
+            },
+            {
+              "kind": "exact",
+              "text": "Confirmed skill: sourdough baking",
+              "value": "sourdough baking"
+            },
+            {
+              "kind": "exact",
+              "text": "Confirmed platform: sourdough baking",
+              "value": "sourdough baking"
+            }
+          ]
+        }
+      },
+      {
+        "key": "criterion_2",
+        "label": "Weekly hours",
+        "mode": "required",
+        "rule": {
+          "kind": "offer",
+          "accepted": "18 to 24 hours",
+          "values": {
+            "kind": "number",
+            "unit": "hours",
+            "rangeSeparator": " to "
+          },
+          "phrases": [
+            {
+              "kind": "capture",
+              "prefix": "Weekly hours: ",
+              "suffix": ""
+            },
+            {
+              "kind": "capture",
+              "prefix": "The working week is ",
+              "suffix": "."
+            },
+            {
+              "kind": "capture",
+              "prefix": "The role offers ",
+              "suffix": " per week."
+            },
+            {
+              "kind": "capture",
+              "prefix": "The position offers ",
+              "suffix": " per week."
+            }
+          ]
+        }
+      }
+    ],
+    "selectedFacts": [
+      {
+        "id": "00000000-0000-4000-8000-000000000006",
+        "revision": "00000000-0000-4000-8000-000000000007"
+      }
+    ],
+    "unknownEvidence": "ask",
+    "semantic": {
+      "connectionId": "00000000-0000-4000-8000-000000000002",
+      "connectionGeneration": "00000000-0000-4000-8000-000000000003",
+      "criteria": [
+        "criterion_1",
+        "criterion_2"
+      ],
+      "maxInterpretations": 2,
+      "permission": "delegate"
+    },
+    "coverage": {
+      "headings": [
+        "Requirements",
+        "Qualifications",
+        "What you will bring",
+        "Your profile",
+        "Requisiti",
+        "Qualifiche",
+        "Ihr Profil",
+        "Voraussetzungen",
+        "Profil recherché",
+        "Qualifications requises"
+      ],
+      "obligationMarkers": [
+        "required",
+        "require",
+        "must",
+        "mandatory",
+        "preferred",
+        "desirable",
+        "requisiti",
+        "richiesto",
+        "richiesta",
+        "erforderlich",
+        "vorausgesetzt",
+        "exigé",
+        "requis"
+      ],
+      "contextSentences": [],
+      "noRequirementsSentences": []
+    }
+  },
+  {
+    "criteria": [
+      {
+        "key": "criterion_1",
+        "label": "Linux",
+        "mode": "required",
+        "rule": {
+          "kind": "employer",
+          "values": {
+            "kind": "choice",
+            "terms": [
+              "Linux"
+            ],
+            "alternativeSeparator": null
+          },
+          "factExhaustive": false,
+          "clauses": [
+            {
+              "force": "required",
+              "phrase": {
+                "kind": "exact",
+                "text": "Experience with Linux is required.",
+                "value": "Linux"
+              }
+            },
+            {
+              "force": "required",
+              "phrase": {
+                "kind": "exact",
+                "text": "We require experience with Linux.",
+                "value": "Linux"
+              }
+            },
+            {
+              "force": "required",
+              "phrase": {
+                "kind": "exact",
+                "text": "Required skill: Linux",
+                "value": "Linux"
+              }
+            },
+            {
+              "force": "preferred",
+              "phrase": {
+                "kind": "exact",
+                "text": "Familiarity with Linux is desirable.",
+                "value": "Linux"
+              }
+            },
+            {
+              "force": "preferred",
+              "phrase": {
+                "kind": "exact",
+                "text": "Preferred skill: Linux",
+                "value": "Linux"
+              }
+            }
+          ],
+          "factPhrases": [
+            {
+              "kind": "exact",
+              "text": "I have experience with Linux.",
+              "value": "Linux"
+            },
+            {
+              "kind": "exact",
+              "text": "Confirmed skill: Linux",
+              "value": "Linux"
+            },
+            {
+              "kind": "exact",
+              "text": "Confirmed platform: Linux",
+              "value": "Linux"
+            }
+          ]
+        }
+      },
+      {
+        "key": "criterion_2",
+        "label": "Weekly hours",
+        "mode": "required",
+        "rule": {
+          "kind": "offer",
+          "accepted": "36 to 40 hours",
+          "values": {
+            "kind": "number",
+            "unit": "hours",
+            "rangeSeparator": " to "
+          },
+          "phrases": [
+            {
+              "kind": "capture",
+              "prefix": "Weekly hours: ",
+              "suffix": ""
+            },
+            {
+              "kind": "capture",
+              "prefix": "The working week is ",
+              "suffix": "."
+            },
+            {
+              "kind": "capture",
+              "prefix": "The role offers ",
+              "suffix": " per week."
+            },
+            {
+              "kind": "capture",
+              "prefix": "The position offers ",
+              "suffix": " per week."
+            }
+          ]
+        }
+      }
+    ],
+    "selectedFacts": [
+      {
+        "id": "00000000-0000-4000-8000-000000000006",
+        "revision": "00000000-0000-4000-8000-000000000007"
+      }
+    ],
+    "unknownEvidence": "ask",
+    "semantic": {
+      "connectionId": "00000000-0000-4000-8000-000000000002",
+      "connectionGeneration": "00000000-0000-4000-8000-000000000003",
+      "criteria": [
+        "criterion_1",
+        "criterion_2"
+      ],
+      "maxInterpretations": 2,
+      "permission": "delegate"
+    },
+    "coverage": {
+      "headings": [
+        "Requirements",
+        "Qualifications",
+        "What you will bring",
+        "Your profile",
+        "Requisiti",
+        "Qualifiche",
+        "Ihr Profil",
+        "Voraussetzungen",
+        "Profil recherché",
+        "Qualifications requises"
+      ],
+      "obligationMarkers": [
+        "required",
+        "require",
+        "must",
+        "mandatory",
+        "preferred",
+        "desirable",
+        "requisiti",
+        "richiesto",
+        "richiesta",
+        "erforderlich",
+        "vorausgesetzt",
+        "exigé",
+        "requis"
+      ],
+      "contextSentences": [],
+      "noRequirementsSentences": []
+    }
+  }
+]

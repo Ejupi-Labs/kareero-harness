@@ -1,19 +1,14 @@
 //! A bounded read-only check of one Greenhouse-hosted posting lead.
 //! Returned source content is untrusted data and must never be rendered as HTML.
 
-use reqwest::Client;
+use crate::official_get::{self, ReadError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{
-    future::Future,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
-    time::Duration,
-};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use url::{Host, Url};
 
 const API_HOST: &str = "boards-api.greenhouse.io";
-const MAX_BODY: usize = 256 * 1024;
 const MAX_CONTENT: usize = 192 * 1024;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -122,6 +117,20 @@ fn target(request: &VerifyRequest) -> std::result::Result<Target, VerifyOutcome>
     })
 }
 
+/// Parse the two board URL forms under the normal Greenhouse reader grammar.
+/// This establishes a publication reference and performs no network operation.
+pub fn publication_identity(source_url: &str) -> Option<(String, String)> {
+    let source = Url::parse(source_url).ok()?;
+    let host = source.host_str()?;
+    let request = VerifyRequest {
+        source_url: source_url.to_owned(),
+        allowed_hosts: vec![host.to_owned(), API_HOST.to_owned()],
+    };
+    target(&request)
+        .ok()
+        .map(|target| (target.tenant, target.posting_id))
+}
+
 // Conservative IPv4 allow policy: refuse special-use, private, documentation,
 // multicast and reserved ranges. IPv6 is unsupported until separately qualified.
 fn public_ipv4(ip: Ipv4Addr) -> bool {
@@ -142,7 +151,9 @@ fn public_ipv4(ip: Ipv4Addr) -> bool {
         || (a == 203 && b == 0 && c == 113))
 }
 
-fn approved_addresses(resolved: impl Iterator<Item = SocketAddr>) -> Option<Vec<SocketAddr>> {
+pub(crate) fn approved_addresses(
+    resolved: impl Iterator<Item = SocketAddr>,
+) -> Option<Vec<SocketAddr>> {
     let resolved: Vec<_> = resolved.take(17).collect();
     if resolved.len() > 16
         || resolved
@@ -166,7 +177,7 @@ fn valid_text(value: &str, max: usize) -> bool {
             .any(|c| c.is_control() && c != '\n' && c != '\t' && c != '\r')
 }
 
-fn contact_hints(content: &str) -> Vec<ContactHint> {
+pub(crate) fn contact_hints(content: &str) -> Vec<ContactHint> {
     let mut hints = Vec::new();
     for (start, _) in content.match_indices("mailto:") {
         let suffix = &content[start + 7..];
@@ -270,69 +281,33 @@ pub async fn verify(request: VerifyRequest) -> VerifyOutcome {
         Ok(target) => target,
         Err(outcome) => return outcome,
     };
-    let resolved = tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::net::lookup_host((API_HOST, 443)),
-    )
-    .await;
-    let Ok(Ok(resolved)) = resolved else {
-        return VerifyOutcome::Unavailable;
-    };
-    let Some(addresses) = approved_addresses(resolved) else {
-        return VerifyOutcome::Refused;
-    };
-    let Ok(client) = Client::builder()
-        .tls_backend_native()
-        .http1_only()
-        .no_proxy()
-        .referer(false)
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .pool_max_idle_per_host(0)
-        .timeout(Duration::from_secs(15))
-        .resolve_to_addrs(API_HOST, &addresses)
-        .build()
-    else {
-        return VerifyOutcome::Unavailable;
-    };
-    read_with(client, target, |client, request| async move {
-        client.execute(request).await
-    })
-    .await
+    match official_get::get(API_HOST, &target.api_url).await {
+        Ok(bytes) => parse(&bytes, &target),
+        Err(ReadError::Unavailable) => VerifyOutcome::Unavailable,
+        Err(ReadError::InvalidResponse) => VerifyOutcome::InvalidResponse,
+        Err(ReadError::Refused) => VerifyOutcome::Refused,
+    }
 }
 
-async fn read_with<F, Fut>(client: Client, target: Target, send: F) -> VerifyOutcome
-where
-    F: FnOnce(Client, reqwest::Request) -> Fut,
-    Fut: Future<Output = std::result::Result<reqwest::Response, reqwest::Error>>,
-{
-    let Ok(wire) = client.get(&target.api_url).build() else {
-        return VerifyOutcome::Unavailable;
+#[cfg(feature = "campaign-network-fixture")]
+pub(crate) async fn verify_over_loopback(request: &VerifyRequest, port: u16) -> VerifyOutcome {
+    let expected = match target(request) {
+        Ok(expected) => expected,
+        Err(outcome) => return outcome,
     };
-    let Ok(mut response) = send(client, wire).await else {
-        return VerifyOutcome::Unavailable;
-    };
-    if !response.status().is_success() {
-        return VerifyOutcome::Unavailable;
+    let client = crate::gmail::client().expect("local fixture client");
+    let bytes = official_get::get_with(client, &expected.api_url, |client, mut wire| async move {
+        assert_eq!(wire.url().host_str(), Some(API_HOST));
+        *wire.url_mut() = format!("http://127.0.0.1:{port}{}", wire.url().path())
+            .parse()
+            .unwrap();
+        client.execute(wire).await
+    })
+    .await;
+    match bytes {
+        Ok(bytes) => parse(&bytes, &expected),
+        Err(_) => VerifyOutcome::Unavailable,
     }
-    if response
-        .content_length()
-        .is_some_and(|size| size > MAX_BODY as u64)
-    {
-        return VerifyOutcome::InvalidResponse;
-    }
-    let mut body = Vec::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) if chunk.len() <= MAX_BODY.saturating_sub(body.len()) => {
-                body.extend_from_slice(&chunk)
-            }
-            Ok(Some(_)) => return VerifyOutcome::InvalidResponse,
-            Ok(None) => break,
-            Err(_) => return VerifyOutcome::Unavailable,
-        }
-    }
-    parse(&body, &target)
 }
 
 #[cfg(test)]
@@ -468,15 +443,22 @@ mod tests {
             )
             .unwrap();
         });
-        let outcome = read_with(Client::new(), target, move |client, mut wire| async move {
-            assert_eq!(wire.url().host_str(), Some(API_HOST));
-            *wire.url_mut() = format!("http://{address}/v1/boards/synthetic/jobs/123")
-                .parse()
-                .unwrap();
-            client.execute(wire).await
-        })
+        let bytes = official_get::get_with(
+            reqwest::Client::new(),
+            &target.api_url,
+            move |client, mut wire| async move {
+                assert_eq!(wire.url().host_str(), Some(API_HOST));
+                *wire.url_mut() = format!("http://{address}/v1/boards/synthetic/jobs/123")
+                    .parse()
+                    .unwrap();
+                client.execute(wire).await
+            },
+        )
         .await;
         server.join().unwrap();
-        assert!(matches!(outcome, VerifyOutcome::Verified(_)));
+        assert!(matches!(
+            parse(&bytes.ok().unwrap(), &target),
+            VerifyOutcome::Verified(_)
+        ));
     }
 }

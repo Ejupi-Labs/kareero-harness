@@ -1,0 +1,597 @@
+use super::{
+    delivery::{self, Account, Mail},
+    providers::Connections,
+    store::{self, Store},
+    types::{AgentError, Result, new_id, text, unavailable, uuid},
+};
+use crate::{
+    campaign::gmail_candidates::{self, Class, InstructionPolicy, ObservedInstruction},
+    career_documents::{DocumentMember, DocumentStore},
+    goal_store::GoalStore,
+    profile_facts::ProfileFact,
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::Path;
+use tauri::Manager;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+mod worker;
+pub(crate) use worker::poll_ready;
+#[cfg(test)]
+pub(crate) use worker::tests as worker_tests;
+
+pub(super) const SCHEMA: [(&str, &str); 3] = [
+    (
+        "gmail_mandates",
+        "CREATE TABLE gmail_mandates (id TEXT PRIMARY KEY,goal TEXT NOT NULL,campaign TEXT NOT NULL,review TEXT NOT NULL UNIQUE,record TEXT NOT NULL) STRICT",
+    ),
+    (
+        "gmail_mandate_requests",
+        "CREATE TABLE gmail_mandate_requests (id TEXT PRIMARY KEY,digest TEXT NOT NULL,receipt TEXT NOT NULL) STRICT",
+    ),
+    (
+        "gmail_mandate_attempts",
+        "CREATE TABLE gmail_mandate_attempts (id TEXT PRIMARY KEY,mandate TEXT NOT NULL REFERENCES gmail_mandates(id),assessment TEXT NOT NULL,record TEXT NOT NULL,UNIQUE(mandate,assessment)) STRICT",
+    ),
+];
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Original {
+    file_version_id: String,
+    filename: String,
+    content_digest: String,
+}
+
+impl Original {
+    fn member(&self) -> DocumentMember {
+        DocumentMember {
+            file_version_id: self.file_version_id.clone(),
+            filename: self.filename.clone(),
+            content_digest: self.content_digest.clone(),
+        }
+    }
+
+    fn content_type(&self) -> Result<&'static str> {
+        match self
+            .filename
+            .rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("pdf") => Ok("application/pdf"),
+            Some("docx") => {
+                Ok("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+            }
+            _ => Err(AgentError::new("unsupported_mail_attachments")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FutureEmployers {
+    domains: Vec<String>,
+}
+
+impl FutureEmployers {
+    fn valid(&self) -> bool {
+        self.domains.len() <= 20
+            && self.domains.iter().enumerate().all(|(index, domain)| {
+                let address = format!("cv@{domain}");
+                delivery::address(&address).is_ok_and(|normalized| normalized == address)
+                    && !self.domains[..index].contains(domain)
+            })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Draft {
+    campaign_id: Uuid,
+    campaign_revision: i64,
+    account_id: String,
+    account_generation: String,
+    tenant: String,
+    mailbox: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instruction_assessment_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    future_employers: Option<FutureEmployers>,
+    subject: String,
+    body: String,
+    document: Original,
+    interval_minutes: u16,
+    max_attempts: u8,
+    expires_at: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ClassReview {
+    id: String,
+    draft: Draft,
+    class: Class,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instruction: Option<ObservedInstruction>,
+    account_label: String,
+    sender_key: String,
+    document_bytes: usize,
+    confirmed_facts: Vec<ProfileFact>,
+    confirm_until: i64,
+}
+
+impl ClassReview {
+    fn instruction_policy(&self) -> InstructionPolicy<'_> {
+        InstructionPolicy {
+            tenant: &self.draft.tenant,
+            mailbox: &self.draft.mailbox,
+            observed: self.instruction.as_ref(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Active,
+    Paused,
+    Revoked,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Mandate {
+    id: String,
+    revision: u64,
+    state: State,
+    review: ClassReview,
+    review_digest: String,
+    authorized_at: i64,
+    used: u8,
+    next_at: i64,
+    cursor: i64,
+    last_check: Option<Value>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Control {
+    Pause,
+    Resume,
+    Revoke,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(
+    tag = "action",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum Input {
+    List {
+        version: u8,
+        goal_id: Uuid,
+    },
+    Review {
+        version: u8,
+        goal_id: Uuid,
+        request_id: String,
+        draft: Box<Draft>,
+    },
+    Authorize {
+        version: u8,
+        goal_id: Uuid,
+        request_id: String,
+        review_id: String,
+        review_digest: String,
+    },
+    Control {
+        version: u8,
+        goal_id: Uuid,
+        request_id: String,
+        mandate_id: String,
+        expected_revision: u64,
+        change: Control,
+    },
+}
+
+impl Input {
+    fn scope(&self) -> (u8, Uuid, Option<&str>) {
+        match self {
+            Self::List { version, goal_id } => (*version, *goal_id, None),
+            Self::Review {
+                version,
+                goal_id,
+                request_id,
+                ..
+            }
+            | Self::Authorize {
+                version,
+                goal_id,
+                request_id,
+                ..
+            }
+            | Self::Control {
+                version,
+                goal_id,
+                request_id,
+                ..
+            } => (*version, *goal_id, Some(request_id)),
+        }
+    }
+}
+
+fn encode(value: &impl Serialize) -> Result<String> {
+    serde_json::to_string(value).map_err(|_| unavailable())
+}
+
+fn decode<T: serde::de::DeserializeOwned>(value: &str) -> Result<T> {
+    serde_json::from_str(value).map_err(|_| unavailable())
+}
+
+fn digest(value: &impl Serialize) -> Result<String> {
+    Ok(store::sha_hex(encode(value)?.as_bytes()))
+}
+
+fn time_now() -> i64 {
+    OffsetDateTime::now_utc().unix_timestamp()
+}
+
+fn bound_account(review: &ClassReview, mail: &impl Mail) -> Result<Account> {
+    let account = mail.account(&review.draft.account_id, &review.draft.account_generation)?;
+    if account.id != review.draft.account_id
+        || account.generation != review.draft.account_generation
+        || account.label != review.account_label
+        || account.sender_key != review.sender_key
+    {
+        return Err(AgentError::new("account_changed"));
+    }
+    Ok(account)
+}
+
+fn resolve(
+    root: &Path,
+    goal: Uuid,
+    id: &str,
+    draft: Draft,
+    mail: &impl Mail,
+    at: i64,
+) -> Result<ClassReview> {
+    uuid(&draft.account_id)?;
+    uuid(&draft.account_generation)?;
+    let valid_destination = match &draft.future_employers {
+        Some(policy) => {
+            draft.tenant.is_empty()
+                && draft.mailbox.is_empty()
+                && draft.instruction_assessment_id.is_none()
+                && policy.valid()
+        }
+        None => {
+            !draft.tenant.is_empty()
+                && draft.tenant.len() <= 80
+                && draft.tenant.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
+                })
+                && delivery::address(&draft.mailbox)? == draft.mailbox
+        }
+    };
+    if !valid_destination
+        || text(&draft.subject, 180, false, false)? != draft.subject
+        || text(&draft.body, 4000, false, true)? != draft.body
+        || !(15..=1440).contains(&draft.interval_minutes)
+        || !(1..=20).contains(&draft.max_attempts)
+        || !(at + 1..=at + 31 * 86400).contains(&draft.expires_at)
+    {
+        return Err(AgentError::new("invalid_mandate"));
+    }
+    let class = gmail_candidates::class(root, goal, draft.campaign_id, draft.campaign_revision)
+        .map_err(|_| AgentError::new("campaign_changed"))?;
+    if draft.expires_at > class.expires_at {
+        return Err(AgentError::new("mandate_outlasts_campaign"));
+    }
+    let instruction = draft
+        .instruction_assessment_id
+        .map(|id| {
+            let example = gmail_candidates::example(root, &class, id, at)
+                .map_err(|_| AgentError::new("instruction_changed"))?;
+            if example.tenant != draft.tenant || example.mailbox != draft.mailbox {
+                return Err(AgentError::new("instruction_changed"));
+            }
+            Ok(example)
+        })
+        .transpose()?;
+    let facts = crate::profile_fact_store::ProfileFactStore::new(root)
+        .list()
+        .map_err(|_| unavailable())?;
+    let confirmed_facts = class
+        .matching
+        .selected_facts
+        .iter()
+        .map(|selected| {
+            facts
+                .iter()
+                .find(|fact| fact.id == selected.id && fact.revision == selected.revision)
+                .cloned()
+                .ok_or_else(|| AgentError::new("profile_facts_changed"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let account = mail.account(&draft.account_id, &draft.account_generation)?;
+    if account.id != draft.account_id || account.generation != draft.account_generation {
+        return Err(AgentError::new("account_changed"));
+    }
+    let documents = DocumentStore::new(root)
+        .read_verified_members(&[draft.document.member()])
+        .map_err(|_| AgentError::new("stale_packet"))?;
+    let document_bytes = documents[0].bytes.len();
+    if !provider_connections::gmail::supports_attachments(
+        draft.body.len(),
+        std::iter::once((
+            draft.document.filename.as_str(),
+            draft.document.content_type()?,
+            document_bytes,
+        )),
+    ) {
+        return Err(AgentError::new("unsupported_mail_attachments"));
+    }
+    let confirm_until = draft.expires_at.min(at + 15 * 60);
+    Ok(ClassReview {
+        id: id.into(),
+        draft,
+        class,
+        instruction,
+        account_label: account.label,
+        sender_key: account.sender_key,
+        document_bytes,
+        confirmed_facts,
+        confirm_until,
+    })
+}
+
+fn load(conn: &Connection, id: &str) -> Result<Mandate> {
+    let row: Option<String> = conn
+        .query_row("SELECT record FROM gmail_mandates WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let saved: Mandate = decode(&row.ok_or_else(|| AgentError::new("mandate_unavailable"))?)?;
+    if saved.id != id || digest(&saved.review)? != saved.review_digest {
+        return Err(unavailable());
+    }
+    Ok(saved)
+}
+
+fn save(tx: &Transaction<'_>, mandate: &Mandate) -> Result<()> {
+    if tx.execute(
+        "UPDATE gmail_mandates SET record=?2 WHERE id=?1",
+        params![mandate.id, encode(mandate)?],
+    )? != 1
+    {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+fn view(mandate: &Mandate, at: i64) -> Value {
+    let status = match mandate.state {
+        State::Revoked => "revoked",
+        _ if mandate.review.draft.expires_at <= at => "expired",
+        State::Paused => "paused",
+        _ if mandate.used >= mandate.review.draft.max_attempts => "cap_reached",
+        _ => "active",
+    };
+    json!({
+        "id": mandate.id, "revision": mandate.revision, "status": status, "review": mandate.review,
+        "authorizedAt": mandate.authorized_at, "used": mandate.used, "nextAt": mandate.next_at,
+        "lastCheck": mandate.last_check,
+    })
+}
+
+fn list(root: &Path, goal: Uuid, at: i64) -> Result<Value> {
+    let classes = gmail_candidates::options(root, goal).map_err(|_| unavailable())?;
+    let rows = Store::new(root)
+        .read_history(|conn| {
+            if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 2 {
+                return Ok(Vec::new());
+            }
+            let mut query = conn.prepare(
+                "SELECT id FROM gmail_mandates WHERE goal=?1 AND (
+                    json_extract(record,'$.state')!='revoked' OR id IN (
+                        SELECT id FROM gmail_mandates WHERE goal=?1
+                          AND json_extract(record,'$.state')='revoked'
+                        ORDER BY rowid DESC LIMIT 20
+                    )
+                ) ORDER BY json_extract(record,'$.state')='revoked',rowid DESC",
+            )?;
+            let mut out = Vec::new();
+            for id in query.query_map([goal.to_string()], |r| r.get::<_, String>(0))? {
+                let mandate = load(conn, &id?)?;
+                if mandate.review.class.goal_id != goal {
+                    return Err(unavailable());
+                }
+                let mut item = view(&mandate, at);
+                item["attempts"] = json!(worker::attempts(conn, &mandate.id)?);
+                out.push(item);
+            }
+            Ok(out)
+        })?
+        .unwrap_or_default();
+    let instructions =
+        gmail_candidates::examples(root, goal, &classes, at).map_err(|_| unavailable())?;
+    Ok(
+        json!({"version":1,"status":"listed","campaigns":classes,"instructions":instructions,"mandates":rows}),
+    )
+}
+
+fn mutate(
+    root: &Path,
+    tx: &Transaction<'_>,
+    input: Input,
+    goal: Uuid,
+    mail: &impl Mail,
+    at: i64,
+) -> Result<Value> {
+    match input {
+        Input::Review {
+            request_id, draft, ..
+        } => {
+            let reviewed = resolve(root, goal, &request_id, *draft, mail, at)?;
+            Ok(
+                json!({"version":1,"status":"review","reviewDigest":digest(&reviewed)?,"review":reviewed}),
+            )
+        }
+        Input::Authorize {
+            request_id,
+            review_id,
+            review_digest,
+            ..
+        } => {
+            uuid(&review_id)?;
+            let row: Option<String> = tx.query_row("SELECT receipt FROM gmail_mandate_requests WHERE id=?1 AND json_extract(receipt,'$.status')='review'", [&review_id], |r| r.get(0)).optional()?;
+            let prior: Value = decode(&row.ok_or_else(|| AgentError::new("review_unavailable"))?)?;
+            let reviewed: ClassReview =
+                serde_json::from_value(prior["review"].clone()).map_err(|_| unavailable())?;
+            if reviewed.id != review_id
+                || reviewed.class.goal_id != goal
+                || reviewed.confirm_until <= at
+                || digest(&reviewed)? != review_digest
+                || prior["reviewDigest"] != review_digest
+            {
+                return Err(AgentError::new("review_unavailable"));
+            }
+            let mut current = resolve(root, goal, &review_id, reviewed.draft.clone(), mail, at)?;
+            current.confirm_until = reviewed.confirm_until;
+            if current != reviewed {
+                return Err(AgentError::new("review_changed"));
+            }
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM gmail_mandates WHERE review=?1 OR (
+                    goal=?2 AND campaign=?3 AND json_extract(record,'$.state')!='revoked'
+                    AND (
+                        (?4 AND json_type(record,'$.review.draft.futureEmployers')='object') OR
+                        (NOT ?4 AND json_extract(record,'$.review.draft.tenant')=?5
+                         AND lower(json_extract(record,'$.review.draft.mailbox'))=lower(?6))
+                    )
+                ))",
+                params![
+                    review_id,
+                    goal.to_string(),
+                    reviewed.class.campaign_id.to_string(),
+                    reviewed.draft.future_employers.is_some(),
+                    reviewed.draft.tenant,
+                    reviewed.draft.mailbox
+                ],
+                |r| r.get(0),
+            )?;
+            if exists {
+                return Err(AgentError::new("mandate_already_configured"));
+            }
+            let mandate = Mandate {
+                id: request_id,
+                revision: 1,
+                state: State::Active,
+                review: reviewed,
+                review_digest,
+                authorized_at: at,
+                used: 0,
+                next_at: at,
+                cursor: 0,
+                last_check: None,
+            };
+            tx.execute(
+                "INSERT INTO gmail_mandates VALUES(?1,?2,?3,?4,?5)",
+                params![
+                    mandate.id,
+                    goal.to_string(),
+                    mandate.review.class.campaign_id.to_string(),
+                    review_id,
+                    encode(&mandate)?
+                ],
+            )?;
+            Ok(json!({"version":1,"status":"authorized","mandate":view(&mandate, at)}))
+        }
+        Input::Control {
+            mandate_id,
+            expected_revision,
+            change,
+            ..
+        } => {
+            uuid(&mandate_id)?;
+            let mut mandate = load(tx, &mandate_id)?;
+            if mandate.review.class.goal_id != goal {
+                return Err(AgentError::new("mandate_unavailable"));
+            }
+            if mandate.revision != expected_revision {
+                return Err(AgentError::stale(mandate.revision));
+            }
+            mandate.state = match (mandate.state, change) {
+                (State::Active, Control::Pause) => State::Paused,
+                (State::Paused, Control::Resume) if mandate.review.draft.expires_at > at => {
+                    State::Active
+                }
+                (State::Active | State::Paused, Control::Revoke) => State::Revoked,
+                _ => return Err(AgentError::new("mandate_unavailable")),
+            };
+            mandate.revision = mandate.revision.checked_add(1).ok_or_else(unavailable)?;
+            save(tx, &mandate)?;
+            Ok(json!({"version":1,"status":"controlled","mandate":view(&mandate, at)}))
+        }
+        Input::List { .. } => Err(unavailable()),
+    }
+}
+
+fn execute(root: &Path, input: Input, mail: &impl Mail, at: i64) -> Result<Value> {
+    let (version, goal, request) = input.scope();
+    if version != 1 {
+        return Err(AgentError::new("validation"));
+    }
+    GoalStore::new(root)
+        .get_existing_goal(&goal.to_string())
+        .map_err(|_| AgentError::new("goal_not_found"))?;
+    let Some(request) = request.map(str::to_owned) else {
+        return list(root, goal, at);
+    };
+    uuid(&request)?;
+    let hash = digest(&input)?;
+    Store::new(root).write_history(|tx| {
+        store::ensure_mandates(tx)?;
+        let prior: Option<(String, String)> = tx
+            .query_row(
+                "SELECT digest,receipt FROM gmail_mandate_requests WHERE id=?1",
+                [&request],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((saved, receipt)) = prior {
+            return if saved == hash {
+                decode(&receipt)
+            } else {
+                Err(AgentError::new("request_conflict"))
+            };
+        }
+        let receipt = mutate(root, tx, input, goal, mail, at)?;
+        tx.execute(
+            "INSERT INTO gmail_mandate_requests VALUES(?1,?2,?3)",
+            params![request, hash, encode(&receipt)?],
+        )?;
+        Ok(receipt)
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn manage_goal_gmail_mandate(
+    app: tauri::AppHandle,
+    input: Input,
+) -> Result<Value> {
+    let root = app.path().app_local_data_dir().map_err(|_| unavailable())?;
+    let goal = input.scope().1.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        execute(&root, input, &Connections::new(&root, &goal), time_now())
+    })
+    .await
+    .map_err(|_| unavailable())?
+}

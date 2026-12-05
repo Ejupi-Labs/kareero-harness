@@ -1,9 +1,10 @@
 import { mountApplicationPacket } from './application-packet';
 import './vacancy-search.css';
 import { mountVacancyAssessment } from './vacancy-assessment';
+import { mountPantaAdvance } from './panta-advance';
 import {
   createVacancyAdapter, sameFields, VacancyError, type ReadRequest, type SavedVacancy, type SwissLocation,
-  type SourceObservation, type Vacancy, type VacancyAdapter, type VacancyBrief, type VacancyResult, type VacancyReview,
+  type SourceObservation, type Vacancy, type VacancyAdapter, type VacancyBrief, type VacancyResult, type VacancyReview, type UnresolvedReason, type PendingSource,
 } from './vacancy-reads';
 
 const cantons: Record<string, string> = {
@@ -19,8 +20,8 @@ const geography: Record<string, string> = {
   not_ch: 'Outside the Swiss scope', unknown: 'Workplace unknown',
 };
 const fieldNames: Record<string, string> = {
-  q: 'Role terms', limit: 'Results per page', canton: 'Canton', location_class: 'Work location',
-  contract_type: 'Contract type', offset: 'Starting offset', id: 'Panta listing ID',
+  q: 'Role terms', limit: 'Results per page', region: 'Canton',
+  engagement: 'Engagement', offset: 'Starting offset', id: 'Panta listing ID',
 };
 const errors: Record<string, string> = {
   validation: 'Check the terms and filters. Use generic role words and leave personal details out.',
@@ -43,13 +44,21 @@ const errors: Record<string, string> = {
   store_unavailable: 'Kareero could not confirm the local operation. Reopen saved vacancies to check.',
   source_unavailable: 'This source link is no longer available for opening. Check the original link before using it.',
   open_unavailable: 'Kareero could not open your browser. You can copy the link instead.',
+  source_removed: 'That keep operation was removed. It cannot be restored by retrying the same operation.',
+  source_already_kept: 'Another request had already kept this source. Check Sources to verify for its current state.',
+  source_limit: 'The local limit for sources and past keep operations has been reached.',
 };
 const errorCopy = (code: string | null, until: number | null) =>
   (errors[code ?? ''] ?? 'Kareero could not confirm an outcome for this request.')
   + (until === null ? '' : ' Earliest next request: ' + new Date(until).toISOString() + '.');
 const labels = { search: 'Search with Panta', next_page: 'Read next page with Panta', detail: 'Read details with Panta' };
 type Observed = { lead: Vacancy; readId: string; receivedAt: string };
-type Screen = 'home' | 'brief' | 'review' | 'result' | 'saved';
+type ObservedUnresolved = Observed & { reasons: UnresolvedReason[] };
+const unresolvedReasons: Record<UnresolvedReason, string> = {
+  source_status: 'Source status is not confirmed', workplace: 'Workplace evidence is incomplete',
+  region: 'Region evidence is incomplete', engagement: 'Engagement evidence is incomplete',
+};
+type Screen = 'home' | 'brief' | 'review' | 'result' | 'saved' | 'pending';
 const emptyBrief = (): VacancyBrief => ({ terms: '', canton: null, location: null, internshipOnly: false });
 
 type AgentVacancyNavigation = { initial: 'brief'; onUseSaved: (item: SavedVacancy) => void };
@@ -64,16 +73,23 @@ export function mountVacancySearch(
   let screen: Screen = agent?.initial ?? 'home';
   let brief = emptyBrief();
   let review: VacancyReview | null = null;
+  let reviewLocation: SwissLocation | null = null;
+  let lastSearchLocation: SwissLocation | null = null;
   let result: VacancyResult | null = null;
   let lastRequest: VacancyReview | null = null;
   let returned: Observed[] = [];
+  let unresolvedReturned: ObservedUnresolved[] = [];
   let saved: SavedVacancy | null = null;
+  let pendingSources: PendingSource[] = [];
+  const pendingOperations = new Map<string, string>();
+  const pendingKey = (readId: string, listingId: string) => JSON.stringify([readId, listingId]);
   const keptFromRead = new Map<string, SavedVacancy>();
   let stored: SavedVacancy[] = [];
   let shelfState: 'loading' | 'ready' | 'failed' = 'loading';
   let busy = '';
   let note = '';
   let assessment: ReturnType<typeof mountVacancyAssessment> | null = null;
+  let advancement: ReturnType<typeof mountPantaAdvance> | null = null;
   let termProposals: ReturnType<typeof mountRoleProposals> | null = null;
   let waitTimer: ReturnType<typeof setTimeout> | null = null;
   host.classList.add('vacancy-search');
@@ -115,6 +131,7 @@ export function mountVacancySearch(
     termProposals?.dispose();
     termProposals = null;
     assessment?.dispose(); assessment=null;
+    advancement?.dispose(); advancement=null;
     if (waitTimer !== null) clearTimeout(waitTimer);
     waitTimer = null;
     if (review) void api.dismiss(review).catch(() => {});
@@ -168,6 +185,8 @@ export function mountVacancySearch(
       }
       busy = '';
       review = next;
+      reviewLocation = request.operation === 'search' ? request.location
+        : next.operation === 'detail' ? null : lastSearchLocation;
       screen = 'review';
     } catch (e) {
       if (!at(seq)) return;
@@ -188,13 +207,19 @@ export function mountVacancySearch(
       if (!at(seq)) return;
       result = next;
       lastRequest = grant;
+      if (grant.operation === 'search') lastSearchLocation = reviewLocation;
       if (next.status !== 'failed') {
-        if (grant.operation === 'search') returned = [];
+        if (grant.operation === 'search') { returned = []; unresolvedReturned = []; }
         for (const lead of next.leads) {
           const existing = returned.findIndex(row => row.lead.listingId === lead.listingId);
           const item = { lead, receivedAt: next.receivedAt, readId: next.readId };
           if (existing < 0) returned.push(item);
           else if (grant.operation === 'detail') returned.splice(existing, 1, item);
+        }
+        for (const row of next.unresolvedLeads ?? []) {
+          if (!unresolvedReturned.some(existing => existing.lead.listingId === row.lead.listingId)) {
+            unresolvedReturned.push({ ...row, receivedAt: next.receivedAt, readId: next.readId });
+          }
         }
       }
       screen = 'result';
@@ -237,6 +262,44 @@ export function mountVacancySearch(
     } catch (e) { if (!at(seq)) return; note = failed(e); }
     busy = '';
     drawOwned();
+  }
+  async function keepPending(row: ObservedUnresolved) {
+    if (busy) return;
+    const key = pendingKey(row.readId, row.lead.listingId);
+    let operation = pendingOperations.get(key);
+    if (!operation) {
+      try { operation = crypto.randomUUID(); pendingOperations.set(key, operation); }
+      catch { note = 'Could not start this local action safely.'; drawOwned(); return; }
+    }
+    const seq = ++epoch;
+    busy = 'Keeping this source locally…'; draw(true);
+    try {
+      await api.keepPending(goalId, row.readId, row.lead.listingId, operation);
+      if (!at(seq)) return;
+      note = 'Source kept to verify. It is not a saved vacancy.';
+    } catch (e) {
+      if (!at(seq)) return;
+      if (e instanceof VacancyError && ['source_removed', 'source_already_kept'].includes(e.code)
+        && pendingOperations.get(key) === operation) pendingOperations.delete(key);
+      note = failed(e);
+    }
+    busy = ''; drawOwned();
+  }
+  async function showPending() {
+    if (busy) return;
+    const seq = ++epoch;
+    busy = 'Opening sources to verify…'; draw(true);
+    try { const rows = await api.listPending(goalId); if (!at(seq)) return; pendingSources = rows; screen = 'pending'; note = ''; }
+    catch (e) { if (!at(seq)) return; note = failed(e); }
+    busy = ''; drawOwned();
+  }
+  async function removePending(row: PendingSource) {
+    if (busy) return;
+    const seq = ++epoch;
+    busy = 'Removing this source…'; draw(true);
+    try { await api.removePending(goalId, row.id); if (!at(seq)) return; pendingSources = pendingSources.filter(item => item.id !== row.id); pendingOperations.delete(pendingKey(row.readId, row.lead.listingId)); note = 'Source removed.'; }
+    catch (e) { if (!at(seq)) return; note = failed(e); }
+    busy = ''; drawOwned();
   }
 
   function drawShelf(shelf: HTMLElement) {
@@ -300,9 +363,13 @@ export function mountVacancySearch(
   function drawReview(parent: HTMLElement, current: VacancyReview) {
     parent.append(el('p', 'Only the fields below will go to Panta. Your goal and career profile stay on this device. Panta can see ordinary connection details such as your IP address.'));
     parent.append(facts(current.fields.map(({ name, value }) => {
-      const display = name === 'location_class' ? geography[value] : name === 'canton' ? cantons[value] : undefined;
+      const display = name === 'region' ? cantons[value] : undefined;
       return [fieldNames[name] ?? name, display ? display + ' (' + value + ')' : value];
     })));
+    if (current.operation !== 'detail' && reviewLocation) {
+      parent.append(el('p', 'Applied locally, not sent to Panta: work location — '
+        + geography[reviewLocation] + ' (' + reviewLocation + '). Listings without sufficient workplace evidence remain unresolved.'));
+    }
     const label = current.retry ? 'Retry with Panta' : labels[current.operation];
     parent.append(actions(action(label, () => void confirm(), true), action('Edit search', () => go('brief')),
       action('Keep working locally', () => localHome('Request dismissed. No fields were sent.'))));
@@ -369,6 +436,16 @@ export function mountVacancySearch(
       ]));
       if (post.linkStatus === 'https' && post.sourceUrl && safeLink(post.sourceUrl)) {
         area.append(sourceActions('Open source listing', post.sourceUrl, post.openKey, observation));
+        if (post.openKey && (observation.kind === 'pending' || observation.kind === 'saved')) {
+          const sourceKey = post.openKey;
+          area.append(action('Verify and assess', () => {
+            const previous = observation.kind === 'pending' ? 'pending' : 'saved';
+            const place = el('div'); body.replaceChildren(place); status.textContent = '';
+            advancement = mountPantaAdvance(place, goalId, observation, sourceKey, () => {
+              if (previous === 'pending') void showPending(); else go('saved');
+            });
+          }));
+        }
       }
       evidence.append(area);
     }
@@ -386,6 +463,13 @@ export function mountVacancySearch(
       detail: 'Selected listing checked.', failed: errorCopy(current.errorCode, current.retryAfterMs),
     };
     parent.append(el('p', disposition[current.status], current.status === 'failed' ? 'feedback' : 'intro'));
+    if (current.providerDiagnostic) {
+      const { bodyState, code, parameter } = current.providerDiagnostic;
+      const description = bodyState !== 'parsed' ? 'Panta’s error details were unavailable.'
+        : code === 'invalid_request' ? 'Panta reported an invalid request.'
+          : 'Panta did not provide a recognized error code.';
+      parent.append(el('p', description + (parameter === 'limit' ? ' Panta identified the result limit.' : ''), 'supporting'));
+    }
     parent.append(el('p', 'Received ' + current.receivedAt + (current.snapshotAt ? ' · Panta snapshot ' + current.snapshotAt : ' · Panta snapshot time unknown'), 'supporting'));
     const counts = (['loaded','excluded','unresolved','duplicates'] as const)
       .filter(field => current[field] !== null).map(field => current[field] + ' ' + field);
@@ -405,6 +489,17 @@ export function mountVacancySearch(
       const kept = keptFromRead.get(row.readId + ':' + row.lead.listingId);
       if (agent && kept) buttons.push(action('Use in agent session', () => agent.onUseSaved(kept)));
       item.append(actions(...buttons)); parent.append(item);
+    }
+    if (unresolvedReturned.length) {
+      parent.append(el('h3', 'Sources to check'), el('p', 'These results have incomplete evidence and are not confirmed matches.', 'supporting'));
+      for (const row of unresolvedReturned) {
+        const item = el('article', undefined, 'vacancy-item');
+        item.append(el('h4', row.lead.title));
+        item.append(el('p', row.reasons.map(reason => unresolvedReasons[reason]).join(' · '), 'supporting'));
+        drawLead(item, row.lead, row.receivedAt, { kind: 'read', readId: row.readId, listingId: row.lead.listingId });
+        item.append(actions(action('Keep source to verify', () => void keepPending(row))));
+        parent.append(item);
+      }
     }
     const buttons = [];
     if (current.canRetry) {
@@ -443,6 +538,19 @@ export function mountVacancySearch(
       title = heading(panel, 'Review your Panta request'); drawReview(panel, review);
     } else if (screen === 'result' && result) {
       title = heading(panel, 'Search results'); drawResult(panel, result);
+    } else if (screen === 'pending') {
+      title = heading(panel, 'Sources to verify');
+      panel.append(el('p', 'These references were reported by Panta and have not been verified. They are not saved vacancies.', 'supporting'));
+      if (!pendingSources.length) panel.append(el('p', 'No sources kept for verification.', 'supporting'));
+      for (const row of pendingSources) {
+        const item = el('article', undefined, 'vacancy-item'); item.append(el('h3', row.lead.title));
+        item.append(el('p', row.reasons.map(reason => unresolvedReasons[reason]).join(' · '), 'supporting'));
+        drawLead(item, row.lead, row.observedAt, { kind: 'pending', pendingId: row.id });
+        item.append(actions(action('Remove source', () => void removePending(row)))); panel.append(item);
+      }
+      const buttons = [action('Back to saved vacancies', () => localHome())];
+      if (result) buttons.unshift(action('Back to search results', () => go('result')));
+      panel.append(actions(...buttons));
     } else if (screen === 'saved' && saved) {
       title = heading(panel, saved.lead.title);
       panel.append(el('p', 'Saved on this device · Panta', 'supporting'), facts([
@@ -479,8 +587,8 @@ export function mountVacancySearch(
         assessment=mountApplicationPacket(place,{goalId,vacancyId:saved.vacancyId},()=>go('saved'));
       }),action('Back to saved vacancies', () => localHome())));
     } else {
-      title = heading(panel, 'Swiss vacancies');
-      panel.append(actions(action('Search Swiss vacancies', () => go('brief'), true)));
+      title = heading(panel, 'Opportunities');
+      panel.append(actions(action('Open Panta search', () => go('brief'), true), action('Sources to verify', () => void showPending())));
       const shelf = el('section', undefined, 'vacancy-shelf'); drawShelf(shelf); panel.append(shelf);
     }
     body.replaceChildren(panel); status.textContent = note;

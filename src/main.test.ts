@@ -47,6 +47,82 @@ function mount(adapter: GoalAdapter) {
 beforeEach(() => { root = document.createElement('div'); document.body.append(root); });
 afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); });
 
+describe('Career documents navigation', () => {
+  it('opens the local library and history, returns focus to Settings and reads again on remount', async () => {
+    const call = vi.fn(async (command: string) => {
+      if (command === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (command === 'list_history_drafts') return { drafts: [], nextBefore: null };
+      if (command === 'abandon_career_document_selection') return;
+      throw new Error('Unexpected native call');
+    });
+    dispose = mountApp(root, { adapter: mocks().adapter, careerDocumentsInvoke: call, entrance: false }).dispose;
+    await flush();
+    byAction('settings').click();
+    const open = byAction('open-career-documents');
+    open.focus();
+    open.click();
+    expect(document.activeElement?.textContent).toBe('Career documents');
+    await flush();
+    expect(root.textContent).toContain('Imported application history');
+    expect(root.querySelector<HTMLButtonElement>('[data-document-focus="choose"]')?.disabled).toBe(false);
+    root.querySelector<HTMLButtonElement>('[data-document-focus="back"]')!.click();
+    expect(document.activeElement).toBe(byAction('open-career-documents'));
+    await flush();
+    byAction('open-career-documents').click();
+    await flush();
+    byAction('today').click();
+    await flush();
+    expect(root.textContent).not.toContain('Imported application history');
+    expect(call.mock.calls.map(([command]) => command)).toEqual([
+      'list_career_documents', 'list_history_drafts', 'abandon_career_document_selection',
+      'list_career_documents', 'list_history_drafts', 'abandon_career_document_selection',
+    ]);
+  });
+
+  it('keeps history review available while classification recovery is pending', async () => {
+    const fileVersionId = '123e4567-e89b-42d3-a456-426614174030';
+    const previewToken = '123e4567-e89b-42d3-a456-426614174031';
+    const rowId = '1'.repeat(64);
+    const contentDigest = 'a'.repeat(64);
+    const mappingDigest = 'b'.repeat(64);
+    const counts = { accepted: 1, reported: 1, uncertain: 0, unknown: 0, reviewRequired: 0,
+      applications: 0, contacts: 0, unknownKind: 1, reviewKind: 0 };
+    const draft = { operationId: id, fileVersionId, contentDigest, mappingDigest, ...counts,
+      filename: 'synthetic-history.json', state: 'draft_only' };
+    const row = { rowId, recordKind: 'unknown', outcome: 'reported', stagedState: 'review_required',
+      sourceAuthority: 'synthetic', postingId: 'published-role' };
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      const input = args?.input as { action?: string } | undefined;
+      if (command === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (command === 'list_history_drafts') return { drafts: [draft], nextBefore: null };
+      if (command === 'manage_history_draft' && input?.action === 'status') return { version: 1, status: 'draft_only', draftId: id };
+      if (command === 'manage_history_draft' && input?.action === 'review') {
+        return { version: 1, status: 'review', draftId: id, fileVersionId, contentDigest, mappingDigest,
+          previewToken, expiresAt: Math.floor(Date.now() / 1000) + 60, rows: [row] };
+      }
+      throw new Error('Unexpected native call');
+    });
+    const historyControl = (key: string) => root.querySelector<HTMLButtonElement>(`[data-history-draft-focus="${key}"]`)!;
+    dispose = mountApp(root, { adapter: mocks().adapter, careerDocumentsInvoke: call, entrance: false }).dispose;
+    await flush();
+    byAction('settings').click();
+    byAction('open-career-documents').click();
+    await flush();
+    historyControl(`open-${id}`).click();
+    await flush();
+    historyControl('review').click();
+    await flush();
+    expect(root.textContent).toContain('published-role');
+    expect(historyControl('classify')).toBeNull();
+    expect(call.mock.calls).toEqual([
+      ['list_career_documents', { input: { before: null } }],
+      ['list_history_drafts', { input: { before: null } }],
+      ['manage_history_draft', { input: { version: 1, draftId: id, action: 'status' } }],
+      ['manage_history_draft', { input: { version: 1, draftId: id, action: 'review' } }],
+    ]);
+  });
+});
+
 describe('Today and goal editor', () => {
   it('offers Create while loading; blank validation keeps aim and focuses the linked error', async () => {
     const pending = deferred<ReadResult<null>>();

@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "allow-career-document-reads"
+description = "Read local document inventory, import receipts and history previews from the main window."
+commands.allow = [
+  "list_career_documents",
+  "check_career_document_import",
+  "preview_career_history",
+  "list_history_drafts"
+]

@@ -5,10 +5,13 @@ edition = "2024"
 
 [features]
 owned-portal-keychain = []
+campaign-network-fixture = []
 
 [dependencies]
 base64 = "=0.22.1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 copilot-sdk = { version = "=2.0.7", default-features = false, features = ["local-runtime"] }
+html5ever = "=0.38.0"
 keyring = { version = "=3.6.3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["native-tls-no-alpn", "json", "form"] }
 rpassword = "=7.4.0"

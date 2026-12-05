@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "allow-goal-campaign-controls"
+description = "Review, run and control goal campaigns and manage the installed launcher in the main window."
+commands.allow = [
+  "goal_campaign_search",
+  "list_goal_campaign_controls",
+  "update_goal_campaign_control",
+  "manage_installed_campaign_worker"
+]

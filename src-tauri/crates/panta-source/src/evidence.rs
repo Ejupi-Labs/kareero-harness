@@ -117,22 +117,67 @@ pub struct JobLead {
     pub advertised_employment_type: Option<String>,
     pub source: PostingEvidence,
 }
+
+pub(crate) enum BriefMatch {
+    Matches,
+    Excluded,
+    Unknown(Vec<UnresolvedReason>),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnresolvedReason {
+    SourceStatus,
+    Workplace,
+    Region,
+    Engagement,
+}
+
 impl JobLead {
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    pub(crate) fn matches(&self, brief: &ReviewedBrief) -> bool {
-        let LocationClass::Swiss(location) = self.location else {
-            return false;
-        };
-        self.source.source_enabled == Some(true)
-            && brief.location.is_none_or(|requested| requested == location)
-            && brief.canton.as_ref().is_none_or(|code| {
-                self.matched_location
-                    .as_ref()
-                    .is_some_and(|ev| ev.canton == *code)
-            })
+    pub(crate) fn matches(&self, brief: &ReviewedBrief) -> BriefMatch {
+        let mut unknown = Vec::new();
+        match self.source.source_enabled {
+            Some(false) => return BriefMatch::Excluded,
+            None => unknown.push(UnresolvedReason::SourceStatus),
+            Some(true) => {}
+        }
+        match self.location {
+            LocationClass::Swiss(location) => {
+                if brief
+                    .location
+                    .is_some_and(|requested| requested != location)
+                {
+                    return BriefMatch::Excluded;
+                }
+            }
+            LocationClass::OutsideSwitzerland => return BriefMatch::Excluded,
+            LocationClass::Ambiguous | LocationClass::Unknown => {
+                unknown.push(UnresolvedReason::Workplace)
+            }
+        }
+        if let Some(code) = &brief.canton {
+            match &self.matched_location {
+                Some(evidence) if evidence.canton != *code => return BriefMatch::Excluded,
+                Some(evidence) if matches!(&evidence.source_url, SourceLink::Https(_)) => {}
+                Some(_) | None => unknown.push(UnresolvedReason::Region),
+            }
+        }
+        if brief.internship_only
+            && !self
+                .advertised_employment_type
+                .as_deref()
+                .is_some_and(|value| value.eq_ignore_ascii_case("internship"))
+        {
+            unknown.push(UnresolvedReason::Engagement);
+        }
+        if !unknown.is_empty() {
+            BriefMatch::Unknown(unknown)
+        } else {
+            BriefMatch::Matches
+        }
     }
 }
 
@@ -243,7 +288,6 @@ pub(crate) struct SearchJob {
 }
 impl SearchJob {
     pub(crate) fn project(self) -> Option<JobLead> {
-        self.posting.source_enabled?;
         let id = text(self.id, 500)?;
         if id == "." || id == ".." {
             return None;

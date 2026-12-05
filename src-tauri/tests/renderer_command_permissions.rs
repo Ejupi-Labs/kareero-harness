@@ -110,6 +110,10 @@ fn agent_renderer_receives_only_the_typed_session_and_mandate_commands() {
             "reconcile_goal_agent_application",
             "authorize_and_send_goal_agent_applications",
             "stop_goal_agent_application_batch",
+            "get_companion_application_context",
+            "get_companion_application_status",
+            "manage_companion_connection",
+            "manage_companion_application",
         ])
     );
     assert!(allowed.is_subset(&registered_main_commands()));

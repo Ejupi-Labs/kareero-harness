@@ -1,3 +1,5 @@
+pub mod authority;
+pub mod broker;
 mod commands;
 mod inventory;
 mod store;
@@ -155,7 +157,12 @@ impl Vault {
         let mut store = self.writable()?;
         store.fresh_mutation(mutation)?;
         let row = Self::select(&store, reference, expected)?;
-        if row.removed || row.registration == RegistrationStatus::Proposed {
+        if row.removed
+            || !matches!(
+                row.registration,
+                RegistrationStatus::None | RegistrationStatus::Confirmed
+            )
+        {
             return Err(Failure::Conflict);
         }
         if row.pending_slot.is_some() || row.retired_slot.is_some() {
@@ -171,20 +178,33 @@ impl Vault {
         let slot = fresh();
         row.pending_slot = Some(slot.clone());
         store.save(&row, None)?;
+        self.write_reserved(store, &mut row, &slot, password)?;
+        let _ = self.clean_retired(store, &mut row);
+        Ok(row.public(LocalStatus::Present))
+    }
+
+    fn write_reserved(
+        &self,
+        store: &mut Store,
+        row: &mut Entry,
+        slot: &str,
+        password: &[u8],
+    ) -> Result<()> {
+        validate_secret(password)?;
+        if row.pending_slot.as_deref() != Some(slot) {
+            return Err(Failure::Conflict);
+        }
         self.keychain
-            .put(&slot, password)
+            .put(slot, password)
             .map_err(|_| Failure::Uncertain)?;
-        let written = entry_secret(&self.keychain, &slot).map_err(|_| Failure::Uncertain)?;
+        let written = entry_secret(&self.keychain, slot).map_err(|_| Failure::Uncertain)?;
         if written
             .as_deref()
             .is_none_or(|value| value.as_slice() != password)
         {
             return Err(Failure::Uncertain);
         }
-        self.promote(store, &mut row)
-            .map_err(|_| Failure::Uncertain)?;
-        let _ = self.clean_retired(store, &mut row);
-        Ok(row.public(LocalStatus::Present))
+        self.promote(store, row).map_err(|_| Failure::Uncertain)
     }
 
     fn promote(&self, store: &mut Store, row: &mut Entry) -> Result<()> {

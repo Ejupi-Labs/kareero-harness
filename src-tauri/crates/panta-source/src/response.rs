@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use time::OffsetDateTime;
 use url::Url;
 
-use crate::evidence::{DetailBody, JobDetail, JobLead, SearchJob, timestamp};
+use crate::evidence::{
+    BriefMatch, DetailBody, JobDetail, JobLead, SearchJob, UnresolvedReason, timestamp,
+};
 use crate::request::{MAX_OFFSET, PAGE_SIZE, ReviewedBrief};
 
 /// Transport must also cap bytes while reading the body.
@@ -118,9 +120,17 @@ pub struct SearchPage {
     pub query_truncated: bool,
     pub loaded: usize,
     pub leads: Vec<JobLead>,
+    /// Decodable source references, never accepted as matching leads.
+    pub unresolved_leads: Vec<UnresolvedLead>,
     pub excluded: usize,
     pub unresolved: usize,
     pub duplicates: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct UnresolvedLead {
+    pub lead: JobLead,
+    pub reasons: Vec<UnresolvedReason>,
 }
 
 impl SearchPage {
@@ -170,7 +180,13 @@ impl SearchPage {
             .next_offset
             .filter(|_| self.offset == 0)
             .ok_or(ProviderFailure::NoNextPage)?;
-        self.brief.read_page(response, offset, &self.leads)
+        let earlier: Vec<_> = self
+            .leads
+            .iter()
+            .chain(self.unresolved_leads.iter().map(|row| &row.lead))
+            .cloned()
+            .collect();
+        self.brief.read_page(response, offset, &earlier)
     }
 }
 
@@ -242,6 +258,7 @@ impl ReviewedBrief {
             query_truncated: page.query_truncated,
             loaded: page.jobs.len(),
             leads: Vec::new(),
+            unresolved_leads: Vec::new(),
             excluded: 0,
             unresolved: 0,
             duplicates: 0,
@@ -255,9 +272,23 @@ impl ReviewedBrief {
                 result.unresolved += 1;
                 continue;
             };
-            if !lead.matches(self) {
-                result.excluded += 1;
-                continue;
+            match lead.matches(self) {
+                BriefMatch::Excluded => {
+                    result.excluded += 1;
+                    continue;
+                }
+                BriefMatch::Unknown(reasons) => {
+                    if !seen.insert(lead.id().to_owned()) {
+                        result.duplicates += 1;
+                        continue;
+                    }
+                    result.unresolved += 1;
+                    result
+                        .unresolved_leads
+                        .push(UnresolvedLead { lead, reasons });
+                    continue;
+                }
+                BriefMatch::Matches => {}
             }
             if !seen.insert(lead.id().to_owned()) {
                 result.duplicates += 1;

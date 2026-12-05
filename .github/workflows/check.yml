@@ -67,6 +67,11 @@ jobs:
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
+      - name: Check controlled campaign applications and restart on Windows
+        run: |
+          python -B -m unittest discover -s tests/application-delivery -p test_windows_campaign_journeys.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B tests/application-delivery/check_windows_campaign_journeys.py
       - run: cargo fmt --manifest-path src-tauri/crates/panta-source/Cargo.toml --check
       - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked

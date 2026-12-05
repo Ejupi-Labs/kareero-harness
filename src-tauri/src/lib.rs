@@ -4,11 +4,24 @@ mod application_followup;
 mod application_followup_commands;
 mod application_packet;
 mod assessment_store;
+pub mod browser_source_rule;
 pub mod campaign;
+mod campaign_document_packet;
+mod campaign_document_packet_commands;
+mod campaign_materials;
+mod campaign_materials_commands;
+pub mod career_document_commands;
+mod career_document_db;
+mod career_document_picker;
+pub mod career_documents;
+pub mod career_history;
+pub mod career_history_drafts;
+mod companion_delivery_commands;
 mod controlled_portal;
 mod direction_comparison;
 mod draft_commands;
 mod goal_agent;
+pub use goal_agent::companion_delivery as reviewed_application;
 pub mod goal_draft_store;
 pub mod goal_drafts;
 pub mod goal_search;
@@ -29,6 +42,7 @@ mod model_transport;
 mod packet_commands;
 mod packet_export;
 mod packet_store;
+mod pending_source_store;
 mod portal_checkpoint;
 pub mod portal_credentials;
 pub mod profile_fact_store;
@@ -247,11 +261,17 @@ async fn get_goal_search(
 pub fn run() {
     tauri::Builder::default()
         .manage(goal_agent::LiveOperations::default())
+        .manage(Arc::new(
+            companion_delivery_commands::LiveApplication::default(),
+        ))
         .manage(model_proposals::ModelReviews::default())
         .manage(vacancy_commands::VacancyCommands::default())
         .manage(application_commands::Reviews::default())
         .manage(portal_credentials::PreparationReviews::default())
         .manage(Arc::new(application_packet::PacketReviews::default()))
+        .manage(Arc::new(campaign_document_packet::Reviews::default()))
+        .manage(Arc::new(campaign_materials::Reviews::default()))
+        .manage(Arc::new(career_document_picker::SelectionOwner::default()))
         .setup(|app| {
             schedule_commands::start(app)?;
             app.manage(Arc::new(SearchService::new(
@@ -277,6 +297,35 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            campaign::goal_campaign_search,
+            campaign::packet_picker::manage_goal_packet_candidate,
+            campaign::worker::list_goal_campaign_controls,
+            campaign::worker::update_goal_campaign_control,
+            campaign::worker::manage_installed_campaign_worker,
+            goal_agent::gmail_mandate::manage_goal_gmail_mandate,
+            career_document_commands::list_career_documents,
+            career_document_commands::check_career_document_import,
+            career_document_picker::choose_career_document,
+            career_document_picker::import_career_document,
+            career_document_picker::abandon_career_document_selection,
+            career_document_commands::preview_career_history,
+            career_document_commands::list_history_drafts,
+            goal_agent::history::manage_history_draft,
+            career_document_commands::preview_history_kind_revision,
+            career_document_commands::save_history_kind_revision,
+            career_document_commands::check_history_kind_revision,
+            campaign_document_packet_commands::review_campaign_document_packet,
+            campaign_document_packet_commands::list_campaign_document_packets,
+            campaign_document_packet_commands::present_campaign_document_packet,
+            campaign_document_packet_commands::save_campaign_document_packet,
+            campaign_document_packet_commands::check_campaign_document_packet,
+            campaign_materials_commands::read_campaign_narrative,
+            campaign_materials_commands::read_campaign_material_origin,
+            campaign_materials_commands::review_campaign_material,
+            campaign_materials_commands::list_campaign_materials,
+            campaign_materials_commands::present_campaign_material,
+            campaign_materials_commands::save_campaign_material,
+            campaign_materials_commands::check_campaign_material,
             portal_credentials::portal_credentials_list,
             portal_credentials::portal_credentials_check,
             portal_credentials::portal_credentials_add,
@@ -341,14 +390,22 @@ pub fn run() {
             vacancy_commands::dismiss_vacancy_read,
             vacancy_commands::confirm_vacancy_read,
             vacancy_commands::keep_goal_vacancy,
+            vacancy_commands::keep_pending_vacancy_source,
+            vacancy_commands::list_pending_vacancy_sources,
+            vacancy_commands::remove_pending_vacancy_source,
             vacancy_commands::list_goal_vacancies,
             vacancy_commands::get_goal_vacancy,
             vacancy_commands::open_vacancy_source,
+            companion_delivery_commands::get_companion_application_status,
+            companion_delivery_commands::get_companion_application_context,
+            companion_delivery_commands::manage_companion_connection,
+            companion_delivery_commands::manage_companion_application,
             vacancy_commands::list_assessment_postings,
             vacancy_commands::preview_vacancy_assessment,
             vacancy_commands::save_vacancy_assessment,
             vacancy_commands::check_vacancy_assessment,
             vacancy_commands::list_vacancy_assessments,
+            campaign::matching::shortlist::list_goal_campaign_shortlist,
             application_commands::prepare_application_review,
             application_commands::dismiss_application_review,
             application_commands::approve_application_review,

@@ -1,0 +1,251 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createCampaignReviewedMaterial, type MaterialRequest, type MaterialReview, type MaterialService } from './campaign-reviewed-material';
+import type { PacketContext } from './campaign-document-packet';
+import type { Fact } from './local-profile-facts';
+
+const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
+const context: PacketContext = { campaignId: id(1), assessmentId: id(2), selection: { goalId: id(3), vacancyId: id(4), postingIndex: null, revision: 'a'.repeat(64) } };
+const fact: Fact = { id: id(5), revision: id(6), kind: 'employment', contribution: 'Prepared bread for the team.', source: 'Synthetic notes', confirmedAt: '2026-12-01T09:00:00.000Z' };
+const identity = { authority: 'synthetic', tenant: 'sample', postingId: '42' };
+const version = { verificationId: id(7), responseSha256: 'b'.repeat(64), contentSha256: 'c'.repeat(64), textSha256: 'd'.repeat(64) };
+const operation = { operationId: id(8), reviewDigest: 'e'.repeat(64) };
+const saved = { fileVersionId: id(9), filename: 'Cover letter.docx', format: 'docx' as const, interpretation: 'document' as const, contentDigest: 'f'.repeat(64), byteLength: 300, parentVersionId: null };
+const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+function value(input: MaterialRequest, sourceFacts: Fact[] = [fact]): MaterialReview {
+  return { operation, contentDigest: saved.contentDigest, state: 'reviewed', document: null, draft: { request: structuredClone(input), facts: sourceFacts.filter(f => input.facts.some(item => item.id === f.id)), paragraphs: [{ text: 'Synthetic opportunity', provenance: { kind: 'opportunity' } }, ...(input.narrative ? input.narrative.excerpt.split('\n').filter(Boolean).map(line => ({ text: line, provenance: { kind: 'narrative' as const, fileVersionId: input.narrative!.fileVersionId, contentDigest: input.narrative!.contentDigest } })) : []), ...input.facts.flatMap(item => item.wording.split('\n').filter(Boolean).map(line => ({ text: line, provenance: { kind: 'fact' as const, id: item.id, revision: item.revision } })))], eligibility: { goalId: context.selection.goalId, assessmentId: context.assessmentId, vacancySourceIdentity: identity, observationRevision: { identity, ...version }, selectedFacts: [] }, source: { goalId: context.selection.goalId, vacancyId: context.selection.vacancyId, listingTitle: 'Synthetic opportunity', officialSource: { ...identity, ...version } } } };
+}
+function setup(scope: PacketContext = context) {
+  const service: MaterialService = {
+    facts: vi.fn<MaterialService['facts']>(async () => ({ outcome: 'available', value: [fact] })),
+    documents: vi.fn<MaterialService['documents']>(async () => ({ outcome: 'available', value: { documents: [], nextBefore: null } })),
+    narrative: vi.fn<MaterialService['narrative']>(async () => ({ outcome: 'unavailable' })),
+    list: vi.fn<MaterialService['list']>(async () => ({ outcome: 'available', value: { reviews: [], nextBefore: null } })),
+    review: vi.fn<MaterialService['review']>(async input => ({ outcome: 'available', value: value(input) })),
+    present: vi.fn<MaterialService['present']>(async () => ({ outcome: 'unavailable' })),
+    save: vi.fn<MaterialService['save']>(async () => ({ outcome: 'available', value: { operation, document: saved } })),
+    check: vi.fn<MaterialService['check']>(async () => ({ outcome: 'not_observed', operation })),
+  };
+  const root = document.createElement('main'); document.body.append(root);
+  const view = createCampaignReviewedMaterial({ context: scope, service, onBack: vi.fn(), makeId: () => operation.operationId, deadlineMs: 20 }); view.mount(root);
+  const control = <T extends HTMLElement>(name: string) => root.querySelector<T>(`[data-material-focus="${name}"]`)!;
+  return { root, service, view, control };
+}
+function setLanguage(app: ReturnType<typeof setup>) { const input = app.control<HTMLInputElement>('language'); input.value = 'en'; input.dispatchEvent(new Event('input')); }
+afterEach(() => { vi.useRealTimers(); document.body.replaceChildren(); });
+describe('reviewed campaign material', () => {
+  it('reviews selected facts and the actual opportunity before saving a version', async () => {
+    const app = setup(); await flush(); expect(app.root.textContent).toContain('does not use a model'); setLanguage(app);
+    app.control<HTMLInputElement>(`fact-${fact.id}`).click(); app.control<HTMLButtonElement>('review').click(); await flush();
+    expect(app.service.review).toHaveBeenCalledWith({ ...context, operationId: operation.operationId, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null });
+    expect(app.root.textContent).toContain('Synthetic opportunity'); expect(app.root.textContent).toContain('synthetic / sample / 42'); expect(app.root.textContent).toContain(fact.contribution);
+    expect(app.service.save).not.toHaveBeenCalled(); app.control<HTMLButtonElement>('save').click(); await flush();
+    expect(app.service.save).toHaveBeenCalledWith(operation); expect(app.root.textContent).toContain(saved.fileVersionId); expect(app.root.textContent).toContain('Nothing was sent'); app.view.dispose();
+  });
+  it('only uses the confirmed wording and clears a stale fact selection after refresh', async () => {
+    const app = setup(); await flush(); setLanguage(app); app.control<HTMLInputElement>(`fact-${fact.id}`).click();
+    expect(app.root.querySelector(`[data-material-focus="wording-${fact.id}"]`)).toBeNull();
+    const newer = { ...fact, revision: id(66), contribution: 'A new confirmed contribution.' };
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: [newer] });
+    app.control<HTMLButtonElement>('refresh').click(); await flush();
+    expect(app.control<HTMLInputElement>(`fact-${fact.id}`).checked).toBe(false);
+    app.control<HTMLButtonElement>('review').click(); expect(app.service.review).not.toHaveBeenCalled(); app.view.dispose();
+  });
+  it('closes the editable review when a refreshed fact changes and permits a new review', async () => {
+    const app = setup(); await flush(); setLanguage(app);
+    app.control<HTMLInputElement>(`fact-${fact.id}`).click(); app.control<HTMLButtonElement>('review').click(); await flush();
+    expect(app.control('save')).not.toBeNull();
+    const newer = { ...fact, revision: id(66), contribution: 'A newly confirmed contribution.' };
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: [newer] });
+    app.control<HTMLButtonElement>('refresh').click();
+    app.control<HTMLButtonElement>('save').click();
+    await flush();
+    expect(app.service.save).not.toHaveBeenCalled();
+    expect(app.control('save')).toBeNull();
+    expect(app.control('check')).toBeNull();
+    expect(app.control<HTMLInputElement>(`fact-${fact.id}`).checked).toBe(false);
+    vi.mocked(app.service.review).mockImplementation(async input => ({ outcome: 'available', value: value(input, [newer]) }));
+    app.control<HTMLInputElement>(`fact-${fact.id}`).click(); app.control<HTMLButtonElement>('review').click(); await flush();
+    expect(app.service.review).toHaveBeenCalledTimes(2);
+    expect(app.root.textContent).toContain(newer.contribution);
+    expect(app.control('save')).not.toBeNull(); app.view.dispose();
+  });
+
+  it('retains the editable review for unrelated changes and keeps the saved version after a fact revision changes', async () => {
+    const app = setup(); await flush(); setLanguage(app);
+    app.control<HTMLInputElement>(`fact-${fact.id}`).click(); app.control<HTMLButtonElement>('review').click(); await flush();
+    const another = { ...fact, id: id(65), revision: id(66) };
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: [another, fact] });
+    app.control<HTMLButtonElement>('refresh').click(); await flush();
+    app.control<HTMLButtonElement>('save').click(); await flush();
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: [another] });
+    app.control<HTMLButtonElement>('refresh').click(); await flush();
+    expect(app.root.textContent).toContain(saved.fileVersionId);
+    expect(app.root.textContent).toContain(fact.contribution);
+    expect(app.service.save).toHaveBeenCalledTimes(1); app.view.dispose();
+  });
+
+  it('keeps focus outside the panel when an asynchronous review completes', async () => {
+    const app = setup(); await flush(); setLanguage(app); app.control<HTMLInputElement>(`fact-${fact.id}`).click();
+    let complete!: (result: Awaited<ReturnType<MaterialService['review']>>) => void;
+    vi.mocked(app.service.review).mockImplementation(input => new Promise(resolve => { complete = () => resolve({ outcome: 'available', value: value(input) }); }));
+    app.control<HTMLButtonElement>('review').focus(); app.control<HTMLButtonElement>('review').click();
+    const outside = document.createElement('button'); document.body.append(outside); outside.focus(); complete({ outcome: 'unavailable' }); await flush();
+    expect(document.activeElement).toBe(outside); app.view.dispose();
+  });
+  it('refuses a response for another opportunity', async () => {
+    const app = setup(); vi.mocked(app.service.review).mockImplementation(async input => { const changed = value(input); changed.draft.source.officialSource.postingId = 'other'; return { outcome: 'available', value: changed }; });
+    await flush(); setLanguage(app); app.control<HTMLInputElement>(`fact-${fact.id}`).click(); app.control<HTMLButtonElement>('review').click(); await flush();
+    expect(app.root.querySelector('[data-material-focus="save"]')).toBeNull(); expect(app.root.textContent).toContain('not confirmed'); app.view.dispose();
+  });
+  it('checks a lost save without repeating it and rejects a different file', async () => {
+    vi.useFakeTimers(); const app = setup(); vi.mocked(app.service.save).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(app.service.check).mockResolvedValueOnce({ outcome: 'saved', operation: { ...operation, operationId: id(99) }, document: saved }).mockResolvedValueOnce({ outcome: 'saved', operation, document: saved });
+    await flush(); setLanguage(app); app.control<HTMLInputElement>(`fact-${fact.id}`).click(); app.control<HTMLButtonElement>('review').click(); await flush(); app.control<HTMLButtonElement>('save').click(); await vi.advanceTimersByTimeAsync(20);
+    app.control<HTMLButtonElement>('check').click(); await flush(); expect(app.root.textContent).toContain('not confirmed');
+    app.control<HTMLButtonElement>('check').click(); await flush(); expect(app.root.textContent).toContain('Document saved'); expect(app.service.save).toHaveBeenCalledTimes(1); expect(app.service.check).toHaveBeenCalledTimes(2); app.view.dispose();
+  });
+  it('opens only the material prepared for the same Panta context after a restart', async () => {
+    const panta = { pantaContextId: context.campaignId!, assessmentId: context.assessmentId, selection: context.selection };
+    const app = setup(panta);
+    const input: MaterialRequest = { ...panta, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null };
+    const correct: MaterialReview = { ...value(input), state: 'saved', document: saved };
+    const wrong: MaterialReview = { ...correct, operation: { ...operation, operationId: id(90) }, draft: {
+      ...correct.draft, request: { ...input, campaignId: panta.pantaContextId, pantaContextId: undefined },
+    } };
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [wrong, correct], nextBefore: null } });
+    vi.mocked(app.service.present).mockResolvedValue({ outcome: 'available', value: correct });
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    expect(app.control(`open-${wrong.operation.operationId}`)).toBeNull();
+    app.control<HTMLButtonElement>(`open-${operation.operationId}`).click(); await flush();
+    expect(app.root.textContent).toContain(saved.fileVersionId);
+    expect(app.service.save).not.toHaveBeenCalled(); app.view.dispose();
+  });
+  it('reopens a correlated saved review from the goal without saving again', async () => {
+    const app = setup(); const input: MaterialRequest = { ...context, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null };
+    const previous: MaterialReview = { ...value(input), state: 'saved', document: saved };
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [previous], nextBefore: null } });
+    vi.mocked(app.service.present).mockResolvedValue({ outcome: 'available', value: previous });
+    app.view.unmount(); app.view.mount(app.root);
+    await flush(); app.control<HTMLButtonElement>(`open-${operation.operationId}`).click(); await flush();
+    expect(app.root.textContent).toContain(saved.fileVersionId); expect(app.service.save).not.toHaveBeenCalled(); app.view.dispose();
+  });
+  it('recovers the exact preparation after a lost reply when current sources are unavailable', async () => {
+    const app = setup(); await flush(); setLanguage(app); app.control<HTMLInputElement>(`fact-${fact.id}`).click();
+    let recorded!: MaterialReview;
+    vi.mocked(app.service.review).mockImplementationOnce(async input => {
+      recorded = value(input);
+      throw new Error('reply lost');
+    });
+    app.control<HTMLButtonElement>('review').click(); await flush();
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'unavailable' });
+    vi.mocked(app.service.documents).mockResolvedValue({ outcome: 'unavailable' });
+    app.control<HTMLButtonElement>('refresh').click(); await flush();
+    const wrong = { ...recorded, operation: { ...operation, operationId: id(90) } };
+    vi.mocked(app.service.list)
+      .mockResolvedValueOnce({ outcome: 'available', value: { reviews: [], nextBefore: null } })
+      .mockResolvedValueOnce({ outcome: 'available', value: { reviews: [wrong], nextBefore: null } })
+      .mockResolvedValueOnce({ outcome: 'available', value: { reviews: [recorded], nextBefore: null } });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      app.control<HTMLButtonElement>('check-review').click(); await flush();
+      expect(app.root.textContent).toContain('has not been confirmed');
+    }
+    app.control<HTMLButtonElement>('check-review').click(); await flush();
+    expect(app.service.list).toHaveBeenLastCalledWith(context.selection.goalId, null, operation.operationId);
+    expect(app.root.textContent).toContain(fact.contribution);
+    expect(app.root.textContent).toContain(operation.operationId);
+    expect(app.root.querySelector('[data-material-focus="save"]')).toBeNull();
+    expect(app.service.review).toHaveBeenCalledTimes(1);
+    expect(app.service.present).not.toHaveBeenCalled(); expect(app.service.save).not.toHaveBeenCalled();
+    app.view.dispose();
+  });
+  it('reopens a cold pending save as check-only and never issues a second save', async () => {
+    const app = setup(); const input: MaterialRequest = { ...context, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null };
+    const pending: MaterialReview = { ...value(input), state: 'save_pending' };
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [pending], nextBefore: null } });
+    vi.mocked(app.service.present).mockResolvedValue({ outcome: 'available', value: pending });
+    app.view.unmount(); app.view.mount(app.root); await flush(); app.control<HTMLButtonElement>(`open-${operation.operationId}`).click(); await flush();
+    expect(app.root.querySelector('[data-material-focus="save"]')).toBeNull();
+    app.control<HTMLButtonElement>('check').click(); await flush(); expect(app.service.check).toHaveBeenCalledWith(operation); expect(app.service.save).not.toHaveBeenCalled(); app.view.dispose();
+  });
+  it('returns focus to surviving section headings after the last source and draft pages', async () => {
+    const app = setup(); const documents = Array.from({length: 100}, (_, i) => ({ ...saved, fileVersionId: id(100 + i) }));
+    const input: MaterialRequest = { ...context, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null };
+    const reviews = Array.from({length: 20}, (_, i) => ({ ...value(input), operation: { ...operation, operationId: id(300 + i) } }));
+    vi.mocked(app.service.documents).mockImplementation(async before => ({ outcome: 'available', value: before ? { documents: [], nextBefore: null } : { documents, nextBefore: documents.at(-1)!.fileVersionId } }));
+    vi.mocked(app.service.list).mockImplementation(async (_goal, before) => ({ outcome: 'available', value: before ? { reviews: [], nextBefore: null } : { reviews, nextBefore: reviews.at(-1)!.operation.operationId } }));
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    app.control<HTMLButtonElement>('more').focus(); app.control<HTMLButtonElement>('more').click(); await flush();
+    expect(document.activeElement).toBe(app.control('sources-heading'));
+    app.control<HTMLButtonElement>('more-reviews').focus(); app.control<HTMLButtonElement>('more-reviews').click(); await flush();
+    expect(document.activeElement).toBe(app.control('history-heading')); app.view.dispose();
+  });
+  it('keeps an old saved document readable when its source fact has a newer revision', async () => {
+    const app = setup(); const input: MaterialRequest = { ...context, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null };
+    const previous: MaterialReview = { ...value(input), state: 'saved', document: saved };
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: [{ ...fact, revision: id(66), contribution: 'A later fact.' }] });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [previous], nextBefore: null } });
+    vi.mocked(app.service.present).mockResolvedValue({ outcome: 'available', value: previous });
+    app.view.unmount(); app.view.mount(app.root); await flush(); app.control<HTMLButtonElement>(`open-${operation.operationId}`).click(); await flush();
+    expect(app.root.textContent).toContain(fact.contribution); expect(app.root.textContent).toContain(fact.source); expect(app.service.save).not.toHaveBeenCalled(); app.view.dispose();
+  });
+  it('uses a deliberately chosen narrative and a different synthetic occupation without a preset', async () => {
+    const app = setup(); const warehouse: Fact = { ...fact, id: id(10), revision: id(11), contribution: 'Organised inventory for a team.', source: 'Other synthetic notes' };
+    const story = { fileVersionId: id(12), filename: 'story.txt', format: 'text' as const, interpretation: 'narrative' as const, contentDigest: '1'.repeat(64), byteLength: 23, parentVersionId: null };
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: [warehouse] });
+    vi.mocked(app.service.documents).mockResolvedValue({ outcome: 'available', value: { documents: [story], nextBefore: null } });
+    vi.mocked(app.service.narrative).mockResolvedValue({ outcome: 'available', value: { fileVersionId: story.fileVersionId, contentDigest: story.contentDigest, offset: 0, text: 'I value organised work.', nextOffset: null } });
+    vi.mocked(app.service.review).mockImplementation(async input => ({ outcome: 'available', value: value(input, [warehouse]) }));
+    app.view.unmount(); app.view.mount(app.root); await flush(); setLanguage(app);
+    app.control<HTMLInputElement>(`fact-${warehouse.id}`).click(); app.control<HTMLButtonElement>(`narrative-${story.fileVersionId}`).click(); await flush();
+    app.control<HTMLButtonElement>('review').click(); await flush();
+    expect(app.root.textContent).toContain('I value organised work.'); expect(app.root.textContent).toContain(warehouse.contribution);
+    expect(app.service.review).toHaveBeenCalledWith(expect.objectContaining({ narrative: { fileVersionId: story.fileVersionId, contentDigest: story.contentDigest, excerpt: 'I value organised work.' } }));
+    app.view.dispose();
+  });
+});
+
+describe('document review history from the goal detail', () => {
+  it('reopens recorded facts without current sources or adoption and returns focus to the goal', async () => {
+    const { mountApp } = await import('./main');
+    const goal = { id: context.selection.goalId, title: 'Find work', aim: null, createdAt: fact.confirmedAt };
+    const adapter: import('./local-goals').GoalAdapter = {
+      today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
+      create: vi.fn(), listSavedGoals: vi.fn(),
+    };
+    const input: MaterialRequest = { ...context, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null };
+    const historical = value(input);
+    const call = vi.fn<import('./local-goals').Invoke>().mockImplementation(async (command, args) => {
+      if (command !== 'list_campaign_materials') throw Error('current sources unavailable');
+      const filter = args?.input as { goalId: string; before: string | null; operationId?: string };
+      expect(filter.goalId).toBe(goal.id);
+      if (filter.operationId) expect(filter.operationId).toBe(operation.operationId);
+      return { reviews: [historical], nextBefore: null };
+    });
+    for (let launch = 0; launch < 2; launch++) {
+      const root = document.createElement('main'); document.body.append(root);
+      const shell = mountApp(root, { adapter, careerDocumentsInvoke: call, entrance: false }); await flush();
+      const action = (name: string) => root.querySelector<HTMLButtonElement>(`[data-action="${name}"]`)!;
+      action('open-recent').click(); await flush();
+      action('open-material-history').click(); await flush();
+      const find = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.includes(label))!;
+      if (launch === 0) {
+        find(operation.operationId).click();
+      } else {
+        const form = root.querySelector<HTMLFormElement>('section form')!;
+        form.querySelector('input')!.value = operation.operationId;
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      }
+      await flush();
+      expect(root.textContent).toContain(fact.contribution);
+      expect(root.textContent).toContain(fact.source);
+      expect(root.textContent).toContain(fact.revision);
+      expect(root.textContent).not.toContain('Save this document');
+      find('Back to goal').click();
+      expect(document.activeElement).toBe(action('open-material-history'));
+      shell.dispose(); root.remove();
+    }
+    expect(call.mock.calls.map(([command]) => command)).toEqual(Array(4).fill('list_campaign_materials'));
+    expect(call.mock.calls[1][1]).toEqual({ input: { goalId: goal.id, before: null, operationId: operation.operationId } });
+  });
+});

@@ -49,6 +49,25 @@ fn ensure_webkit_sandbox() {
 
 #[cfg(not(test))]
 fn main() {
+    #[cfg(windows)]
+    {
+        let mut arguments = std::env::args_os().skip(1);
+        if arguments
+            .next()
+            .is_some_and(|argument| argument == campaign_launcher::WORKER_ARGUMENT)
+        {
+            let code = if arguments.next().is_some() {
+                2
+            } else {
+                let entered = std::time::Instant::now();
+                match kareero_lib::campaign::run_installed_sign_in_worker() {
+                    Ok(()) => 0,
+                    Err(stage) => stage.exit_code(entered.elapsed()),
+                }
+            };
+            std::process::exit(code);
+        }
+    }
     #[cfg(target_os = "linux")]
     ensure_webkit_sandbox();
     kareero_lib::run();

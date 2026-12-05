@@ -351,6 +351,18 @@ impl PacketReviews {
         PacketStore::new(dir).save(op, reviewed)
     }
 }
+pub(crate) fn validate_delivery_source(
+    dir: &Path,
+    packet: &PacketVersion,
+) -> Result<(), VacancyError> {
+    if evidence_digest(&packet.reviewed)? != packet.operation.digest
+        || current_source(dir, &packet.reviewed.draft.selection)? != packet.reviewed.source
+    {
+        return Err(error("stale_evidence"));
+    }
+    Ok(())
+}
+
 pub fn get(dir: &Path, id: &VersionId) -> Result<Option<PacketVersion>, VacancyError> {
     validate_id(&id.operation_id).map_err(|_| error("invalid_packet"))?;
     assessment_store::choices(dir, scope(&id.goal_id, &id.vacancy_id))?;

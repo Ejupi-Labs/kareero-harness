@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+mod application_email;
+pub(crate) use application_email::ApplicationEmail;
+
 const MAX_TEXT: usize = 24 * 1024;
 const MAX_HEADINGS: usize = 64;
 
@@ -40,6 +43,16 @@ pub(crate) struct OfficialObservation {
     pub location: Option<String>,
     pub text: String,
     pub heading_spans: Vec<TextSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<EvidenceTransport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) application_email: Option<ApplicationEmail>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EvidenceTransport {
+    RenderedBrowser,
 }
 
 fn sha256(value: &str) -> String {
@@ -53,7 +66,7 @@ fn digest_shape(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn skip_subtree(name: &str, node: NodeRef<'_>) -> bool {
+fn hidden_subtree(name: &str, node: NodeRef<'_>) -> bool {
     matches!(
         name,
         "head"
@@ -81,6 +94,10 @@ fn skip_subtree(name: &str, node: NodeRef<'_>) -> bool {
                         && value.eq_ignore_ascii_case("hidden"))
             })
         })
+}
+
+fn skip_subtree(name: &str, node: NodeRef<'_>) -> bool {
+    hidden_subtree(name, node)
         || name == "a"
             && node.attr("href").is_some_and(|href| {
                 href.split_once(':').is_some_and(|(scheme, _)| {
@@ -181,8 +198,12 @@ impl ProjectedText {
 
     fn from_html(html: &str) -> Self {
         let document = Document::fragment(html);
+        Self::from_node(document.root())
+    }
+
+    fn from_node(root: NodeRef<'_>) -> Self {
         let mut projection = Self::default();
-        let mut stack = vec![(document.root(), false)];
+        let mut stack = vec![(root, false)];
         while let Some((node, leaving)) = stack.pop() {
             let name = node.node_name();
             let name = name.as_deref().unwrap_or("");
@@ -215,6 +236,102 @@ impl ProjectedText {
 }
 
 impl OfficialObservation {
+    /// Exact URL scope is sufficient to refer to this observation, but does not
+    /// establish an employer, cross-host identity, or an adoption authority.
+    pub(crate) fn from_job_posting(
+        verification_id: Uuid,
+        observed_at: i64,
+        source: &provider_connections::job_posting::PostingObservation,
+    ) -> Option<Self> {
+        let url = reqwest::Url::parse(&source.source_url).ok()?;
+        let host = url.host_str()?.to_owned();
+        let projected = ProjectedText::from_html(&source.description);
+        Some(Self {
+            version: 1,
+            verification_id,
+            identity: OfficialIdentity {
+                authority: "job_posting_url_only".into(),
+                tenant: host,
+                posting_id: sha256(&source.source_url),
+            },
+            source_url: source.source_url.clone(),
+            api_url: source.source_url.clone(),
+            observed_at,
+            response_sha256: source.page_sha256.clone(),
+            content_sha256: sha256(&source.description),
+            text_sha256: sha256(&projected.text),
+            text_complete: !projected.incomplete,
+            title: source.title.clone(),
+            // JSON-LD is a source assertion; the runtime has not bound the
+            // publisher to the named employer.
+            organization: None,
+            location: None,
+            text: projected.text,
+            heading_spans: projected.headings,
+            transport: None,
+            application_email: None,
+        })
+    }
+
+    pub(crate) fn has_adoptable_identity(&self) -> bool {
+        match self.identity.authority.as_str() {
+            "greenhouse" => true,
+            "lever" | "lever_eu" | "smartrecruiters" => self.matches_ats_target(),
+            _ => false,
+        }
+    }
+
+    fn matches_ats_target(&self) -> bool {
+        self.transport.is_none()
+            && provider_connections::ats_posting::target(&self.source_url).is_some_and(|target| {
+                self.identity.authority == target.authority
+                    && self.identity.tenant == target.tenant
+                    && self.identity.posting_id == target.posting_id
+                    && self.api_url == target.api_url
+            })
+    }
+
+    pub(crate) fn from_ats(
+        verification_id: Uuid,
+        observed_at: i64,
+        source: &provider_connections::ats_posting::Posting,
+    ) -> Option<Self> {
+        let target = &source.target;
+        let projected = ProjectedText::from_html(&source.content);
+        let heading_bytes: usize = projected
+            .headings
+            .iter()
+            .map(|span| span.end - span.start)
+            .sum();
+        if projected.text.lines().map(str::len).sum::<usize>() <= heading_bytes {
+            return None;
+        }
+        let observation = Self {
+            version: 1,
+            verification_id,
+            identity: OfficialIdentity {
+                authority: target.authority.clone(),
+                tenant: target.tenant.clone(),
+                posting_id: target.posting_id.clone(),
+            },
+            source_url: target.source_url.clone(),
+            api_url: target.api_url.clone(),
+            observed_at,
+            response_sha256: source.response_sha256.clone(),
+            content_sha256: sha256(&source.content),
+            text_sha256: sha256(&projected.text),
+            text_complete: !projected.incomplete,
+            title: source.title.clone(),
+            organization: source.organization.clone(),
+            location: source.location.clone(),
+            text: projected.text,
+            heading_spans: projected.headings,
+            transport: None,
+            application_email: application_email::read(&source.content),
+        };
+        (observation.matches_ats_target() && observation.validate()).then_some(observation)
+    }
+
     /// Call only after the native verifier accepts this response for the retained lead.
     pub(crate) fn from_greenhouse(
         verification_id: Uuid,
@@ -242,16 +359,28 @@ impl OfficialObservation {
             location: observation.location.clone(),
             text: projected.text,
             heading_spans: projected.headings,
+            transport: None,
+            application_email: application_email::read(&observation.content),
         }
     }
 
     pub(crate) fn validate(&self) -> bool {
+        if matches!(
+            self.identity.authority.as_str(),
+            "lever" | "lever_eu" | "smartrecruiters"
+        ) && !self.matches_ats_target()
+        {
+            return false;
+        }
         self.version == 1
             && self.verification_id.get_version_num() == 4
             && digest_shape(&self.response_sha256)
             && digest_shape(&self.content_sha256)
             && self.text.len() <= MAX_TEXT
             && self.text_sha256 == sha256(&self.text)
+            && self.application_email.as_ref().is_none_or(|email| {
+                self.has_adoptable_identity() && self.transport.is_none() && email.valid()
+            })
             && self.heading_spans.len() <= MAX_HEADINGS
             && self.heading_spans.iter().all(|span| {
                 self.quote(*span).is_some()
@@ -262,6 +391,18 @@ impl OfficialObservation {
                 .heading_spans
                 .windows(2)
                 .all(|pair| pair[0].end < pair[1].start)
+    }
+
+    pub(crate) fn application_email_digest(&self) -> Option<String> {
+        let proof = self.application_email.as_ref()?;
+        let bytes = serde_json::to_vec(&(
+            self.verification_id,
+            &self.response_sha256,
+            &self.content_sha256,
+            proof,
+        ))
+        .ok()?;
+        Some(format!("{:x}", Sha256::digest(bytes)))
     }
 
     pub(crate) fn quote(&self, span: TextSpan) -> Option<&str> {
@@ -316,6 +457,47 @@ mod tests {
         let mut tampered = observation;
         tampered.text.push_str(" changed");
         assert!(!tampered.validate());
+    }
+
+    #[test]
+    fn official_api_observation_rechecks_the_publisher_identity_on_reopen() {
+        let url =
+            "https://jobs.lever.co/fixture/3e4be417-5d1b-4797-a7fe-48ef6c20f5aa?utm_source=example";
+        let source = provider_connections::ats_posting::Posting {
+            target: provider_connections::ats_posting::target(url).unwrap(),
+            title: "Inventory inspector".into(),
+            organization: None,
+            location: Some("Fixture town".into()),
+            content: "<h2>Requirements</h2><p>Inspect incoming goods.</p>".into(),
+            response_sha256: "d".repeat(64),
+            apply_url: None,
+        };
+        let observed = OfficialObservation::from_ats(Uuid::new_v4(), 17, &source).unwrap();
+        let stored = serde_json::to_string(&observed).unwrap();
+        let mut reopened: OfficialObservation = serde_json::from_str(&stored).unwrap();
+        assert!(reopened.validate() && reopened.has_adoptable_identity());
+        assert_eq!(reopened.source_url, url);
+        assert_eq!(
+            reopened.quote(reopened.heading_spans[0]),
+            Some("Requirements")
+        );
+        reopened.identity.tenant = "different".into();
+        assert!(!reopened.validate());
+        assert!(!reopened.has_adoptable_identity());
+        reopened.identity.tenant = source.target.tenant.clone();
+        reopened.api_url = "https://api.lever.co/v0/postings/different".into();
+        assert!(!reopened.validate());
+        let mut without_description = source;
+        for html in [
+            "<p></p>",
+            "<script>ignored</script>",
+            "<h2>Requirements</h2>",
+        ] {
+            without_description.content = html.into();
+            assert!(
+                OfficialObservation::from_ats(Uuid::new_v4(), 17, &without_description).is_none()
+            );
+        }
     }
 
     #[test]
