@@ -60,5 +60,35 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual((incomplete["outcome"], incomplete["stage"]), ("INCOMPLETE", "imported_PDF"))
         self.assertEqual(incomplete["observed"], {"imported_PDF":"PASS"})
         write("installed-ui.json", {"stage":"reopen_library","outcome":"PASS", "observed":dict.fromkeys(REQUIRED,"PASS")})
-        with self.assertRaisesRegex(ValueError, "cold_evidence_missing"):
-            result(self.root, 0, False)
+        incomplete = result(self.root, 0, False)
+        self.assertEqual((incomplete["outcome"], incomplete["reason"]), ("INCOMPLETE", "cold_evidence_missing"))
+
+    def test_a_premature_exit_cannot_complete_the_cold_journey(self):
+        complete_close = {"requested":True,"exitCode":0,"windowReleased":True}
+        payload = {"desktopPid":1,"foregroundOwner":True,"sameUser":True,"elevated":False,"integrityRid":8192}
+        final = {"outcome":"PASS", "observed":dict.fromkeys(REQUIRED,"PASS"),
+                 "processes":[payload.copy(), payload | {"desktopPid":2,"normalClose":complete_close}]}
+        for name in ("saved-originals", "cold-originals"):
+            (self.root / (name + ".json")).write_text(json.dumps({"documents":[{"id":1},{"id":2}]}))
+        receipt = self.root / "installed-ui.json"
+        receipt.write_text(json.dumps(final))
+        incomplete = result(self.root, 0, False)
+        self.assertEqual((incomplete["outcome"], incomplete["reason"]), ("INCOMPLETE", "foreground_payloads_or_normal_close_missing"))
+        final["processes"][0]["normalClose"] = complete_close
+        receipt.write_text(json.dumps(final))
+        self.assertEqual(result(self.root, 0, False)["outcome"], "PASS")
+
+    def test_interrupted_final_receipt_preserves_checkpoint_without_certifying_success(self):
+        checkpoint = {"stage":"imported_PDF", "observed":{"imported_PDF":"PASS"}}
+        (self.root / "last-checkpoint.json").write_text(json.dumps(checkpoint), encoding="utf-8")
+        final = self.root / "installed-ui.json"
+        for invalid in (b'{"outcome":"PASS", "observed":', b'[]', b'\xff'):
+            with self.subTest(invalid=invalid):
+                final.write_bytes(invalid)
+                for code, timeout, reason in [(0, False, "invalid_final_receipt"), (1, True, "driver_timeout")]:
+                    incomplete = result(self.root, code, timeout)
+                    self.assertEqual(incomplete["outcome"], "INCOMPLETE")
+                    self.assertEqual(incomplete["reason"], reason)
+                    self.assertEqual(incomplete["driverExitCode"], code)
+                    self.assertEqual(incomplete["stage"], checkpoint["stage"])
+                    self.assertEqual(incomplete["observed"], checkpoint["observed"])

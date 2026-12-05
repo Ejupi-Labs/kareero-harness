@@ -22,24 +22,51 @@ def load_optional(path):
     return json.loads(path.read_bytes()) if path.is_file() else {}
 
 
+def two_closed_payloads(processes):
+    return (len(processes) == 2 and len({p["desktopPid"] for p in processes}) == 2 and
+            all(p["foregroundOwner"] is True and p["sameUser"] is True and
+                p.get("normalClose") == {"requested":True,"exitCode":0,"windowReleased":True} for p in processes))
+
+
+def run_driver(command, logfile, timeout, env=None):
+    with logfile.open("xb") as log, subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT) as driver:
+        try:
+            return driver.wait(timeout=timeout), False
+        except subprocess.TimeoutExpired:
+            try:
+                subprocess.run(["taskkill", "/pid", str(driver.pid), "/t", "/f"], capture_output=True, timeout=10)
+            finally:
+                if driver.poll() is None:
+                    driver.kill()
+            return driver.wait(timeout=10), True
+
+
 def result(evidence, exit_code, timeout):
     last = load_optional(evidence / "last-checkpoint.json")
-    final = load_optional(evidence / "installed-ui.json")
+    try:
+        final = load_optional(evidence / "installed-ui.json")
+        require(isinstance(final, dict), "invalid_final_receipt")
+    except (OSError, ValueError):
+        final = {}
+        missing_reason = "invalid_final_receipt"
+    else:
+        missing_reason = "ui_incomplete"
     checks = final.get("observed", last.get("observed", {}))
     require(isinstance(checks, dict) and checks.keys() <= REQUIRED and
             all(value == "PASS" for value in checks.values()), "invalid_ui_checkpoints")
     complete = not timeout and exit_code == 0 and final.get("outcome") == "PASS" and checks.keys() == REQUIRED
     recorded = load_optional(evidence / "cold-originals.json")
     first = load_optional(evidence / "saved-originals.json")
+    reason = "observed" if complete else "driver_timeout" if timeout else missing_reason
     if complete:
-        require(first == recorded and len(recorded.get("documents", [])) == 2, "cold_evidence_missing")
-        processes = final.get("processes", [])
-        require(len(processes) == 2 and len({p["desktopPid"] for p in processes}) == 2 and
-                all(p["foregroundOwner"] is True and p["sameUser"] is True for p in processes), "foreground_payloads_missing")
+        if first != recorded or len(recorded.get("documents", [])) != 2:
+            complete, reason = False, "cold_evidence_missing"
+        elif not two_closed_payloads(final.get("processes", [])):
+            complete, reason = False, "foreground_payloads_or_normal_close_missing"
     processes = final.get("processes", [])
     return {"qualification":"installed_documents", "outcome":"PASS" if complete else "INCOMPLETE",
             "stage":final.get("stage", last.get("stage", "preflight")), "observed":checks,
-            "reason":"observed" if complete else "driver_timeout" if timeout else "ui_incomplete",
+            "reason":reason,
             "driverExitCode":exit_code, "snapshot":recorded or first or None, "payloads":processes,
             "runnerToken":final.get("runnerToken"), "mediumUnelevatedPayloads":
                 len(processes) == 2 and all(p["elevated"] is False and p["integrityRid"] == 8192 for p in processes)}
@@ -68,18 +95,7 @@ def run(args):
         command = [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(HERE / "installed-ui.ps1"),
                    "-InstalledRoot", str(args.installed_root.resolve()), "-CaseFile", str(case_file),
                    "-Evidence", str(child_evidence), "-FirstRunWithDocuments"]
-        timed_out = False
-        with (args.evidence / "driver.log").open("xb") as log, subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT) as driver:
-            try:
-                code = driver.wait(timeout=180)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                try:
-                    subprocess.run(["taskkill", "/pid", str(driver.pid), "/t", "/f"], capture_output=True, timeout=10)
-                finally:
-                    if driver.poll() is None:
-                        driver.kill()
-                code = driver.wait(timeout=10)
+        code, timed_out = run_driver(command, args.evidence / "driver.log", 180)
         receipt = result(child_evidence, code, timed_out)
     receipt.update(sourceRevision=args.source_revision, desktopSha256=case["desktopSha256"], cliSha256=case["cliSha256"],
                    launcherSha256=args.launcher_sha256, userTokenQualification="separate", providerDelivery="NOT_RUN")
