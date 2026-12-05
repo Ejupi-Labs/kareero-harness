@@ -4,13 +4,22 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      package_revision:
+        description: Full reviewed product commit to package (empty runs the normal checks)
+        type: string
+        required: false
+      package_branch:
+        description: Published branch pointing to the reviewed product commit
+        type: string
+        default: main
 
 permissions:
   contents: read
 
 jobs:
   hosted-desktop:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.package_revision == '')
     name: Historical Windows ARM64 verification
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -49,7 +58,7 @@ jobs:
           @{sourceKind='HISTORICAL_BASELINE'; sourceRevision='598da66e77dbbe92140251b88df38160d74e9e1d'; workflowRevision=$env:GITHUB_SHA; normalOwner='NOT_LAUNCHED'; driver='NOT_ATTEMPTED'; coldReopen='NOT_RUN'; displayChecks='NOT_RUN'} | ConvertTo-Json -Compress
 
   current-windows-release:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.package_revision == '')
     name: Current candidate Windows ARM64 release build
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -92,3 +101,196 @@ jobs:
           $item = Get-Item -LiteralPath $artifact
           $digest = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
           @{schema='current-desktop-build-v1'; outcome='PASS'; sourceRevision=$env:EXPECTED_REVISION; platform='windows-arm64'; sha256=$digest; bytes=$item.Length} | ConvertTo-Json -Compress
+
+  windows-package:
+    if: github.event_name == 'workflow_dispatch' && inputs.package_revision != ''
+    name: Reviewed Windows ARM64 package
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.96.0
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+      PACKAGE_REVISION: ${{ inputs.package_revision }}
+    steps:
+      - name: Validate the published source selector
+        id: source
+        shell: pwsh
+        env:
+          PACKAGE_BRANCH: ${{ inputs.package_branch }}
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:REPOSITORY_PRIVATE -cne 'false' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_ARCH -cne 'ARM64' -or
+              $env:PACKAGE_REVISION -cnotmatch '^[a-f0-9]{40}\z' -or
+              $env:PACKAGE_BRANCH -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9._/-]*\z') {
+            throw 'A reviewed public branch and full commit on hosted Windows ARM64 are required.'
+          }
+          $ref = "refs/heads/$env:PACKAGE_BRANCH"
+          git check-ref-format $ref
+          "ref=$ref" >> $env:GITHUB_OUTPUT
+
+      - name: Check out the selected product source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.source.outputs.ref }}
+          path: package-source
+          persist-credentials: false
+
+      - name: Verify the checkout and standard app ID
+        shell: pwsh
+        working-directory: package-source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD).Trim() -cne $env:PACKAGE_REVISION -or
+              (git status --porcelain --untracked-files=all)) {
+            throw 'The checked-out product is not the selected clean commit.'
+          }
+          $identifier = 'com.ejupilabs.kareero'
+          $config = Get-Content -Raw -LiteralPath 'src-tauri/tauri.conf.json' | ConvertFrom-Json -AsHashtable
+          $platformConfig = 'src-tauri/tauri.windows.conf.json'
+          if (Test-Path -LiteralPath $platformConfig) {
+            $platform = Get-Content -Raw -LiteralPath $platformConfig | ConvertFrom-Json -AsHashtable
+            if ($platform.Contains('identifier') -and $platform.identifier -cne $identifier) {
+              throw 'The Windows package must use the standard app ID.'
+            }
+          }
+          $data = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) $identifier
+          if ($config.identifier -cne $identifier -or $env:TAURI_CONFIG -or (Test-Path -LiteralPath $data)) {
+            throw 'The standard app ID and an unused runner profile are required.'
+          }
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - name: Run the Windows integration checks
+        shell: pwsh
+        working-directory: package-source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy
+          npm.cmd ci --no-audit --no-fund
+          npm.cmd run check
+          npm.cmd test
+          npm.cmd run build
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
+          cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --locked --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
+          cargo fmt --manifest-path src-tauri/crates/panta-source/Cargo.toml --check
+          cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked
+
+      - name: Build and verify the standard ZIP
+        id: package
+        shell: pwsh
+        working-directory: package-source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $output = Join-Path $env:RUNNER_TEMP "windows-package-$env:GITHUB_RUN_ATTEMPT"
+          $unpacked = Join-Path $env:RUNNER_TEMP "windows-package-smoke-$env:GITHUB_RUN_ATTEMPT"
+          $packageOutput = $null
+          & ./tools/package-windows.ps1 -OutputDirectory $output | ForEach-Object {
+            if ($null -ne $packageOutput) { Write-Host $packageOutput }
+            $packageOutput = $_
+          }
+          $report = $packageOutput | ConvertFrom-Json -AsHashtable
+          if ($report.productRevision -cne $env:PACKAGE_REVISION -or
+              $report.builderRevision -cne $env:PACKAGE_REVISION -or
+              $report.signing -cne 'unsigned' -or
+              (git rev-parse HEAD).Trim() -cne $env:PACKAGE_REVISION -or
+              (git status --porcelain --untracked-files=all)) {
+            throw 'Package or builder source revision changed.'
+          }
+          $archiveName = Split-Path -Leaf $report.archive
+          if ($archiveName -cnotmatch '^Kareero-[0-9]+\.[0-9]+\.[0-9]+-windows-arm64-[a-f0-9]{12}\.zip\z') {
+            throw 'Unexpected Windows package filename.'
+          }
+          $archive = Join-Path $output $archiveName
+          $sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($sha256 -cne $report.sha256) { throw 'Package digest mismatch.' }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+          try {
+            $expected = @('Installation.txt', 'Kareero Setup.exe', 'payload/kareero.exe',
+                          'payload/kareero-cli.exe', 'release.json')
+            $names = @($zip.Entries | ForEach-Object { $_.FullName })
+            if ($names.Count -ne $expected.Count -or (Compare-Object $expected $names -CaseSensitive)) {
+              throw 'Unexpected package contents.'
+            }
+          } finally { $zip.Dispose() }
+          Expand-Archive -LiteralPath $archive -DestinationPath $unpacked
+          $manifestPath = Join-Path $unpacked 'release.json'
+          $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json -AsHashtable
+          if ($manifest.format -ne 1 -or $manifest.revision -cne $env:PACKAGE_REVISION -or
+              $manifest.platform -cne 'windows-arm64' -or
+              $archiveName -cne "Kareero-$($manifest.productVersion)-windows-arm64-$($manifest.revision.Substring(0,12)).zip") {
+            throw 'Embedded manifest does not describe the selected package.'
+          }
+
+          function Confirm-Binary($path, $pin) {
+            $actual = Get-Item -LiteralPath $path
+            $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual.Length -ne $pin.bytes -or $digest -cne $pin.sha256) {
+              throw 'Package binary does not match its pin.'
+            }
+          }
+          $setup = Join-Path $unpacked 'Kareero Setup.exe'
+          Confirm-Binary $setup $report.setup
+          $local = [Environment]::GetFolderPath('LocalApplicationData')
+          $data = Join-Path $local 'com.ejupilabs.kareero'
+          $installRoot = Join-Path $local ('KareeroPackageTest-' + [guid]::NewGuid().ToString('N'))
+          if ((Test-Path -LiteralPath $data) -or (Test-Path -LiteralPath $installRoot)) {
+            throw 'Installer smoke requires an unused runner profile and program root.'
+          }
+          $installed = & $setup install --root $installRoot | ConvertFrom-Json -AsHashtable
+          $cli = Join-Path $installRoot 'kareero-cli.exe'
+          if ($installed.state -cne 'ready' -or $installed.revision -cne $env:PACKAGE_REVISION -or
+              $installed.applicationData -ine $data -or $installed.cli -ine $cli -or
+              $installed.desktop -ine (Join-Path $installRoot 'Kareero.exe')) {
+            throw 'Installed entry points did not match the selected package.'
+          }
+          $release = Join-Path $installRoot "releases/$env:PACKAGE_REVISION"
+          Confirm-Binary (Join-Path $release 'kareero.exe') $manifest.desktop
+          Confirm-Binary (Join-Path $release 'kareero-cli.exe') $manifest.cli
+          if ((& $cli --version) -cne "kareero-cli $($manifest.productVersion)" -or (Test-Path -LiteralPath $data)) {
+            throw 'Installed CLI version or profile usage did not match the smoke contract.'
+          }
+
+          Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $output 'release.json')
+          "$sha256  $archiveName" | Set-Content -LiteralPath (Join-Path $output 'archive.sha256') -Encoding utf8NoBOM
+          @{
+            schema = 'hosted-windows-package-v1'
+            sourceRevision = $report.productRevision
+            builderRevision = $report.builderRevision
+            carrierRevision = $env:GITHUB_SHA
+            archive = $archiveName
+            sha256 = $sha256
+            manifestSha256 = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            setup = @{ bytes = $report.setup.bytes; sha256 = $report.setup.sha256 }
+            signing = 'unsigned'
+            integrationChecks = 'passed'
+            installedSmoke = 'passed'
+          } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $output 'package-receipt.json') -Encoding utf8NoBOM
+          "archive=$archive" >> $env:GITHUB_OUTPUT
+          "evidence=$output" >> $env:GITHUB_OUTPUT
+
+      - name: Upload the installable ZIP and digests
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kareero-windows-arm64-${{ inputs.package_revision }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.package.outputs.archive }}
+            ${{ steps.package.outputs.evidence }}/archive.sha256
+            ${{ steps.package.outputs.evidence }}/release.json
+            ${{ steps.package.outputs.evidence }}/package-receipt.json
+          if-no-files-found: error
+          compression-level: 0
