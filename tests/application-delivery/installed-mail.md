@@ -68,3 +68,7 @@ python -B tests/application-delivery/run_campaign_network.py --binary $testExecu
 ```
 
 The Python process creates fresh profiles and original documents, serves only its private IPv4 loopback endpoint, verifies every request and captures the actual MIME POST. Each ordinary native sequence and each cold check runs in a separate process. The negative address is rejected before the individual review, and a response lost after receipt leaves the attempt uncertain. Normal package installs, Google sign-in, a live provider tenant and the installed desktop are outside this development test.
+
+## Optional rendered controls in the hosted test image
+
+The controlled receiver qualification accepts `--dom-controls` on `run_gui_network.py` when the staged Windows test image includes the DOM control fixture. Run the existing command and add this flag. The qualification uses the normal Windows choosers for both imports and reuses the process-close checks. Starting at the return to Today it operates the real buttons, fields and selects inside the bundled main window. The same application review, MIME and cold receipt comparisons still determine the result. The JSON identifies this mode as `uia_then_dom`. Use the default mode to measure Windows accessibility controls throughout the journey.

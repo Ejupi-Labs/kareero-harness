@@ -8,9 +8,12 @@ use std::{
 };
 use uuid::Uuid;
 
+mod dom;
+
 struct Binding {
     profile: PathBuf,
     receiver: Receiver,
+    dom: Option<PathBuf>,
 }
 
 static BINDING: OnceLock<Binding> = OnceLock::new();
@@ -24,6 +27,18 @@ pub(super) fn for_profile(profile: &Path) -> Option<&'static Receiver> {
 
 pub(super) fn receiver() -> Option<&'static Receiver> {
     BINDING.get().map(|binding| &binding.receiver)
+}
+
+pub(super) fn test_builder(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    let Some(binding) = BINDING.get() else {
+        return builder;
+    };
+    let builder = builder.any_thread();
+    if let Some(dir) = &binding.dom {
+        builder.plugin(dom::plugin(dir.clone()))
+    } else {
+        builder
+    }
 }
 
 #[test]
@@ -65,7 +80,8 @@ fn desktop() {
         .join(env!("KAREERO_DESKTOP_IDENTIFIER"));
     let catalog = profile.join(CATALOG);
     let witness = work.join("synthetic-connections.json");
-    let receiver = match env::var("KAREERO_QA_GUI_STAGE").unwrap().as_str() {
+    let stage = env::var("KAREERO_QA_GUI_STAGE").unwrap();
+    let receiver = match stage.as_str() {
         "first" => {
             assert!(!witness.exists());
             fs::create_dir(&profile).expect("require fresh isolated standard profile");
@@ -85,6 +101,19 @@ fn desktop() {
         }
         _ => panic!("unknown UI phase"),
     };
-    assert!(BINDING.set(Binding { profile, receiver }).is_ok());
+    let dom = (env::var("KAREERO_QA_GUI_DOM").as_deref() == Ok("1")).then(|| {
+        let dir = work.join(format!("dom-{stage}"));
+        fs::create_dir(&dir).expect("require a fresh DOM control exchange for this launch");
+        dir
+    });
+    assert!(
+        BINDING
+            .set(Binding {
+                profile,
+                receiver,
+                dom
+            })
+            .is_ok()
+    );
     crate::run();
 }

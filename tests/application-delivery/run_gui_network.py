@@ -78,6 +78,28 @@ class GuiReceiver(Receiver):
         return {"id":state.provider_ref}
 
 
+def completed_dom_phases(receipt):
+    rows = receipt.get("domControls") or []
+    if receipt.get("controlMode") != "uia_then_dom" or not isinstance(rows, list) or not rows:
+        return False
+    seqs = {"first": 0, "cold": 0}
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        phase = row.get("instance")
+        if phase not in ("first", "cold") or row.get("status") != "done" or (phase == "first" and seqs["cold"]):
+            return False
+        seqs[phase] += 1
+        if row.get("seq") != seqs[phase]:
+            return False
+    def actions(phase, stage):
+        return [r.get("action") for r in rows if r["instance"] == phase and r.get("stage") == stage]
+    return (actions("first", "return_to_today") == ["press"] and
+            actions("first", "run_search_once") == ["press", "heading"] and
+            actions("first", "send_once") == ["press", "text"] and
+            actions("cold", "cold_readback") == ["text"])
+
+
 def run(args):
     require(os.name == "nt" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "fresh hosted Windows required")
     manifest = json.loads(args.release_manifest.read_bytes())
@@ -125,6 +147,8 @@ def run(args):
                        "-InstalledRoot", str(args.installed_root.resolve()), "-CaseFile", str(case_file), "-Evidence", str(work / "ui"),
                        "-Maildir", str(work / "mail"), "-GuiTestImage", str(args.gui_test_image.resolve()),
                        "-GuiTestSha256", args.gui_test_sha256, "-SendToOwnedReceiver"]
+            if args.dom_controls:
+                command.append("-DomControls")
             code, timed_out = run_driver(command, args.evidence / "driver.log", 300, env)
         finally:
             server.shutdown()
@@ -144,13 +168,16 @@ def run(args):
         controls = diagnostics["controls"]
         stage = final.get("stage") or (controls[-1]["stage"] if controls else observed.get("stage"))
         expected = {("POST","/v1/responses"):1, ("GET",OFFER):1, ("POST","/token"):2, ("GET","/userinfo"):2, ("POST",SUBMIT):1}
+        mode = "uia_then_dom" if args.dom_controls else "uia"
         complete = not timed_out and code == 0 and not server.errors and final.get("outcome") == "PASS" and server.counts == expected
+        if args.dom_controls:
+            complete = complete and completed_dom_phases(final)
         if complete:
             cold = json.loads((ui / "cold.json").read_bytes())
             complete = (cold["application"]["receipt"]["providerRef"] == server.provider_ref and
                         cold["receivedMessageSha256"] == server.mime_digest and
                         two_closed_payloads(final["processes"], diagnostics["seat"].get("hostedUia") is True))
-        receipt = {"qualification":"gui_with_synthetic_transport", "outcome":"PASS" if complete else "INCOMPLETE",
+        receipt = {"qualification":"gui_with_synthetic_transport", "controlMode":mode, "outcome":"PASS" if complete else "INCOMPLETE",
                    "sourceRevision":args.source_revision,"guiImageSha256":args.gui_test_sha256,"guiImage":staged,
                    "driverExitCode":code, "driverTimeout":timed_out, "stage":stage, "observed":observed.get("observed",{}),
                    "launchDiagnostics":diagnostics,
@@ -164,6 +191,7 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dom-controls", action="store_true", help="use rendered HTML controls after the native imports")
     for arg in ("installed-root", "release-manifest", "gui-test-image", "evidence"):
         parser.add_argument("--" + arg, type=pathlib.Path, required=True)
     for arg in ("source-revision", "launcher-sha256", "disposable-sid", "gui-test-sha256"):

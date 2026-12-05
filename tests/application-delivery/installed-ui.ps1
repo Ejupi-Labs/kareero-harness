@@ -8,11 +8,13 @@ param(
     [switch]$FirstRunWithDocuments,
     [string]$GuiTestImage,
     [string]$GuiTestSha256,
+    [switch]$DomControls,
     [switch]$SendToOwnedReceiver
 )
 # Interactive acceptance on an ordinary, isolated installation. Passwords and OAuth never enter this driver.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if ($DomControls -and !$GuiTestImage) { throw 'DOM controls require the controlled GUI test image.' }
 if (-not [Environment]::UserInteractive -or [Environment]::OSVersion.Platform -ne 'Win32NT') { throw 'Interactive disposable Windows account required.' }
 $caseData = Get-Content -Raw -LiteralPath $CaseFile | ConvertFrom-Json
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -37,6 +39,14 @@ $release = Join-Path (Join-Path $InstalledRoot 'releases') $caseData.sourceRevis
 $desktopPayload = Join-Path $release 'kareero.exe'
 if ($GuiTestImage -and ($offline -or !$SendToOwnedReceiver -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     !$GuiTestSha256 -or (Get-FileHash -LiteralPath $GuiTestImage).Hash -ine $GuiTestSha256)) { throw 'Controlled GUI test image mismatch.' }
+if ($DomControls) {
+    $domWork = Get-Item -LiteralPath $env:KAREERO_QA_GUI_WORK
+    $runnerTemp = Get-Item -LiteralPath $env:RUNNER_TEMP
+    if (!$domWork.PSIsContainer -or ($domWork.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $domWork.Parent.FullName -ine $runnerTemp.FullName -or !$domWork.Name.StartsWith('kareero-gui-network-')) {
+        throw 'DOM controls require the isolated GUI test directory.'
+    }
+}
 foreach ($pin in @(@($desktop,$caseData.launcherSha256), @($cli,$caseData.launcherSha256),
         @($desktopPayload,$caseData.desktopSha256), @((Join-Path $release 'kareero-cli.exe'),$caseData.cliSha256))) {
     if ($pin[1] -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $pin[0]).Hash -ine $pin[1]) { throw 'Installed launcher or payload digest mismatch.' }
@@ -71,6 +81,11 @@ $launches = [Collections.Generic.List[object]]::new()
 $choosers = [Collections.Generic.List[object]]::new()
 $imports = [Collections.Generic.List[object]]::new()
 $controlTrace = [Collections.Generic.List[object]]::new()
+$domTrace = [Collections.Generic.List[object]]::new()
+$domActive = $false
+$domSequence = 0
+$domInstance = $null
+$domDirectory = $null
 $launchSnapshot = $null
 $ui = [System.Windows.Automation.AutomationElement]
 $types = [System.Windows.Automation.ControlType]
@@ -78,6 +93,7 @@ $proc = $null
 $confirmedClose = $false
 $closeRequested = $false
 . (Join-Path $PSScriptRoot 'installed-process-close.ps1')
+if ($DomControls) { . (Join-Path $PSScriptRoot 'installed-dom-exchange.ps1') }
 $observed = [ordered]@{}
 $stage = 'first_launch'
 $qualification = if ($FirstRunWithDocuments) { 'installed_documents' } elseif ($FirstRunOnly) { 'first_launch' } elseif ($GuiTestImage) { 'gui_with_synthetic_transport' } else { 'campaign_application' }
@@ -123,8 +139,16 @@ function Launch {
     $reason = 'process_start'
     try {
         if ($GuiTestImage) {
-            $env:KAREERO_QA_GUI_STAGE = $probeState.instance
             $start = [Diagnostics.ProcessStartInfo]::new($GuiTestImage)
+            $start.EnvironmentVariables['KAREERO_QA_GUI_STAGE'] = $probeState.instance
+            [void]$start.EnvironmentVariables.Remove('KAREERO_QA_GUI_DOM')
+            if ($DomControls) {
+                $script:domSequence = 0
+                $script:domInstance = $probeState.instance
+                $script:domDirectory = Join-Path $domWork.FullName ('dom-' + $domInstance)
+                if (Test-Path -LiteralPath $domDirectory) { throw 'Test image exchange directory already exists.' }
+                $start.EnvironmentVariables['KAREERO_QA_GUI_DOM'] = '1'
+            }
             $start.WorkingDirectory = $InstalledRoot
             $start.Arguments = '--ignored --exact gui_network_qualification::desktop --test-threads=1 --nocapture'
             $start.UseShellExecute = $false
@@ -336,13 +360,43 @@ function Invoke-Control($Item,$Trace) {
     $invoke.Invoke()
     Set-ControlPoint $Trace 'returned'
 }
+function Invoke-DomControl {
+    param([string]$Action,[string]$Name,[string]$Value,[int]$Timeout = 12)
+    if (!$DomControls -or !$domActive -or !$GuiTestImage -or $proc.HasExited -or
+        ![InstalledWindow]::HasOwner($mainHwnd,$proc.Id)) { throw 'Bound test image unavailable.' }
+    $script:domSequence++
+    $request = @{ Directory=$domDirectory;Sequence=$domSequence;Action=$Action;Name=$Name;TimeoutMs=1000 * $Timeout }
+    if ($PSBoundParameters.ContainsKey('Value')) { $request.Value = $Value }
+    $trace = [ordered]@{ instance=$domInstance;seq=$domSequence;stage=$stage;action=$Action;status='requested';choice=0 }
+    $domTrace.Add($trace)
+    Write-Receipt 'dom-checkpoint.json' $domTrace.ToArray()
+    try { $reply = Invoke-InstalledDomRequest @request }
+    catch {
+        $trace.status = 'uncertain'
+        Write-Receipt 'dom-checkpoint.json' $domTrace.ToArray()
+        throw
+    }
+    $trace.status = $reply.status
+    $trace.choice = $reply.choice
+    Write-Receipt 'dom-checkpoint.json' $domTrace.ToArray()
+    if ($reply.status -cne 'done') { throw "Test image action $Action at $stage ended with $($reply.status)." }
+    return $reply.choice
+}
 function Press([string]$Name) {
+    if ($domActive) { $null = Invoke-DomControl 'press' $Name; return }
     $trace = Start-ControlTrace 'PRESS' 'Button' 'INVOKE'
     Invoke-Control (Find-Control $Name Button -Trace $trace) $trace
 }
-function Observe([string]$Name) { $null = Find-Control $Name Text }
-function Observe-Heading([string]$Name,[int]$Timeout = 12) { $null = Find-Control $Name Heading $Timeout }
+function Observe([string]$Name,[int]$Timeout = 12) {
+    if ($domActive) { $null = Invoke-DomControl 'text' $Name -Timeout $Timeout; return }
+    $null = Find-Control $Name Text $Timeout
+}
+function Observe-Heading([string]$Name,[int]$Timeout = 12) {
+    if ($domActive) { $null = Invoke-DomControl 'heading' $Name -Timeout $Timeout; return }
+    $null = Find-Control $Name Heading $Timeout
+}
 function Open-ExpectedCandidate([string]$Title,[string]$Publication) {
+    if ($domActive) { $null = Invoke-DomControl 'candidate' $Title $Publication; return }
     $trace = Start-ControlTrace 'CANDIDATE_ACTION' 'Button' 'INVOKE'
     $scope = [System.Windows.Automation.TreeScope]::Descendants
     $rowKind = [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::ListItem)
@@ -378,6 +432,7 @@ function Open-ExpectedCandidate([string]$Title,[string]$Publication) {
     throw 'The expected publication has no unique candidate action.'
 }
 function Fill([string]$Name,[string]$Value,[string]$Kind = 'Edit') {
+    if ($domActive) { $null = Invoke-DomControl 'fill' $Name $Value; return }
     $pattern = if ($Kind -eq 'Spinner') { 'RANGE_VALUE' } else { 'VALUE' }
     $trace = Start-ControlTrace 'FILL' $Kind $pattern
     $item = Find-Control $Name $Kind -Trace $trace
@@ -402,6 +457,7 @@ function Inside-Control($Element,$Container) {
     return $false
 }
 function Select-Option([string]$Name,[string]$Option) {
+    if ($domActive) { $null = Invoke-DomControl 'select' $Name $Option; return }
     $trace = Start-ControlTrace 'EXPAND' 'ComboBox' 'EXPAND_COLLAPSE'
     $control = Find-Control $Name ComboBox -Trace $trace
     $expand = $control.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
@@ -439,6 +495,7 @@ function Select-Option([string]$Name,[string]$Option) {
     throw 'The verified combo exposes no matching enabled visible option.'
 }
 function Check([string]$Name) {
+    if ($domActive) { $null = Invoke-DomControl 'check' $Name; return }
     $trace = Start-ControlTrace 'CHECK' 'CheckBox' 'TOGGLE'
     $toggle = (Find-Control $Name CheckBox -Trace $trace).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
     if ($toggle.Current.ToggleState -ne 'Off') { throw 'Unexpected previous selection.' }
@@ -829,6 +886,7 @@ try {
         Press 'Back to Settings'
     }
     $stage = 'return_to_today'
+    $domActive = [bool]$DomControls
     Press 'Today'
     Goal-Session 'research'
     $stage = 'choose_search_source'
@@ -862,10 +920,16 @@ try {
     $candidate = Get-Content -Raw -LiteralPath $binding | ConvertFrom-Json
     Open-ExpectedCandidate $candidate.candidateTitle $caseData.sourceUrl
     Observe-Heading 'Campaign document packet'
-    $trace = Start-ControlTrace 'PACKET_ACTION' 'Button' 'INVOKE'
-    $packetAction = Find-Control @('Review documents for this vacancy','Review adoption of this vacancy') Button -Trace $trace
-    $needsAdoption = $packetAction.Current.Name -ceq 'Review adoption of this vacancy'
-    Invoke-Control $packetAction $trace
+    $openDocuments = 'Review documents for this vacancy'
+    $reviewAdoption = 'Review adoption of this vacancy'
+    if ($domActive) {
+        $needsAdoption = (Invoke-DomControl 'choice' $openDocuments $reviewAdoption) -eq 2
+    } else {
+        $trace = Start-ControlTrace 'PACKET_ACTION' 'Button' 'INVOKE'
+        $packetAction = Find-Control @($openDocuments,$reviewAdoption) Button -Trace $trace
+        $needsAdoption = $packetAction.Current.Name -ceq $reviewAdoption
+        Invoke-Control $packetAction $trace
+    }
     if ($needsAdoption) {
         Press 'Approve adoption'
         Press 'Review documents for this vacancy'
@@ -902,7 +966,7 @@ try {
     if (!$SendToOwnedReceiver) { throw 'Execution ended after individual approval.' }
     $stage = 'send_once'
     Press 'Send approved application'
-    $null = Find-Control 'Gmail accepted the application' Text 45
+    Observe 'Gmail accepted the application' 45
     if (!$GuiTestImage) { $null = Read-Host 'Wait for the independent dedicated receiver sync to complete, then press Enter' }
     Capture 'sent'
     $stage = 'close_delivery_window'
@@ -934,6 +998,7 @@ try {
             runnerToken=@{elevated=$seat.runnerElevated;integrityRid=$seat.runnerIntegrityRid}
             seat=$seatEvidence; launches=$launches.ToArray(); choosers=$choosers.ToArray(); imports=$imports.ToArray()
             controls=$controlTrace.ToArray(); cleanup=$cleanup
+            controlMode=$(if ($DomControls) { 'uia_then_dom' } else { 'uia' }); domControls=$domTrace.ToArray()
         })
     }
 }

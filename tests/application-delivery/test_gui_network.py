@@ -16,10 +16,22 @@ from unittest.mock import patch
 import test_installed_mail_acceptance as comparator_tests
 import installed_campaign_case
 from run_campaign_network import SUBMIT
-from run_gui_network import GuiReceiver
+from run_gui_network import GuiReceiver, completed_dom_phases
 
 
 class GuiCampaignBindingTests(unittest.TestCase):
+    def test_dom_proof_requires_single_send_and_passive_receipt_on_another_launch(self):
+        steps = [("return_to_today", "press"), ("run_search_once", "press"), ("run_search_once", "heading"),
+                 ("send_once", "press"), ("send_once", "text")]
+        first = [{"instance": "first", "seq": i, "stage": stage, "action": action, "status": "done"}
+                 for i, (stage, action) in enumerate(steps, 1)]
+        cold = {"instance": "cold", "seq": 1, "stage": "cold_readback", "action": "text", "status": "done"}
+        receipt = {"controlMode": "uia_then_dom", "domControls": [*first, cold]}
+        self.assertTrue(completed_dom_phases(receipt))
+        for rows in (first, [*first, cold | {"seq": 2}], [*first, cold | {"action": "press"}],
+                     [*first, first[-2] | {"seq": 6}, cold], [*first, cold | {"status": "uncertain"}]):
+            self.assertFalse(completed_dom_phases(receipt | {"domControls": rows}))
+
     def test_exact_row_title_comes_from_the_single_verified_candidate(self):
         publication = "https://boards.greenhouse.io/synthetic/jobs/42"
         case = {"goalTitle":"Goal", "query":"part-time bakery", "sourceUrl":publication,

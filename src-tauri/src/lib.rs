@@ -264,11 +264,7 @@ mod gui_network_qualification;
 pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(all(test, windows, feature = "gui-network-qualification"))]
-    let builder = if gui_network_qualification::receiver().is_some() {
-        builder.any_thread()
-    } else {
-        builder
-    };
+    let builder = gui_network_qualification::test_builder(builder);
     builder
         .manage(goal_agent::LiveOperations::default())
         .manage(Arc::new(
