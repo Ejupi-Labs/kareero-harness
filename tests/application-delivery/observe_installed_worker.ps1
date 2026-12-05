@@ -1,19 +1,41 @@
 param([Parameter(Mandatory)][string]$Payload,
       [Parameter(Mandatory)][string]$TaskName,
-      [Parameter(Mandatory)][string]$ExpectedSid)
+      [Parameter(Mandatory)][string]$ExpectedSid,
+      [switch]$RegistrationOnly)
 $ErrorActionPreference = 'Stop'
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 if ($sid -cne $ExpectedSid) { throw 'wrong_disposable_user' }
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
-$service = New-Object -ComObject 'Schedule.Service'
-$service.Connect()
-$folder = $service.GetFolder('\')
 $task = $null
-try { $task = $folder.GetTask($TaskName) }
+$lookingUpTask = $false
+try {
+    $service = New-Object -ComObject 'Schedule.Service'
+    $service.Connect()
+    $folder = $service.GetFolder('\')
+    $lookingUpTask = $true
+    $task = $folder.GetTask($TaskName)
+}
 catch {
     $failure = $_.Exception
-    while ($failure -and $failure.HResult -ne -2147024894) { $failure = $failure.InnerException }
-    if (!$failure) { throw }
+    $codes = while ($failure) { $failure.HResult; $failure = $failure.InnerException }
+    if (!$lookingUpTask -or -2147024894 -notin $codes) {
+        if (!$RegistrationOnly) { throw }
+        $reason = if (-2147024891 -in $codes) { 'access_denied' }
+                  elseif (-2147023174 -in $codes -or -2147023834 -in $codes) { 'service_unavailable' }
+                  else { 'failed' }
+        [Console]::WriteLine((@{presence='unknown';query=$reason} | ConvertTo-Json -Compress))
+        return
+    }
+}
+if ($RegistrationOnly) {
+    $snapshot = @{presence='missing'}
+    if ($task) {
+        . (Join-Path $PSScriptRoot 'worker_task_properties.ps1')
+        $knownName = try { [Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { $null }
+        $snapshot = Get-WorkerTaskProperties $task (Read-ExpectedWorkerRegistration) $sid $knownName $Payload
+    }
+    [Console]::WriteLine(($snapshot | ConvertTo-Json -Compress))
+    return
 }
 $registration = $null
 if ($task) {

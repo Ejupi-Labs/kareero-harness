@@ -42,6 +42,9 @@ class Fixture:
     def witness(self):
         return copy.deepcopy({"task":self.task, "processes":self.processes})
 
+    def registration_probe(self):
+        return {"presence":"present" if self.task else "missing"}
+
     def command(self, verb, **inputs):
         if verb == "status":
             return {"status":"ok", "campaigns":self.campaigns, "choices":{

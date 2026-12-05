@@ -458,6 +458,11 @@ jobs:
                 if ($data.observed[$name] -ceq 'PASS') { $checks[$name] = 'PASS' }
               }
               if ($data.cleanup -cin @('PASS', 'INCOMPLETE', 'NOT_RUN')) { $receipt.cleanup = $data.cleanup }
+              if ($data.ContainsKey('diagnostics')) {
+                $detail = & python -B ./tests/application-delivery/worker_registration_diagnostics.py $raw
+                if ($LASTEXITCODE -ne 0) { throw 'Invalid worker diagnostic projection.' }
+                $receipt.diagnostics = $detail | ConvertFrom-Json -AsHashtable
+              }
               if ($exit -eq 0 -and $data.outcome -ceq 'PASS' -and $receipt.cleanup -ceq 'PASS' -and
                   @($checks.Values | Where-Object { $_ -cne 'PASS' }).Count -eq 0) { $receipt.outcome = 'PASS' }
             } catch { $receipt.outcome = 'INCOMPLETE' }
