@@ -11,15 +11,8 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
   throw 'Disposable hosted Windows ARM64 required.'
 }
 . (Join-Path $PSScriptRoot 'chrome-qa-process.ps1')
-
-$temp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
-$root = Get-Item -LiteralPath $InputRoot
-$relative = [IO.Path]::GetRelativePath($temp, $root.FullName)
-if (!$root.PSIsContainer -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-    $relative -eq '.' -or $relative -eq '..' -or $relative.StartsWith('..\') -or
-    [IO.Path]::IsPathRooted($relative)) {
-  throw 'QA inputs must be in a dedicated directory inside runner temporary storage.'
-}
+. (Join-Path $PSScriptRoot 'chrome-qa-path.ps1')
+$root = Get-ChromeQaInputDirectory $env:RUNNER_TEMP $InputRoot
 
 function Require-Input([string]$Name, [string]$Sha256) {
   $item = Get-Item -LiteralPath (Join-Path $root.FullName $Name)

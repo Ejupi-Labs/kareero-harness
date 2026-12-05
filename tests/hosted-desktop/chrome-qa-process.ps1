@@ -1,10 +1,39 @@
+function Receive-ChromeQaProcessOutput($Process, [Text.StringBuilder]$Output, [int]$TimeoutMilliseconds) {
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $limit = $TimeoutMilliseconds
+  $exited = $false
+  $buffer = [char[]]::new(2048)
+  $reader = $Process.StandardOutput
+  $read = $reader.ReadAsync($buffer, 0, $buffer.Length)
+  while ($true) {
+    if (!$exited -and $Process.HasExited) {
+      $exited = $true
+      $limit = [Math]::Min($limit, $clock.ElapsedMilliseconds + 5000)
+    }
+    $remaining = $limit - $clock.ElapsedMilliseconds
+    if (!$read.IsCompleted) {
+      if ($remaining -le 0) { return $false }
+      if (!$read.Wait([int][Math]::Min(50, $remaining))) { continue }
+    }
+    $count = $read.GetAwaiter().GetResult()
+    if ($count -eq 0) {
+      return $Process.WaitForExit([int][Math]::Max(0, $limit - $clock.ElapsedMilliseconds))
+    }
+    $keep = [Math]::Min($count, 65536 - $Output.Length)
+    [void]$Output.Append($buffer, 0, $keep)
+    if ($remaining -le 0 -and $keep -eq 0) { return $false }
+    $read = $reader.ReadAsync($buffer, 0, $buffer.Length)
+  }
+}
+
 function Invoke-ChromeQaProcess {
   param(
     [Parameter(Mandatory)][string]$File,
     [Parameter(Mandatory)][string[]]$Arguments,
     [Parameter(Mandatory)][ValidatePattern('^[a-z_]+\z')][string]$Phase,
     [Parameter(Mandatory)][ValidateRange(1, 240000)][int]$TimeoutMilliseconds,
-    [ref]$ProcessExited
+    [ref]$ProcessExited,
+    [ref]$TimeoutOutput
   )
 
   $start = [Diagnostics.ProcessStartInfo]::new($File)
@@ -18,13 +47,15 @@ function Invoke-ChromeQaProcess {
   Write-Host "[chrome-qa] $Phase start"
   $process = [Diagnostics.Process]::Start($start)
   if ($ProcessExited) { $ProcessExited.Value = $false }
+  $stdout = [Text.StringBuilder]::new()
   try {
     Write-Host "[chrome-qa] $Phase started"
-    $stdout = $process.StandardOutput.ReadToEndAsync()
-    $stderr = $process.StandardError.ReadToEndAsync()
-    if (!$process.WaitForExit($TimeoutMilliseconds)) {
-      try { $process.Kill($true) } catch {
-        # A concurrent exit can race the kill. The bounded wait establishes the child state.
+    $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+    if (!(Receive-ChromeQaProcessOutput $process $stdout $TimeoutMilliseconds)) {
+      if (!$process.HasExited) {
+        try { $process.Kill($true) } catch {
+          # A concurrent exit can race the kill. The bounded wait establishes the child state.
+        }
       }
       $exited = $process.WaitForExit(5000)
       if ($ProcessExited) { $ProcessExited.Value = $exited }
@@ -33,13 +64,13 @@ function Invoke-ChromeQaProcess {
     }
     if ($ProcessExited) { $ProcessExited.Value = $true }
 
-    $drain = [Threading.Tasks.Task]::WhenAll([Threading.Tasks.Task[]]@($stdout, $stderr))
-    try { [void]$drain.WaitAsync([TimeSpan]::FromSeconds(5)).GetAwaiter().GetResult() }
+    try { [void]$stderr.WaitAsync([TimeSpan]::FromSeconds(5)).GetAwaiter().GetResult() }
     catch [TimeoutException] { throw [TimeoutException]::new("${Phase}_timeout") }
     if ($process.ExitCode -ne 0) { throw 'Owned QA process returned a failure.' }
     Write-Host "[chrome-qa] $Phase complete"
-    $stdout.Result
+    $stdout.ToString()
   } catch [TimeoutException] {
+    if ($TimeoutOutput) { $TimeoutOutput.Value = $stdout.ToString() }
     Write-Host "[chrome-qa] $Phase timeout"
     throw
   } catch {
@@ -73,8 +104,8 @@ function Invoke-ChromeQaIssuerScope {
   }
 }
 
-function New-ChromeQaTimeoutReceipt([string]$SourceRevision, [string]$ArchiveSha256, [string]$Reason) {
-  $checks = [ordered]@{
+function New-ChromeQaChecks {
+  [ordered]@{
     pairing = 'NOT_RUN'
     attachment = 'NOT_RUN'
     foreground = 'NOT_RUN'
@@ -85,6 +116,28 @@ function New-ChromeQaTimeoutReceipt([string]$SourceRevision, [string]$ArchiveSha
     coldReadback = 'NOT_RUN'
     cleanup = 'NOT_RUN'
   }
+}
+
+function Test-ChromeQaChecks($Checks) {
+  $expected = New-ChromeQaChecks
+  if ($Checks -isnot [System.Collections.IDictionary] -or $Checks.Count -ne $expected.Count) { return $false }
+  foreach ($name in $expected.Keys) {
+    if ($Checks.Keys -cnotcontains $name -or $Checks[$name] -isnot [string] -or
+        $Checks[$name] -cnotin @('NOT_RUN', 'PASS', 'FAIL', 'INCOMPLETE')) { return $false }
+  }
+  $true
+}
+
+function Get-ChromeQaOutcome($Browser, [string]$FixtureTrustCleanup, [string]$DriverConfigCleanup) {
+  if (!(Test-ChromeQaChecks $Browser.checks)) { throw 'Chrome receipt has invalid checkpoints.' }
+  if ($Browser.checks.Values -ccontains 'FAIL') { return 'FAIL' }
+  if ($FixtureTrustCleanup -cne 'PASS' -or $DriverConfigCleanup -cne 'PASS' -or $Browser.checks.Values -ccontains 'INCOMPLETE' -or
+      $Browser.checks.Values -ccontains 'NOT_RUN') { return 'INCOMPLETE' }
+  'PASS'
+}
+
+function New-ChromeQaTimeoutReceipt([string]$SourceRevision, [string]$ArchiveSha256, [string]$Reason) {
+  $checks = New-ChromeQaChecks
   if ($Reason -ceq 'driver_timeout') { $checks.cleanup = 'INCOMPLETE' }
   @{
     schema = 'installed-chrome-reader-v1'

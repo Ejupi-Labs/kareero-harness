@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { writeSync } from 'node:fs';
 import { lstat, mkdtemp, mkdir, readFile, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -9,14 +10,20 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { actionPopup, digest, equalReference, extensionId, extensionRevision, extensionSha, fixtures, peMachine, publication, seedReceipt, seederArgs, sha, statuses, validOrigin } from './installed-chrome-reader-contract.mjs';
 
-const [installedRoot, sourceRevision, archiveSha256, companionRevision = extensionRevision, companionArchiveSha256 = extensionSha, companionExtensionId = extensionId] = process.argv.slice(2);
+const [installedRoot, sourceRevision, archiveSha256, companionRevision, companionArchiveSha256, companionExtensionId, invocationId] = process.argv.slice(2);
+const binding = { sourceRevision, archiveSha256, companionRevision, companionArchiveSha256, companionExtensionId, invocationId };
 const checks = Object.fromEntries(statuses.map(key => [key, 'NOT_RUN']));
 const result = { schema: 'installed-chrome-reader-v1', sourceRevision, archiveSha256, checks };
 const env = process.env;
 const cli = (...args) => invoke(join(installedRoot, 'kareero-cli.exe'), args);
 const children = new Set();
-function stop(check, reason, status = 'INCOMPLETE') { checks[check] = status; result.reason = reason; throw new Error('vector stopped'); }
-function pass(check) { checks[check] = 'PASS'; }
+function report(record) { writeSync(process.stdout.fd, JSON.stringify({ ...record,binding }) + '\n'); }
+function observe(check, status) {
+  checks[check] = status;
+  report({ schema:'installed-chrome-reader-checkpoint-v1',check,status });
+}
+function stop(check, reason, status = 'INCOMPLETE') { observe(check,status); result.reason = reason; throw new Error('vector stopped'); }
+function pass(check) { observe(check,'PASS'); }
 function assert(value, check) { if (!value) stop(check, null, 'FAIL'); }
 const missing = async path => !(await lstat(path).then(() => true, error => { if (error.code !== 'ENOENT') throw error; return false; }));
 
@@ -96,7 +103,8 @@ async function run() {
   const profile = join(env.LOCALAPPDATA,'com.ejupilabs.kareero');
   const required = () => env.GITHUB_ACTIONS === 'true' && env.RUNNER_ENVIRONMENT === 'github-hosted' && env.RUNNER_OS === 'Windows' && env.RUNNER_ARCH === 'ARM64' && process.platform === 'win32';
   try {
-    if (!required() || !/^[a-f0-9]{40}$/.test(sourceRevision ?? '') || !digest(archiveSha256) || !isAbsolute(installedRoot ?? '')) throw new Error('runner scope');
+    if (!required() || !/^[a-f0-9]{40}$/.test(sourceRevision ?? '') || !digest(archiveSha256) || !isAbsolute(installedRoot ?? '') ||
+        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(invocationId ?? '')) throw new Error('runner scope');
     local = await realpath(env.LOCALAPPDATA);
     const install = await realpath(installedRoot);
     if (!below(local,install) || dirname(install) !== local || !/^KareeroPackageTest-[a-f0-9]{32}$/i.test(basename(install)) ||
@@ -260,7 +268,7 @@ async function run() {
     }
     pass(phase);
   } catch {
-    if (checks[phase] === 'NOT_RUN') checks[phase] = 'FAIL';
+    if (checks[phase] === 'NOT_RUN') observe(phase,'FAIL');
   } finally {
     const failures = [];
     const close = async effect => { try { await effect(); } catch { failures.push(true); } };
@@ -277,10 +285,10 @@ async function run() {
       if (!await missing(profile)) await removeOwned(local,profile,profileWitness);
     });
     if (owned) await close(() => removeOwned(temp,owned,ownedWitness));
-    if (failures.length) { checks.cleanup = 'INCOMPLETE'; result.reason ??= 'cleanup_unconfirmed'; }
+    if (failures.length) { observe('cleanup','INCOMPLETE'); result.reason ??= 'cleanup_unconfirmed'; }
     else if (owned || ownsProfile) pass('cleanup');
   }
-  process.stdout.write(JSON.stringify(result) + '\n');
+  report(result);
 }
 
 await run();

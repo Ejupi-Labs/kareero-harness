@@ -13,7 +13,9 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
   throw 'Disposable hosted Windows ARM64 required.'
 }
 . (Join-Path $PSScriptRoot 'chrome-qa-process.ps1')
-$node = (Get-Command node.exe -CommandType Application).Source
-$arguments = @((Join-Path $PSScriptRoot 'installed-chrome-reader.mjs'), $InstalledRoot, $SourceRevision,
-               $ArchiveSha256, $CompanionRevision, $CompanionArchiveSha256, $CompanionExtensionId)
-Invoke-ChromeQaProcess -File $node -Arguments $arguments -Phase 'driver' -TimeoutMilliseconds 240000
+. (Join-Path $PSScriptRoot 'chrome-qa-driver-output.ps1')
+$node = Get-Command node.exe -CommandType Application | Select-Object -First 1 -ExpandProperty Source
+Invoke-ChromeQaDriver -Node $node -Driver (Join-Path $PSScriptRoot 'installed-chrome-reader.mjs') `
+  -InstalledRoot $InstalledRoot -SourceRevision $SourceRevision -ArchiveSha256 $ArchiveSha256 `
+  -CompanionRevision $CompanionRevision -CompanionArchiveSha256 $CompanionArchiveSha256 `
+  -CompanionExtensionId $CompanionExtensionId | ConvertTo-Json -Compress -Depth 6

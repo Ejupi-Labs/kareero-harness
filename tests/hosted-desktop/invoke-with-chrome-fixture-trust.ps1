@@ -13,15 +13,9 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
     $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'ARM64' -or !$env:RUNNER_TEMP) {
   throw 'Disposable hosted Windows ARM64 required.'
 }
-$temp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
-$root = Get-Item -LiteralPath $InputRoot
-$relative = [IO.Path]::GetRelativePath($temp, $root.FullName)
-if (!$root.PSIsContainer -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-    $relative -eq '.' -or $relative -eq '..' -or $relative.StartsWith('..\') -or
-    [IO.Path]::IsPathRooted($relative)) {
-  throw 'Fixture trust inputs must be in a dedicated directory inside runner temporary storage.'
-}
 . (Join-Path $PSScriptRoot 'chrome-qa-process.ps1')
+. (Join-Path $PSScriptRoot 'chrome-qa-path.ps1')
+$root = Get-ChromeQaInputDirectory $env:RUNNER_TEMP $InputRoot
 
 function Confirm-FixtureTls([X509Certificate2]$Certificate) {
   $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -112,7 +106,7 @@ try {
   Write-FixturePem $issuerPath ($issuer.ExportCertificatePem()) ([ref]$ownsIssuer)
   $shell = Join-Path $PSHOME 'pwsh.exe'
   $issuerArgs = @('-NoLogo', '-NoProfile', '-File', (Join-Path $PSScriptRoot 'update-chrome-fixture-issuer.ps1'),
-                  '-IssuerPath', $issuerPath, '-Thumbprint', $thumbprint, '-Operation')
+                  '-InputRoot', $root.FullName, '-Thumbprint', $thumbprint, '-Operation')
   Invoke-ChromeQaIssuerScope -File $shell -Arguments $issuerArgs -IssuerCleanupStatus ([ref]$issuerCleanup) -OnTrusted {
     Confirm-FixtureTls $leafWithKey
     Write-FixturePem $certPath ($leaf.ExportCertificatePem()) ([ref]$ownsCert)

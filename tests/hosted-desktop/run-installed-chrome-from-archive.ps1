@@ -12,16 +12,17 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
   throw 'Disposable hosted Windows ARM64 required.'
 }
 . (Join-Path $PSScriptRoot 'chrome-qa-process.ps1')
-$temp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
+. (Join-Path $PSScriptRoot 'chrome-qa-driver-output.ps1')
+. (Join-Path $PSScriptRoot 'chrome-qa-path.ps1')
+$inputDirectory = Get-ChromeQaInputDirectory $env:RUNNER_TEMP $InputRoot
+$temp = $inputDirectory.Parent.FullName
+$inputs = $inputDirectory.FullName
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
-$inputs = (Resolve-Path -LiteralPath $InputRoot).Path
-foreach ($directory in @($package, $inputs)) {
-  $relative = [IO.Path]::GetRelativePath($temp, $directory)
-  if ($relative -eq '.' -or $relative -eq '..' -or $relative.StartsWith('..\') -or
-      [IO.Path]::IsPathRooted($relative) -or
-      ((Get-Item -LiteralPath $directory).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-    throw 'Package and QA inputs must live in runner temporary storage.'
-  }
+$relative = [IO.Path]::GetRelativePath($temp, $package)
+if ($relative -eq '.' -or $relative -eq '..' -or $relative.StartsWith('..\') -or
+    [IO.Path]::IsPathRooted($relative) -or
+    ((Get-Item -LiteralPath $package).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+  throw 'Package must live in runner temporary storage.'
 }
 foreach ($member in @('chrome-win64/chrome.exe', 'puppeteer/package-lock.json',
                       'puppeteer/node_modules/puppeteer-core/lib/puppeteer/puppeteer-core.js', 'companion.zip')) {
@@ -124,6 +125,7 @@ $seederSha = Digest $seeder
 Write-Host '[chrome-qa] seeder_selection complete'
 
 $fixtureTrustCleanup = 'NOT_RUN'
+$driverConfigCleanup = 'NOT_RUN'
 try {
   $installed = Invoke-ChromeQaProcess -File $setup -Arguments @('install', '--root', $installRoot) -Phase 'setup' `
     -TimeoutMilliseconds 90000 | ConvertFrom-Json -AsHashtable
@@ -137,35 +139,29 @@ try {
 
   $browserOutput = & (Join-Path $PSScriptRoot 'invoke-with-chrome-fixture-trust.ps1') `
     -InputRoot $inputs -CleanupStatus ([ref]$fixtureTrustCleanup) -Action {
-      $priorConfig = $env:KAREERO_QA_CHROME_CONFIG
       $config = & (Join-Path $PSScriptRoot 'prepare-installed-chrome-config.ps1') -InputRoot $inputs -SeederSha256 $seederSha
-      try {
-        $env:KAREERO_QA_CHROME_CONFIG = $config
+      Invoke-ChromeQaDriverConfig -Config $config -CleanupStatus ([ref]$driverConfigCleanup) -Action {
         $browserArgs = @{ InstalledRoot = $installRoot; SourceRevision = $SourceRevision; ArchiveSha256 = $archiveSha }
         & (Join-Path $PSScriptRoot 'installed-chrome-reader.ps1') @browserArgs
-      } finally {
-        $env:KAREERO_QA_CHROME_CONFIG = $priorConfig
-        Remove-Item -LiteralPath $config -Force
       }
     }
-  $browser = $browserOutput | ConvertFrom-Json -AsHashtable
+  $browser = $browserOutput | ConvertFrom-Json -AsHashtable -NoEnumerate
 } catch [TimeoutException] {
   $reason = $_.Exception.Message
   if ($reason -cnotin @('setup_timeout', 'fixture_trust_add_timeout', 'fixture_tls_timeout',
-                       'seeder_verification_timeout', 'driver_timeout')) { throw }
+                       'seeder_verification_timeout')) { throw }
   $browser = New-ChromeQaTimeoutReceipt $SourceRevision $archiveSha $reason
 }
-if ($browser.schema -cne 'installed-chrome-reader-v1' -or $browser.sourceRevision -cne $SourceRevision -or
+if ($browser -isnot [System.Collections.IDictionary] -or $browser.schema -cne 'installed-chrome-reader-v1' -or
+    $browser.sourceRevision -cne $SourceRevision -or
     $browser.archiveSha256 -cne $archiveSha) { throw 'Chrome receipt is not bound to the installed package.' }
-$outcome = if ($browser.checks.Values -ccontains 'FAIL') { 'FAIL' }
-  elseif ($fixtureTrustCleanup -cne 'PASS' -or $browser.checks.Values -ccontains 'INCOMPLETE' -or
-          $browser.checks.Values -ccontains 'NOT_RUN') { 'INCOMPLETE' }
-  else { 'PASS' }
+$outcome = Get-ChromeQaOutcome $browser $fixtureTrustCleanup $driverConfigCleanup
 @{
   qaRevision = $qaRevision
   seederSha256 = $seederSha
   outcome = $outcome
   fixtureTrustCleanup = $fixtureTrustCleanup
+  driverConfigCleanup = $driverConfigCleanup
   browser = $browser
 } | ConvertTo-Json -Compress -Depth 6
 if ($outcome -ceq 'FAIL') { exit 1 }
