@@ -8,7 +8,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { actionPopup, digest, equalReference, extensionId, extensionRevision, extensionSha, fixtures, peMachine, publication, seedReceipt, seederArgs, sha, statuses, validOrigin } from './installed-chrome-reader-contract.mjs';
+import { actionPopup, chromeQualification, digest, equalReference, extensionId, extensionRevision, extensionSha, fixtures, peMachine, publication, seedReceipt, seederArgs, sha, statuses, validOrigin } from './installed-chrome-reader-contract.mjs';
 
 const [installedRoot, sourceRevision, archiveSha256, companionRevision, companionArchiveSha256, companionExtensionId, invocationId] = process.argv.slice(2);
 const binding = { sourceRevision, archiveSha256, companionRevision, companionArchiveSha256, companionExtensionId, invocationId };
@@ -112,7 +112,9 @@ async function run() {
     temp = await realpath(env.RUNNER_TEMP);
     if (!env.KAREERO_QA_CHROME_CONFIG) stop(phase,'chrome_unavailable');
     const config = await input(temp,env.KAREERO_QA_CHROME_CONFIG).then(path => readFile(path,'utf8')).then(JSON.parse).catch(() => null);
-    if (!config || config.version !== 1) stop(phase,'chrome_unavailable');
+    const qualification = chromeQualification(config);
+    if (!qualification) stop(phase,'chrome_unavailable');
+    const pairingOnly = qualification === 'pairing';
     const chrome = await pinned(temp,config.chrome).catch(() => null);
     const driver = await pinned(temp,config.puppeteer).catch(() => null);
     if (!chrome || !driver) stop(phase,'chrome_unavailable');
@@ -121,9 +123,12 @@ async function run() {
     if (!architecture) stop(phase,'chrome_unavailable');
     const packagePath = await pinned(temp,{ path:config.companionZip,sha256:companionArchiveSha256 }).catch(() => null);
     if (!packagePath) stop(phase,'companion_unavailable');
-    if (!validOrigin(config.origin)) stop(phase,'fixture_unavailable');
-    const data = await fixtures(config.origin).catch(() => null);
-    if (!data) stop(phase,'fixture_unavailable');
+    let data;
+    if (!pairingOnly) {
+      if (!validOrigin(config.origin)) stop(phase,'fixture_unavailable');
+      data = await fixtures(config.origin).catch(() => null);
+      if (!data) stop(phase,'fixture_unavailable');
+    }
     owned = await mkdtemp(join(temp,'kareero-chrome-reader-'));
     ownedWitness = await directoryIdentity(temp,owned);
     const extensionDir = join(owned,'companion');
@@ -134,12 +139,16 @@ async function run() {
     const action = actionPopup(manifest,id);
     if (!action || manifest.version !== '0.1.0' || manifest.manifest_version !== 3 ||
         !await lstat(join(extensionDir,action.leaf)).then(file => file.isFile(), () => false)) stop(phase,'companion_unavailable');
-    server = await serve(config.origin,data,config,temp).catch(() => null);
-    if (!server) stop(phase,'fixture_unavailable');
+    let resolver = 'MAP * ~NOTFOUND';
+    if (!pairingOnly) {
+      server = await serve(config.origin,data,config,temp).catch(() => null);
+      if (!server) stop(phase,'fixture_unavailable');
+      resolver = `MAP ${new URL(config.origin).hostname} 127.0.0.1, ${resolver}`;
+    }
     const puppeteer = await import(pathToFileURL(driver).href).then(module => module.default ?? module).catch(() => null);
     if (!puppeteer?.launch) stop(phase,'chrome_unavailable');
     browser = await puppeteer.launch({ executablePath:chrome, headless: true, pipe: true, userDataDir:join(owned,'chrome'), enableExtensions:[extensionDir], timeout:15_000, protocolTimeout:10_000,
-      args:['--no-proxy-server',`--host-resolver-rules=MAP ${new URL(config.origin).hostname} 127.0.0.1, MAP * ~NOTFOUND`] }).catch(() => null);
+      args:['--no-proxy-server',`--host-resolver-rules=${resolver}`] }).catch(() => null);
     if (!browser) stop(phase,'chrome_unavailable');
     const extension = await browser.extensions?.().then(list => list.get(extensionId)).catch(() => null);
     if (!extension?.enabled || extension.id !== companionExtensionId || extension.version !== manifest.version) stop(phase,'companion_unavailable');
@@ -161,13 +170,14 @@ async function run() {
       try { refs = seedReceipt(seedOutput,data); } catch { stop(phase,'seeder_unavailable'); }
     }
     phase = 'pairing';
-    const paired = (await cli('browser-session','pair',extensionId).result()).status === 'paired';
+    const paired = (await cli('browser-session','pair',extension.id).result()).status === 'paired';
     const pairedWitness = await directoryIdentity(local,profile);
     assert(!profileWitness || isDeepStrictEqual(profileWitness,pairedWitness),phase);
     profileWitness = pairedWitness;
     const registration = await cli('browser-session','status').result();
     assert(paired && registration.status === 'paired' && registration.extensionId === extensionId,phase);
     pass(phase);
+    if (pairingOnly) return;
     phase = 'foreground';
     const start = (await browser.pages())[0] ?? await browser.newPage();
     const focused = () => start.evaluate(() => document.hasFocus() && document.visibilityState === 'visible').catch(() => false);
@@ -288,7 +298,7 @@ async function run() {
     if (failures.length) { observe('cleanup','INCOMPLETE'); result.reason ??= 'cleanup_unconfirmed'; }
     else if (owned || ownsProfile) pass('cleanup');
   }
-  report(result);
 }
 
 await run();
+report(result);

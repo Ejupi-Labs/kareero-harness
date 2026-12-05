@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { actionPopup, equalReference, extensionId, fixtures, peMachine, publication, references, seedReceipt, seederArgs, validOrigin } from './installed-chrome-reader-contract.mjs';
+import { actionPopup, chromeQualification, equalReference, extensionId, fixtures, peMachine, publication, references, seedReceipt, seederArgs, validOrigin } from './installed-chrome-reader-contract.mjs';
 
 const origin = 'https://workshop.example';
 const id = value => `12345678-1234-4234-8234-${String(value).padStart(12,'0')}`;
@@ -33,6 +33,17 @@ test('loads the two pinned templates and substitutes only a synthetic HTTPS orig
   for (const unsafe of ['http://fixture.example','https://fixture.example:444','https://127.0.0.1','https://fixture.example/#path','https://jobsite.com','https://fixture.example']) {
     assert(!validOrigin(unsafe)); await assert.rejects(fixtures(unsafe));
   }
+});
+
+test('pairing requires a configuration without site or fixture inputs', () => {
+  const pairing = { version:1, qualification:'pairing' };
+  assert.equal(chromeQualification(pairing),'pairing');
+  for (const key of ['origin','tlsCert','tlsKey','seeder']) {
+    assert.equal(chromeQualification({...pairing,[key]:null}),null);
+  }
+  assert.equal(chromeQualification({...pairing,qualification:'unknown'}),null);
+  assert.equal(chromeQualification({...pairing,version:2}),null);
+  assert.equal(chromeQualification({ version:1, origin }), 'reader');
 });
 
 test('observes the manifest action popup for both layouts and refuses scope changes', () => {

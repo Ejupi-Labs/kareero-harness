@@ -15,6 +15,13 @@ const entries = [
 ];
 export const equalReference = (actual, expected) => actual && Object.keys(actual).length === keys.length && keys.every(key => uuid(actual[key]) && actual[key] === expected[key]);
 export const validOrigin = origin => origin === 'https://workshop.example';
+export function chromeQualification(config) {
+  if (config?.version !== 1) return null;
+  if (!Object.hasOwn(config,'qualification')) return 'reader';
+  if (config.qualification !== 'pairing' ||
+      ['origin','tlsCert','tlsKey','seeder'].some(key => Object.hasOwn(config,key))) return null;
+  return 'pairing';
+}
 export function actionPopup(manifest, id) {
   const leaf = manifest?.action?.default_popup;
   if (id !== extensionId || typeof leaf !== 'string' || !/^[a-z0-9][a-z0-9_-]*\.html$/u.test(leaf)) return null;

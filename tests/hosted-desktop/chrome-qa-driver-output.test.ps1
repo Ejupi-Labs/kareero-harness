@@ -75,6 +75,15 @@ if (mode === 'nonzero-exit') {
   checkpoint('pairing','PASS');
   process.exitCode = 17;
 }
+if (mode === 'pairing-only') {
+  checks.pairing = 'PASS';
+  checks.cleanup = 'PASS';
+  final(checks, {
+    browser: {version:'Chrome/151.0.7922.47', architecture:'x64'},
+    companion: {revision:companionRevision, archiveSha256:companionArchiveSha256, archiveVersion:'0.1.0',
+      loadedVersion:'0.1.0', loadedExtensionId:companionExtensionId},
+  });
+}
 if (mode === 'measured-exit' || mode === 'measured-stall') {
   for (const key of keys) checks[key] = 'PASS';
   final(checks, {
@@ -144,6 +153,19 @@ try {
     (Get-ChromeQaOutcome $normal 'PASS' 'PASS') -ceq 'PASS' -and
     (Get-ChromeQaOutcome $stalled 'PASS' 'PASS') -ceq 'INCOMPLETE') 'A timeout must leave the cleanup unconfirmed and make the overall result incomplete.'
   Write-Output 'PASS final receipt measurements match with and without a stall'
+
+  $paired = Invoke-ChromeQaDriver -Node $node -Driver $driver -InstalledRoot 'pairing-only' @pins -TimeoutMilliseconds 5000
+  Assert-QA ((Get-ChromeQaOutcome $paired 'NOT_RUN' 'PASS' -PairingOnly) -ceq 'PASS' -and
+    @($paired['checks'].get_Values() | Where-Object { $_ -ceq 'NOT_RUN' }).Length -eq 7 -and
+    (Get-ChromeQaOutcome $paired 'PASS' 'PASS') -ceq 'INCOMPLETE') 'Pairing can pass only within its narrower qualification.'
+  Assert-QA ((Get-ChromeQaOutcome $paired 'NOT_RUN' 'INCOMPLETE' -PairingOnly) -ceq 'INCOMPLETE' -and
+    (Get-ChromeQaOutcome $paired 'PASS' 'PASS' -PairingOnly) -ceq 'FAIL') 'Pairing qualification requires cleanup and no TLS operation.'
+  $paired['checks']['attachment'] = 'PASS'
+  Assert-QA ((Get-ChromeQaOutcome $paired 'NOT_RUN' 'PASS' -PairingOnly) -ceq 'FAIL') 'Pairing must not claim native attachment.'
+  $paired['checks']['attachment'] = 'NOT_RUN'
+  [void]$paired.Remove('companion')
+  Assert-QA ((Get-ChromeQaOutcome $paired 'NOT_RUN' 'PASS' -PairingOnly) -ceq 'INCOMPLETE') 'Pairing requires a measured Companion identity.'
+  Write-Output 'PASS pairing verdict requires live identity and cleanup and leaves seven reader checks unmeasured'
 
   $binding = @{
     sourceRevision = $pins.SourceRevision

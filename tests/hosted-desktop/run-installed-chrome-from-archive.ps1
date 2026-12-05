@@ -2,7 +2,8 @@
 param(
   [Parameter(Mandatory)][string]$PackageDirectory,
   [Parameter(Mandatory)][string]$InputRoot,
-  [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}\z')][string]$SourceRevision
+  [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}\z')][string]$SourceRevision,
+  [switch]$PairingOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -104,28 +105,32 @@ Confirm-Binary $setup $receipt.setup
 Confirm-Binary (Join-Path $stage 'payload/kareero.exe') $manifest.desktop
 Confirm-Binary (Join-Path $stage 'payload/kareero-cli.exe') $manifest.cli
 
-# The only native build in this run is the libtest executable. Setup uses the original ZIP.
-$env:RUSTUP_TOOLCHAIN = '1.96.0'
-npm.cmd ci --no-audit --no-fund | Out-Host
-npm.cmd run build | Out-Host
-$target = Join-Path $temp "kareero-reader-seeder-$nonce"
-$cargoArgs = @('test', '--manifest-path', 'src-tauri/Cargo.toml', '--locked', '-p', 'kareero',
-               '--lib', '--no-run', '--target-dir', $target, '--message-format=json-render-diagnostics')
-Write-Host '[chrome-qa] seeder_build start'
-$cargoMessages = @(& cargo @cargoArgs)
-Write-Host '[chrome-qa] seeder_selection start'
-$executables = @($cargoMessages | ForEach-Object {
-  $message = $_ | ConvertFrom-Json
-  if ($message.reason -ceq 'compiler-artifact' -and $message.target.name -ceq 'kareero_lib' -and
-      $message.profile.test -and $message.executable) { $message.executable }
-})
-if ($executables.Count -ne 1) { throw 'Expected one kareero_lib test executable from Cargo.' }
-Copy-Item -LiteralPath $executables[0] -Destination $seeder
-$seederSha = Digest $seeder
-Write-Host '[chrome-qa] seeder_selection complete'
+$seederSha = $null
+if (!$PairingOnly) {
+  # The only native build in reader mode is the libtest executable. Setup always uses the original ZIP.
+  $env:RUSTUP_TOOLCHAIN = '1.96.0'
+  npm.cmd ci --no-audit --no-fund | Out-Host
+  npm.cmd run build | Out-Host
+  $target = Join-Path $temp "kareero-reader-seeder-$nonce"
+  $cargoArgs = @('test', '--manifest-path', 'src-tauri/Cargo.toml', '--locked', '-p', 'kareero',
+                 '--lib', '--no-run', '--target-dir', $target, '--message-format=json-render-diagnostics')
+  Write-Host '[chrome-qa] seeder_build start'
+  $cargoMessages = @(& cargo @cargoArgs)
+  Write-Host '[chrome-qa] seeder_selection start'
+  $executables = @($cargoMessages | ForEach-Object {
+    $message = $_ | ConvertFrom-Json
+    if ($message.reason -ceq 'compiler-artifact' -and $message.target.name -ceq 'kareero_lib' -and
+        $message.profile.test -and $message.executable) { $message.executable }
+  })
+  if ($executables.Count -ne 1) { throw 'Expected one kareero_lib test executable from Cargo.' }
+  Copy-Item -LiteralPath $executables[0] -Destination $seeder
+  $seederSha = Digest $seeder
+  Write-Host '[chrome-qa] seeder_selection complete'
+}
 
 $fixtureTrustCleanup = 'NOT_RUN'
 $driverConfigCleanup = 'NOT_RUN'
+$setupVerification = 'NOT_RUN'
 try {
   $installed = Invoke-ChromeQaProcess -File $setup -Arguments @('install', '--root', $installRoot) -Phase 'setup' `
     -TimeoutMilliseconds 90000 | ConvertFrom-Json -AsHashtable
@@ -135,16 +140,24 @@ try {
   $release = Join-Path $installRoot "releases/$SourceRevision"
   Confirm-Binary (Join-Path $release 'kareero.exe') $manifest.desktop
   Confirm-Binary (Join-Path $release 'kareero-cli.exe') $manifest.cli
+  $setupVerification = 'PASS'
   Write-Host '[chrome-qa] setup_verification complete'
 
-  $browserOutput = & (Join-Path $PSScriptRoot 'invoke-with-chrome-fixture-trust.ps1') `
-    -InputRoot $inputs -CleanupStatus ([ref]$fixtureTrustCleanup) -Action {
-      $config = & (Join-Path $PSScriptRoot 'prepare-installed-chrome-config.ps1') -InputRoot $inputs -SeederSha256 $seederSha
-      Invoke-ChromeQaDriverConfig -Config $config -CleanupStatus ([ref]$driverConfigCleanup) -Action {
-        $browserArgs = @{ InstalledRoot = $installRoot; SourceRevision = $SourceRevision; ArchiveSha256 = $archiveSha }
-        & (Join-Path $PSScriptRoot 'installed-chrome-reader.ps1') @browserArgs
-      }
+  $runDriver = {
+    $configArgs = @{ InputRoot = $inputs }
+    if ($PairingOnly) { $configArgs['PairingOnly'] = $true }
+    else { $configArgs['SeederSha256'] = $seederSha }
+    $config = & (Join-Path $PSScriptRoot 'prepare-installed-chrome-config.ps1') @configArgs
+    Invoke-ChromeQaDriverConfig -Config $config -CleanupStatus ([ref]$driverConfigCleanup) -Action {
+      $browserArgs = @{ InstalledRoot = $installRoot; SourceRevision = $SourceRevision; ArchiveSha256 = $archiveSha }
+      & (Join-Path $PSScriptRoot 'installed-chrome-reader.ps1') @browserArgs
     }
+  }
+  $browserOutput = if ($PairingOnly) { & $runDriver }
+  else {
+    & (Join-Path $PSScriptRoot 'invoke-with-chrome-fixture-trust.ps1') `
+      -InputRoot $inputs -CleanupStatus ([ref]$fixtureTrustCleanup) -Action $runDriver
+  }
   $browser = ConvertFrom-ChromeQaJson $browserOutput
 } catch [TimeoutException] {
   $reason = $_.Exception.Message
@@ -155,13 +168,16 @@ try {
 if ($browser -isnot [System.Collections.IDictionary] -or $browser.schema -cne 'installed-chrome-reader-v1' -or
     $browser.sourceRevision -cne $SourceRevision -or
     $browser.archiveSha256 -cne $archiveSha) { throw 'Chrome receipt is not bound to the installed package.' }
-$outcome = Get-ChromeQaOutcome $browser $fixtureTrustCleanup $driverConfigCleanup
-@{
+$outcome = Get-ChromeQaOutcome $browser $fixtureTrustCleanup $driverConfigCleanup -PairingOnly:$PairingOnly
+$report = @{
   qaRevision = $qaRevision
-  seederSha256 = $seederSha
+  qualification = if ($PairingOnly) { 'pairing' } else { 'reader' }
   outcome = $outcome
+  setupVerification = $setupVerification
   fixtureTrustCleanup = $fixtureTrustCleanup
   driverConfigCleanup = $driverConfigCleanup
   browser = $browser
-} | ConvertTo-Json -Compress -Depth 6
+}
+if ($seederSha) { $report['seederSha256'] = $seederSha }
+$report | ConvertTo-Json -Compress -Depth 6
 if ($outcome -ceq 'FAIL') { exit 1 }
