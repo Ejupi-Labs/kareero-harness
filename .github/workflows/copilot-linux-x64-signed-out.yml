@@ -1,8 +1,7 @@
 name: Copilot Linux x86-64 signed-out verification
 
 on:
-  push:
-    branches: [verify/copilot-linux-x64-smoke]
+  workflow_dispatch:
 
 permissions:
   contents: read
