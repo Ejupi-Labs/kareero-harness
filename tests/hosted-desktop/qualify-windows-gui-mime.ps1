@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$FixtureSource,
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$SourceRevision,
-    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$SourceTree
+    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$SourceTree,
+    [switch]$DomControls
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,6 +28,29 @@ $report = [ordered]@{
     schema = 'hosted-windows-gui-mime-v1'; outcome = 'INCOMPLETE'; stage = 'source'
     sourceRevision = $SourceRevision; sourceTree = $SourceTree
     runner = 'windows-arm64-hosted'; scope = 'gui_with_synthetic_transport'
+    selectedControlMode = if ($DomControls) { 'uia_then_dom' } else { 'uia' }
+}
+
+function Select-DomControlEvidence($Rows) {
+    $stages = @('return_to_today', 'research_today', 'research_open_goal', 'research_open_agent',
+        'choose_search_source', 'open_online_search', 'campaign_search', 'review_search', 'authorize_search',
+        'run_search_once', 'campaign_packet', 'select_packet_originals', 'review_packet', 'save_packet',
+        'application_channels', 'gmail_form', 'review_application', 'individual_approval', 'send_once',
+        'close_delivery_window', 'launch_cold', 'cold_today', 'cold_open_goal', 'cold_open_agent', 'cold_readback')
+    $actions = @('press', 'heading', 'text', 'fill', 'select', 'check', 'candidate', 'choice')
+    $statuses = @('requested', 'done', 'ambiguous', 'unavailable', 'uncertain', 'invalid')
+    if ($Rows -isnot [System.Collections.IList] -or $Rows.Count -gt 256) { return }
+    foreach ($row in $Rows) {
+        if ($row -isnot [System.Collections.IDictionary]) { continue }
+        $ordinal = $row['seq']
+        if (($ordinal -isnot [int] -and $ordinal -isnot [long]) -or $ordinal -lt 1 -or $ordinal -gt 256 -or
+            $row['instance'] -cnotin @('first', 'cold') -or $row['stage'] -cnotin $stages -or
+            $row['action'] -cnotin $actions -or $row['status'] -cnotin $statuses) { continue }
+        [ordered]@{
+            instance = $row['instance']; ordinal = $ordinal; stage = $row['stage']
+            action = $row['action']; status = $row['status']
+        }
+    }
 }
 
 function Confirm-Checkout {
@@ -187,7 +211,11 @@ try {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $PSNativeCommandUseErrorActionPreference = $false
     try {
-        python -B $driver --installed-root $installedRoot --release-manifest $manifestPath --source-revision $SourceRevision --launcher-sha256 $report.setupSha256 --disposable-sid $sid --gui-test-image $image.FullName --gui-test-sha256 $report.guiImageSha256 --evidence $guiResultDir > (Join-Path $work 'gui-driver.log') 2>&1
+        $driverArgs = @('-B', $driver, '--installed-root', $installedRoot, '--release-manifest', $manifestPath,
+            '--source-revision', $SourceRevision, '--launcher-sha256', $report.setupSha256, '--disposable-sid', $sid,
+            '--gui-test-image', $image.FullName, '--gui-test-sha256', $report.guiImageSha256, '--evidence', $guiResultDir)
+        if ($DomControls) { $driverArgs += '--dom-controls' }
+        python @driverArgs > (Join-Path $work 'gui-driver.log') 2>&1
         $report.driverExitCode = $LASTEXITCODE
     } finally { $PSNativeCommandUseErrorActionPreference = $true }
     $resultPath = Join-Path $guiResultDir 'gui-network.json'
@@ -198,6 +226,15 @@ try {
             $result.guiImageSha256 -cne $report.guiImageSha256) { throw 'Fixture GUI receipt has another build identity.' }
         $report.guiReceiptSha256 = Read-Digest $resultPath
         $report.launchDiagnostics = $result.launchDiagnostics
+        if ($result.Contains('controlMode')) {
+            if ($result.controlMode -cne $report.selectedControlMode) { throw 'Fixture GUI receipt has another control mode.' }
+            $report.controlMode = $result.controlMode
+        } elseif ($DomControls) {
+            throw 'The fixture GUI receipt did not confirm the requested control mode.'
+        }
+        if ($DomControls -and $result.Contains('domControls')) {
+            $report.domControls = @(Select-DomControlEvidence $result.domControls)
+        }
         $report.uiControllerExitCode = $result.driverExitCode
         $report.uiControllerTimedOut = $result.driverTimeout
         $allowVisibleUia = $report.runnerSeat.inputDesktop -and $result.launchDiagnostics.seat['hostedUia'] -eq $true

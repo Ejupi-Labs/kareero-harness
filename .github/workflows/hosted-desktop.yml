@@ -16,6 +16,10 @@ on:
       fixture_tree:
         description: Exact reviewed public fixture tree for the controlled GUI operation
         type: string
+      dom_controls:
+        description: Use the controlled test image DOM controls after native document import
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -119,6 +123,7 @@ jobs:
     env:
       FIXTURE_REVISION: ${{ inputs.fixture_revision }}
       FIXTURE_TREE: ${{ inputs.fixture_tree }}
+      GUI_DOM_CONTROLS: ${{ inputs.dom_controls }}
       REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
       RUSTUP_TOOLCHAIN: 1.96.0
       CARGO_BUILD_JOBS: '2'
@@ -133,7 +138,8 @@ jobs:
         run: |
           if ($env:REPOSITORY_PRIVATE -cne 'false' -or
               $env:FIXTURE_REVISION -cnotmatch '^[a-f0-9]{40}\z' -or
-              $env:FIXTURE_TREE -cnotmatch '^[a-f0-9]{40}\z') {
+              $env:FIXTURE_TREE -cnotmatch '^[a-f0-9]{40}\z' -or
+              $env:GUI_DOM_CONTROLS -cnotin @('true', 'false')) {
             throw 'The verified public fixture commit and tree are required.'
           }
 
@@ -171,4 +177,4 @@ jobs:
           }
           rustup toolchain install 1.96.0 --profile minimal
           rustup target add aarch64-pc-windows-msvc --toolchain 1.96.0
-          ./gui-carrier/tests/hosted-desktop/qualify-windows-gui-mime.ps1 -FixtureSource gui-fixture -SourceRevision $env:FIXTURE_REVISION -SourceTree $env:FIXTURE_TREE
+          ./gui-carrier/tests/hosted-desktop/qualify-windows-gui-mime.ps1 -FixtureSource gui-fixture -SourceRevision $env:FIXTURE_REVISION -SourceTree $env:FIXTURE_TREE -DomControls:($env:GUI_DOM_CONTROLS -ceq 'true')
