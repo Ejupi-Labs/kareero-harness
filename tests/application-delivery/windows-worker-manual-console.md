@@ -1,0 +1,7 @@
+# Qualify a manually started worker in an isolated Windows console
+
+Use the default per-user installation from a verified Windows ARM64 stock archive in a disposable hosted runner. Keep this measurement separate from scheduler registration, worker sign-in and the limited-token access probe. Check the launcher and both payload digests, correct profile, empty native campaign, goal and connection lists, and absence of the scheduler task and desktop before starting. The measurement launches only the verified installed CLI payload with its ordinary campaign worker command.
+
+Place the observer and the CLI in a new private console. Verify its exact process membership before starting, during observation and before dispatching one CTRL+C event. Send the fixed versioned request with a two-second poll interval, observe the same live CLI at two elapsed intervals and independently check no installed desktop or worker task is present. Stop once with the console event and require the native worker_stopped response and normal exit. Close the private console and verify the same empty state. A long-lived CLI without visible activity qualifies only the two elapsed polling intervals. It cannot prove the number of internal polls or actual logon.
+
+Project only closed outcome, bounded timing and process/control witnesses. Any malformed result, failed or unclear dispatch, or remaining process is incomplete. Do not retry the worker or send the event to a shared console.
