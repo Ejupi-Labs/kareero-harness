@@ -55,6 +55,15 @@ function Select-DomCheckpoint($Row) {
     return $item
 }
 
+function Select-MailComparison($Row) {
+    $stages = @('review', 'approved', 'sent', 'cold')
+    $comparisons = @('resolved_case', 'native_database', 'native_review', 'recipient_mime', 'prior_stage', 'save_receipt')
+    if ($Row -is [System.Collections.IDictionary] -and $Row['stage'] -cin $stages -and
+        $Row['comparison'] -cin $comparisons -and $Row['status'] -cin @('started', 'failed', 'passed')) {
+        return [ordered]@{ stage = $Row['stage']; comparison = $Row['comparison']; status = $Row['status'] }
+    }
+}
+
 function Confirm-Checkout {
     if ((git -C $source rev-parse HEAD).Trim() -cne $SourceRevision -or
         (git -C $source rev-parse 'HEAD^{tree}').Trim() -cne $SourceTree -or
@@ -236,6 +245,9 @@ try {
         }
         if ($DomControls -and $result.Contains('domCheckpoint')) {
             $report.domCheckpoint = Select-DomCheckpoint $result.domCheckpoint
+        }
+        if ($result.Contains('mailComparison')) {
+            $report.mailComparison = Select-MailComparison $result.mailComparison
         }
         $report.uiControllerExitCode = $result.driverExitCode
         $report.uiControllerTimedOut = $result.driverTimeout
