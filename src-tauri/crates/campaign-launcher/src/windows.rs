@@ -7,16 +7,18 @@ use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
     io::Write,
-    os::windows::{ffi::OsStringExt, process::CommandExt},
+    os::windows::{ffi::OsStringExt, io::AsRawHandle, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows_sys::Win32::System::{Pipes::PeekNamedPipe, SystemInformation::GetSystemDirectoryW};
 
 const SCRIPT: &str = include_str!("task_scheduler.ps1");
 const NO_WINDOW: u32 = 0x0800_0000;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
+const ENTRY_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct WindowsScheduler<'a> {
     profile_identifier: &'a str,
@@ -43,7 +45,13 @@ impl<'a> WindowsScheduler<'a> {
         if bytes.len() > 3500 {
             return Err(BootstrapStage::SchedulerRequest);
         }
-        powershell_reply(SCRIPT, &bytes, Duration::from_secs(8))
+        let entry = matches!(action, Action::ObserveWorker);
+        let timeout = if entry {
+            ENTRY_TIMEOUT
+        } else {
+            COMMAND_TIMEOUT
+        };
+        powershell_reply(SCRIPT, &bytes, timeout, entry)
     }
 }
 
@@ -51,6 +59,7 @@ fn powershell_reply<T: serde::de::DeserializeOwned>(
     script: &str,
     bytes: &[u8],
     timeout: Duration,
+    track_entry: bool,
 ) -> std::result::Result<T, BootstrapStage> {
     let script = script
         .encode_utf16()
@@ -66,32 +75,40 @@ fn powershell_reply<T: serde::de::DeserializeOwned>(
         .creation_flags(NO_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(if track_entry {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .spawn()
         .map_err(|_| BootstrapStage::SchedulerLaunch)?;
-    let wrote = child
-        .stdin
-        .take()
-        .is_some_and(|mut input| input.write_all(bytes).is_ok());
+    let wrote = child.stdin.take().is_some_and(|mut input| {
+        input
+            .write_all(bytes)
+            .and_then(|_| input.write_all(b"\n"))
+            .is_ok()
+    });
     let deadline = Instant::now() + timeout;
     let failure = if wrote {
         loop {
             match child.try_wait() {
-                Ok(Some(_)) => {
-                    let output = child
-                        .wait_with_output()
-                        .map_err(|_| BootstrapStage::SchedulerWait)?;
-                    if !output.status.success() {
+                Ok(Some(status)) => {
+                    if !status.success() {
                         return Err(BootstrapStage::SchedulerExit);
                     }
-                    if output.stdout.len() > 512 {
-                        return Err(BootstrapStage::SchedulerReply);
-                    }
-                    return serde_json::from_slice(&output.stdout)
+                    // The writer has exited. Inspect its reply without waiting for
+                    // any inherited write handle to close in another process.
+                    let mut reply = [0; 512];
+                    let reply = child
+                        .stdout
+                        .as_ref()
+                        .and_then(|pipe| pipe_snapshot(pipe, &mut reply))
+                        .ok_or(BootstrapStage::SchedulerReply)?;
+                    return serde_json::from_slice(reply)
                         .map_err(|_| BootstrapStage::SchedulerReply);
                 }
                 Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
-                Ok(None) => break BootstrapStage::SchedulerTimeout,
+                Ok(None) => break entry_timeout(child.stderr.as_ref()),
                 Err(_) => break BootstrapStage::SchedulerWait,
             }
         }
@@ -101,6 +118,45 @@ fn powershell_reply<T: serde::de::DeserializeOwned>(
     let _ = child.kill();
     let _ = child.wait();
     Err(failure)
+}
+
+fn pipe_snapshot<'a>(pipe: &impl AsRawHandle, buffer: &'a mut [u8]) -> Option<&'a [u8]> {
+    let mut read = 0;
+    let mut available = 0;
+    // The borrowed handle and output buffer remain valid for this non-consuming call.
+    let ok = unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle(),
+            buffer.as_mut_ptr().cast(),
+            buffer.len() as u32,
+            &mut read,
+            &mut available,
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0 && read == available).then(|| &buffer[..read as usize])
+}
+
+fn entry_timeout(stderr: Option<&std::process::ChildStderr>) -> BootstrapStage {
+    let mut progress = [0; 256];
+    let bytes = stderr
+        .and_then(|pipe| pipe_snapshot(pipe, &mut progress))
+        .unwrap_or_default();
+    let mut stage = BootstrapStage::SchedulerTimeout;
+    for record in bytes.split_inclusive(|byte| *byte == b'\n') {
+        stage = match record
+            .strip_suffix(b"\r\n")
+            .or_else(|| record.strip_suffix(b"\n"))
+        {
+            Some(b"input") => BootstrapStage::SchedulerInputTimeout,
+            Some(b"account") => BootstrapStage::SchedulerAccountTimeout,
+            Some(b"connect") => BootstrapStage::SchedulerConnectTimeout,
+            Some(b"lookup") => BootstrapStage::SchedulerLookupTimeout,
+            Some(b"ownership") => BootstrapStage::SchedulerOwnershipTimeout,
+            _ => continue,
+        };
+    }
+    stage
 }
 
 fn system_powershell() -> Result<PathBuf> {
@@ -119,6 +175,7 @@ fn system_powershell() -> Result<PathBuf> {
 #[serde(rename_all = "snake_case")]
 enum Action {
     Observe,
+    ObserveWorker,
     Create,
     Remove,
     Start,
@@ -194,6 +251,15 @@ impl Scheduler for WindowsScheduler<'_> {
         self.change(Action::Create, desired)
     }
 
+    fn observe_for_entry(
+        &self,
+        expected: &Registration,
+    ) -> std::result::Result<RegistrationState, BootstrapStage> {
+        self.call::<Observation>(Action::ObserveWorker, Some(expected))?
+            .into_state()
+            .map(|(state, _)| state)
+    }
+
     fn remove(&self, expected: &Registration) -> Result<()> {
         self.change(Action::Remove, expected)
     }
@@ -230,7 +296,8 @@ impl Observation {
 #[test]
 fn powershell_timeout_exit_and_reply_are_distinct() {
     let response = |script: &str, timeout: Duration| {
-        powershell_reply::<Observation>(script, b"{}", timeout).and_then(Observation::into_state)
+        powershell_reply::<Observation>(script, b"{}", timeout, false)
+            .and_then(Observation::into_state)
     };
     let bound = Duration::from_secs(8);
     assert_eq!(
@@ -260,6 +327,30 @@ fn powershell_timeout_exit_and_reply_are_distinct() {
         response(&script, bound),
         Err(BootstrapStage::SchedulerReply)
     );
+}
+
+#[cfg(test)]
+#[test]
+fn cold_entry_can_finish_after_the_command_budget_and_identifies_a_stalled_phase() {
+    let script = r#"
+        $request = [Console]::In.ReadLine() | ConvertFrom-Json
+        if ($request.action -ne 'observe_worker') { exit 7 }
+        Start-Sleep -Milliseconds 8200
+        [Console]::WriteLine('"owned"')
+    "#;
+    let request = br#"{"action":"observe_worker"}"#;
+    let started = Instant::now();
+    let reply: Observation = powershell_reply(script, request, ENTRY_TIMEOUT, true).unwrap();
+    assert_eq!(reply.into_state(), Ok((RegistrationState::Owned, None)));
+    assert!(started.elapsed() > COMMAND_TIMEOUT);
+
+    let stall = "[Console]::Error.WriteLine('lookup'); Start-Sleep -Seconds 60";
+    let timeout = powershell_reply::<Observation>(stall, request, COMMAND_TIMEOUT, true);
+    assert_eq!(timeout.err(), Some(BootstrapStage::SchedulerLookupTimeout));
+    let code = BootstrapStage::SchedulerLookupTimeout.exit_code(COMMAND_TIMEOUT);
+    let failure = crate::from_task_result(code as u32).unwrap();
+    assert_eq!(failure.stage, BootstrapStage::SchedulerLookupTimeout);
+    assert_eq!(failure.elapsed_ms, 8000);
 }
 
 #[cfg(test)]

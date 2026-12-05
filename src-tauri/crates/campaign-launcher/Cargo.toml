@@ -13,4 +13,4 @@ uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
 base64 = "=0.22.1"
-windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Pipes", "Win32_System_SystemInformation"] }

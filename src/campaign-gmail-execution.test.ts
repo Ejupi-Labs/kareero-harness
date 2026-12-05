@@ -119,8 +119,8 @@ it.each([
   view.dispose();
 });
 
-it('shows the same recovery in Gmail and Run settings until the worker is observed running', async () => {
-  const { host, calls, mount } = setup('active', { ...worker, lastWorkerFailure: { stage: 'scheduler_timeout', elapsedMs: 8123 } });
+it.each(['scheduler_timeout', 'scheduler_lookup_timeout'])('shows %s recovery in both views until the worker is running', async stage => {
+  const { host, calls, mount } = setup('active', { ...worker, lastWorkerFailure: { stage, elapsedMs: 8123 } });
   const view = mount();
   const open = await wait(host, 'Run settings');
   const message = 'The last start timed out while checking the Windows sign-in task. In Run settings, choose Start worker now to try again.';

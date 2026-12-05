@@ -26,6 +26,11 @@ pub enum BootstrapStage {
     ActivityWrite,
     WorkerLoop,
     SchedulerAccessDenied,
+    SchedulerInputTimeout,
+    SchedulerAccountTimeout,
+    SchedulerConnectTimeout,
+    SchedulerLookupTimeout,
+    SchedulerOwnershipTimeout,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -69,6 +74,11 @@ pub fn from_task_result(code: u32) -> Option<BootstrapFailure> {
         ActivityWrite,
         WorkerLoop,
         SchedulerAccessDenied,
+        SchedulerInputTimeout,
+        SchedulerAccountTimeout,
+        SchedulerConnectTimeout,
+        SchedulerLookupTimeout,
+        SchedulerOwnershipTimeout,
     ]
     .into_iter()
     .find(|stage| *stage as u8 == (code >> 16) as u8)?;

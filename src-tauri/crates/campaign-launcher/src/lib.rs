@@ -63,6 +63,12 @@ pub trait Scheduler {
             .map(|state| (state, None))
             .map_err(|_| BootstrapStage::SchedulerUnavailable)
     }
+    fn observe_for_entry(
+        &self,
+        expected: &Registration,
+    ) -> std::result::Result<RegistrationState, BootstrapStage> {
+        self.observation(Some(expected)).map(|(state, _)| state)
+    }
     fn create(&self, desired: &Registration) -> Result<()>;
     fn remove(&self, expected: &Registration) -> Result<()>;
     fn start(&self, expected: &Registration) -> Result<()>;
@@ -525,7 +531,7 @@ pub fn enter_with_outcome(
     at: i64,
 ) -> std::result::Result<ManagedWorker, (BootstrapStage, Error)> {
     use BootstrapStage as Stage;
-    let _control = lock(root, CONTROL, false).map_err(|e| (Stage::ControlLock, e))?;
+    let control = lock(root, CONTROL, false).map_err(|e| (Stage::ControlLock, e))?;
     let current = state(root).map_err(|e| (Stage::DeviceState, e))?;
     let registration = current
         .registration
@@ -533,10 +539,19 @@ pub fn enter_with_outcome(
     if current.intent != Intent::Enabled || &registration.worker != worker {
         return Err((Stage::DeviceState, Error::StaleReview));
     }
-    let (observed, _) = os
-        .observation(Some(&registration))
-        .map_err(|stage| (stage, Error::SchedulerUnavailable))?;
-    match observed {
+    let revision = current.revision;
+    drop(control);
+    let observed = os.observe_for_entry(&registration);
+
+    let _control = lock(root, CONTROL, false).map_err(|e| (Stage::ControlLock, e))?;
+    let current = state(root).map_err(|e| (Stage::DeviceState, e))?;
+    if current.revision != revision
+        || current.intent != Intent::Enabled
+        || current.registration.as_ref() != Some(&registration)
+    {
+        return Err((Stage::DeviceState, Error::StaleReview));
+    }
+    match observed.map_err(|stage| (stage, Error::SchedulerUnavailable))? {
         RegistrationState::Owned => (),
         RegistrationState::Foreign => {
             return Err((Stage::RegistrationForeign, Error::SchedulerUnavailable));

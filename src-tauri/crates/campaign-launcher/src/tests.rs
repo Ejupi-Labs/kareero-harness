@@ -1,5 +1,9 @@
 use super::*;
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    sync::mpsc::{self, Receiver, Sender},
+    time::Duration,
+};
 
 #[derive(Default)]
 struct FixtureScheduler {
@@ -10,10 +14,17 @@ struct FixtureScheduler {
     lose_create_reply: Cell<bool>,
     enter_on_start: RefCell<Option<PathBuf>>,
     started_worker: RefCell<Option<ManagedWorker>>,
+    observations: Cell<usize>,
+    pause_one_observation: RefCell<Option<(Sender<()>, Receiver<()>)>>,
 }
 
 impl Scheduler for FixtureScheduler {
     fn observe(&self, expected: Option<&Registration>) -> Result<RegistrationState> {
+        self.observations.set(self.observations.get() + 1);
+        if let Some((started, resume)) = self.pause_one_observation.take() {
+            started.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
         Ok(match self.registration.borrow().as_ref() {
             None => RegistrationState::Missing,
             Some(present) if Some(present) == expected => RegistrationState::Owned,
@@ -71,7 +82,6 @@ fn opt_in(root: &Path, os: &FixtureScheduler, installed: &InstalledWorker) -> Re
 
 #[test]
 fn bootstrap_distinguishes_an_unavailable_lock_unreadable_activity_and_unrelated_exit_codes() {
-    use std::time::Duration;
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let scheduler = FixtureScheduler::default();
@@ -111,6 +121,38 @@ fn bootstrap_distinguishes_an_unavailable_lock_unreadable_activity_and_unrelated
     for ordinary in [0_u32, 1, 0x41301, 0x80070005, 0x4bff0001] {
         assert_eq!(from_task_result(ordinary), None);
     }
+}
+
+#[test]
+fn pause_during_cold_registration_check_prevents_lease_and_activity() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let os = FixtureScheduler::default();
+    let active = worker(root, "a");
+    opt_in(root, &os, &active).unwrap();
+    let revision = state(root).unwrap().revision;
+    let previous_reads = os.observations.get();
+    let (started, ready) = mpsc::channel();
+    let (resume, suspended) = mpsc::channel();
+    os.pause_one_observation.replace(Some((started, suspended)));
+
+    std::thread::scope(|scope| {
+        let entry = scope.spawn(move || {
+            let result = enter_with_outcome(root, &os, &active, 10);
+            (result.err(), os.observations.get() - previous_reads)
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        let stopped = stop(root, revision);
+        resume.send(()).unwrap();
+        assert_eq!(stopped, Ok(()));
+        assert_eq!(
+            entry.join().unwrap(),
+            (Some((BootstrapStage::DeviceState, Error::StaleReview)), 1)
+        );
+    });
+    assert_eq!(state(root).unwrap().intent, Intent::Paused);
+    assert!(!root.join(LEASE).exists());
+    assert!(!root.join(ACTIVITY).exists());
 }
 
 #[test]

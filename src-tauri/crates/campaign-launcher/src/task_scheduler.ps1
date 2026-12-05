@@ -71,12 +71,14 @@ function Test-OwnedTask($Task, $Expected, $Sid) {
 }
 
 function Invoke-Launcher {
-    $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    [Console]::Error.WriteLine('input')
+    $request = [Console]::In.ReadLine() | ConvertFrom-Json
     if ($request.profileIdentifier -cnotmatch '^[A-Za-z0-9._-]{1,128}$' -or
         $request.workerArgument -cne '--campaign-sign-in-worker' -or
         ($request.marker -and $request.marker -cnotmatch '^[a-f0-9-]{36}$')) {
         return 'unavailable'
     }
+    [Console]::Error.WriteLine('account')
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $hash = [Security.Cryptography.SHA256]::Create()
     try {
@@ -84,16 +86,20 @@ function Invoke-Launcher {
         $key = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '').Substring(0, 24)
     } finally { $hash.Dispose() }
     $name = "Kareero Campaign Worker $key"
+    [Console]::Error.WriteLine('connect')
     $service = New-Object -ComObject 'Schedule.Service'
     [void]$service.Connect()
+    [Console]::Error.WriteLine('lookup')
     $folder = $service.GetFolder('')
     $task = Find-Task $folder $name
+    [Console]::Error.WriteLine('ownership')
     $owned = Test-OwnedTask $task $request $sid
 
-    if ($request.action -eq 'observe') {
+    if ($request.action -in 'observe', 'observe_worker') {
         if ($null -eq $task) { return 'missing' }
         if (!$owned) { return 'foreign' }
         $status = if ($task.Enabled) { 'owned' } else { 'owned_disabled' }
+        if ($request.action -eq 'observe_worker') { return $status }
         try { return @{status=$status;lastResult=([long]$task.LastTaskResult -band 4294967295L)} }
         catch { return $status }
     }

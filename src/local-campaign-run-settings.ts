@@ -32,7 +32,8 @@ export function workerRecoveryMessage(device: WorkerState, campaign?: RunSetting
       return 'The last start could not access worker data. Reopen Kareero with the Windows account that enabled start at sign-in, then check Run settings.';
     case 'scheduler_access_denied':
       return 'Windows denied access to the sign-in task on the last start. Check Run settings using the Windows account that enabled start at sign-in.';
-    case 'scheduler_timeout':
+    case 'scheduler_timeout': case 'scheduler_input_timeout': case 'scheduler_account_timeout':
+    case 'scheduler_connect_timeout': case 'scheduler_lookup_timeout': case 'scheduler_ownership_timeout':
       return 'The last start timed out while checking the Windows sign-in task. In Run settings, choose Start worker now to try again.';
     case 'scheduler_request': case 'scheduler_launch': case 'scheduler_input': case 'scheduler_wait':
     case 'scheduler_exit': case 'scheduler_reply': case 'scheduler_unavailable':
