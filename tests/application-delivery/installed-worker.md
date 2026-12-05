@@ -23,3 +23,7 @@ Run the existing `qualify-stock-windows-archive.ps1` with its ordinary hosted in
 ```powershell
 python tests/application-delivery/run_installed_worker.py --installed-root $InstalledRoot --source-revision $Revision --disposable-sid $RunnerSid --setup-receipt (Join-Path $Evidence 'archive-qualification.json') --archive-sha256 $ExpectedZipSha256 --evidence (Join-Path $Evidence 'installed-worker.json')
 ```
+
+### Diagnosing an incomplete registration
+
+Report the primary failure phase and cleanup phase separately. For a CLI error retain its exit code and recognized versioned launcher status. Keep timeout, invalid JSON, a validated state rejected by the controller and an unsuccessful process distinct. After a primary failure, before cleanup, make independent passive observations of the native state and the exact named scheduler registration. For a present task compare the principal and trigger both literally and by SID, then compare the marker in the device state, action, working directory, logon type and settings. The projection includes only predefined labels, booleans and bounded integers. An unreadable observation remains unknown. Preserve the existing strict product and test ownership decisions; diagnostics confer no authority to remove a task, retry registration, elevate privileges or launch another process as a different user.
