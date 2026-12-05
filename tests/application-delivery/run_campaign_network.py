@@ -18,7 +18,9 @@ from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
+from installed_campaign_case import finish_case
 from installed_documents import NAMES, create_originals
+from installed_mail_acceptance import check_recipient, expected_case, native_snapshot, read_application
 
 SOURCE = "https://boards.greenhouse.io/synthetic/jobs/42"
 OFFER = "/v1/boards/synthetic/jobs/42"
@@ -279,6 +281,34 @@ def native(binary, name, env):
         raise RuntimeError(f"{name} failed\n{completed.stdout[-2800:]}\n{completed.stderr[-2800:]}")
 
 
+def compare_installed_observer(work):
+    """Replay the installed comparator on the four native receipts and the receiver's original MIME."""
+    profile = work / "app-profile"
+    reviewed = read(work / "review.json")["review"]
+    packet = reviewed["campaignMail"]["packet"]
+    binding = {"goalId":read(work / "send-request.json")["goalId"], "campaignId":packet["campaignId"],
+               "assessmentId":packet["assessmentId"], "verificationId":reviewed["campaignMail"]["verificationId"]}
+    case = {"sourceUrl":SOURCE, "sender":"sender@example.invalid", "recipient":NARROW_RECIPIENT,
+            "subject":"Synthetic bakery application", "body":"Please find my two reviewed documents.",
+            "documents":list(reversed(NAMES))}
+    resolved = finish_case(case, binding, profile / "campaign-document-packets.sqlite3", work)
+    require(resolved["documents"] == list(NAMES), "installed comparator retained input order instead of packet order")
+    case_path = work / "installed-reviewed-case.json"
+    case_path.write_text(json.dumps(resolved), encoding="utf-8")
+    case, docs, _ = expected_case(case_path)
+    for stage, filename in (("review","review"), ("approved","approved"), ("sent","terminal"), ("cold","cold")):
+        app = native_snapshot(read(work / (filename + ".json")), case, docs, stage)
+    require(native_snapshot(read_application(profile / "goal-agent.sqlite3", case), case, docs, "cold") == app,
+            "installed observer did not reopen the same receipt")
+    maildir = work / "installed-mail"
+    for folder in ("new", "cur"):
+        (maildir / folder).mkdir(parents=True)
+    raw = (work / "received.eml").read_bytes()
+    (maildir / "new" / "received.eml").write_bytes(raw)
+    require(check_recipient(maildir, case, docs, app["attemptId"]) == hashlib.sha256(raw).hexdigest(),
+            "installed observer rejected the native message")
+
+
 def run(binary, lost, journey="individual"):
     delegated = journey in ("delegated", "future")
     future = journey == "future"
@@ -338,6 +368,8 @@ def run(binary, lost, journey="individual"):
             provider = cold["receipt"]["providerRef"] if cold["receipt"] is not None else None
             expected_status = "uncertain" if lost else "sent"
             attachments = cold["review"]["attachments"]
+            if not lost:
+                compare_installed_observer(work)
         require(cold["status"] == expected_status and provider == (None if lost else server.provider_ref), "wrong terminal acknowledgement")
         print(f"{journey} / {expected_status}: one POST, exact packet, persisted attempt and zero replay traffic")
         return {"journey":journey,"result":cold["status"],"attemptId":cold["attemptId"],"providerRefAtReceiver":server.provider_ref,

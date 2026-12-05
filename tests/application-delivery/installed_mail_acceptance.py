@@ -14,6 +14,9 @@ from uuid import UUID
 
 
 STAGES = ("review", "approved", "sent", "cold")
+ATTACHMENT_TYPES = {".pdf": "application/pdf",
+                    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+COMPARISONS = ("resolved_case", "native_database", "native_review", "recipient_mime", "prior_stage", "save_receipt")
 MAX_MESSAGE = 40 * 1024 * 1024
 
 
@@ -95,6 +98,8 @@ def native_snapshot(app, case, documents, stage):
     require(re.fullmatch(r"[a-f0-9]{64}", mail["evidenceDigest"]) and mail["excerpt"].strip()
             and re.fullmatch(r"[a-f0-9]{64}", packet["operation"]["reviewDigest"]),
             "missing publication or packet evidence")
+    if "packetReviewDigest" in case:
+        require(packet["operation"]["reviewDigest"] == case["packetReviewDigest"], "different saved packet review digest")
     if stage == "review":
         require(app["mandateId"] is None, "unexpected prior approval")
     else:
@@ -146,21 +151,27 @@ def check_recipient(folder, case, documents, attempt, receiver_envelope=None):
             and parts[0].get_payload(decode=True) == case["body"].encode("utf-8"), "wrong received body")
     for part, expected in zip(parts[1:], documents, strict=True):
         require(not part.is_multipart() and part.get_content_disposition() == "attachment"
-                and part.get_filename() == expected["name"], "wrong received attachment")
+                and part.get_filename() == expected["name"] and part.get_content_type() == ATTACHMENT_TYPES.get(
+                    Path(expected["name"]).suffix.lower()), "wrong received attachment or MIME type")
         data = part.get_payload(decode=True)
         require(isinstance(data, bytes) and len(data) == expected["bytes"]
                 and digest(data) == expected["sha256"], "wrong received bytes")
     return digest(raw)
 
 
-def capture(stage, case_path, database, maildir, evidence, originals=None, receiver_envelope=None):
+def capture(stage, case_path, database, maildir, evidence, originals=None, receiver_envelope=None, checking=lambda _: None):
+    checking("resolved_case")
     case, docs, case_digest = expected_case(case_path, originals)
+    checking("native_database")
     app = read_application(database, case)
+    checking("native_review")
     native = native_snapshot(app, case, docs, stage)
+    checking("recipient_mime")
     mail = check_recipient(maildir, case, docs, native["attemptId"], receiver_envelope)
     result = {"stage": stage, "caseDigest": case_digest, "application": native, "receivedMessageSha256": mail}
     index = STAGES.index(stage)
     if index:
+        checking("prior_stage")
         previous = json.loads(read_bounded(evidence / (STAGES[index - 1] + ".json"), 4096))
         require(previous["stage"] == STAGES[index - 1] and previous["caseDigest"] == case_digest,
                 "different case or previous stage")
@@ -169,8 +180,16 @@ def capture(stage, case_path, database, maildir, evidence, originals=None, recei
         if stage == "cold":
             require(previous["application"] == native and previous["receivedMessageSha256"] == mail,
                     "restarted application or recipient evidence changed")
+    checking("save_receipt")
     with (evidence / (stage + ".json")).open("x", encoding="utf-8") as output:
         json.dump(result, output, ensure_ascii=False)
+
+
+def projected_checkpoint(value):
+    if (isinstance(value, dict) and value.get("stage") in STAGES and value.get("comparison") in COMPARISONS
+            and value.get("status") in ("started", "failed", "passed")):
+        return {key: value[key] for key in ("stage", "comparison", "status")}
+    return None
 
 
 def main():
@@ -181,11 +200,22 @@ def main():
     parser.add_argument("--originals", type=Path, help="directory containing the agreed original documents")
     parser.add_argument("--synthetic-receiver-envelope", type=Path, help="OAuth envelope produced by the isolated loopback receiver")
     args = parser.parse_args()
+    comparison = "resolved_case"
+
+    def record(name, status="started"):
+        nonlocal comparison
+        comparison = name
+        temp = args.evidence / "mail-comparison.tmp"
+        temp.write_text(json.dumps({"stage": args.stage, "comparison": name, "status": status}), encoding="utf-8")
+        temp.replace(args.evidence / "mail-comparison.json")
+
     try:
-        capture(args.stage, args.case, args.database, args.maildir, args.evidence, args.originals, args.synthetic_receiver_envelope)
+        capture(args.stage, args.case, args.database, args.maildir, args.evidence, args.originals, args.synthetic_receiver_envelope, record)
     except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error):
-        print(f"INCOMPLETE: {args.stage} evidence did not match; no delivery action was taken.", file=sys.stderr)
+        record(comparison, "failed")
+        print(f"INCOMPLETE {args.stage} {comparison}", file=sys.stderr)
         return 1
+    record(comparison, "passed")
     print(f"Evidence matched: {args.stage}.")
     return 0
 

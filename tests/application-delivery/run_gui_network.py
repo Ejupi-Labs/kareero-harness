@@ -15,7 +15,7 @@ import uuid
 from http.server import ThreadingHTTPServer
 
 from installed_documents import NAMES, create_originals
-from installed_mail_acceptance import check_recipient, expected_case, read_application, require
+from installed_mail_acceptance import check_recipient, expected_case, projected_checkpoint, read_application, require
 from run_campaign_network import OFFER, SOURCE, SUBMIT, Receiver
 from run_installed_documents import CONTROL_STAGES, launch_diagnostics, load_optional, run_driver, two_closed_payloads
 import stage_gui_image
@@ -233,6 +233,7 @@ def run(args):
                    "sourceRevision":args.source_revision,"guiImageSha256":args.gui_test_sha256,"guiImage":staged,
                    "driverExitCode":code, "driverTimeout":timed_out, "stage":stage, "observed":observed.get("observed",{}),
                    "launchDiagnostics":diagnostics, "domCheckpoint":dom_checkpoint,
+                   "mailComparison":projected_checkpoint(read_checkpoint(ui / "mail-comparison.json")),
                    "errors":server.errors,
                    "requests":{" ".join(key):value for key,value in server.counts.items()}, "receivedMimeSha256":server.mime_digest,
                    "receiverRef":server.provider_ref}

@@ -1,4 +1,6 @@
+import hashlib
 import json
+from uuid import uuid4
 import sqlite3
 import tempfile
 import unittest
@@ -34,11 +36,42 @@ class InstalledCase(unittest.TestCase):
 
     def test_packet_row_uses_saved_binding_and_operation(self):
         with tempfile.TemporaryDirectory() as root:
-            path=Path(root)/"packets.sqlite3"
-            with closing(sqlite3.connect(path)) as db, db:
-                db.execute("CREATE TABLE packet_selections(operation TEXT,goal TEXT,state TEXT,record TEXT)")
-                record=dict(campaignId="c",assessmentId="a",eligibility={"observationRevision":{"verificationId":"v"}})
-                db.execute("INSERT INTO packet_selections VALUES('p','g','saved',?)",(json.dumps(record),))
-            self.assertEqual(journey.finish_case(self.case,self.scope,path)["packetVersionId"],"p")
+            folder = Path(root)
+            path = folder / "packets.sqlite3"
+            members = []
+            with closing(sqlite3.connect(folder / "career-documents.sqlite3")) as db, db:
+                db.execute("CREATE TABLE document_versions(version_id,filename,format,interpretation,byte_length,"
+                           "digest,bytes,parent_version_id,duplicate_of)")
+                for name, role in zip(self.case["documents"], ("cv", "cover_letter"), strict=True):
+                    data = name.encode()
+                    (folder / name).write_bytes(data)
+                    sha = hashlib.sha256(data).hexdigest()
+                    version = str(uuid4())
+                    db.execute("INSERT INTO document_versions VALUES(?,?,?,?,?,?,?,?,?)", (
+                        version, name, Path(name).suffix[1:], "document", len(data), sha, data, None, None))
+                    members.append({"filename":name, "role":role, "fileVersionId":version, "contentDigest":sha})
+            members.reverse()  # The library shows the most recently imported original first.
+            def save(items):
+                record = json.dumps(dict(campaignId="c", assessmentId="a",
+                    eligibility={"observationRevision":{"verificationId":"v"}}, members=items))
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.execute("CREATE TABLE IF NOT EXISTS packet_selections(operation,goal,state,record,review_digest)")
+                    db.execute("DELETE FROM packet_selections")
+                    db.execute("INSERT INTO packet_selections VALUES('p','g','saved',?,?)",
+                               (record, hashlib.sha256(record.encode()).hexdigest()))
+            save(members)
+            result = journey.finish_case(self.case, self.scope, path, folder)
+            self.assertEqual(result["packetVersionId"], "p")
+            self.assertEqual(result["documents"], ["letter.docx", "synthetic.pdf"])
             with self.assertRaises(ValueError):
-                journey.finish_case(self.case,self.scope | {"verificationId":"changed"},path)
+                journey.finish_case(self.case, self.scope | {"verificationId":"changed"}, path, folder)
+            for key, wrong in (("role","cv"), ("filename","unknown.docx"),
+                               ("fileVersionId",str(uuid4())), ("contentDigest","0" * 64)):
+                with self.subTest(key=key):
+                    save([members[0] | {key: wrong}, members[1]])
+                    with self.assertRaisesRegex(ValueError, "saved packet members"):
+                        journey.finish_case(self.case, self.scope, path, folder)
+            for wrong in (members[:1], [members[1], members[1]]):
+                save(wrong)
+                with self.assertRaisesRegex(ValueError, "saved packet members"):
+                    journey.finish_case(self.case, self.scope, path, folder)

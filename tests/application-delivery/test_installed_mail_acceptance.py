@@ -78,7 +78,7 @@ class InstalledMailComparator(unittest.TestCase):
         msg.set_content(self.case["body"].encode(), maintype="text", subtype="plain", cte="base64")
         for name in self.case["documents"]:
             data = (self.home / name).read_bytes() + (b"tamper" if wrong_bytes else b"")
-            msg.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
+            msg.add_attachment(data, maintype="application", subtype=qa.ATTACHMENT_TYPES[Path(name).suffix].split("/", 1)[1], filename=name)
         return msg.as_bytes()
 
     def test_receipt_reopened_with_one_unchanged_message_and_original_files(self):
@@ -111,6 +111,28 @@ class InstalledMailComparator(unittest.TestCase):
         self.state("approved")
         with self.assertRaisesRegex(ValueError, "canonical version 4 ID"):
             self.capture("approved")
+
+    def test_exact_packet_order_is_required_in_review_and_received_mime(self):
+        self.review["attachments"] = self.docs[::-1]
+        self.state("review")
+        with self.assertRaisesRegex(ValueError, "reviewed documents differ"):
+            self.capture("review")
+        self.review["attachments"] = self.docs
+        self.prepare_to_send()
+        self.case["documents"].reverse()
+        target = self.inbox / "new/1"
+        target.write_bytes(self.received())
+        with self.assertRaisesRegex(ValueError, "received attachment"):
+            self.capture("sent")
+        self.case["documents"].reverse()
+        target.write_bytes(self.received().replace(b"application/pdf", b"application/octet-stream"))
+        with self.assertRaisesRegex(ValueError, "MIME type"):
+            self.capture("sent")
+
+    def test_compare_checkpoint_exposes_only_fixed_fields(self):
+        self.assertIsNone(qa.projected_checkpoint({"stage":"cold", "comparison":"user text","status":"failed"}))
+        expected = {"stage":"review", "comparison":"native_review", "status":"failed"}
+        self.assertEqual(qa.projected_checkpoint(expected | {"secret": "ignored"}), expected)
 
     def test_delivery_visible_before_individual_send_is_rejected(self):
         self.state("review")
