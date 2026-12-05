@@ -12,5 +12,8 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
     $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'ARM64' -or !$env:RUNNER_TEMP) {
   throw 'Disposable hosted Windows ARM64 required.'
 }
-& node (Join-Path $PSScriptRoot 'installed-chrome-reader.mjs') $InstalledRoot $SourceRevision $ArchiveSha256 $CompanionRevision $CompanionArchiveSha256 $CompanionExtensionId
-if ($LASTEXITCODE -ne 0) { throw 'Installed Chrome vector process failed.' }
+. (Join-Path $PSScriptRoot 'chrome-qa-process.ps1')
+$node = (Get-Command node.exe -CommandType Application).Source
+$arguments = @((Join-Path $PSScriptRoot 'installed-chrome-reader.mjs'), $InstalledRoot, $SourceRevision,
+               $ArchiveSha256, $CompanionRevision, $CompanionArchiveSha256, $CompanionExtensionId)
+Invoke-ChromeQaProcess -File $node -Arguments $arguments -Phase 'driver' -TimeoutMilliseconds 240000

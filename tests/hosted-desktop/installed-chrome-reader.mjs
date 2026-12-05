@@ -130,7 +130,7 @@ async function run() {
     if (!server) stop(phase,'fixture_unavailable');
     const puppeteer = await import(pathToFileURL(driver).href).then(module => module.default ?? module).catch(() => null);
     if (!puppeteer?.launch) stop(phase,'chrome_unavailable');
-    browser = await puppeteer.launch({ executablePath:chrome, headless: true, pipe: true, userDataDir:join(owned,'chrome'), enableExtensions:[extensionDir], timeout:15_000,
+    browser = await puppeteer.launch({ executablePath:chrome, headless: true, pipe: true, userDataDir:join(owned,'chrome'), enableExtensions:[extensionDir], timeout:15_000, protocolTimeout:10_000,
       args:['--no-proxy-server',`--host-resolver-rules=MAP ${new URL(config.origin).hostname} 127.0.0.1, MAP * ~NOTFOUND`] }).catch(() => null);
     if (!browser) stop(phase,'chrome_unavailable');
     const extension = await browser.extensions?.().then(list => list.get(extensionId)).catch(() => null);
@@ -162,9 +162,10 @@ async function run() {
     pass(phase);
     phase = 'foreground';
     const start = (await browser.pages())[0] ?? await browser.newPage();
+    const focused = () => start.evaluate(() => document.hasFocus() && document.visibilityState === 'visible').catch(() => false);
     const loaded = await start.goto(config.origin + '/qa/start',{ timeout: 8000, waitUntil:'domcontentloaded' }).catch(() => null);
     if (loaded?.status() !== 200 || start.url() !== config.origin + '/qa/start') stop(phase,'fixture_unavailable');
-    if (!await start.evaluate(() => document.hasFocus() && document.visibilityState === 'visible')) stop(phase,'focus_unavailable');
+    if (!await focused()) stop(phase,'focus_unavailable');
     pass(phase);
     phase = 'attachment';
     if (!refs) stop(phase,'seeder_unavailable');
@@ -177,14 +178,26 @@ async function run() {
       return worker?.evaluate(scope => chrome.permissions.contains({ origins:[scope + '/*'] }), origin);
     };
     const popup = async () => {
-      if (!await start.evaluate(() => document.hasFocus() && document.visibilityState === 'visible')) stop(phase,'focus_unavailable');
+      if (!await focused()) stop(phase,'focus_unavailable');
       const target = browser.waitForTarget(item => item.type() === 'page' && item.url() === action.url,{timeout:4500});
       target.catch(() => {});
       if (!extension.triggerAction) stop(phase,'focus_unavailable');
       await extension.triggerAction(start).catch(() => stop(phase,'focus_unavailable'));
       const match = await target.catch(() => null);
       if (!match) stop(phase,'focus_unavailable');
-      return match.asPage();
+      const page = await match.asPage().catch(() => null);
+      if (!page) stop(phase,'focus_unavailable');
+      page.setDefaultTimeout(7500);
+      return page;
+    };
+    const click = async (page, selector, reason) => {
+      const deadline = new AbortController();
+      try {
+        await Promise.race([
+          page.click(selector),
+          delay(7500, undefined, { signal:deadline.signal }).then(() => stop(phase,reason)),
+        ]);
+      } finally { deadline.abort(); }
     };
     const arm = async index => {
       const reference = refs[index], expiresAt = Math.floor(Date.now()/1000)+75, grantId = randomUUID(), readId = randomUUID();
@@ -198,7 +211,7 @@ async function run() {
     };
     const began = await arm(0);
     let view = await popup();
-    await view.click('#approved-read');
+    await click(view,'#approved-read','focus_unavailable');
     if (!await view.waitForSelector('#allow-origin',{visible:true,timeout:5000}).catch(() => null)) {
       const message = await view.$eval('#status',node => node.textContent).catch(() => '');
       assert(!/^(?:Kareero browser session unavailable|No active Kareero browser session)/.test(message),phase);
@@ -208,7 +221,7 @@ async function run() {
     pass(phase);
     phase = 'deniedAccess';
     if (await permit(config.origin) !== false) stop(phase,'prompt_unavailable');
-    await view.click('#stop');
+    await click(view,'#stop','prompt_unavailable');
     const denied = await began.child.result();
     assert(denied.readId === began.readId && equalReference(denied.reference,began.reference) && denied.navigation?.grantId === began.grantId && denied.navigation.dispatched === false && !denied.publication && server.records.every(row => !row.route?.startsWith('/qa/job-')),phase);
     pass(phase);
@@ -218,10 +231,10 @@ async function run() {
       phase = index === 0 ? 'originPermission' : 'secondRead';
       const run = await arm(index);
       view = await popup();
-      await view.click('#approved-read');
+      await click(view,'#approved-read','focus_unavailable');
       if (index === 0) {
         if (!await view.waitForSelector('#allow-origin',{visible:true,timeout:5000}).catch(() => null)) stop(phase,'prompt_unavailable');
-        await view.click('#allow-origin').catch(() => stop(phase,'prompt_unavailable'));
+        await click(view,'#allow-origin','prompt_unavailable').catch(() => stop(phase,'prompt_unavailable'));
         if (!await poll(() => permit(config.origin).catch(() => false),8500)) stop(phase,'prompt_unavailable');
         pass(phase);
         phase = 'firstRead';

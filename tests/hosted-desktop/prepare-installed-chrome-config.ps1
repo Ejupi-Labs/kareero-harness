@@ -10,6 +10,7 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
     $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'ARM64' -or !$env:RUNNER_TEMP) {
   throw 'Disposable hosted Windows ARM64 required.'
 }
+. (Join-Path $PSScriptRoot 'chrome-qa-process.ps1')
 
 $temp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
 $root = Get-Item -LiteralPath $InputRoot
@@ -55,7 +56,9 @@ try {
   }
 } finally { $machine.Dispose() }
 $test = 'campaign::retained_browser::tests::export_hosted_reader_fixture'
-$listed = @(& $seeder --ignored --exact --list $test)
+$listing = Invoke-ChromeQaProcess -File $seeder -Arguments @('--ignored', '--exact', '--list', $test) `
+  -Phase 'seeder_verification' -TimeoutMilliseconds 15000
+$listed = $listing -split '\r?\n'
 if (@($listed | Where-Object { $_ -ceq "${test}: test" }).Count -ne 1) {
   throw 'The exact ignored fixture exporter is unavailable.'
 }

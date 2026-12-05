@@ -11,6 +11,7 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
     $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'ARM64' -or !$env:RUNNER_TEMP) {
   throw 'Disposable hosted Windows ARM64 required.'
 }
+. (Join-Path $PSScriptRoot 'chrome-qa-process.ps1')
 $temp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $inputs = (Resolve-Path -LiteralPath $InputRoot).Path
@@ -109,7 +110,10 @@ npm.cmd run build | Out-Host
 $target = Join-Path $temp "kareero-reader-seeder-$nonce"
 $cargoArgs = @('test', '--manifest-path', 'src-tauri/Cargo.toml', '--locked', '-p', 'kareero',
                '--lib', '--no-run', '--target-dir', $target, '--message-format=json-render-diagnostics')
-$executables = @(& cargo @cargoArgs | ForEach-Object {
+Write-Host '[chrome-qa] seeder_build start'
+$cargoMessages = @(& cargo @cargoArgs)
+Write-Host '[chrome-qa] seeder_selection start'
+$executables = @($cargoMessages | ForEach-Object {
   $message = $_ | ConvertFrom-Json
   if ($message.reason -ceq 'compiler-artifact' -and $message.target.name -ceq 'kareero_lib' -and
       $message.profile.test -and $message.executable) { $message.executable }
@@ -117,34 +121,51 @@ $executables = @(& cargo @cargoArgs | ForEach-Object {
 if ($executables.Count -ne 1) { throw 'Expected one kareero_lib test executable from Cargo.' }
 Copy-Item -LiteralPath $executables[0] -Destination $seeder
 $seederSha = Digest $seeder
+Write-Host '[chrome-qa] seeder_selection complete'
 
-$installed = & $setup install --root $installRoot | ConvertFrom-Json -AsHashtable
-if ($installed.state -cne 'ready' -or $installed.revision -cne $SourceRevision -or $installed.applicationData -ine $data -or
-    $installed.cli -ine (Join-Path $installRoot 'kareero-cli.exe') -or
-    $installed.desktop -ine (Join-Path $installRoot 'Kareero.exe')) { throw 'Setup installed an unexpected program or profile.' }
-$release = Join-Path $installRoot "releases/$SourceRevision"
-Confirm-Binary (Join-Path $release 'kareero.exe') $manifest.desktop
-Confirm-Binary (Join-Path $release 'kareero-cli.exe') $manifest.cli
+$fixtureTrustCleanup = 'NOT_RUN'
+try {
+  $installed = Invoke-ChromeQaProcess -File $setup -Arguments @('install', '--root', $installRoot) -Phase 'setup' `
+    -TimeoutMilliseconds 90000 | ConvertFrom-Json -AsHashtable
+  if ($installed.state -cne 'ready' -or $installed.revision -cne $SourceRevision -or $installed.applicationData -ine $data -or
+      $installed.cli -ine (Join-Path $installRoot 'kareero-cli.exe') -or
+      $installed.desktop -ine (Join-Path $installRoot 'Kareero.exe')) { throw 'Setup installed an unexpected program or profile.' }
+  $release = Join-Path $installRoot "releases/$SourceRevision"
+  Confirm-Binary (Join-Path $release 'kareero.exe') $manifest.desktop
+  Confirm-Binary (Join-Path $release 'kareero-cli.exe') $manifest.cli
+  Write-Host '[chrome-qa] setup_verification complete'
 
-$browserOutput = & (Join-Path $PSScriptRoot 'invoke-with-chrome-fixture-trust.ps1') -InputRoot $inputs -Action {
-  $priorConfig = $env:KAREERO_QA_CHROME_CONFIG
-  $config = & (Join-Path $PSScriptRoot 'prepare-installed-chrome-config.ps1') -InputRoot $inputs -SeederSha256 $seederSha
-  try {
-    $env:KAREERO_QA_CHROME_CONFIG = $config
-    $browserArgs = @{ InstalledRoot = $installRoot; SourceRevision = $SourceRevision; ArchiveSha256 = $archiveSha }
-    & (Join-Path $PSScriptRoot 'installed-chrome-reader.ps1') @browserArgs
-  } finally {
-    $env:KAREERO_QA_CHROME_CONFIG = $priorConfig
-    Remove-Item -LiteralPath $config -Force
-  }
+  $browserOutput = & (Join-Path $PSScriptRoot 'invoke-with-chrome-fixture-trust.ps1') `
+    -InputRoot $inputs -CleanupStatus ([ref]$fixtureTrustCleanup) -Action {
+      $priorConfig = $env:KAREERO_QA_CHROME_CONFIG
+      $config = & (Join-Path $PSScriptRoot 'prepare-installed-chrome-config.ps1') -InputRoot $inputs -SeederSha256 $seederSha
+      try {
+        $env:KAREERO_QA_CHROME_CONFIG = $config
+        $browserArgs = @{ InstalledRoot = $installRoot; SourceRevision = $SourceRevision; ArchiveSha256 = $archiveSha }
+        & (Join-Path $PSScriptRoot 'installed-chrome-reader.ps1') @browserArgs
+      } finally {
+        $env:KAREERO_QA_CHROME_CONFIG = $priorConfig
+        Remove-Item -LiteralPath $config -Force
+      }
+    }
+  $browser = $browserOutput | ConvertFrom-Json -AsHashtable
+} catch [TimeoutException] {
+  $reason = $_.Exception.Message
+  if ($reason -cnotin @('setup_timeout', 'fixture_trust_add_timeout', 'fixture_tls_timeout',
+                       'seeder_verification_timeout', 'driver_timeout')) { throw }
+  $browser = New-ChromeQaTimeoutReceipt $SourceRevision $archiveSha $reason
 }
-$browser = ($browserOutput -join "`n") | ConvertFrom-Json -AsHashtable
 if ($browser.schema -cne 'installed-chrome-reader-v1' -or $browser.sourceRevision -cne $SourceRevision -or
     $browser.archiveSha256 -cne $archiveSha) { throw 'Chrome receipt is not bound to the installed package.' }
+$outcome = if ($browser.checks.Values -ccontains 'FAIL') { 'FAIL' }
+  elseif ($fixtureTrustCleanup -cne 'PASS' -or $browser.checks.Values -ccontains 'INCOMPLETE' -or
+          $browser.checks.Values -ccontains 'NOT_RUN') { 'INCOMPLETE' }
+  else { 'PASS' }
 @{
   qaRevision = $qaRevision
   seederSha256 = $seederSha
-  fixtureTrustCleanup = 'PASS'
+  outcome = $outcome
+  fixtureTrustCleanup = $fixtureTrustCleanup
   browser = $browser
 } | ConvertTo-Json -Compress -Depth 6
-if ($browser.checks.Values -ccontains 'FAIL') { exit 1 }
+if ($outcome -ceq 'FAIL') { exit 1 }

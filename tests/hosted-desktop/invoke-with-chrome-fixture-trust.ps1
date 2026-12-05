@@ -4,7 +4,8 @@ using namespace System.Security.Cryptography.X509Certificates
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$InputRoot,
-  [Parameter(Mandatory)][scriptblock]$Action
+  [Parameter(Mandatory)][scriptblock]$Action,
+  [Parameter(Mandatory)][ref]$CleanupStatus
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,32 +21,38 @@ if (!$root.PSIsContainer -or ($root.Attributes -band [IO.FileAttributes]::Repars
     [IO.Path]::IsPathRooted($relative)) {
   throw 'Fixture trust inputs must be in a dedicated directory inside runner temporary storage.'
 }
+. (Join-Path $PSScriptRoot 'chrome-qa-process.ps1')
 
 function Confirm-FixtureTls([X509Certificate2]$Certificate) {
   $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
   $client = [Net.Sockets.TcpClient]::new()
+  $deadline = [Threading.CancellationTokenSource]::new(10000)
   $server = $null
   $clientTls = $null
   $serverTls = $null
   try {
     $listener.Start()
-    $client.Connect([Net.IPAddress]::Loopback, $listener.LocalEndpoint.Port)
-    $server = $listener.AcceptTcpClient()
+    [void]$client.ConnectAsync([Net.IPAddress]::Loopback, $listener.LocalEndpoint.Port).WaitAsync($deadline.Token).GetAwaiter().GetResult()
+    $server = $listener.AcceptTcpClientAsync().WaitAsync($deadline.Token).GetAwaiter().GetResult()
     $serverTls = [Net.Security.SslStream]::new($server.GetStream(), $false)
     $clientTls = [Net.Security.SslStream]::new($client.GetStream(), $false)
-    $serverHandshake = $serverTls.AuthenticateAsServerAsync($Certificate)
-    $limit = [TimeSpan]::FromSeconds(10)
-    [void]$clientTls.AuthenticateAsClientAsync('workshop.example').WaitAsync($limit).GetAwaiter().GetResult()
-    [void]$serverHandshake.WaitAsync($limit).GetAwaiter().GetResult()
+    $handshakes = [Threading.Tasks.Task]::WhenAll([Threading.Tasks.Task[]]@(
+      $serverTls.AuthenticateAsServerAsync($Certificate),
+      $clientTls.AuthenticateAsClientAsync('workshop.example')
+    ))
+    [void]$handshakes.WaitAsync($deadline.Token).GetAwaiter().GetResult()
     if (!$clientTls.IsAuthenticated -or $clientTls.RemoteCertificate.GetCertHashString() -cne $Certificate.Thumbprint) {
       throw 'Fixture TLS peer validation failed.'
     }
+  } catch [OperationCanceledException] {
+    throw [TimeoutException]::new('fixture_tls_timeout')
   } finally {
     if ($clientTls) { $clientTls.Dispose() }
     if ($serverTls) { $serverTls.Dispose() }
     if ($server) { $server.Dispose() }
     $client.Dispose()
     $listener.Stop()
+    $deadline.Dispose()
   }
 }
 
@@ -60,19 +67,21 @@ function Write-FixturePem([string]$Path, [string]$Content, [ref]$Created) {
 
 $certPath = Join-Path $root.FullName 'fixture-cert.pem'
 $keyPath = Join-Path $root.FullName 'fixture-key.pem'
-if ((Test-Path -LiteralPath $certPath) -or (Test-Path -LiteralPath $keyPath)) {
+$issuerPath = Join-Path $root.FullName 'fixture-issuer.pem'
+if ((Test-Path -LiteralPath $certPath) -or (Test-Path -LiteralPath $keyPath) -or (Test-Path -LiteralPath $issuerPath)) {
   throw 'Fixture PEM destinations already exist.'
 }
+Write-Host '[chrome-qa] fixture_tls start'
 $store = [X509Store]::new([StoreName]::Root, [StoreLocation]::CurrentUser)
 $caKey = [RSA]::Create(2048)
 $leafKey = [RSA]::Create(2048)
 $issuer = $null
-$publicIssuer = $null
 $leaf = $null
 $leafWithKey = $null
-$ownsTrust = $false
+$ownsIssuer = $false
 $ownsCert = $false
 $ownsKey = $false
+$issuerCleanup = 'NOT_RUN'
 try {
   $now = [DateTimeOffset]::UtcNow
   $padding = [RSASignaturePadding]::Pkcs1
@@ -82,7 +91,6 @@ try {
   $caRequest.CertificateExtensions.Add([X509BasicConstraintsExtension]::new($true, $true, 0, $true))
   $caRequest.CertificateExtensions.Add([X509KeyUsageExtension]::new([X509KeyUsageFlags]::KeyCertSign, $true))
   $issuer = $caRequest.CreateSelfSigned($now.AddMinutes(-5), $now.AddHours(2))
-  $publicIssuer = [X509Certificate2]::new($issuer.RawData)
 
   $request = [CertificateRequest]::new('CN=workshop.example', $leafKey, $algorithm, $padding)
   $names = [SubjectAlternativeNameBuilder]::new()
@@ -95,35 +103,35 @@ try {
   $leaf = $request.Create($issuer, $now.AddMinutes(-5), $now.AddHours(1), [RandomNumberGenerator]::GetBytes(16))
   $leafWithKey = [RSACertificateExtensions]::CopyWithPrivateKey($leaf, $leafKey)
 
-  $store.Open([OpenFlags]::ReadWrite)
-  $thumbprint = $publicIssuer.Thumbprint
+  $store.Open([OpenFlags]::ReadOnly)
+  $thumbprint = $issuer.Thumbprint
   if ($store.Certificates.Find([X509FindType]::FindByThumbprint, $thumbprint, $false).Count) {
     throw 'The generated fixture issuer unexpectedly exists.'
   }
-  $ownsTrust = $true
-  $store.Add($publicIssuer)
-  Confirm-FixtureTls $leafWithKey
-  Write-FixturePem $certPath ($leaf.ExportCertificatePem()) ([ref]$ownsCert)
-  Write-FixturePem $keyPath ($leafKey.ExportPkcs8PrivateKeyPem()) ([ref]$ownsKey)
-  & $Action
-} finally {
-  $cleanupFailed = $false
-  if ($ownsTrust) {
-    try {
-      $store.Remove($publicIssuer)
-      if ($store.Certificates.Find([X509FindType]::FindByThumbprint, $thumbprint, $false).Count) {
-        $cleanupFailed = $true
-      }
-    } catch { $cleanupFailed = $true }
+  $store.Close()
+  Write-FixturePem $issuerPath ($issuer.ExportCertificatePem()) ([ref]$ownsIssuer)
+  $shell = Join-Path $PSHOME 'pwsh.exe'
+  $issuerArgs = @('-NoLogo', '-NoProfile', '-File', (Join-Path $PSScriptRoot 'update-chrome-fixture-issuer.ps1'),
+                  '-IssuerPath', $issuerPath, '-Thumbprint', $thumbprint, '-Operation')
+  Invoke-ChromeQaIssuerScope -File $shell -Arguments $issuerArgs -IssuerCleanupStatus ([ref]$issuerCleanup) -OnTrusted {
+    Confirm-FixtureTls $leafWithKey
+    Write-FixturePem $certPath ($leaf.ExportCertificatePem()) ([ref]$ownsCert)
+    Write-FixturePem $keyPath ($leafKey.ExportPkcs8PrivateKeyPem()) ([ref]$ownsKey)
+    Write-Host '[chrome-qa] fixture_tls complete'
+    & $Action
   }
-  foreach ($owned in @(@{created = $ownsKey; path = $keyPath}, @{created = $ownsCert; path = $certPath})) {
+} finally {
+  $cleanupFailed = $issuerCleanup -ceq 'INCOMPLETE'
+  foreach ($owned in @(@{created = $ownsKey; path = $keyPath}, @{created = $ownsCert; path = $certPath},
+                       @{created = $ownsIssuer; path = $issuerPath})) {
     if ($owned.created) {
       try { Remove-Item -LiteralPath $owned.path -Force } catch { $cleanupFailed = $true }
       if (Test-Path -LiteralPath $owned.path) { $cleanupFailed = $true }
     }
   }
-  foreach ($disposable in @($leafWithKey, $leaf, $publicIssuer, $issuer, $caKey, $leafKey, $store)) {
+  foreach ($disposable in @($leafWithKey, $leaf, $issuer, $caKey, $leafKey, $store)) {
     if ($disposable) { $disposable.Dispose() }
   }
-  if ($cleanupFailed) { throw 'Fixture trust cleanup could not be verified.' }
+  $CleanupStatus.Value = if ($cleanupFailed) { 'INCOMPLETE' } else { 'PASS' }
+  Write-Host "[chrome-qa] fixture_tls_cleanup $($CleanupStatus.Value)"
 }
