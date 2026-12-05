@@ -14,14 +14,16 @@ class InstalledCase(unittest.TestCase):
         self.case = dict(goalTitle="Synthetic baker", query="part-time bakery", sender="sender@example.invalid",
                          recipient="receiver@example.invalid", sourceUrl="https://boards.greenhouse.io/synthetic/jobs/42",
                          subject="application",body="A synthetic letter",documents=["synthetic.pdf","letter.docx"])
-        self.scope = dict(goalId="g",campaignId="c",assessmentId="a",verificationId="v")
+        self.scope = dict(goalId="g",campaignId="c",assessmentId="a",verificationId="v",
+                          candidateTitle="Synthetic baker position")
 
     def test_installed_readback_binds_source_rank_and_mailbox(self):
         status = {"choices":{"goals":[{"id":"g","title":self.case["goalTitle"]}]},
                   "campaigns":[{"campaignId":"c","revision":1,"plan":{"query":self.case["query"],"goalId":"g",
                       "matching":{"criteria":["hours"]},"sourcePolicy":"official_boards_v1","maxRuns":1},
                       "attempts":[{"operationId":"op","leads":[{"sourceUrl":self.case["sourceUrl"]}]}]}]}
-        candidates = {"status":"shortlisted","shortlist":["a"],"candidates":[{"assessmentId":"a","verificationId":"v","sourceUrl":self.case["sourceUrl"]}]}
+        candidates = {"status":"shortlisted","shortlist":["a"],"candidates":[{"assessmentId":"a","verificationId":"v","sourceUrl":self.case["sourceUrl"],
+                      "title":self.scope["candidateTitle"]}]}
         posting={"applicationEmail":{"evidence":{"mailbox":self.case["recipient"]}},"sourceUrl":self.case["sourceUrl"]}
         with patch.object(journey,"campaign",side_effect=[status,candidates,posting]) as cmd:
             self.assertEqual(self.scope,journey.make_binding("cli",self.case))
