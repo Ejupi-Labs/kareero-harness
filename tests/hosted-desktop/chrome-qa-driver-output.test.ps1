@@ -45,8 +45,8 @@ const checks = Object.fromEntries(keys.map(key => [key, 'NOT_RUN']));
 const send = record => writeSync(process.stdout.fd, JSON.stringify(record) + '\n');
 const checkpoint = (check, status, scope = binding) =>
   send({schema:'installed-chrome-reader-checkpoint-v1', check, status, binding:scope});
-const final = evidence =>
-  send({schema:'installed-chrome-reader-v1', sourceRevision, archiveSha256, checks:evidence, binding});
+const receipt = evidence => ({schema:'installed-chrome-reader-v1', sourceRevision, archiveSha256, checks:evidence, binding});
+const final = (evidence, measurements) => send({...receipt(evidence), ...measurements});
 const fail = () => { checks.pairing = 'PASS'; checks.firstRead = 'FAIL'; checks.cleanup = 'PASS'; };
 if (mode === 'final') { fail(); final(checks); }
 if (mode === 'before-cleanup') {
@@ -58,6 +58,7 @@ if (mode === 'invalid-evidence') {
   for (const key of Object.keys(binding)) {
     checkpoint('firstRead','FAIL',{...binding,[key]:'foreign'});
   }
+  checkpoint('firstRead','FAIL',{...binding, Count:Object.keys(binding).length, Keys:Object.keys(binding)});
   checkpoint('extraCheck','FAIL');
   checkpoint('pairing','OTHER');
   final({});
@@ -65,11 +66,30 @@ if (mode === 'invalid-evidence') {
 }
 if (mode === 'empty-map') final({});
 if (mode === 'unknown-status') final({...checks,pairing:'OTHER'});
+if (mode === 'shadow-map') final({...checks, Count:keys.length, Keys:keys, Values:['PASS']});
+if (mode === 'duplicate-check') {
+  const raw = JSON.stringify(receipt(checks)).replace('"pairing":"NOT_RUN"', '"pairing":"FAIL","pairing":"PASS"');
+  writeSync(process.stdout.fd, raw + '\n');
+}
+if (mode === 'nonzero-exit') {
+  checkpoint('pairing','PASS');
+  process.exitCode = 17;
+}
+if (mode === 'measured-exit' || mode === 'measured-stall') {
+  for (const key of keys) checks[key] = 'PASS';
+  final(checks, {
+    browser: {version:'Chrome/151.0.7922.47', architecture:'x64', extra:'synthetic unused field'},
+    companion: {revision:companionRevision, archiveSha256:companionArchiveSha256, archiveVersion:'0.1.0',
+      loadedVersion:'0.1.0', loadedExtensionId:companionExtensionId, extra:'synthetic unused field'},
+    fixtureSha256: {'QA-101':'f'.repeat(64), 'QA-102':'1'.repeat(64), 'QA-999':'9'.repeat(64)},
+    unrelated: 'synthetic unused field',
+  });
+}
 if (mode === 'two-nodes') {
   const first = basename(dirname(process.execPath)) === 'first-node';
   final(Object.fromEntries(keys.map(key => [key, first ? 'PASS' : 'FAIL'])));
 }
-if (['final','before-cleanup','invalid-evidence'].includes(mode)) setTimeout(() => {}, 60_000);
+if (['final','before-cleanup','invalid-evidence','measured-stall'].includes(mode)) setTimeout(() => {}, 60_000);
 '@ | Set-Content -LiteralPath $driver -Encoding utf8NoBOM
 
 try {
@@ -79,6 +99,9 @@ try {
       $result.checks.firstRead -ceq 'FAIL' -and $result.checks.cleanup -ceq 'INCOMPLETE' -and
       @($result.checks.Values | Where-Object { $_ -ceq 'NOT_RUN' }).Count -eq 6 -and
       (Get-ChromeQaOutcome $result 'PASS' 'PASS') -ceq 'FAIL') 'An observed failure was lost on deadline.'
+    foreach ($name in @('companion', 'browser', 'fixtureSha256')) {
+      Assert-QA (!$result.Contains($name)) 'A deadline must leave missing measurements absent.'
+    }
     Write-Output "PASS $case preserves observed checkpoints and FAIL"
   }
   $result = Invoke-ChromeQaDriver -Node $node -Driver $driver -InstalledRoot 'invalid-evidence' @pins -TimeoutMilliseconds 1800
@@ -86,6 +109,41 @@ try {
     @($result.checks.Values | Where-Object { $_ -ceq 'NOT_RUN' }).Count -eq 8 -and
     (Get-ChromeQaOutcome $result 'PASS' 'PASS') -ceq 'INCOMPLETE') 'Invalid or foreign evidence changed a checkpoint.'
   Write-Output 'PASS no usable evidence leaves every measurement NOT_RUN'
+
+  $result = Invoke-ChromeQaDriver -Node $node -Driver $driver -InstalledRoot 'nonzero-exit' @pins -TimeoutMilliseconds 5000
+  $result = ConvertFrom-ChromeQaJson ($result | ConvertTo-Json -Compress -Depth 6)
+  Assert-QA ($result['driverExitCode'] -eq 17 -and $result['reason'] -ceq 'driver_process_failed' -and
+    $result['checks']['pairing'] -ceq 'PASS' -and $result['checks']['cleanup'] -ceq 'INCOMPLETE' -and
+    @($result['checks'].get_Values() | Where-Object { $_ -ceq 'NOT_RUN' }).Length -eq 7 -and
+    (Get-ChromeQaOutcome $result 'PASS' 'PASS') -ceq 'FAIL') 'A process fault must preserve measured checkpoints and fail the replay.'
+  foreach ($name in @('companion', 'browser', 'fixtureSha256')) {
+    Assert-QA (!$result.Contains($name)) 'Measurements without a final receipt must stay absent.'
+  }
+  Write-Output 'PASS exit 17 preserves the checkpoint and fails the replay'
+
+  $normal = Invoke-ChromeQaDriver -Node $node -Driver $driver -InstalledRoot 'measured-exit' @pins -TimeoutMilliseconds 5000
+  $stalled = Invoke-ChromeQaDriver -Node $node -Driver $driver -InstalledRoot 'measured-stall' @pins -TimeoutMilliseconds 1800
+  $expectedMeasurements = @{
+    browser = @{version = 'Chrome/151.0.7922.47'; architecture = 'x64'}
+    companion = @{revision = $pins.CompanionRevision; archiveSha256 = $pins.CompanionArchiveSha256;
+                  archiveVersion = '0.1.0'; loadedVersion = '0.1.0'; loadedExtensionId = $pins.CompanionExtensionId}
+    fixtureSha256 = @{'QA-101' = 'f' * 64; 'QA-102' = '1' * 64}
+  }
+  foreach ($candidate in @($normal, $stalled)) {
+    Assert-QA ($candidate['checks']['firstRead'] -ceq 'PASS' -and !$candidate.Contains('unrelated')) 'The emitted receipt must contain only approved evidence.'
+    foreach ($group in $expectedMeasurements.GetEnumerator()) {
+      $actual = $candidate[$group.Key]
+      Assert-QA ($null -ne $actual -and $actual.get_Count() -eq $group.Value.get_Count()) 'Measurement fields were lost or expanded.'
+      foreach ($field in $group.Value.GetEnumerator()) {
+        Assert-QA ($actual[$field.Key] -ceq $field.Value) 'A measured value changed when constructing the public receipt.'
+      }
+    }
+  }
+  Assert-QA ($normal['checks']['cleanup'] -ceq 'PASS' -and $stalled['checks']['cleanup'] -ceq 'INCOMPLETE' -and
+    $stalled['reason'] -ceq 'driver_timeout' -and
+    (Get-ChromeQaOutcome $normal 'PASS' 'PASS') -ceq 'PASS' -and
+    (Get-ChromeQaOutcome $stalled 'PASS' 'PASS') -ceq 'INCOMPLETE') 'A timeout must leave the cleanup unconfirmed and make the overall result incomplete.'
+  Write-Output 'PASS final receipt measurements match with and without a stall'
 
   $binding = @{
     sourceRevision = $pins.SourceRevision
@@ -100,10 +158,13 @@ try {
   Assert-QA ((Get-ChromeQaOutcome $result 'PASS' 'PASS') -ceq 'FAIL') 'An observed cleanup failure must also take precedence.'
   Write-Output 'PASS an explicit cleanup failure also survives the watchdog'
 
-  foreach ($case in @('empty-map', 'unknown-status')) {
+  foreach ($case in @('empty-map', 'unknown-status', 'shadow-map', 'duplicate-check')) {
     Assert-Rejected { Invoke-ChromeQaDriver -Node $node -Driver $driver -InstalledRoot $case @pins -TimeoutMilliseconds 5000 } `
       'Chrome driver did not produce a valid final receipt.'
   }
+  Assert-Rejected { ConvertFrom-ChromeQaJson '{"schema":"test","measurements":[{"field":"one","\u0066ield":"two"}]}' } `
+    'Chrome receipt has duplicate JSON properties.'
+  Write-Output 'PASS duplicate decoded JSON properties are rejected before conversion'
   $invalidChecks = New-ChromeQaChecks
   $invalidChecks.pairing = 'OTHER'
   $wrongKey = New-ChromeQaChecks

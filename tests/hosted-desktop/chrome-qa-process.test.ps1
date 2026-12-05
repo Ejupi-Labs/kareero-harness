@@ -103,8 +103,8 @@ try {
     !(Test-Path -LiteralPath $state) -and (Test-Path -LiteralPath $witness)) 'The isolated driver must time out and allow issuer cleanup.'
   Write-Output 'PASS driver watchdog still allows issuer cleanup'
 
-  $startup = New-ChromeQaTimeoutReceipt ('a' * 40) ('b' * 64) 'setup_timeout'
-  $driver = New-ChromeQaTimeoutReceipt ('a' * 40) ('b' * 64) 'driver_timeout'
+  $startup = New-ChromeQaReceipt ('a' * 40) ('b' * 64) 'setup_timeout'
+  $driver = New-ChromeQaReceipt ('a' * 40) ('b' * 64) 'driver_timeout'
   Assert-QA ($startup.checks.Count -eq 9 -and @($startup.checks.Values | Where-Object { $_ -cne 'NOT_RUN' }).Count -eq 0) 'No browser checks ran before a Setup timeout.'
   Assert-QA ($driver.checks.cleanup -ceq 'INCOMPLETE' -and
     @($driver.checks.Values | Where-Object { $_ -ceq 'NOT_RUN' }).Count -eq 8 -and !$driver.ContainsKey('companion')) 'A lost driver receipt cannot confirm checks or identity.'

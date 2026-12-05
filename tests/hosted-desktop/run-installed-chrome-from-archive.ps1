@@ -145,12 +145,12 @@ try {
         & (Join-Path $PSScriptRoot 'installed-chrome-reader.ps1') @browserArgs
       }
     }
-  $browser = $browserOutput | ConvertFrom-Json -AsHashtable -NoEnumerate
+  $browser = ConvertFrom-ChromeQaJson $browserOutput
 } catch [TimeoutException] {
   $reason = $_.Exception.Message
   if ($reason -cnotin @('setup_timeout', 'fixture_trust_add_timeout', 'fixture_tls_timeout',
                        'seeder_verification_timeout')) { throw }
-  $browser = New-ChromeQaTimeoutReceipt $SourceRevision $archiveSha $reason
+  $browser = New-ChromeQaReceipt $SourceRevision $archiveSha $reason
 }
 if ($browser -isnot [System.Collections.IDictionary] -or $browser.schema -cne 'installed-chrome-reader-v1' -or
     $browser.sourceRevision -cne $SourceRevision -or
