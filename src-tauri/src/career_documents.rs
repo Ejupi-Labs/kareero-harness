@@ -18,6 +18,7 @@ use uuid::{Uuid, Variant};
 
 const APP: i64 = 0x4b444f43;
 const SCHEMA: &str = "CREATE TABLE document_versions(operation TEXT PRIMARY KEY NOT NULL,token TEXT NOT NULL,version_id TEXT NOT NULL UNIQUE,filename TEXT NOT NULL,format TEXT NOT NULL,interpretation TEXT NOT NULL,digest TEXT NOT NULL,byte_length INTEGER NOT NULL,bytes BLOB NOT NULL,duplicate_of TEXT,parent_version_id TEXT) STRICT";
+const ORIGIN_SCHEMA: &str = "CREATE TABLE document_origins(version_id TEXT PRIMARY KEY NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('provided','generated')),review_operation TEXT,review_digest TEXT,CHECK((kind='provided' AND review_operation IS NULL AND review_digest IS NULL) OR (kind='generated' AND review_operation IS NOT NULL AND review_digest IS NOT NULL))) STRICT";
 const DOCUMENT_LIMIT: usize = 16 * 1024 * 1024;
 const TEXT_LIMIT: usize = 256 * 1024;
 const MEMBER_LIMIT: usize = 32;
@@ -47,6 +48,17 @@ type CheckedRow = (
     Option<String>,
     Option<String>,
 );
+
+struct ImportOptions<'a> {
+    inspection: &'a InspectedDocument,
+    token: &'a str,
+    expected_digest: &'a str,
+    interpretation: &'a str,
+    parent_version_id: Option<&'a str>,
+    operation: &'a str,
+    review_digest: Option<&'a str>,
+    interrupt: bool,
+}
 
 fn refused() -> VacancyError {
     VacancyError::new("document_invalid")
@@ -93,6 +105,59 @@ fn duplicate_matches(
     duplicate: &str,
 ) -> Result<bool, VacancyError> {
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM document_versions a JOIN document_versions b ON b.version_id=? WHERE a.version_id=? AND a.digest=b.digest AND a.byte_length=b.byte_length AND a.bytes=b.bytes)", params![duplicate, id], |r| r.get(0))?)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DocumentOrigin {
+    Provided,
+    Generated {
+        review_operation: String,
+        review_digest: String,
+    },
+}
+
+fn origin(
+    db: &rusqlite::Connection,
+    version_id: &str,
+    operation: &str,
+) -> Result<DocumentOrigin, VacancyError> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version == 1 {
+        return Ok(DocumentOrigin::Provided);
+    }
+    if version != 2 {
+        return Err(VacancyError::store());
+    }
+    let row:Option<(String,Option<String>,Option<String>)>=db.query_row("SELECT kind,review_operation,review_digest FROM document_origins WHERE version_id=? AND length(CAST(kind AS BLOB))<=9 AND (review_operation IS NULL OR length(CAST(review_operation AS BLOB))<=36) AND (review_digest IS NULL OR length(CAST(review_digest AS BLOB))<=64)",[version_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+    match row {
+        Some((kind, None, None)) if kind == "provided" => Ok(DocumentOrigin::Provided),
+        Some((kind, Some(review_operation), Some(review_digest)))
+            if kind == "generated"
+                && review_operation == operation
+                && valid_uuid(&review_operation)
+                && valid_digest(&review_digest) =>
+        {
+            Ok(DocumentOrigin::Generated {
+                review_operation,
+                review_digest,
+            })
+        }
+        _ => Err(conflict()),
+    }
+}
+fn origin_for_version(
+    db: &rusqlite::Connection,
+    version_id: &str,
+) -> Result<DocumentOrigin, VacancyError> {
+    let operation: Option<String> = db.query_row(
+        "SELECT operation FROM document_versions WHERE version_id=? AND length(CAST(operation AS BLOB))<=36",
+        [version_id], |r| r.get(0)
+    ).optional()?;
+    let operation = operation.ok_or_else(conflict)?;
+    if !valid_uuid(&operation) {
+        return Err(conflict());
+    }
+    origin(db, version_id, &operation)
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -280,7 +345,17 @@ impl DocumentStore {
                     |r| r.get(0),
                 )
                 .optional()?;
-            if (app, version, count) != (APP, 1, 1) || schema.as_deref() != Some(SCHEMA) {
+            let origin_schema: Option<String> = tx
+                .query_row(
+                    "SELECT sql FROM sqlite_schema WHERE name='document_origins'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let valid = ((app, version, count) == (APP, 1, 1) && origin_schema.is_none())
+                || ((app, version, count) == (APP, 2, 2)
+                    && origin_schema.as_deref() == Some(ORIGIN_SCHEMA));
+            if !valid || schema.as_deref() != Some(SCHEMA) {
                 return Err(VacancyError::store());
             }
         }
@@ -303,6 +378,9 @@ impl DocumentStore {
             return Ok(None);
         };
         let found: Option<(String, String)> = bound.db.query_row("SELECT version_id,filename FROM document_versions WHERE digest=? AND byte_length=? AND bytes=? ORDER BY rowid LIMIT 1", params![inspection.metadata.content_digest, inspection.bytes.len() as u32, inspection.bytes], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        if let Some((id, _)) = &found {
+            origin_for_version(&bound.db, id)?;
+        }
         bound.recheck()?;
         match found {
             None => Ok(None),
@@ -326,6 +404,48 @@ impl DocumentStore {
         parent_version_id: Option<&str>,
         operation: &str,
     ) -> Result<StoredDocument, VacancyError> {
+        self.import_inner(ImportOptions {
+            inspection,
+            token,
+            expected_digest,
+            interpretation,
+            parent_version_id,
+            operation,
+            review_digest: None,
+            interrupt: false,
+        })
+    }
+    /// Generated bytes and the exact reviewed origin are admitted atomically.
+    pub(crate) fn import_generated(
+        &self,
+        inspection: &InspectedDocument,
+        token: &str,
+        expected_digest: &str,
+        operation: &str,
+        review_digest: &str,
+    ) -> Result<StoredDocument, VacancyError> {
+        self.import_inner(ImportOptions {
+            inspection,
+            token,
+            expected_digest,
+            interpretation: "document",
+            parent_version_id: None,
+            operation,
+            review_digest: Some(review_digest),
+            interrupt: false,
+        })
+    }
+    fn import_inner(&self, input: ImportOptions<'_>) -> Result<StoredDocument, VacancyError> {
+        let ImportOptions {
+            inspection,
+            token,
+            expected_digest,
+            interpretation,
+            parent_version_id,
+            operation,
+            review_digest,
+            interrupt,
+        } = input;
         if !valid_uuid(operation)
             || token != inspection.metadata.token
             || expected_digest != inspection.metadata.content_digest
@@ -333,6 +453,12 @@ impl DocumentStore {
             || inspection.bytes.len() != inspection.metadata.byte_length
             || parent_version_id.is_some_and(|id| !valid_uuid(id))
             || !valid_interpretation(&inspection.metadata.format, interpretation)
+            || review_digest.is_some_and(|value| {
+                !valid_digest(value)
+                    || inspection.metadata.format != "docx"
+                    || interpretation != "document"
+                    || parent_version_id.is_some()
+            })
         {
             return Err(refused());
         }
@@ -356,6 +482,13 @@ impl DocumentStore {
             parent,
         )) = existing
         {
+            let expected_origin = match review_digest {
+                Some(value) => DocumentOrigin::Generated {
+                    review_operation: operation.to_owned(),
+                    review_digest: value.to_owned(),
+                },
+                None => DocumentOrigin::Provided,
+            };
             if old_token != token
                 || filename != inspection.metadata.filename
                 || format != inspection.metadata.format
@@ -364,6 +497,7 @@ impl DocumentStore {
                 || length as usize != bytes.len()
                 || bytes != inspection.bytes
                 || parent.as_deref() != parent_version_id
+                || origin(&tx, &id, operation)? != expected_origin
             {
                 return Err(conflict());
             }
@@ -391,10 +525,14 @@ impl DocumentStore {
             if !eligible {
                 return Err(conflict());
             }
+            origin_for_version(&tx, parent)?;
         }
         let duplicate_of: Option<String> = tx.query_row("SELECT version_id FROM document_versions WHERE digest=? AND byte_length=? AND bytes=? ORDER BY rowid LIMIT 1", params![expected_digest, inspection.bytes.len() as u32, inspection.bytes], |r| r.get(0)).optional()?;
         if duplicate_of.as_deref().is_some_and(|id| !valid_uuid(id)) {
             return Err(conflict());
+        }
+        if let Some(id) = &duplicate_of {
+            origin_for_version(&tx, id)?;
         }
         let result = StoredDocument {
             file_version_id: Uuid::new_v4().to_string(),
@@ -406,8 +544,23 @@ impl DocumentStore {
             duplicate_of,
             parent_version_id: parent_version_id.map(str::to_owned),
         };
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if review_digest.is_some() && version == 1 {
+            tx.execute(ORIGIN_SCHEMA, [])?;
+            tx.execute("INSERT INTO document_origins(version_id,kind) SELECT version_id,'provided' FROM document_versions", [])?;
+            tx.pragma_update(None, "user_version", 2)?;
+        }
         tx.execute("INSERT INTO document_versions(operation,token,version_id,filename,format,interpretation,digest,byte_length,bytes,duplicate_of,parent_version_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             params![operation, token, result.file_version_id, result.filename, result.format, result.interpretation, result.content_digest, result.byte_length, inspection.bytes, result.duplicate_of, result.parent_version_id])?;
+        if version == 2 || review_digest.is_some() {
+            match review_digest {
+                Some(value) => tx.execute("INSERT INTO document_origins(version_id,kind,review_operation,review_digest) VALUES(?,'generated',?,?)", params![result.file_version_id, operation, value])?,
+                None => tx.execute("INSERT INTO document_origins(version_id,kind) VALUES(?,'provided')", [&result.file_version_id])?,
+            };
+        }
+        if interrupt {
+            return Err(VacancyError::store());
+        }
         career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)?;
         tx.commit()?;
         bound.recheck()?;
@@ -475,6 +628,7 @@ impl DocumentStore {
         {
             return Err(conflict());
         }
+        origin(&bound.db, &id, operation)?;
         bound.recheck()?;
         Ok(Some(StoredDocument {
             file_version_id: id,
@@ -515,7 +669,7 @@ impl DocumentStore {
             ),
             None => None,
         };
-        let mut stmt = bound.db.prepare("SELECT version_id,filename,format,interpretation,digest,byte_length,duplicate_of,length(bytes),parent_version_id FROM document_versions WHERE (?1 IS NULL OR rowid < ?1) ORDER BY rowid DESC LIMIT 101")?;
+        let mut stmt = bound.db.prepare("SELECT version_id,filename,format,interpretation,digest,byte_length,duplicate_of,length(bytes),parent_version_id,operation FROM document_versions WHERE (?1 IS NULL OR rowid < ?1) ORDER BY rowid DESC LIMIT 101")?;
         let mut rows = stmt.query([boundary])?;
         let mut documents = Vec::new();
         while let Some(row) = rows.next()? {
@@ -530,6 +684,7 @@ impl DocumentStore {
                 parent_version_id: row.get(8)?,
             };
             let actual: u32 = row.get(7)?;
+            let operation: String = row.get(9)?;
             if !valid_uuid(&entry.file_version_id)
                 || !valid_filename(&entry.filename)
                 || !valid_digest(&entry.content_digest)
@@ -548,9 +703,11 @@ impl DocumentStore {
                     .as_deref()
                     .is_some_and(|id| !valid_uuid(id) || id == entry.file_version_id)
                 || !valid_interpretation(&entry.format, &entry.interpretation)
+                || !valid_uuid(&operation)
             {
                 return Err(conflict());
             }
+            origin(&bound.db, &entry.file_version_id, &operation)?;
             if let Some(duplicate) = &entry.duplicate_of {
                 let equal = duplicate_matches(&bound.db, &entry.file_version_id, duplicate)?;
                 if !equal {
@@ -614,8 +771,70 @@ impl DocumentStore {
         {
             return Err(conflict());
         }
+        if origin_for_version(&bound.db, file_version_id)? != DocumentOrigin::Provided {
+            return Err(conflict());
+        }
         bound.recheck()?;
         Ok((filename, bytes))
+    }
+    /// Return the exact retained narrative only to a native review owner.
+    pub(crate) fn read_narrative_source(
+        &self,
+        file_version_id: &str,
+        content_digest: &str,
+    ) -> Result<String, VacancyError> {
+        if !valid_uuid(file_version_id) || !valid_digest(content_digest) {
+            return Err(refused());
+        }
+        let bound = self.connection(false)?.ok_or_else(VacancyError::store)?;
+        let row: Option<(String, u32, Vec<u8>)> = bound.db.query_row(
+            "SELECT digest,byte_length,bytes FROM document_versions WHERE version_id=? AND format IN ('text','markdown') AND interpretation='narrative' AND length(bytes)<=? AND length(CAST(digest AS BLOB))<=64",
+            params![file_version_id, TEXT_LIMIT as u32],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()?;
+        let (stored_digest, length, bytes) = row.ok_or_else(conflict)?;
+        if stored_digest != content_digest
+            || length as usize != bytes.len()
+            || digest(&bytes) != stored_digest
+            || bytes.contains(&0)
+        {
+            return Err(conflict());
+        }
+        if origin_for_version(&bound.db, file_version_id)? != DocumentOrigin::Provided {
+            return Err(conflict());
+        }
+        let text = String::from_utf8(bytes).map_err(|_| conflict())?;
+        bound.recheck()?;
+        Ok(text)
+    }
+
+    /// Resolve a retained document's import operation only after checking its exact bytes.
+    pub(crate) fn document_operation(
+        &self,
+        file_version_id: &str,
+        content_digest: &str,
+    ) -> Result<(String, DocumentOrigin), VacancyError> {
+        if !valid_uuid(file_version_id) || !valid_digest(content_digest) {
+            return Err(refused());
+        }
+        let bound = self.connection(false)?.ok_or_else(VacancyError::store)?;
+        let row: Option<(String,String,String,u32,Vec<u8>)>=bound.db.query_row(
+            "SELECT operation,filename,digest,byte_length,bytes FROM document_versions WHERE version_id=? AND format IN ('pdf','docx') AND interpretation='document' AND length(bytes)<=? AND length(CAST(operation AS BLOB))<=36 AND length(CAST(filename AS BLOB))<=255 AND length(CAST(digest AS BLOB))<=64",
+            params![file_version_id,DOCUMENT_LIMIT as u32],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
+        ).optional()?;
+        let (operation, filename, digest_value, length, bytes) = row.ok_or_else(conflict)?;
+        if !valid_uuid(&operation)
+            || !valid_filename(&filename)
+            || digest_value != content_digest
+            || length as usize != bytes.len()
+            || digest(&bytes) != digest_value
+        {
+            return Err(conflict());
+        }
+        let document_origin = origin(&bound.db, file_version_id, &operation)?;
+        bound.recheck()?;
+        Ok((operation, document_origin))
     }
     /// The caller must first authorize the exact manifest against its own native stores.
     pub fn read_verified_members(
@@ -641,13 +860,14 @@ impl DocumentStore {
         let mut verified = Vec::with_capacity(members.len());
         let mut total = 0usize;
         for member in members {
-            let row: Option<(String,String,u32,Vec<u8>)> = tx.query_row("SELECT filename,digest,byte_length,bytes FROM document_versions WHERE version_id=? AND length(bytes)<=? AND interpretation='document' AND format IN ('pdf','docx')", params![member.file_version_id, DOCUMENT_LIMIT as u32], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
-            let (name, expected, length, bytes) = row.ok_or_else(conflict)?;
+            let row: Option<(String,String,u32,Vec<u8>,String)> = tx.query_row("SELECT filename,digest,byte_length,bytes,operation FROM document_versions WHERE version_id=? AND length(bytes)<=? AND interpretation='document' AND format IN ('pdf','docx')", params![member.file_version_id, DOCUMENT_LIMIT as u32], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
+            let (name, expected, length, bytes, operation) = row.ok_or_else(conflict)?;
             if name != member.filename
                 || expected != member.content_digest
                 || length as usize != bytes.len()
                 || length as usize > DOCUMENT_LIMIT
                 || digest(&bytes) != expected
+                || !valid_uuid(&operation)
             {
                 return Err(conflict());
             }
@@ -658,6 +878,7 @@ impl DocumentStore {
             verified.push(VerifiedMember {
                 member: member.clone(),
                 bytes,
+                origin: origin(&tx, &member.file_version_id, &operation)?,
             });
         }
         tx.commit()?;
@@ -674,6 +895,7 @@ pub struct DocumentMember {
 pub struct VerifiedMember {
     pub member: DocumentMember,
     pub bytes: Vec<u8>,
+    pub(crate) origin: DocumentOrigin,
 }
 
 #[cfg(test)]
@@ -708,6 +930,109 @@ mod tests {
             filename: item.filename.clone(),
             content_digest: item.content_digest.clone(),
         }
+    }
+    #[test]
+    fn generated_origin_and_v1_migration_are_atomic_and_missing_marker_refuses_use() {
+        use crate::application_packet::{Paragraph, ParagraphStyle};
+        let (dir, store) = setup();
+        let first = import(&store, "first.pdf", b"%PDF-1.7\nfirst synthetic");
+        let second = import(&store, "second.pdf", b"%PDF-1.7\nsecond synthetic");
+        let bytes = crate::packet_export::doc_bytes(&[Paragraph {
+            style: ParagraphStyle::Body,
+            text: "Synthetic reviewed material".to_owned(),
+        }])
+        .unwrap();
+        let inspected = inspect("letter.docx", bytes.clone()).unwrap();
+        let operation = Uuid::new_v4().to_string();
+        let review_digest = "a".repeat(64);
+        assert!(
+            store
+                .import_inner(ImportOptions {
+                    inspection: &inspected,
+                    token: &inspected.metadata.token,
+                    expected_digest: &inspected.metadata.content_digest,
+                    interpretation: "document",
+                    parent_version_id: None,
+                    operation: &operation,
+                    review_digest: Some(&review_digest),
+                    interrupt: true,
+                })
+                .is_err()
+        );
+        let path = dir.path().join("career-documents.sqlite3");
+        {
+            let db = rusqlite::Connection::open(&path).unwrap();
+            let version: i64 = db
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            let count: i64 = db
+                .query_row("SELECT count(*) FROM document_versions", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!((version, count), (1, 2));
+        }
+        assert_eq!(
+            store
+                .read_verified_members(&[member(&first), member(&second)])
+                .unwrap()
+                .len(),
+            2
+        );
+        let saved = store
+            .import_generated(
+                &inspected,
+                &inspected.metadata.token,
+                &inspected.metadata.content_digest,
+                &operation,
+                &review_digest,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .import_generated(
+                    &inspected,
+                    &inspected.metadata.token,
+                    &inspected.metadata.content_digest,
+                    &operation,
+                    &review_digest
+                )
+                .unwrap(),
+            saved
+        );
+        assert!(
+            store
+                .import(
+                    &inspected,
+                    &inspected.metadata.token,
+                    &inspected.metadata.content_digest,
+                    "document",
+                    None,
+                    &operation
+                )
+                .is_err()
+        );
+        let read = store
+            .read_verified_members(&[member(&first), member(&second), member(&saved)])
+            .unwrap();
+        assert_eq!(read[0].bytes, b"%PDF-1.7\nfirst synthetic");
+        assert_eq!(read[1].bytes, b"%PDF-1.7\nsecond synthetic");
+        assert_eq!(read[2].bytes, bytes);
+        assert_eq!(
+            read[2].origin,
+            DocumentOrigin::Generated {
+                review_operation: operation,
+                review_digest
+            }
+        );
+        {
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.execute(
+                "DELETE FROM document_origins WHERE version_id=?",
+                [&saved.file_version_id],
+            )
+            .unwrap();
+        }
+        assert!(store.read_verified_members(&[member(&saved)]).is_err());
+        assert!(store.list_documents(None).is_err());
     }
     #[test]
     fn inspection_refuses_unsupported_and_does_not_create_storage() {
@@ -959,9 +1284,25 @@ mod tests {
             Some(first.file_version_id.as_str())
         );
         let list = store.list_documents(None).unwrap();
-        assert_eq!(list.documents, vec![second, first.clone()]);
+        assert_eq!(list.documents, vec![second.clone(), first.clone()]);
         assert!(list.next_before.is_none());
         assert!(store.read_verified_members(&[member(&first)]).is_err());
+        assert_eq!(
+            store
+                .read_narrative_source(&first.file_version_id, &first.content_digest)
+                .unwrap(),
+            "Synthetic experience"
+        );
+        assert!(
+            store
+                .read_narrative_source(&second.file_version_id, &second.content_digest)
+                .is_err()
+        );
+        assert!(
+            store
+                .read_narrative_source(&first.file_version_id, &"0".repeat(64))
+                .is_err()
+        );
     }
     #[test]
     fn parent_is_explicit_scoped_and_part_of_idempotent_request() {

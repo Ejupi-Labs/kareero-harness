@@ -193,6 +193,38 @@ impl ProfileFactStore {
         Ok(snapshot)
     }
 
+    /// Keep a SQLite read snapshot alive for the whole supplied operation.
+    /// Callers must not open another connection to this database inside the callback.
+    pub(crate) fn with_stable_facts<T, E>(
+        &self,
+        action: impl FnOnce(&[ProfileFact]) -> Result<T, E>,
+        map_error: impl Fn(ProfileError) -> E,
+    ) -> Result<T, E> {
+        let Some(mut db) = self.connection(false).map_err(&map_error)? else {
+            return action(&[]);
+        };
+        let tx = db.transaction().map_err(|_| map_error(unavailable()))?;
+        let version: i64 = tx
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|_| map_error(unavailable()))?;
+        let snapshot = if version == 0 && pristine(&tx).map_err(&map_error)? {
+            let check: String = tx
+                .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
+                .map_err(|_| map_error(unavailable()))?;
+            if check != "ok" {
+                return Err(map_error(unavailable()));
+            }
+            Snapshot::default()
+        } else {
+            validate_schema(&tx).map_err(&map_error)?;
+            read_snapshot(&tx).map_err(&map_error)?
+        };
+        let facts: Vec<_> = snapshot.facts.into_values().collect();
+        let result = action(&facts);
+        tx.rollback().map_err(|_| map_error(unavailable()))?;
+        result
+    }
+
     pub fn list(&self) -> Result<Vec<ProfileFact>, ProfileError> {
         let mut facts: Vec<_> = self.snapshot()?.facts.into_values().collect();
         facts.sort_by(|a, b| {
@@ -658,6 +690,51 @@ mod tests {
             _ => panic!("expected committed"),
         }
     }
+    #[test]
+    fn guarded_snapshot_child() {
+        let Some(root) = std::env::var_os("KAREERO_FACT_GUARD_ROOT") else {
+            return;
+        };
+        let store = ProfileFactStore::new(root);
+        assert!(
+            store
+                .confirm(edit(B, A, A, "Concurrent replacement"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn guarded_snapshot_blocks_another_process_until_callback_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileFactStore::new(dir.path());
+        store.confirm(create(A, "project")).unwrap();
+        store
+            .with_stable_facts(
+                |facts| {
+                    assert_eq!(facts.len(), 1);
+                    assert_eq!(facts[0].revision, A);
+                    let child = std::process::Command::new(std::env::current_exe().unwrap())
+                        .args([
+                            "--exact",
+                            "profile_fact_store::tests::guarded_snapshot_child",
+                            "--nocapture",
+                        ])
+                        .env("KAREERO_FACT_GUARD_ROOT", dir.path())
+                        .output()
+                        .unwrap();
+                    assert!(child.status.success());
+                    assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+                    Ok::<_, ProfileError>(())
+                },
+                |e| e,
+            )
+            .unwrap();
+        assert!(matches!(
+            store.confirm(edit(B, A, A, "After release")).unwrap(),
+            ConfirmationResult::Committed { .. }
+        ));
+    }
+
     #[test]
     fn absent_reads_do_not_create_and_independent_facts_survive_reopen() {
         let dir = tempfile::tempdir().unwrap();

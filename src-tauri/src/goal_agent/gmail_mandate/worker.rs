@@ -1,4 +1,5 @@
 use super::*;
+use crate::goal_agent::material_claim::MaterialClaim;
 use crate::goal_agent::{
     delivery::{Envelope, MailAttachment, MailResult},
     history::{self, SubmissionChannel},
@@ -74,6 +75,7 @@ pub(crate) struct Admission {
 pub(crate) type ClaimResult = std::result::Result<Admission, AgentError>;
 
 struct Payload {
+    material_claim: MaterialClaim,
     source: EvidenceSource,
     selection: crate::vacancy_assessment::Selection,
     packet_digest: String,
@@ -238,6 +240,7 @@ impl Ready {
             &member,
         )
         .map_err(|_| AgentError::new("stale_packet"))?;
+        let material_claim = MaterialClaim::from_files(root, &files)?;
         let file = files
             .pop()
             .filter(|file| file.bytes.len() == review.document_bytes)
@@ -254,6 +257,7 @@ impl Ready {
             return Err(AgentError::new("unsupported_mail_attachments"));
         }
         Ok(Payload {
+            material_claim,
             source: source_ref,
             selection: adopted.selection,
             packet_digest,
@@ -300,7 +304,7 @@ impl Ready {
         clock: &impl Fn() -> i64,
     ) -> ClaimResult {
         campaign::with_application_claim(root, || {
-            Store::new(root).write_history(|tx| {
+            Store::new(root).write_history_with_materials(|tx, materials| {
                 let mut active = load(tx, &self.mandate.id)?;
                 let at = clock();
                 if active != self.mandate || !due(&active, at) {
@@ -376,6 +380,7 @@ impl Ready {
                     }
                     Err(error) => return Err(error),
                 }
+                *materials = payload.material_claim;
                 let envelope = Envelope {
                     account,
                     attempt_id: attempt_id.clone(),
@@ -1048,6 +1053,7 @@ pub(crate) mod tests {
                 subject: "Individual bakery application",
                 body: "Please review my CV.",
                 campaign_packet: Some(&email),
+                panta_packet: None,
             },
         )
         .unwrap();

@@ -74,12 +74,57 @@ impl Operation {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Binding {
-    campaign_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    campaign_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    panta_context_id: Option<Uuid>,
     assessment_id: Uuid,
     eligibility: Value,
     selection: Selection,
     source: EvidenceSource,
     members: Vec<Member>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scope {
+    Campaign(Uuid),
+    Panta { goal: Uuid, context: Uuid },
+}
+impl Scope {
+    pub(crate) fn from_ids(
+        campaign: Option<Uuid>,
+        panta: Option<Uuid>,
+        selection: &Selection,
+    ) -> Option<Self> {
+        match (campaign, panta) {
+            (Some(id), None) => Some(Self::Campaign(id)),
+            (None, Some(context)) => Some(Self::Panta {
+                goal: Uuid::parse_str(&selection.goal_id).ok()?,
+                context,
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl Binding {
+    fn scope(&self) -> Result<Scope, Error> {
+        Scope::from_ids(self.campaign_id, self.panta_context_id, &self.selection)
+            .ok_or(Error::StoreUnavailable)
+    }
+}
+pub(crate) fn with_scope<T>(
+    root: &Path,
+    scope: Scope,
+    assessment: Uuid,
+    callback: impl FnOnce(&Eligibility, &OfficialObservation) -> Result<T, Error>,
+) -> Result<T, Error> {
+    match scope {
+        Scope::Campaign(id) => campaign::with_eligible_vacancy(root, id, assessment, callback),
+        Scope::Panta { goal, context } => {
+            campaign::with_eligible_panta(root, goal, context, assessment, callback)
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -98,7 +143,21 @@ pub(crate) enum State {
 impl Receipt {
     pub(crate) fn belongs_to(&self, goal_id: Uuid, campaign_id: Uuid, assessment_id: Uuid) -> bool {
         self.state == State::Saved
-            && self.binding.campaign_id == campaign_id
+            && self.binding.campaign_id == Some(campaign_id)
+            && self.binding.panta_context_id.is_none()
+            && self.binding.assessment_id == assessment_id
+            && self.selection().goal_id == goal_id.to_string()
+    }
+
+    pub(crate) fn belongs_to_panta(
+        &self,
+        goal_id: Uuid,
+        context_id: Uuid,
+        assessment_id: Uuid,
+    ) -> bool {
+        self.state == State::Saved
+            && self.binding.campaign_id.is_none()
+            && self.binding.panta_context_id == Some(context_id)
             && self.binding.assessment_id == assessment_id
             && self.selection().goal_id == goal_id.to_string()
     }
@@ -125,35 +184,81 @@ fn digest(binding: &Binding) -> Result<String, Error> {
 
 fn current_binding(
     root: &Path,
-    campaign_id: Uuid,
+    scope: Scope,
     eligibility: &Eligibility,
     observation: &OfficialObservation,
     selection: &Selection,
     members: &[Member],
+    facts: &[crate::profile_facts::ProfileFact],
 ) -> Result<Binding, Error> {
     read_binding(
         root,
-        campaign_id,
+        scope,
         eligibility,
         observation,
         selection,
         members,
+        facts,
     )
     .map(|(binding, _)| binding)
 }
 
 fn read_binding(
     root: &Path,
-    campaign_id: Uuid,
+    scope: Scope,
     eligibility: &Eligibility,
     observation: &OfficialObservation,
     selection: &Selection,
     members: &[Member],
+    facts: &[crate::profile_facts::ProfileFact],
 ) -> Result<(Binding, Vec<VerifiedMember>), Error> {
+    if members.is_empty() || members.len() > 32 {
+        return Err(Error::ReviewUnavailable);
+    }
+    let source = selection_source(root, eligibility, observation, selection)?;
+    let references: Vec<_> = members.iter().map(Member::document).collect();
+    let verified = DocumentStore::new(root)
+        .read_verified_members(&references)
+        .map_err(|_| Error::ReviewUnavailable)?;
+    if members.len() != verified.len() {
+        return Err(Error::ReviewUnavailable);
+    }
+    for pair in members.iter().zip(&verified) {
+        crate::campaign_materials::verify_for_packet(
+            root,
+            scope,
+            eligibility,
+            observation,
+            selection,
+            pair,
+            facts,
+        )?;
+    }
+    let (campaign_id, panta_context_id) = match scope {
+        Scope::Campaign(id) => (Some(id), None),
+        Scope::Panta { context, .. } => (None, Some(context)),
+    };
+    let binding = Binding {
+        campaign_id,
+        panta_context_id,
+        assessment_id: eligibility.assessment_id,
+        eligibility: serde_json::to_value(eligibility).map_err(|_| Error::StoreUnavailable)?,
+        selection: selection.clone(),
+        source,
+        members: members.to_vec(),
+    };
+    Ok((binding, verified))
+}
+
+/// Resolve the adopted selection against the exact currently eligible observation.
+pub(crate) fn selection_source(
+    root: &Path,
+    eligibility: &Eligibility,
+    observation: &OfficialObservation,
+    selection: &Selection,
+) -> Result<EvidenceSource, Error> {
     if selection.goal_id != eligibility.goal_id.to_string()
         || eligibility.vacancy_source_identity != observation.identity
-        || members.is_empty()
-        || members.len() > 32
     {
         return Err(Error::ReviewUnavailable);
     }
@@ -180,19 +285,47 @@ fn read_binding(
     if choice.selection != *selection || choice.source.official_source.as_ref() != Some(&expected) {
         return Err(Error::ReviewUnavailable);
     }
-    let references: Vec<_> = members.iter().map(Member::document).collect();
-    let verified = DocumentStore::new(root)
-        .read_verified_members(&references)
+    Ok(choice.source.clone())
+}
+
+fn with_packet_facts<T>(
+    root: &Path,
+    members: &[Member],
+    action: impl FnOnce(&[crate::profile_facts::ProfileFact]) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let refs: Vec<_> = members.iter().map(Member::document).collect();
+    let files = DocumentStore::new(root)
+        .read_verified_members(&refs)
         .map_err(|_| Error::ReviewUnavailable)?;
-    let binding = Binding {
-        campaign_id,
-        assessment_id: eligibility.assessment_id,
-        eligibility: serde_json::to_value(eligibility).map_err(|_| Error::StoreUnavailable)?,
-        selection: selection.clone(),
-        source: choice.source.clone(),
-        members: members.to_vec(),
-    };
-    Ok((binding, verified))
+    if files.iter().any(|file| {
+        matches!(
+            file.origin,
+            crate::career_documents::DocumentOrigin::Generated { .. }
+        )
+    }) {
+        crate::profile_fact_store::ProfileFactStore::new(root)
+            .with_stable_facts(action, |_| Error::StoreUnavailable)
+    } else {
+        action(&[])
+    }
+}
+
+fn with_material_scope<T>(
+    root: &Path,
+    scope: Scope,
+    assessment: Uuid,
+    members: &[Member],
+    action: impl FnOnce(
+        &Eligibility,
+        &OfficialObservation,
+        &[crate::profile_facts::ProfileFact],
+    ) -> Result<T, Error>,
+) -> Result<T, Error> {
+    with_scope(root, scope, assessment, |eligibility, observation| {
+        with_packet_facts(root, members, |facts| {
+            action(eligibility, observation, facts)
+        })
+    })
 }
 
 /// Bind the separately approved class's exact materials to this native selection.
@@ -204,14 +337,18 @@ pub(crate) fn bind_delegated(
     selection: &Selection,
     member: &Member,
 ) -> Result<(EvidenceSource, String, Vec<VerifiedMember>), Error> {
-    let (binding, files) = read_binding(
-        root,
-        campaign_id,
-        eligibility,
-        observation,
-        selection,
-        std::slice::from_ref(member),
-    )?;
+    let members = std::slice::from_ref(member);
+    let (binding, files) = with_packet_facts(root, members, |facts| {
+        read_binding(
+            root,
+            Scope::Campaign(campaign_id),
+            eligibility,
+            observation,
+            selection,
+            members,
+            facts,
+        )
+    })?;
     let packet_digest = digest(&binding)?;
     Ok((binding.source, packet_digest, files))
 }
@@ -274,6 +411,7 @@ fn lookup(db: &rusqlite::Connection, operation: &Operation) -> Result<Option<Rec
     }
     let binding: Binding = serde_json::from_str(&record.ok_or(Error::StoreUnavailable)?)
         .map_err(|_| Error::StoreUnavailable)?;
+    let _ = binding.scope()?;
     let state = match state.as_str() {
         "reviewed" => State::Reviewed,
         "saved" => State::Saved,
@@ -418,18 +556,58 @@ impl Reviews {
         selection: &Selection,
         members: &[Member],
     ) -> Result<Receipt, Error> {
-        let receipt = campaign::with_eligible_vacancy(
+        self.review_scope(
             root,
-            campaign_id,
+            Scope::Campaign(campaign_id),
             assessment_id,
-            |eligibility, observation| {
+            selection,
+            members,
+        )
+    }
+
+    pub(crate) fn review_panta(
+        &self,
+        root: &Path,
+        goal_id: Uuid,
+        context_id: Uuid,
+        assessment_id: Uuid,
+        selection: &Selection,
+        members: &[Member],
+    ) -> Result<Receipt, Error> {
+        self.review_scope(
+            root,
+            Scope::Panta {
+                goal: goal_id,
+                context: context_id,
+            },
+            assessment_id,
+            selection,
+            members,
+        )
+    }
+
+    fn review_scope(
+        &self,
+        root: &Path,
+        scope: Scope,
+        assessment_id: Uuid,
+        selection: &Selection,
+        members: &[Member],
+    ) -> Result<Receipt, Error> {
+        let receipt = with_material_scope(
+            root,
+            scope,
+            assessment_id,
+            members,
+            |eligibility, observation, facts| {
                 let binding = current_binding(
                     root,
-                    campaign_id,
+                    scope,
                     eligibility,
                     observation,
                     selection,
                     members,
+                    facts,
                 )?;
                 let operation = Operation {
                     packet_version_id: Uuid::new_v4(),
@@ -476,18 +654,21 @@ impl Reviews {
         if receipt.state == State::Saved {
             return Ok(receipt);
         }
-        campaign::with_eligible_vacancy(
+        let scope = receipt.binding.scope()?;
+        with_material_scope(
             root,
-            receipt.binding.campaign_id,
+            scope,
             receipt.binding.assessment_id,
-            |eligibility, observation| {
+            &receipt.binding.members,
+            |eligibility, observation, facts| {
                 let current = current_binding(
                     root,
-                    receipt.binding.campaign_id,
+                    scope,
                     eligibility,
                     observation,
                     &receipt.binding.selection,
                     &receipt.binding.members,
+                    facts,
                 )?;
                 if current != receipt.binding || digest(&current)? != operation.review_digest {
                     return Err(Error::ReviewUnavailable);
@@ -518,18 +699,21 @@ impl Reviews {
         {
             return Err(Error::ReviewUnavailable);
         }
-        campaign::with_eligible_vacancy(
+        let scope = reviewed.binding.scope()?;
+        with_material_scope(
             root,
-            reviewed.binding.campaign_id,
+            scope,
             reviewed.binding.assessment_id,
-            |eligibility, observation| {
+            &reviewed.binding.members,
+            |eligibility, observation, facts| {
                 let current = current_binding(
                     root,
-                    reviewed.binding.campaign_id,
+                    scope,
                     eligibility,
                     observation,
                     &reviewed.binding.selection,
                     &reviewed.binding.members,
+                    facts,
                 )?;
                 if current != reviewed.binding || digest(&current)? != operation.review_digest {
                     return Err(Error::ReviewUnavailable);
@@ -574,29 +758,67 @@ pub(crate) fn verify_for_claim(
     observation: &OfficialObservation,
 ) -> Result<(Receipt, Vec<VerifiedMember>), Error> {
     let receipt = check(root, operation)?.ok_or(Error::ReviewUnavailable)?;
-    if receipt.binding.campaign_id != campaign_id || receipt.state != State::Saved {
+    if receipt.binding.campaign_id != Some(campaign_id)
+        || receipt.binding.panta_context_id.is_some()
+        || receipt.state != State::Saved
+    {
         return Err(Error::ReviewUnavailable);
     }
-    let current = current_binding(
+    verified_claim(
         root,
-        receipt.binding.campaign_id,
+        Scope::Campaign(campaign_id),
+        receipt,
         eligibility,
         observation,
-        &receipt.binding.selection,
-        &receipt.binding.members,
-    )?;
+    )
+}
+
+/// Same packet and file checks, bound to the reviewed local Panta scope.
+pub(crate) fn verify_panta_for_claim(
+    root: &Path,
+    goal_id: Uuid,
+    context_id: Uuid,
+    operation: &Operation,
+    eligibility: &Eligibility,
+    observation: &OfficialObservation,
+) -> Result<(Receipt, Vec<VerifiedMember>), Error> {
+    let receipt = check(root, operation)?.ok_or(Error::ReviewUnavailable)?;
+    if !receipt.belongs_to_panta(goal_id, context_id, eligibility.assessment_id) {
+        return Err(Error::ReviewUnavailable);
+    }
+    verified_claim(
+        root,
+        Scope::Panta {
+            goal: goal_id,
+            context: context_id,
+        },
+        receipt,
+        eligibility,
+        observation,
+    )
+}
+
+fn verified_claim(
+    root: &Path,
+    scope: Scope,
+    receipt: Receipt,
+    eligibility: &Eligibility,
+    observation: &OfficialObservation,
+) -> Result<(Receipt, Vec<VerifiedMember>), Error> {
+    let (current, bytes) = with_packet_facts(root, &receipt.binding.members, |facts| {
+        read_binding(
+            root,
+            scope,
+            eligibility,
+            observation,
+            &receipt.binding.selection,
+            &receipt.binding.members,
+            facts,
+        )
+    })?;
     if current != receipt.binding {
         return Err(Error::ReviewUnavailable);
     }
-    let members: Vec<_> = receipt
-        .binding
-        .members
-        .iter()
-        .map(Member::document)
-        .collect();
-    let bytes = DocumentStore::new(root)
-        .read_verified_members(&members)
-        .map_err(|_| Error::ReviewUnavailable)?;
     Ok((receipt, bytes))
 }
 
@@ -644,7 +866,7 @@ mod tests {
             Some(reviewed_row.clone())
         );
         if std::env::var_os("KAREERO_PACKET_TEST_VERIFY").is_some() {
-            let campaign_id = saved_row.binding.campaign_id;
+            let campaign_id = saved_row.binding.campaign_id.unwrap();
             let assessment_id = saved_row.binding.assessment_id;
             let (_, bytes) = campaign::with_eligible_vacancy(
                 root,

@@ -91,7 +91,7 @@ fn validate(
     Ok(())
 }
 
-fn connection(dir: &Path, create: bool) -> Result<Option<Connection>, VacancyError> {
+pub(crate) fn connection(dir: &Path, create: bool) -> Result<Option<Connection>, VacancyError> {
     let Some(mut db) =
         open_private_database(&dir.join("pending-panta-sources-v2.sqlite3"), create)?
     else {
@@ -337,6 +337,16 @@ pub fn get(dir: &Path, goal: &str, key: &str) -> Result<Option<PendingSource>, V
     let Some(db) = connection(dir, false)? else {
         return Ok(None);
     };
+    get_in(&db, goal, key)
+}
+pub(crate) fn get_in(
+    db: &Connection,
+    goal: &str,
+    key: &str,
+) -> Result<Option<PendingSource>, VacancyError> {
+    if key.len() != 64 {
+        return Err(VacancyError::new("validation"));
+    }
     let mut stmt = db.prepare("SELECT id,operation_id,tuple_hash,state,record,digest FROM pending_sources WHERE goal_id=?1 AND id=?2")?;
     let mut rows = stmt.query(params![goal, key])?;
     let Some(row) = rows.next()? else {

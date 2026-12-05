@@ -28,8 +28,13 @@ Kareero's application data still belongs to the same current-user profile.
 The browserPairing field in Setup status describes the legacy listing inbox,
 whose browser receiver is unavailable on Windows.
 
-To pair Kareero Companion, install the extension package for your release in
-the Chrome profile you choose for Kareero. Open Settings > Kareero Companion
+For the Companion ZIP supplied with your release, extract the extension into
+a folder you will keep. In the Chrome profile you choose for Kareero, open
+chrome://extensions, turn on Developer mode and choose Load unpacked. Select
+the extracted folder that contains manifest.json. If your organization manages
+Chrome, its extension policy determines which packages can be loaded.
+
+Open Settings > Kareero Companion
 in the desktop app. Compare the displayed ID with the extension ID shown by
 chrome://extensions. Choose Pair the local host, then Confirm pairing. You can
 check or remove that pairing from the same screen.

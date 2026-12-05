@@ -1,0 +1,1054 @@
+//! Reviewed, locally drafted campaign documents. No transport or submission.
+use crate::{
+    application_packet::{Paragraph, ParagraphStyle, evidence_digest},
+    campaign::Error,
+    campaign_document_packet::{Scope, selection_source, with_scope},
+    career_document_db::{self, BoundDatabase, StoreKind},
+    career_documents::{self, DocumentStore, StoredDocument},
+    packet_export,
+    profile_fact_store::ProfileFactStore,
+    profile_facts::ProfileFact,
+    vacancy_assessment::Selection,
+};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use std::{
+    collections::{HashSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use uuid::Uuid;
+
+const FILE: &str = "campaign-reviewed-materials.sqlite3";
+const APP: i64 = 0x4b434d54;
+const SCHEMA: &str = "CREATE TABLE material_reviews(operation TEXT PRIMARY KEY NOT NULL,goal TEXT NOT NULL,review_digest TEXT NOT NULL,draft_digest TEXT NOT NULL,token TEXT NOT NULL,record TEXT NOT NULL,docx BLOB NOT NULL,content_digest TEXT NOT NULL,save_attempted INTEGER NOT NULL CHECK(save_attempted IN (0,1))) STRICT";
+const RECORD_LIMIT: usize = 128 * 1024;
+const DOCX_LIMIT: usize = 512 * 1024;
+
+fn valid_id(id: Uuid) -> bool {
+    id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122
+}
+
+fn required_option<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Option::<T>::deserialize(deserializer)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Kind {
+    Letter,
+    Cv,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FactChoice {
+    pub id: String,
+    pub revision: String,
+    pub wording: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct NarrativeChoice {
+    pub file_version_id: String,
+    pub content_digest: String,
+    pub excerpt: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Request {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub campaign_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panta_context_id: Option<Uuid>,
+    pub assessment_id: Uuid,
+    pub selection: Selection,
+    pub kind: Kind,
+    pub language: String,
+    pub facts: Vec<FactChoice>,
+    #[serde(deserialize_with = "required_option")]
+    pub narrative: Option<NarrativeChoice>,
+}
+
+impl Request {
+    fn scope(&self) -> Result<Scope, Error> {
+        Scope::from_ids(self.campaign_id, self.panta_context_id, &self.selection)
+            .ok_or(Error::ReviewUnavailable)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum Provenance {
+    Opportunity,
+    Fact {
+        id: String,
+        revision: String,
+    },
+    Narrative {
+        file_version_id: String,
+        content_digest: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DraftParagraph {
+    pub text: String,
+    pub provenance: Provenance,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Draft {
+    pub request: Request,
+    pub eligibility: Value,
+    pub source: crate::vacancy_assessment::EvidenceSource,
+    pub facts: Vec<ProfileFact>,
+    pub paragraphs: Vec<DraftParagraph>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Operation {
+    pub operation_id: Uuid,
+    pub review_digest: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Review {
+    pub operation: Operation,
+    pub draft: Draft,
+    pub content_digest: String,
+    pub state: State,
+    pub document: Option<StoredDocument>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum State {
+    Reviewed,
+    SavePending,
+    Saved,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReviewPage {
+    pub reviews: Vec<Review>,
+    pub next_before: Option<Uuid>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NarrativePage {
+    pub file_version_id: String,
+    pub content_digest: String,
+    pub offset: usize,
+    pub text: String,
+    pub next_offset: Option<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Origin {
+    Generated { review: Box<Review> },
+    Unattributed,
+}
+
+/// A separate origin lookup never upgrades an unobserved record into an import claim.
+pub(crate) fn document_origin(
+    root: &Path,
+    file_version_id: &str,
+    content_digest: &str,
+) -> Result<Origin, Error> {
+    let (operation, origin) = DocumentStore::new(root)
+        .document_operation(file_version_id, content_digest)
+        .map_err(|_| Error::ReviewUnavailable)?;
+    let review_digest = match origin {
+        career_documents::DocumentOrigin::Provided => return Ok(Origin::Unattributed),
+        career_documents::DocumentOrigin::Generated {
+            review_operation,
+            review_digest,
+        } if review_operation == operation => review_digest,
+        _ => return Err(Error::StoreUnavailable),
+    };
+    let key = Operation {
+        operation_id: Uuid::parse_str(&operation).map_err(|_| Error::StoreUnavailable)?,
+        review_digest,
+    };
+    let stored = lookup(root, &key)?.ok_or(Error::StoreUnavailable)?;
+    if stored.digest != content_digest {
+        return Err(Error::StoreUnavailable);
+    }
+    let review = project(root, key, stored)?;
+    if review.document.as_ref().map(|d| d.file_version_id.as_str()) != Some(file_version_id) {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(Origin::Generated {
+        review: Box::new(review),
+    })
+}
+
+/// A deliberate, bounded read of one exact narrative; it sends nothing to a model.
+pub(crate) fn narrative_page(
+    root: &Path,
+    file_version_id: &str,
+    content_digest: &str,
+    offset: usize,
+) -> Result<NarrativePage, Error> {
+    let text = DocumentStore::new(root)
+        .read_narrative_source(file_version_id, content_digest)
+        .map_err(|_| Error::ReviewUnavailable)?;
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let count = text.chars().count();
+    if offset > count {
+        return Err(Error::ReviewUnavailable);
+    }
+    let page: String = text.chars().skip(offset).take(2400).collect();
+    let end = offset + page.chars().count();
+    Ok(NarrativePage {
+        file_version_id: file_version_id.to_owned(),
+        content_digest: content_digest.to_owned(),
+        offset,
+        text: page,
+        next_offset: (end < count).then_some(end),
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct Reviews {
+    presented: Mutex<VecDeque<(PathBuf, Operation)>>,
+}
+
+fn text(value: &str, max: usize) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= max
+        && value.chars().all(|c| {
+            (c == '\n' || !c.is_control())
+                && (c as u32 & 0xffff) != 0xfffe
+                && (c as u32 & 0xffff) != 0xffff
+        })
+}
+
+fn valid_language(value: &str) -> bool {
+    let mut parts = value.split('-');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    (2..=8).contains(&first.len())
+        && first.bytes().all(|c| c.is_ascii_alphabetic())
+        && parts.clone().count() <= 3
+        && parts.all(|part| {
+            (1..=8).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_alphanumeric())
+        })
+}
+
+fn materialize_current(
+    root: &Path,
+    request: &Request,
+    eligibility: &crate::vacancy_assessment::matching::Eligibility,
+    observation: &crate::vacancy_assessment::official_observation::OfficialObservation,
+) -> Result<Draft, Error> {
+    if !valid_language(&request.language)
+        || request.facts.len() > 32
+        || (request.facts.is_empty() && request.narrative.is_none())
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    let all = ProfileFactStore::new(root)
+        .list()
+        .map_err(|_| Error::StoreUnavailable)?;
+    materialize_with_facts(root, request, eligibility, observation, &all)
+}
+
+fn materialize_with_facts(
+    root: &Path,
+    request: &Request,
+    eligibility: &crate::vacancy_assessment::matching::Eligibility,
+    observation: &crate::vacancy_assessment::official_observation::OfficialObservation,
+    all: &[ProfileFact],
+) -> Result<Draft, Error> {
+    if !valid_language(&request.language)
+        || request.facts.len() > 32
+        || (request.facts.is_empty() && request.narrative.is_none())
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    // The eligibility read precedes this snapshot. Rejoin every fact it used
+    // while the snapshot is still held through the caller's commit.
+    if !eligibility.selected_facts.iter().all(|selected| {
+        all.iter()
+            .any(|fact| fact.id == selected.id && fact.revision == selected.revision)
+    }) {
+        return Err(Error::ReviewUnavailable);
+    }
+    let source = selection_source(root, eligibility, observation, &request.selection)?;
+    if !text(&source.listing_title, 2000) {
+        return Err(Error::ReviewUnavailable);
+    }
+    let mut seen = HashSet::new();
+    let mut facts = Vec::new();
+    let mut paragraphs = vec![DraftParagraph {
+        text: source.listing_title.clone(),
+        provenance: Provenance::Opportunity,
+    }];
+    if let Some(narrative) = &request.narrative {
+        if !text(&narrative.excerpt, 2400) {
+            return Err(Error::ReviewUnavailable);
+        }
+        let original = DocumentStore::new(root)
+            .read_narrative_source(&narrative.file_version_id, &narrative.content_digest)
+            .map_err(|_| Error::ReviewUnavailable)?;
+        let normalized = original.replace("\r\n", "\n").replace('\r', "\n");
+        if !normalized.contains(&narrative.excerpt) {
+            return Err(Error::ReviewUnavailable);
+        }
+        for line in narrative
+            .excerpt
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+        {
+            paragraphs.push(DraftParagraph {
+                text: line.to_owned(),
+                provenance: Provenance::Narrative {
+                    file_version_id: narrative.file_version_id.clone(),
+                    content_digest: narrative.content_digest.clone(),
+                },
+            });
+        }
+    }
+    for choice in &request.facts {
+        if !seen.insert(&choice.id) || !text(&choice.wording, 2000) {
+            return Err(Error::ReviewUnavailable);
+        }
+        let fact = all
+            .iter()
+            .find(|f| f.id == choice.id && f.revision == choice.revision)
+            .cloned()
+            .ok_or(Error::ReviewUnavailable)?;
+        if choice.wording != fact.contribution {
+            return Err(Error::ReviewUnavailable);
+        }
+        for line in choice
+            .wording
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+        {
+            paragraphs.push(DraftParagraph {
+                text: line.to_owned(),
+                provenance: Provenance::Fact {
+                    id: fact.id.clone(),
+                    revision: fact.revision.clone(),
+                },
+            });
+        }
+        facts.push(fact);
+    }
+    if paragraphs.len() > 64 {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(Draft {
+        request: request.clone(),
+        eligibility: serde_json::to_value(eligibility).map_err(|_| Error::StoreUnavailable)?,
+        source,
+        facts,
+        paragraphs,
+    })
+}
+
+fn materialize(root: &Path, request: &Request) -> Result<Draft, Error> {
+    with_scope(
+        root,
+        request.scope()?,
+        request.assessment_id,
+        |eligibility, observation| materialize_current(root, request, eligibility, observation),
+    )
+}
+
+fn docx(draft: &Draft) -> Result<Vec<u8>, Error> {
+    let paragraphs: Vec<_> = draft
+        .paragraphs
+        .iter()
+        .map(|p| Paragraph {
+            style: if matches!(&p.provenance, Provenance::Opportunity) {
+                ParagraphStyle::Title
+            } else {
+                ParagraphStyle::Body
+            },
+            text: p.text.clone(),
+        })
+        .collect();
+    let bytes = packet_export::doc_bytes(&paragraphs).map_err(|_| Error::StoreUnavailable)?;
+    if bytes.len() > DOCX_LIMIT {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(bytes)
+}
+
+fn store(root: &Path, write: bool) -> Result<Option<BoundDatabase>, Error> {
+    let Some(mut bound) = career_document_db::open(root, FILE, write, StoreKind::Materials)
+        .map_err(|_| Error::StoreUnavailable)?
+    else {
+        return Ok(None);
+    };
+    let tx = bound
+        .db
+        .transaction_with_behavior(if write {
+            TransactionBehavior::Immediate
+        } else {
+            TransactionBehavior::Deferred
+        })
+        .map_err(|_| Error::StoreUnavailable)?;
+    let (app, version, count): (i64, i64, i64) = tx.query_row("SELECT application_id,user_version,(SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL) FROM pragma_application_id,pragma_user_version", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_| Error::StoreUnavailable)?;
+    if write && (app, version, count) == (0, 0, 0) {
+        tx.execute(SCHEMA, [])
+            .map_err(|_| Error::StoreUnavailable)?;
+        tx.pragma_update(None, "application_id", APP)
+            .map_err(|_| Error::StoreUnavailable)?;
+        tx.pragma_update(None, "user_version", 1)
+            .map_err(|_| Error::StoreUnavailable)?;
+    } else {
+        let schema: Option<String> = tx
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name='material_reviews'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| Error::StoreUnavailable)?;
+        if (app, version, count) != (APP, 1, 1) || schema.as_deref() != Some(SCHEMA) {
+            return Err(Error::StoreUnavailable);
+        }
+    }
+    career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
+        .map_err(|_| Error::StoreUnavailable)?;
+    tx.commit().map_err(|_| Error::StoreUnavailable)?;
+    bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+    Ok(Some(bound))
+}
+
+struct Stored {
+    draft: Draft,
+    token: String,
+    bytes: Vec<u8>,
+    digest: String,
+    save_attempted: bool,
+}
+
+fn saved_document(
+    root: &Path,
+    operation: &Operation,
+    stored: &Stored,
+) -> Result<Option<StoredDocument>, Error> {
+    let document = DocumentStore::new(root)
+        .check_import(
+            &operation.operation_id.to_string(),
+            &stored.token,
+            &stored.digest,
+        )
+        .map_err(|_| Error::StoreUnavailable)?;
+    if let Some(item) = &document {
+        let (_, document_origin) = DocumentStore::new(root)
+            .document_operation(&item.file_version_id, &item.content_digest)
+            .map_err(|_| Error::StoreUnavailable)?;
+        if item.filename != filename(&stored.draft.request.kind)
+            || item.format != "docx"
+            || item.interpretation != "document"
+            || item.content_digest != stored.digest
+            || item.byte_length as usize != stored.bytes.len()
+            || item.parent_version_id.is_some()
+            || document_origin
+                != (career_documents::DocumentOrigin::Generated {
+                    review_operation: operation.operation_id.to_string(),
+                    review_digest: operation.review_digest.clone(),
+                })
+        {
+            return Err(Error::StoreUnavailable);
+        }
+    }
+    Ok(document)
+}
+
+/// A new packet use must rejoin the original review and all current source revisions.
+pub(crate) fn verify_for_packet(
+    root: &Path,
+    scope: Scope,
+    eligibility: &crate::vacancy_assessment::matching::Eligibility,
+    observation: &crate::vacancy_assessment::official_observation::OfficialObservation,
+    selection: &Selection,
+    (member, verified): (
+        &crate::campaign_document_packet::Member,
+        &career_documents::VerifiedMember,
+    ),
+    facts: &[ProfileFact],
+) -> Result<(), Error> {
+    let career_documents::DocumentOrigin::Generated {
+        review_operation,
+        review_digest,
+    } = &verified.origin
+    else {
+        return Ok(());
+    };
+    let operation = Operation {
+        operation_id: Uuid::parse_str(review_operation).map_err(|_| Error::ReviewUnavailable)?,
+        review_digest: review_digest.clone(),
+    };
+    let stored = lookup(root, &operation)?.ok_or(Error::ReviewUnavailable)?;
+    let request = &stored.draft.request;
+    let role_matches = matches!(
+        (&request.kind, &member.role),
+        (
+            Kind::Letter,
+            crate::campaign_document_packet::Role::CoverLetter
+        ) | (Kind::Cv, crate::campaign_document_packet::Role::Cv)
+    );
+    if !role_matches
+        || request.scope()? != scope
+        || request.assessment_id != eligibility.assessment_id
+        || request.selection != *selection
+        || stored.bytes != verified.bytes
+        || stored.digest != member.content_digest
+        || materialize_with_facts(root, request, eligibility, observation, facts)? != stored.draft
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    let document = saved_document(root, &operation, &stored)?.ok_or(Error::ReviewUnavailable)?;
+    if document.file_version_id != member.file_version_id || document.filename != member.filename {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(())
+}
+
+fn project(root: &Path, operation: Operation, stored: Stored) -> Result<Review, Error> {
+    let document = saved_document(root, &operation, &stored)?;
+    Ok(Review {
+        operation,
+        draft: stored.draft,
+        content_digest: stored.digest,
+        state: if document.is_some() {
+            State::Saved
+        } else if stored.save_attempted {
+            State::SavePending
+        } else {
+            State::Reviewed
+        },
+        document,
+    })
+}
+
+fn lookup(root: &Path, operation: &Operation) -> Result<Option<Stored>, Error> {
+    if !valid_id(operation.operation_id)
+        || operation.review_digest.len() != 64
+        || !operation
+            .review_digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    let Some(bound) = store(root, false)? else {
+        return Ok(None);
+    };
+    let row: Option<(String,String,String,Vec<u8>,String,i64)> = bound.db.query_row("SELECT goal,token,record,docx,content_digest,save_attempted FROM material_reviews WHERE operation=? AND review_digest=? AND length(CAST(goal AS BLOB))=36 AND length(CAST(token AS BLOB))=36 AND length(CAST(content_digest AS BLOB))=64 AND length(CAST(draft_digest AS BLOB))=64 AND length(CAST(record AS BLOB))<=? AND length(docx)<=?", params![operation.operation_id.to_string(),operation.review_digest,RECORD_LIMIT as u32,DOCX_LIMIT as u32], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_| Error::StoreUnavailable)?;
+    bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+    let Some((goal, token, record, bytes, expected_digest, save_attempted)) = row else {
+        return Ok(None);
+    };
+    let draft: Draft = serde_json::from_str(&record).map_err(|_| Error::StoreUnavailable)?;
+    if goal != draft.request.selection.goal_id
+        || evidence_digest(&(&draft, &expected_digest)).map_err(|_| Error::StoreUnavailable)?
+            != operation.review_digest
+        || Uuid::parse_str(&token).map_or(true, |v| !valid_id(v))
+        || !(0..=1).contains(&save_attempted)
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    let inspected = career_documents::inspect(filename(&draft.request.kind), bytes.clone())
+        .map_err(|_| Error::StoreUnavailable)?;
+    if inspected.metadata().content_digest != expected_digest {
+        return Err(Error::StoreUnavailable);
+    }
+    Ok(Some(Stored {
+        draft,
+        token,
+        bytes,
+        digest: inspected.metadata().content_digest.clone(),
+        save_attempted: save_attempted == 1,
+    }))
+}
+
+fn filename(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Letter => "Cover letter.docx",
+        Kind::Cv => "CV variant.docx",
+    }
+}
+
+impl Reviews {
+    fn remember(&self, root: &Path, operation: &Operation) -> Result<(), Error> {
+        let mut queue = self.presented.lock().map_err(|_| Error::StoreUnavailable)?;
+        let key = (root.to_owned(), operation.clone());
+        if !queue.contains(&key) {
+            if queue.len() == 16 {
+                queue.pop_front();
+            }
+            queue.push_back(key);
+        }
+        Ok(())
+    }
+    pub(crate) fn review(&self, root: &Path, request: Request) -> Result<Review, Error> {
+        let result = with_scope(
+            root,
+            request.scope()?,
+            request.assessment_id,
+            |eligibility, observation| {
+                let draft = materialize_current(root, &request, eligibility, observation)?;
+                let record = serde_json::to_string(&draft).map_err(|_| Error::StoreUnavailable)?;
+                if record.len() > RECORD_LIMIT {
+                    return Err(Error::ReviewUnavailable);
+                }
+                let draft_digest = evidence_digest(&draft).map_err(|_| Error::StoreUnavailable)?;
+                let mut bound = store(root, true)?.ok_or(Error::StoreUnavailable)?;
+                let tx = bound
+                    .db
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|_| Error::StoreUnavailable)?;
+                let existing: Option<(String, String, String, String)> = tx.query_row(
+                    "SELECT operation,review_digest,record,content_digest FROM material_reviews WHERE draft_digest=?",
+                    params![draft_digest], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                ).optional().map_err(|_| Error::StoreUnavailable)?;
+                let (operation, content_digest) =
+                    if let Some((id, review_digest, existing_record, content_digest)) = existing {
+                        if existing_record != record
+                            || evidence_digest(&(&draft, &content_digest))
+                                .map_err(|_| Error::StoreUnavailable)?
+                                != review_digest
+                        {
+                            return Err(Error::StoreUnavailable);
+                        }
+                        (
+                            Operation {
+                                operation_id: Uuid::parse_str(&id)
+                                    .map_err(|_| Error::StoreUnavailable)?,
+                                review_digest,
+                            },
+                            content_digest,
+                        )
+                    } else {
+                        let bytes = docx(&draft)?;
+                        let inspected =
+                            career_documents::inspect(filename(&request.kind), bytes.clone())
+                                .map_err(|_| Error::StoreUnavailable)?;
+                        let token = inspected.metadata().token.clone();
+                        let content_digest = inspected.metadata().content_digest.clone();
+                        let operation = Operation {
+                            operation_id: Uuid::new_v4(),
+                            review_digest: evidence_digest(&(&draft, &content_digest))
+                                .map_err(|_| Error::StoreUnavailable)?,
+                        };
+                        tx.execute(
+                            "INSERT INTO material_reviews VALUES(?,?,?,?,?,?,?,?,0)",
+                            params![
+                                operation.operation_id.to_string(),
+                                request.selection.goal_id,
+                                operation.review_digest,
+                                draft_digest,
+                                token,
+                                record,
+                                bytes,
+                                content_digest
+                            ],
+                        )
+                        .map_err(|_| Error::StoreUnavailable)?;
+                        (operation, content_digest)
+                    };
+                career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
+                    .map_err(|_| Error::StoreUnavailable)?;
+                tx.commit().map_err(|_| Error::StoreUnavailable)?;
+                bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+                drop(bound);
+                Ok((operation, draft, content_digest))
+            },
+        )?;
+        let stored = lookup(root, &result.0)?.ok_or(Error::StoreUnavailable)?;
+        if stored.draft != result.1 || stored.digest != result.2 {
+            return Err(Error::StoreUnavailable);
+        }
+        let review = project(root, result.0, stored)?;
+        if matches!(review.state, State::Reviewed) {
+            self.remember(root, &review.operation)?;
+        }
+        Ok(review)
+    }
+    pub(crate) fn present(&self, root: &Path, operation: &Operation) -> Result<Review, Error> {
+        let stored = lookup(root, operation)?.ok_or(Error::ReviewUnavailable)?;
+        let current = project(root, operation.clone(), stored)?;
+        if matches!(current.state, State::Saved | State::SavePending) {
+            return Ok(current);
+        }
+        if materialize(root, &current.draft.request)? != current.draft {
+            return Err(Error::ReviewUnavailable);
+        }
+        let latest = lookup(root, operation)?.ok_or(Error::ReviewUnavailable)?;
+        if latest.draft != current.draft {
+            return Err(Error::ReviewUnavailable);
+        }
+        let review = project(root, operation.clone(), latest)?;
+        if matches!(review.state, State::Reviewed) {
+            self.remember(root, operation)?;
+        }
+        Ok(review)
+    }
+    /// Goal-scoped discovery only; this never grants a save or changes custody.
+    pub(crate) fn list_goal(
+        &self,
+        root: &Path,
+        goal: Uuid,
+        before: Option<Uuid>,
+    ) -> Result<ReviewPage, Error> {
+        if !valid_id(goal) || before.is_some_and(|id| !valid_id(id)) {
+            return Err(Error::ReviewUnavailable);
+        }
+        let Some(bound) = store(root, false)? else {
+            return if before.is_none() {
+                Ok(ReviewPage {
+                    reviews: Vec::new(),
+                    next_before: None,
+                })
+            } else {
+                Err(Error::ReviewUnavailable)
+            };
+        };
+        if let Some(cursor) = before {
+            let found: bool = bound
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM material_reviews WHERE operation=? AND goal=?)",
+                    params![cursor.to_string(), goal.to_string()],
+                    |r| r.get(0),
+                )
+                .map_err(|_| Error::StoreUnavailable)?;
+            if !found {
+                return Err(Error::ReviewUnavailable);
+            }
+        }
+        let rows: Vec<(String,String)>=bound.db.prepare("SELECT operation,review_digest FROM material_reviews WHERE goal=? AND (? IS NULL OR operation<?) ORDER BY operation DESC LIMIT 21")
+            .and_then(|mut q| q.query_map(params![goal.to_string(),before.map(|v|v.to_string()),before.map(|v|v.to_string())],|r| Ok((r.get(0)?,r.get(1)?)))?.collect())
+            .map_err(|_| Error::StoreUnavailable)?;
+        bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+        drop(bound);
+        let mut reviews = Vec::new();
+        for (id, digest) in rows.iter().take(20) {
+            let operation = Operation {
+                operation_id: Uuid::parse_str(id).map_err(|_| Error::StoreUnavailable)?,
+                review_digest: digest.clone(),
+            };
+            let stored = lookup(root, &operation)?.ok_or(Error::StoreUnavailable)?;
+            if stored.draft.request.selection.goal_id != goal.to_string() {
+                return Err(Error::StoreUnavailable);
+            }
+            reviews.push(project(root, operation, stored)?);
+        }
+        let next_before = if rows.len() > 20 {
+            Some(Uuid::parse_str(&rows[19].0).map_err(|_| Error::StoreUnavailable)?)
+        } else {
+            None
+        };
+        Ok(ReviewPage {
+            reviews,
+            next_before,
+        })
+    }
+    /// Read-only recovery; absence is not proof that no save is in flight.
+    pub(crate) fn check(
+        &self,
+        root: &Path,
+        operation: &Operation,
+    ) -> Result<Option<StoredDocument>, Error> {
+        let Some(stored) = lookup(root, operation)? else {
+            return Ok(None);
+        };
+        saved_document(root, operation, &stored)
+    }
+    pub(crate) fn save(&self, root: &Path, operation: &Operation) -> Result<StoredDocument, Error> {
+        let stored = lookup(root, operation)?.ok_or(Error::ReviewUnavailable)?;
+        if let Some(saved) = saved_document(root, operation, &stored)? {
+            return Ok(saved);
+        }
+        if stored.save_attempted {
+            return Err(Error::ReviewUnavailable);
+        }
+        if !self
+            .presented
+            .lock()
+            .map_err(|_| Error::StoreUnavailable)?
+            .contains(&(root.to_owned(), operation.clone()))
+        {
+            return Err(Error::ReviewUnavailable);
+        }
+        let request = &stored.draft.request;
+        with_scope(
+            root,
+            request.scope()?,
+            request.assessment_id,
+            |eligibility, observation| {
+                ProfileFactStore::new(root).with_stable_facts(|facts| {
+                if materialize_with_facts(root, request, eligibility, observation, facts)? != stored.draft {
+                    return Err(Error::ReviewUnavailable);
+                }
+                let mut marker = store(root, true)?.ok_or(Error::StoreUnavailable)?;
+                let tx = marker.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| Error::StoreUnavailable)?;
+                let changed = tx.execute("UPDATE material_reviews SET save_attempted=1 WHERE operation=? AND review_digest=? AND save_attempted=0", params![operation.operation_id.to_string(), operation.review_digest]).map_err(|_| Error::StoreUnavailable)?;
+                if changed != 1 { return Err(Error::ReviewUnavailable); }
+                career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf).map_err(|_| Error::StoreUnavailable)?;
+                tx.commit().map_err(|_| Error::StoreUnavailable)?;
+                marker.recheck().map_err(|_| Error::StoreUnavailable)?;
+                drop(marker);
+                let inspected = career_documents::inspect(filename(&request.kind), stored.bytes)
+                    .and_then(|v| v.bind_inspection(&stored.token, &stored.digest))
+                    .map_err(|_| Error::StoreUnavailable)?;
+                DocumentStore::new(root)
+                    .import_generated(
+                        &inspected,
+                        &stored.token,
+                        &stored.digest,
+                        &operation.operation_id.to_string(),
+                        &operation.review_digest,
+                    )
+                    .map_err(|_| Error::StoreUnavailable)
+            }, |_| Error::StoreUnavailable)
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    fn synthetic(title: &str, narrative: &str, contribution: &str) -> Draft {
+        let goal = Uuid::new_v4().to_string();
+        let vacancy = Uuid::new_v4().to_string();
+        let fact = Uuid::new_v4().to_string();
+        let revision = Uuid::new_v4().to_string();
+        let source_id = Uuid::new_v4().to_string();
+        Draft {
+            request: Request {
+                campaign_id: Some(Uuid::new_v4()),
+                panta_context_id: None,
+                assessment_id: Uuid::new_v4(),
+                selection: Selection {
+                    goal_id: goal.clone(),
+                    vacancy_id: vacancy.clone(),
+                    posting_index: None,
+                    revision: "a".repeat(64),
+                },
+                kind: Kind::Letter,
+                language: "en".into(),
+                facts: vec![FactChoice {
+                    id: fact.clone(),
+                    revision: revision.clone(),
+                    wording: contribution.into(),
+                }],
+                narrative: Some(NarrativeChoice {
+                    file_version_id: source_id.clone(),
+                    content_digest: "b".repeat(64),
+                    excerpt: narrative.into(),
+                }),
+            },
+            eligibility: serde_json::json!({}),
+            source: crate::vacancy_assessment::EvidenceSource {
+                goal_id: goal,
+                goal_title: "Synthetic".into(),
+                vacancy_id: vacancy,
+                listing_id: "42".into(),
+                listing_title: title.into(),
+                provider: "official_campaign".into(),
+                posting_index: None,
+                source: None,
+                observed_at: "2026-01-01T00:00:00Z".into(),
+                last_checked_at: None,
+                reference_state: "observed".into(),
+                advertised_type: None,
+                browser_observation: None,
+                official_source: None,
+            },
+            facts: vec![],
+            paragraphs: vec![
+                DraftParagraph {
+                    text: title.into(),
+                    provenance: Provenance::Opportunity,
+                },
+                DraftParagraph {
+                    text: narrative.into(),
+                    provenance: Provenance::Narrative {
+                        file_version_id: source_id,
+                        content_digest: "b".repeat(64),
+                    },
+                },
+                DraftParagraph {
+                    text: contribution.into(),
+                    provenance: Provenance::Fact { id: fact, revision },
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn same_renderer_preserves_distinct_synthetic_words_and_never_invents_missing_details() {
+        for (title, narrative, fact) in [
+            (
+                "Bakery role",
+                "I value careful early preparation.",
+                "I prepared dough for a small team.",
+            ),
+            (
+                "Operations role",
+                "I value orderly shared work.",
+                "I maintained a stock record.",
+            ),
+        ] {
+            let draft = synthetic(title, narrative, fact);
+            let bytes = docx(&draft).unwrap();
+            assert_eq!(docx(&draft).unwrap(), bytes);
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            let mut xml = String::new();
+            archive
+                .by_name("word/document.xml")
+                .unwrap()
+                .read_to_string(&mut xml)
+                .unwrap();
+            assert!(xml.contains(title));
+            assert!(xml.contains(narrative));
+            assert!(xml.contains(fact));
+            assert!(!xml.contains("Dear hiring team"));
+        }
+    }
+
+    #[test]
+    fn old_material_requests_round_trip_without_an_added_scope_field() {
+        let request = synthetic("Inspector", "Workshop", "Checked stock").request;
+        let old = serde_json::json!({
+            "campaignId": request.campaign_id.unwrap(), "assessmentId": request.assessment_id,
+            "selection": request.selection, "kind": request.kind, "language": request.language, "facts": request.facts,
+            "narrative": request.narrative,
+        });
+        let parsed: Request = serde_json::from_value(old.clone()).unwrap();
+        assert!(matches!(parsed.scope(), Ok(Scope::Campaign(_))));
+        assert_eq!(serde_json::to_value(parsed).unwrap(), old);
+    }
+
+    #[test]
+    fn draft_text_and_closed_input_refuse_invalid_controls_and_extra_authority() {
+        assert!(text("A & B", 200));
+        assert!(!text("A\u{0}B", 200));
+        assert!(!text("  ", 200));
+        assert!(valid_language("fr-CH"));
+        assert!(!valid_language(""));
+        assert!(!valid_language("fr CH"));
+        let mut request =
+            serde_json::to_value(synthetic("Role", "A narrative", "A fact").request).unwrap();
+        request
+            .as_object_mut()
+            .unwrap()
+            .insert("send".into(), serde_json::json!(true));
+        assert!(serde_json::from_value::<Request>(request).is_err());
+        let mut invented_approval =
+            serde_json::to_value(synthetic("Role", "A narrative", "A fact").request).unwrap();
+        invented_approval["facts"][0]["wordingApproved"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<Request>(invented_approval).is_err());
+        let mut missing =
+            serde_json::to_value(synthetic("Role", "A narrative", "A fact").request).unwrap();
+        missing.as_object_mut().unwrap().remove("narrative");
+        assert!(serde_json::from_value::<Request>(missing).is_err());
+    }
+
+    #[test]
+    fn cold_goal_reader_child() {
+        let Some(root) = std::env::var_os("KAREERO_MATERIALS_READ_ROOT") else {
+            return;
+        };
+        let root = Path::new(&root);
+        let goal = Uuid::parse_str(&std::env::var("KAREERO_MATERIALS_READ_GOAL").unwrap()).unwrap();
+        let materials_before = std::fs::read(root.join(FILE)).unwrap();
+        let docs_before = std::fs::read(root.join("career-documents.sqlite3")).unwrap();
+        let reviews = Reviews::default();
+        let page = reviews.list_goal(root, goal, None).unwrap();
+        assert_eq!(page.reviews.len(), 1);
+        let review = &page.reviews[0];
+        assert!(matches!(review.state, State::Saved));
+        assert_eq!(review.draft.request.selection.goal_id, goal.to_string());
+        assert_eq!(
+            review
+                .draft
+                .paragraphs
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Bakery role",
+                "I value careful early preparation.",
+                "I prepared dough for a small team."
+            ]
+        );
+        let document = review.document.as_ref().unwrap();
+        assert_eq!(
+            reviews.check(root, &review.operation).unwrap().as_ref(),
+            Some(document)
+        );
+        assert!(matches!(
+            document_origin(root, &document.file_version_id, &document.content_digest).unwrap(),
+            Origin::Generated { .. }
+        ));
+        let member = crate::career_documents::DocumentMember {
+            file_version_id: document.file_version_id.clone(),
+            filename: document.filename.clone(),
+            content_digest: document.content_digest.clone(),
+        };
+        let bytes = DocumentStore::new(root)
+            .read_verified_members(&[member])
+            .unwrap()
+            .remove(0)
+            .bytes;
+        let retained = lookup(root, &review.operation).unwrap().unwrap();
+        assert_eq!(bytes, retained.bytes);
+        assert_eq!(
+            career_documents::inspect("Cover letter.docx", bytes)
+                .unwrap()
+                .metadata()
+                .content_digest,
+            document.content_digest
+        );
+        assert_eq!(std::fs::read(root.join(FILE)).unwrap(), materials_before);
+        assert_eq!(
+            std::fs::read(root.join("career-documents.sqlite3")).unwrap(),
+            docs_before
+        );
+        let db = rusqlite::Connection::open_with_flags(
+            root.join("career-documents.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let generated_count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM document_versions WHERE operation=?",
+                [review.operation.operation_id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(generated_count, 1);
+    }
+}

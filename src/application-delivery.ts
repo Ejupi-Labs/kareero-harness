@@ -72,8 +72,14 @@ function statusText(state: DeliveryState) {
 
 export function mountApplicationDelivery(host: HTMLElement, options: Options) {
   const { binding, operation } = options.packet;
-  const context = { goalId: binding.selection.goalId, campaignId: binding.campaignId, assessmentId: binding.assessmentId, packet: operation };
   const doc = host.ownerDocument;
+  if (!binding.campaignId) {
+    const message = doc.createElement('p'); message.textContent = 'Browser application is not available for this local assessment yet.';
+    const back = doc.createElement('button'); back.type = 'button'; back.textContent = 'Back to documents'; back.addEventListener('click', options.onBack);
+    host.replaceChildren(message, back);
+    return { dispose() { host.replaceChildren(); } };
+  }
+  const context = { goalId: binding.selection.goalId, campaignId: binding.campaignId, assessmentId: binding.assessmentId, packet: operation };
   let state: DeliveryState | null = null;
   let working = false;
   let disposed = false;

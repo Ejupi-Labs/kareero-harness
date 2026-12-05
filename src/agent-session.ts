@@ -670,7 +670,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         if (!body.value.trim()) { setStatus('Enter a message for the recipient.'); body.focus(); return; }
         change({ kind: 'review_application', accountId: selectedAccount.id,
           accountGeneration: selectedAccount.generation, recipient: recipient.value.trim(), subject: subject.value,
-          body: body.value, ...(campaign && { campaignPacket: campaign.packet }) });
+          body: body.value, ...(campaign && ('campaignId' in campaign.packet ? { campaignPacket: campaign.packet } : { pantaPacket: campaign.packet })) });
       }, true, !usable())));
   }
   function drawFollowup(parent: HTMLElement, item: AgentApplication) {

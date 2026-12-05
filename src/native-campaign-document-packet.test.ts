@@ -39,4 +39,52 @@ describe('native campaign packet adapter', () => {
     expect(root.textContent).toContain('could not be loaded'); expect(root.textContent).not.toContain('No saved PDF or Word documents were found');
     expect(call).toHaveBeenCalledTimes(2); controller.dispose();
   });
+  it('opens local fact-based preparation from the adopted packet and returns focus', async () => {
+    const calls: string[] = [];
+    const call = vi.fn(async (command: string, _args: Record<string, unknown>) => {
+      calls.push(command);
+      if (command === 'list_career_documents') return { documents: [doc], nextBefore: null };
+      if (command === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
+      if (command === 'list_profile_facts') return { facts: [] };
+      if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      throw new Error('unexpected command');
+    });
+    const root = document.createElement('main'); document.body.append(root);
+    const controller = createNativeCampaignPacket({ context, onBack: vi.fn(), call }); controller.mount(root); await flush();
+    expect(calls).toEqual(['list_career_documents', 'list_campaign_document_packets']);
+    const open = root.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!; open.focus(); open.click(); await flush();
+    expect(root.textContent).toContain('does not use a model'); expect(calls).toContain('list_profile_facts');
+    expect(calls.some(name => name === 'review_campaign_material' || name === 'save_campaign_material')).toBe(false);
+    root.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
+    expect((document.activeElement as HTMLElement).dataset.packetFocus).toBe('prepare-material'); controller.dispose();
+  });
+  it('returns a reviewed local document to the packet alongside an unchanged original', async () => {
+    const fact = { id: id(10), revision: id(11), kind: 'employment', contribution: 'Organised inventory.', source: 'Synthetic note', confirmedAt: '2026-12-01T09:00:00.000Z' };
+    const operation = { operationId: id(12), reviewDigest: '1'.repeat(64) };
+    const created = { fileVersionId: id(13), filename: 'Cover letter.docx', format: 'docx', interpretation: 'document', byteLength: 200, contentDigest: '2'.repeat(64), parentVersionId: null };
+    let hasCreated = false;
+    const call = vi.fn(async (command: string, args: Record<string, unknown>) => {
+      if (command === 'list_career_documents') return { documents: hasCreated ? [doc, created] : [doc], nextBefore: null };
+      if (command === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
+      if (command === 'list_profile_facts') return { facts: [fact] };
+      if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (command === 'review_campaign_material') { const input = args.input; return { operation, contentDigest: created.contentDigest, state: 'reviewed', document: null, draft: { request: input, facts: [fact], paragraphs: [{ text: 'Synthetic opportunity', provenance: { kind: 'opportunity' } }, { text: fact.contribution, provenance: { kind: 'fact', id: fact.id, revision: fact.revision } }], eligibility: review.binding.eligibility, source: review.binding.source } }; }
+      if (command === 'save_campaign_material') { hasCreated = true; return { operation, document: created }; }
+      if (command === 'review_campaign_document_packet') return { ...review, binding: { ...review.binding, members: (args.input as { members: unknown }).members } };
+      throw new Error('unexpected command');
+    });
+    const root = document.createElement('main'); document.body.append(root);
+    const controller = createNativeCampaignPacket({ context, onBack: vi.fn(), call }); controller.mount(root); await flush();
+    root.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await flush();
+    const lang = root.querySelector<HTMLInputElement>('[data-material-focus="language"]')!; lang.value = 'en'; lang.dispatchEvent(new Event('input')); root.querySelector<HTMLInputElement>(`[data-material-focus="fact-${fact.id}"]`)!.click(); root.querySelector<HTMLButtonElement>('[data-material-focus="review"]')!.click(); await flush();
+    root.querySelector<HTMLButtonElement>('[data-material-focus="save"]')!.click(); await flush();
+    root.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
+    root.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${doc.fileVersionId}"]`)!.click();
+    let role = root.querySelector<HTMLSelectElement>(`[data-packet-focus="role-${doc.fileVersionId}"]`)!; role.value = 'cv'; role.dispatchEvent(new Event('change'));
+    root.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${created.fileVersionId}"]`)!.click();
+    role = root.querySelector<HTMLSelectElement>(`[data-packet-focus="role-${created.fileVersionId}"]`)!; role.value = 'cover_letter'; role.dispatchEvent(new Event('change'));
+    root.querySelector<HTMLButtonElement>('[data-packet-focus="start"]')!.click(); await flush();
+    expect(call).toHaveBeenCalledWith('review_campaign_document_packet', { input: { ...context, members: [member, { role: 'cover_letter', fileVersionId: created.fileVersionId, filename: created.filename, contentDigest: created.contentDigest }] } });
+    expect(root.textContent).toContain(`Version ${doc.fileVersionId}`); expect(root.textContent).toContain(`Version ${created.fileVersionId}`); controller.dispose();
+  });
 });

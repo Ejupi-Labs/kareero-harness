@@ -182,6 +182,8 @@ pub(crate) enum UpdateAction {
         body: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         campaign_packet: Option<Box<CampaignMailPacket>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        panta_packet: Option<Box<PantaMailPacket>>,
     },
     ApproveApplication {
         application_id: String,
@@ -261,8 +263,23 @@ pub(crate) struct CampaignMailPacket {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PantaMailPacket {
+    pub context_id: uuid::Uuid,
+    pub assessment_id: uuid::Uuid,
+    pub operation: crate::campaign_document_packet::Operation,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub(crate) enum MailPacketBinding {
+    Campaign(CampaignMailPacket),
+    Panta(PantaMailPacket),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CampaignMailEvidence {
-    pub packet: CampaignMailPacket,
+    pub packet: MailPacketBinding,
     pub verification_id: uuid::Uuid,
     pub source_url: String,
     pub evidence_digest: String,

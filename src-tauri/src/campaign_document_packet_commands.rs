@@ -25,7 +25,10 @@ async fn local<T: Send + 'static>(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ReviewInput {
-    campaign_id: Uuid,
+    #[serde(default)]
+    campaign_id: Option<Uuid>,
+    #[serde(default)]
+    panta_context_id: Option<Uuid>,
     assessment_id: Uuid,
     selection: Selection,
     members: Vec<Member>,
@@ -56,14 +59,27 @@ pub(crate) async fn review_campaign_document_packet(
 ) -> Result<Receipt, Error> {
     let path = root(&app)?;
     let reviews = state.inner().clone();
-    local(move || {
-        reviews.review(
+    local(move || match (input.campaign_id, input.panta_context_id) {
+        (Some(campaign), None) => reviews.review(
             &path,
-            input.campaign_id,
+            campaign,
             input.assessment_id,
             &input.selection,
             &input.members,
-        )
+        ),
+        (None, Some(context)) => {
+            let goal =
+                Uuid::parse_str(&input.selection.goal_id).map_err(|_| Error::InvalidRequest)?;
+            reviews.review_panta(
+                &path,
+                goal,
+                context,
+                input.assessment_id,
+                &input.selection,
+                &input.members,
+            )
+        }
+        _ => Err(Error::InvalidRequest),
     })
     .await
 }

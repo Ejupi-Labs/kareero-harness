@@ -135,6 +135,7 @@ impl Fixture {
                 subject: "Research application".into(),
                 body: "Please find my materials attached.".into(),
                 campaign_packet: None,
+                panta_packet: None,
             },
         );
         session.applications.pop().unwrap()
@@ -1605,6 +1606,48 @@ pub(crate) async fn exercise_campaign_gmail(
     documents: [&[u8]; 2],
     lost: bool,
 ) {
+    exercise_scoped_gmail(
+        root,
+        goal,
+        MailPacketBinding::Campaign(binding),
+        source,
+        (letter_version, "letter.docx"),
+        documents,
+        lost,
+    )
+    .await;
+}
+
+pub(crate) async fn exercise_panta_gmail(
+    root: &Path,
+    goal: &str,
+    binding: PantaMailPacket,
+    source: &crate::vacancy_assessment::EvidenceSource,
+    letter_version: &str,
+    documents: [&[u8]; 2],
+    lost: bool,
+) {
+    exercise_scoped_gmail(
+        root,
+        goal,
+        MailPacketBinding::Panta(binding),
+        source,
+        (letter_version, "Cover letter.docx"),
+        documents,
+        lost,
+    )
+    .await;
+}
+
+async fn exercise_scoped_gmail(
+    root: &Path,
+    goal: &str,
+    binding: MailPacketBinding,
+    source: &crate::vacancy_assessment::EvidenceSource,
+    (letter_version, letter_filename): (&str, &str),
+    documents: [&[u8]; 2],
+    lost: bool,
+) {
     let store = Store::new(root);
     let mail = CampaignMailFixture {
         sent: Mutex::default(),
@@ -1622,14 +1665,19 @@ pub(crate) async fn exercise_campaign_gmail(
         let input = serde_json::from_slice(&serde_json::to_vec(&input).unwrap()).unwrap();
         update(root, &mail, input)
     };
-    let review = |packet: CampaignMailPacket, recipient: &str| {
+    let review = |packet: MailPacketBinding, recipient: &str| {
+        let (campaign_packet, panta_packet) = match packet {
+            MailPacketBinding::Campaign(value) => (Some(Box::new(value)), None),
+            MailPacketBinding::Panta(value) => (None, Some(Box::new(value))),
+        };
         apply(UpdateAction::ReviewApplication {
             account_id: "synthetic-account".into(),
             account_generation: "original-generation".into(),
             recipient: recipient.into(),
             subject: "Application for the synthetic vacancy".into(),
             body: "Please find both reviewed documents.".into(),
-            campaign_packet: Some(Box::new(packet)),
+            campaign_packet,
+            panta_packet,
         })
     };
     let approval = || {
@@ -1664,7 +1712,10 @@ pub(crate) async fn exercise_campaign_gmail(
         "application_email_unverified"
     );
     let mut stale = binding.clone();
-    stale.operation.review_digest = "0".repeat(64);
+    match &mut stale {
+        MailPacketBinding::Campaign(packet) => packet.operation.review_digest = "0".repeat(64),
+        MailPacketBinding::Panta(packet) => packet.operation.review_digest = "0".repeat(64),
+    };
     assert_eq!(
         review(stale, "hiring@example.invalid").err().unwrap().code,
         "stale_packet"
@@ -1715,7 +1766,7 @@ pub(crate) async fn exercise_campaign_gmail(
             [
                 ("synthetic.pdf", "application/pdf", documents[0]),
                 (
-                    "letter.docx",
+                    letter_filename,
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     documents[1]
                 ),

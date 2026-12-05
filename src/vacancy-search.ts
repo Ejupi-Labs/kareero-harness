@@ -1,6 +1,7 @@
 import { mountApplicationPacket } from './application-packet';
 import './vacancy-search.css';
 import { mountVacancyAssessment } from './vacancy-assessment';
+import { mountPantaAdvance } from './panta-advance';
 import {
   createVacancyAdapter, sameFields, VacancyError, type ReadRequest, type SavedVacancy, type SwissLocation,
   type SourceObservation, type Vacancy, type VacancyAdapter, type VacancyBrief, type VacancyResult, type VacancyReview, type UnresolvedReason, type PendingSource,
@@ -44,7 +45,7 @@ const errors: Record<string, string> = {
   source_unavailable: 'This source link is no longer available for opening. Check the original link before using it.',
   open_unavailable: 'Kareero could not open your browser. You can copy the link instead.',
   source_removed: 'That keep operation was removed. It cannot be restored by retrying the same operation.',
-  source_already_kept: 'This source is already kept for this observation.',
+  source_already_kept: 'Another request had already kept this source. Check Sources to verify for its current state.',
   source_limit: 'The local limit for sources and past keep operations has been reached.',
 };
 const errorCopy = (code: string | null, until: number | null) =>
@@ -88,6 +89,7 @@ export function mountVacancySearch(
   let busy = '';
   let note = '';
   let assessment: ReturnType<typeof mountVacancyAssessment> | null = null;
+  let advancement: ReturnType<typeof mountPantaAdvance> | null = null;
   let termProposals: ReturnType<typeof mountRoleProposals> | null = null;
   let waitTimer: ReturnType<typeof setTimeout> | null = null;
   host.classList.add('vacancy-search');
@@ -129,6 +131,7 @@ export function mountVacancySearch(
     termProposals?.dispose();
     termProposals = null;
     assessment?.dispose(); assessment=null;
+    advancement?.dispose(); advancement=null;
     if (waitTimer !== null) clearTimeout(waitTimer);
     waitTimer = null;
     if (review) void api.dismiss(review).catch(() => {});
@@ -433,6 +436,16 @@ export function mountVacancySearch(
       ]));
       if (post.linkStatus === 'https' && post.sourceUrl && safeLink(post.sourceUrl)) {
         area.append(sourceActions('Open source listing', post.sourceUrl, post.openKey, observation));
+        if (post.openKey && (observation.kind === 'pending' || observation.kind === 'saved')) {
+          const sourceKey = post.openKey;
+          area.append(action('Verify and assess', () => {
+            const previous = observation.kind === 'pending' ? 'pending' : 'saved';
+            const place = el('div'); body.replaceChildren(place); status.textContent = '';
+            advancement = mountPantaAdvance(place, goalId, observation, sourceKey, () => {
+              if (previous === 'pending') void showPending(); else go('saved');
+            });
+          }));
+        }
       }
       evidence.append(area);
     }

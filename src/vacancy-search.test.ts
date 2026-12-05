@@ -153,6 +153,7 @@ describe('Swiss vacancy review and local goal references', () => {
     let reject!: (e: unknown) => void;
     view.replies.keep_pending_vacancy_source = new Promise((_, no) => { reject = no; });
     view.button('Keep source to verify').click(); await flush(); reject({ code: 'source_already_kept' }); await flush();
+    expect(view.root.textContent).toContain('Another request had already kept this source. Check Sources to verify for its current state.');
     view.replies.keep_pending_vacancy_source = { ...pending, id: 'b'.repeat(64), operationId: '223e4567-e89b-42d3-a456-426614174000' };
     view.button('Keep source to verify').click(); await flush();
     const keeps = calls(view, 'keep_pending_vacancy_source');

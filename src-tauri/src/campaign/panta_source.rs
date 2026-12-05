@@ -4,6 +4,7 @@ use crate::{
     goal_store::GoalStore, pending_source_store, vacancies::ObservationState,
     vacancy_store::VacancyStore,
 };
+use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use uuid::Uuid;
@@ -47,7 +48,7 @@ fn key(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-pub fn resolve(root: &Path, reference: Reference) -> std::result::Result<Anchor, Error> {
+fn validate_reference(root: &Path, reference: &Reference) -> std::result::Result<String, Error> {
     if reference.goal_id.is_nil()
         || !key(&reference.source_key)
         || !matches!((&reference.pending_id, &reference.vacancy_id), (Some(id), None) | (None, Some(id)) if key(id))
@@ -58,6 +59,15 @@ pub fn resolve(root: &Path, reference: Reference) -> std::result::Result<Anchor,
     GoalStore::new(root)
         .get_existing_goal(&goal)
         .map_err(|_| Error::GoalUnavailable)?;
+    Ok(goal)
+}
+
+enum Snapshot {
+    Pending(Box<pending_source_store::PendingSource>),
+    Saved(Box<crate::vacancies::SavedVacancy>),
+}
+
+fn project(reference: Reference, snapshot: Snapshot) -> std::result::Result<Anchor, Error> {
     let (
         lead,
         observed_at,
@@ -67,44 +77,36 @@ pub fn resolve(root: &Path, reference: Reference) -> std::result::Result<Anchor,
         last_checked_at,
         saved_state,
         snapshot_digest,
-    ) = if let Some(id) = &reference.pending_id {
-        let retained = pending_source_store::get(root, &goal, id)
-            .map_err(|_| Error::StoreUnavailable)?
-            .ok_or(Error::ReviewUnavailable)?;
-        let hash = digest(&retained)?;
-        (
-            retained.lead,
-            retained.observed_at,
-            Some(retained.read_id),
-            Some(retained.operation_id),
-            retained.reasons,
-            None,
-            None,
-            hash,
-        )
-    } else {
-        let id = reference
-            .vacancy_id
-            .as_deref()
-            .ok_or(Error::InvalidRequest)?;
-        let saved = VacancyStore::new(root)
-            .get(&goal, id)
-            .map_err(|_| Error::StoreUnavailable)?
-            .ok_or(Error::ReviewUnavailable)?;
-        if saved.provider != panta_source::INDEX_NAME || saved.official_source.is_some() {
-            return Err(Error::ReviewUnavailable);
+    ) = match snapshot {
+        Snapshot::Pending(retained) => {
+            let hash = digest(&retained)?;
+            (
+                retained.lead,
+                retained.observed_at,
+                Some(retained.read_id),
+                Some(retained.operation_id),
+                retained.reasons,
+                None,
+                None,
+                hash,
+            )
         }
-        let hash = digest(&saved)?;
-        (
-            saved.lead,
-            saved.observed_at,
-            None,
-            None,
-            Vec::new(),
-            Some(saved.last_checked_at),
-            Some(saved.state),
-            hash,
-        )
+        Snapshot::Saved(saved) => {
+            if saved.provider != panta_source::INDEX_NAME || saved.official_source.is_some() {
+                return Err(Error::ReviewUnavailable);
+            }
+            let hash = digest(&saved)?;
+            (
+                saved.lead,
+                saved.observed_at,
+                None,
+                None,
+                Vec::new(),
+                Some(saved.last_checked_at),
+                Some(saved.state),
+                hash,
+            )
+        }
     };
     // The Panta index URL has a different provenance; it cannot substitute for
     // the selected reported source or become an employer authority here.
@@ -138,6 +140,31 @@ pub fn resolve(root: &Path, reference: Reference) -> std::result::Result<Anchor,
     })
 }
 
+pub fn resolve(root: &Path, reference: Reference) -> std::result::Result<Anchor, Error> {
+    let goal = validate_reference(root, &reference)?;
+    let snapshot = if let Some(id) = &reference.pending_id {
+        Snapshot::Pending(Box::new(
+            pending_source_store::get(root, &goal, id)
+                .map_err(|_| Error::StoreUnavailable)?
+                .ok_or(Error::ReviewUnavailable)?,
+        ))
+    } else {
+        Snapshot::Saved(Box::new(
+            VacancyStore::new(root)
+                .get(
+                    &goal,
+                    reference
+                        .vacancy_id
+                        .as_deref()
+                        .ok_or(Error::InvalidRequest)?,
+                )
+                .map_err(|_| Error::StoreUnavailable)?
+                .ok_or(Error::ReviewUnavailable)?,
+        ))
+    };
+    project(reference, snapshot)
+}
+
 /// Rejoin immediately before intake admission. Deletion or substitution closes it.
 pub fn rejoin(root: &Path, expected: &Anchor) -> std::result::Result<Anchor, Error> {
     let current = resolve(root, expected.reference.clone())?;
@@ -145,6 +172,56 @@ pub fn rejoin(root: &Path, expected: &Anchor) -> std::result::Result<Anchor, Err
         return Err(Error::ReviewUnavailable);
     }
     Ok(current)
+}
+
+/// Hold the source database's write fence until the admission callback completes.
+/// Callbacks must not initiate network I/O or reopen the same source database.
+pub(crate) fn with_rejoined<T>(
+    root: &Path,
+    expected: &Anchor,
+    commit: impl FnOnce() -> std::result::Result<T, Error>,
+) -> std::result::Result<T, Error> {
+    let goal = validate_reference(root, &expected.reference)?;
+    let mut db = if expected.reference.pending_id.is_some() {
+        pending_source_store::connection(root, false)
+            .map_err(|_| Error::StoreUnavailable)?
+            .ok_or(Error::ReviewUnavailable)?
+    } else {
+        VacancyStore::new(root)
+            .connection(false)
+            .map_err(|_| Error::StoreUnavailable)?
+            .ok_or(Error::ReviewUnavailable)?
+    };
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(super::database_error)?;
+    let snapshot = if let Some(id) = &expected.reference.pending_id {
+        Snapshot::Pending(Box::new(
+            pending_source_store::get_in(&tx, &goal, id)
+                .map_err(|_| Error::StoreUnavailable)?
+                .ok_or(Error::ReviewUnavailable)?,
+        ))
+    } else {
+        Snapshot::Saved(Box::new(
+            VacancyStore::get_in(
+                &tx,
+                &goal,
+                expected
+                    .reference
+                    .vacancy_id
+                    .as_deref()
+                    .ok_or(Error::InvalidRequest)?,
+            )
+            .map_err(|_| Error::StoreUnavailable)?
+            .ok_or(Error::ReviewUnavailable)?,
+        ))
+    };
+    if project(expected.reference.clone(), snapshot)? != *expected {
+        return Err(Error::ReviewUnavailable);
+    }
+    let result = commit()?;
+    tx.commit().map_err(super::database_error)?;
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -208,6 +285,20 @@ mod tests {
         assert_eq!(anchor.source_url, url);
         assert_eq!(anchor.source_kind, "panta");
         assert_eq!(anchor.listing_id, "synthetic");
+        assert_eq!(rejoin(dir.path(), &anchor).unwrap(), anchor);
+        with_rejoined(dir.path(), &anchor, || {
+            let result = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        pending_source_store::remove(dir.path(), &goal.to_string(), &saved.id)
+                    })
+                    .join()
+                    .unwrap()
+            });
+            assert!(result.is_err());
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(rejoin(dir.path(), &anchor).unwrap(), anchor);
         let mut changed = anchor.clone();
         changed.source_url = "https://other.example.org/".into();

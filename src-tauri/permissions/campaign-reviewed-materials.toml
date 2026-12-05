@@ -1,0 +1,12 @@
+[[permission]]
+identifier = "allow-campaign-reviewed-materials"
+description = "Review and retain local documents from selected confirmed facts."
+commands.allow = [
+  "read_campaign_narrative",
+  "read_campaign_material_origin",
+  "review_campaign_material",
+  "list_campaign_materials",
+  "present_campaign_material",
+  "save_campaign_material",
+  "check_campaign_material",
+]

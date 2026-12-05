@@ -94,6 +94,15 @@ fn main() -> ExitCode {
         println!(
             "Local evaluation criteria: campaign review-local-context, authorize-local-context, local-context."
         );
+        println!(
+            "Retain a Panta source locally: campaign review-panta-intake, authorize-panta-intake, panta-intake."
+        );
+        eprintln!(
+            "Review and read an official Panta source: campaign review-panta-official, read-panta-official, panta-official."
+        );
+        eprintln!(
+            "Review and assess locally: campaign review-panta-assessment, authorize-panta-assessment, panta-assessment, review-panta-adoption, adopt-panta."
+        );
         #[cfg(windows)]
         println!(
             "Read an approved source with kareero-cli browser-session read-configured GOAL_ID. Use probe-configured GOAL_ID to include witnessed rule options. Recover local evidence with reader-receipt OPERATION_ID."

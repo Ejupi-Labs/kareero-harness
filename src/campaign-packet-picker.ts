@@ -6,7 +6,7 @@ import { createNativeCampaignPacket } from './native-campaign-document-packet';
 import { approveAdoption, object, reviewAdoption, sameIdentity, sameRow, type PacketRow, type PublicationIdentity } from './campaign-packet-row';
 
 type Candidate = {
-  campaignId: string; assessmentId: string; candidateDigest: string; title: string; organization: string | null;
+  campaignId?: string; contextId?: string; sourceKind?: 'panta_local'; assessmentId: string; candidateDigest: string; title: string; organization: string | null;
   officialIdentity: PublicationIdentity;
 };
 type MountDelivery = (host: HTMLElement, receipt: PacketReceipt, back: () => void) => { dispose(): void };
@@ -22,13 +22,14 @@ function officialIdentity(value: unknown): value is PublicationIdentity {
   return object(value) && text(value.authority, 64) && text(value.tenant, 200) && text(value.postingId, 200);
 }
 function candidate(value: unknown): value is Candidate {
-  return object(value) && isGoalId(value.campaignId) && isGoalId(value.assessmentId)
+  return object(value) && ((isGoalId(value.campaignId) && value.contextId === undefined && value.sourceKind === undefined)
+    || (value.sourceKind === 'panta_local' && isGoalId(value.contextId) && value.campaignId === undefined)) && isGoalId(value.assessmentId)
     && digest(value.candidateDigest) && text(value.title, 2000) && officialIdentity(value.officialIdentity)
     && (value.organization === null || text(value.organization, 2000));
 }
 function context(reply: unknown, goalId: string, selected: Candidate): PacketContext | null {
   if (!object(reply) || reply.version !== 1 || reply.status !== 'adopted' || reply.goalId !== goalId
-      || reply.campaignId !== selected.campaignId || reply.assessmentId !== selected.assessmentId
+      || reply.campaignId !== selected.campaignId || reply.contextId !== selected.contextId || reply.sourceKind !== selected.sourceKind || reply.assessmentId !== selected.assessmentId
       || reply.candidateDigest !== selected.candidateDigest || !object(reply.selection) || !object(reply.eligibility)) return null;
   const identity = reply.eligibility.vacancySourceIdentity;
   if (!sameIdentity(identity, selected.officialIdentity)) return null;
@@ -36,7 +37,7 @@ function context(reply: unknown, goalId: string, selected: Candidate): PacketCon
   const { vacancyId, postingIndex, revision } = selection;
   if (selection.goalId !== goalId || vacancyId !== reply.vacancyId || !text(vacancyId, 200) || !digest(revision)
       || (postingIndex !== null && (typeof postingIndex !== 'number' || !Number.isSafeInteger(postingIndex) || postingIndex < 0))) return null;
-  return { campaignId: selected.campaignId, assessmentId: selected.assessmentId, selection: { goalId, vacancyId, postingIndex, revision } };
+  return { ...(selected.campaignId ? {campaignId:selected.campaignId} : {pantaContextId:selected.contextId}), assessmentId: selected.assessmentId, selection: { goalId, vacancyId, postingIndex, revision } };
 }
 
 export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
@@ -183,9 +184,10 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
     draw('Checking the selected assessment…');
     let selected: PacketContext | null = null;
     try {
-      const { campaignId, assessmentId, candidateDigest } = item;
+      const { campaignId, contextId, assessmentId, candidateDigest } = item;
       selected = context(await call('manage_goal_packet_candidate', {
-        input: { version: 1, action: 'adopt', goalId: options.goalId, campaignId, assessmentId, candidateDigest },
+        input: campaignId ? { version: 1, action: 'adopt', goalId: options.goalId, campaignId, assessmentId, candidateDigest }
+          : { version:1, action:'adopt_panta', goalId:options.goalId, contextId, assessmentId, candidateDigest },
       }), options.goalId, item);
     } catch { /* No correlated selection was received. */ }
     if (disposed) return;

@@ -1,5 +1,6 @@
 use super::{
     gmail_mandate::SCHEMA as MANDATE_SCHEMA,
+    material_claim::MaterialClaim,
     types::{AgentError, Request, Result, Session, unavailable, uuid},
 };
 use crate::{store_file, vacancy_store::open_private_database};
@@ -172,13 +173,23 @@ impl<'a> Store<'a> {
         &self,
         write: impl FnOnce(&Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
+        self.write_history_with_materials(|tx, _| write(tx))
+    }
+
+    pub(super) fn write_history_with_materials<T>(
+        &self,
+        write: impl FnOnce(&Transaction<'_>, &mut MaterialClaim) -> Result<T>,
+    ) -> Result<T> {
         let (mut conn, file) = self.open(true)?.ok_or_else(unavailable)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_history(&tx)?;
-        let result = write(&tx)?;
+        let mut materials = MaterialClaim::default();
+        let result = write(&tx, &mut materials)?;
         file.recheck().map_err(|_| unavailable())?;
-        tx.commit()
-            .map_err(|_| AgentError::new("write_outcome_unknown"))?;
+        materials.commit(self.root, || {
+            tx.commit()
+                .map_err(|_| AgentError::new("write_outcome_unknown"))
+        })?;
         Ok(result)
     }
 
@@ -236,6 +247,18 @@ impl<'a> Store<'a> {
         input: &impl Serialize,
         action: impl FnOnce(&Transaction<'_>, &mut Session) -> Result<T>,
     ) -> Result<Mutation<T>> {
+        self.apply_with_materials(request, command, input, |tx, session, _| {
+            action(tx, session)
+        })
+    }
+
+    pub(super) fn apply_with_materials<T>(
+        &self,
+        request: Request<'_>,
+        command: &str,
+        input: &impl Serialize,
+        action: impl FnOnce(&Transaction<'_>, &mut Session, &mut MaterialClaim) -> Result<T>,
+    ) -> Result<Mutation<T>> {
         uuid(request.goal)?;
         uuid(request.id)?;
         let hash = digest(&(command, input))?;
@@ -254,15 +277,18 @@ impl<'a> Store<'a> {
         }
         // The row exists for any child record inserted by the mutation, even at revision zero.
         persist(&tx, &mut session)?;
-        let effect = action(&tx, &mut session)?;
+        let mut materials = MaterialClaim::default();
+        let effect = action(&tx, &mut session, &mut materials)?;
         write_state(&tx, &session)?;
         tx.execute(
             "INSERT INTO requests VALUES (?1,?2,?3)",
             params![request.id, request.goal, hash.as_slice()],
         )?;
         file.recheck().map_err(|_| unavailable())?;
-        tx.commit()
-            .map_err(|_| AgentError::new("write_outcome_unknown"))?;
+        materials.commit(self.root, || {
+            tx.commit()
+                .map_err(|_| AgentError::new("write_outcome_unknown"))
+        })?;
         Ok(Mutation {
             session,
             effect: Some(effect),

@@ -574,10 +574,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const origin = route;
     function reviewCampaignEmail(receipt: PacketReceipt) {
       if (route !== origin || receipt.state !== 'saved' || receipt.binding.selection.goalId !== from.goal.id) return;
-      const { campaignId, assessmentId, source } = receipt.binding;
+      const { campaignId, pantaContextId, assessmentId, source } = receipt.binding;
       if (target && (target.campaignId !== campaignId || target.assessmentId !== assessmentId)) return;
       const handback = () => {
-        from.view.campaignMail = { packet: { campaignId, assessmentId, operation: receipt.operation }, title: source.listingTitle };
+        if (!campaignId && !pantaContextId) return;
+        from.view.campaignMail = { packet: campaignId ? { campaignId, assessmentId, operation: receipt.operation }
+          : { contextId: pantaContextId!, assessmentId, operation: receipt.operation }, title: source.listingTitle };
         from.view.returnFocus = 'open-campaign-packet';
         epoch++;
         route = from;

@@ -473,7 +473,7 @@ fn adopt_for_packet_if(
     adopt_selection(root, &eligibility, &observation)
 }
 
-fn adopt_selection(
+pub(super) fn adopt_selection(
     root: &Path,
     eligibility: &Eligibility,
     observation: &OfficialObservation,

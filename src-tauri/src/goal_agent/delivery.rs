@@ -1,3 +1,4 @@
+use super::material_claim::MaterialClaim;
 use super::{
     LiveOperations,
     store::{self, Store, sha_hex},
@@ -90,9 +91,11 @@ pub(super) struct MailDraft<'a> {
     pub subject: &'a str,
     pub body: &'a str,
     pub campaign_packet: Option<&'a CampaignMailPacket>,
+    pub panta_packet: Option<&'a PantaMailPacket>,
 }
 
 struct Materials {
+    claim: MaterialClaim,
     source: EvidenceSource,
     operation: String,
     version: u32,
@@ -129,6 +132,7 @@ impl Materials {
 fn legacy_materials(root: &Path, goal: &str, vacancy: &str, operation: &str) -> Result<Materials> {
     let docs = tools::documents(root, goal, vacancy, operation)?;
     Ok(Materials {
+        claim: MaterialClaim::default(),
         source: docs.version.reviewed.source,
         operation: operation.into(),
         version: docs.version.version,
@@ -147,14 +151,11 @@ fn legacy_materials(root: &Path, goal: &str, vacancy: &str, operation: &str) -> 
 fn campaign_materials(
     root: &Path,
     goal: &str,
-    packet: &CampaignMailPacket,
+    packet: &MailPacketBinding,
     recipient: &str,
 ) -> Result<Materials> {
-    campaign::with_eligible_vacancy(
-        root,
-        packet.campaign_id,
-        packet.assessment_id,
-        |eligibility, observation| {
+    let check = |eligibility: &crate::vacancy_assessment::matching::Eligibility,
+                 observation: &crate::vacancy_assessment::official_observation::OfficialObservation| {
             if eligibility.goal_id.to_string() != goal {
                 return Err(campaign::Error::ReviewUnavailable);
             }
@@ -164,14 +165,18 @@ fn campaign_materials(
                     .as_ref()
                     .filter(|proof| proof.mailbox == recipient)
                     .ok_or(AgentError::new("application_email_unverified"))?;
-                let (saved, members) = campaign_document_packet::verify_for_claim(
-                    root,
-                    packet.campaign_id,
-                    &packet.operation,
-                    eligibility,
-                    observation,
-                )
-                .map_err(|_| AgentError::new("stale_packet"))?;
+                let (saved, members, operation) = match packet {
+                    MailPacketBinding::Campaign(packet)=>{
+                        let (saved,members)=campaign_document_packet::verify_for_claim(root,packet.campaign_id,&packet.operation,eligibility,observation).map_err(|_|AgentError::new("stale_packet"))?;
+                        (saved,members,&packet.operation)
+                    }
+                    MailPacketBinding::Panta(packet)=>{
+                        let goal_id=uuid::Uuid::parse_str(goal).map_err(|_|AgentError::new("stale_evidence"))?;
+                        let (saved,members)=campaign_document_packet::verify_panta_for_claim(root,goal_id,packet.context_id,&packet.operation,eligibility,observation).map_err(|_|AgentError::new("stale_packet"))?;
+                        (saved,members,&packet.operation)
+                    }
+                };
+                let claim = MaterialClaim::from_files(root, &members)?;
                 let files = members
                     .into_iter()
                     .map(|file| {
@@ -202,16 +207,32 @@ fn campaign_materials(
                     excerpt: proof.excerpt.clone(),
                 };
                 Ok(Materials {
+                    claim,
                     source: saved.source().clone(),
-                    operation: packet.operation.packet_version_id.to_string(),
+                    operation: operation.packet_version_id.to_string(),
                     version: 1,
                     files,
                     campaign_mail: Some(Box::new(evidence)),
                 })
             })())
-        },
-    )
-    .map_err(|_| AgentError::new("stale_evidence"))?
+        };
+    let result = match packet {
+        MailPacketBinding::Campaign(packet) => {
+            campaign::with_eligible_vacancy(root, packet.campaign_id, packet.assessment_id, check)
+        }
+        MailPacketBinding::Panta(packet) => {
+            let goal_id =
+                uuid::Uuid::parse_str(goal).map_err(|_| AgentError::new("stale_evidence"))?;
+            campaign::with_eligible_panta(
+                root,
+                goal_id,
+                packet.context_id,
+                packet.assessment_id,
+                check,
+            )
+        }
+    };
+    result.map_err(|_| AgentError::new("stale_evidence"))?
 }
 
 pub(super) fn review(
@@ -231,7 +252,22 @@ pub(super) fn review(
         return Err(AgentError::new("account_changed"));
     }
     let docs = if let Some(packet) = draft.campaign_packet {
-        campaign_materials(root, &session.goal_id, packet, &recipient)?
+        if draft.panta_packet.is_some() {
+            return Err(AgentError::new("stale_packet"));
+        }
+        campaign_materials(
+            root,
+            &session.goal_id,
+            &MailPacketBinding::Campaign(packet.clone()),
+            &recipient,
+        )?
+    } else if let Some(packet) = draft.panta_packet {
+        campaign_materials(
+            root,
+            &session.goal_id,
+            &MailPacketBinding::Panta(packet.clone()),
+            &recipient,
+        )?
     } else {
         let packet = session
             .packet
@@ -405,7 +441,7 @@ fn claim(
     mandate: &str,
     batch: Option<&str>,
     mail: &impl Mail,
-) -> Result<Envelope> {
+) -> Result<(Envelope, MaterialClaim)> {
     if app.status != DeliveryStatus::Approved
         || app.mandate_id.as_deref() != Some(mandate)
         || app.batch_id.as_deref() != batch
@@ -444,7 +480,7 @@ fn claim(
         expires_at,
         attachments: docs.files,
     };
-    Ok(message)
+    Ok((message, docs.claim))
 }
 
 fn settle(
@@ -516,8 +552,8 @@ pub(super) async fn send(
     }
     verify(mail, &validate_review(root, &input.goal_id, app, mail)?.0).await?;
     let commit = || {
-        store.apply(input.request(), "send", &input, |tx, session| {
-            let message = claim(
+        store.apply_with_materials(input.request(), "send", &input, |tx, session, materials| {
+            let (message, checked) = claim(
                 root,
                 &input.goal_id,
                 tx,
@@ -526,6 +562,7 @@ pub(super) async fn send(
                 None,
                 mail,
             )?;
+            *materials = checked;
             session.event(
                 "delivery_claimed",
                 "Kareero claimed the reviewed application for one submission.",
@@ -753,7 +790,7 @@ pub(super) async fn batch(
             {
                 return Ok(None);
             }
-            let message = claim(
+            let (message, _) = claim(
                 root,
                 &input.goal_id,
                 tx,

@@ -11,6 +11,9 @@ mod job_posting;
 mod local_context;
 pub(crate) mod matching;
 pub(crate) mod packet_picker;
+mod panta_assessment;
+mod panta_intake;
+mod panta_official;
 pub mod panta_source;
 pub mod retained_browser;
 pub use verify::application_channel;
@@ -316,6 +319,54 @@ pub(crate) enum GoalCampaignSearch {
         goal_id: Uuid,
         request: advance::Occurrence,
     },
+    PantaAdoptionStatus {
+        goal_id: Uuid,
+        request: panta_assessment::AdoptionStatusInput,
+    },
+    ReviewPantaAdoption {
+        goal_id: Uuid,
+        request: panta_assessment::AdoptionReviewInput,
+    },
+    AdoptPanta {
+        goal_id: Uuid,
+        request: panta_assessment::AdoptionInput,
+    },
+    ReviewPantaAssessment {
+        goal_id: Uuid,
+        request: panta_assessment::ReviewInput,
+    },
+    AuthorizePantaAssessment {
+        goal_id: Uuid,
+        request: panta_assessment::AuthorizeInput,
+    },
+    PantaAssessment {
+        goal_id: Uuid,
+        request: panta_assessment::GetInput,
+    },
+    ReviewPantaOfficial {
+        goal_id: Uuid,
+        request: panta_official::ReviewInput,
+    },
+    ReadPantaOfficial {
+        goal_id: Uuid,
+        request: panta_official::ReadInput,
+    },
+    PantaOfficial {
+        goal_id: Uuid,
+        request: panta_official::GetInput,
+    },
+    ReviewPantaIntake {
+        goal_id: Uuid,
+        request: panta_intake::ReviewInput,
+    },
+    AuthorizePantaIntake {
+        goal_id: Uuid,
+        request: panta_intake::AuthorizeInput,
+    },
+    PantaIntake {
+        goal_id: Uuid,
+        request: panta_intake::GetInput,
+    },
     ReviewLocalContext {
         goal_id: Uuid,
         request: local_context::ReviewInput,
@@ -361,6 +412,18 @@ pub(crate) struct SavedPosting {
 
 #[derive(Clone, Copy)]
 pub enum Command {
+    PantaAdoptionStatus,
+    ReviewPantaAdoption,
+    AdoptPanta,
+    ReviewPantaAssessment,
+    AuthorizePantaAssessment,
+    PantaAssessment,
+    ReviewPantaOfficial,
+    ReadPantaOfficial,
+    PantaOfficial,
+    ReviewPantaIntake,
+    AuthorizePantaIntake,
+    PantaIntake,
     ReviewLocalContext,
     AuthorizeLocalContext,
     LocalContext,
@@ -402,6 +465,18 @@ pub enum Command {
 impl Command {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
+            "panta-adoption-status" => Some(Self::PantaAdoptionStatus),
+            "review-panta-adoption" => Some(Self::ReviewPantaAdoption),
+            "adopt-panta" => Some(Self::AdoptPanta),
+            "review-panta-assessment" => Some(Self::ReviewPantaAssessment),
+            "authorize-panta-assessment" => Some(Self::AuthorizePantaAssessment),
+            "panta-assessment" => Some(Self::PantaAssessment),
+            "review-panta-official" => Some(Self::ReviewPantaOfficial),
+            "read-panta-official" => Some(Self::ReadPantaOfficial),
+            "panta-official" => Some(Self::PantaOfficial),
+            "review-panta-intake" => Some(Self::ReviewPantaIntake),
+            "authorize-panta-intake" => Some(Self::AuthorizePantaIntake),
+            "panta-intake" => Some(Self::PantaIntake),
             "review-local-context" => Some(Self::ReviewLocalContext),
             "authorize-local-context" => Some(Self::AuthorizeLocalContext),
             "local-context" => Some(Self::LocalContext),
@@ -1377,6 +1452,78 @@ pub(crate) async fn goal_campaign_search(
             .await
             .map_err(|_| Error::StoreUnavailable)?
         }
+        GoalCampaignSearch::PantaAdoptionStatus { goal_id, request } => {
+            if request.goal_id != goal_id {
+                return Err(Error::InvalidRequest);
+            }
+            panta_assessment::adoption_status(&root, request)
+        }
+        GoalCampaignSearch::ReviewPantaAdoption { goal_id, request } => {
+            if request.goal_id != goal_id {
+                return Err(Error::InvalidRequest);
+            }
+            panta_assessment::review_adoption(&root, request)
+        }
+        GoalCampaignSearch::AdoptPanta { goal_id, request } => {
+            if request.goal_id != goal_id {
+                return Err(Error::InvalidRequest);
+            }
+            panta_assessment::adopt(&root, request)
+        }
+        GoalCampaignSearch::ReviewPantaAssessment { goal_id, request } => {
+            if request.goal_id != goal_id {
+                return Err(Error::InvalidRequest);
+            }
+            panta_assessment::review(&root, request)
+        }
+        GoalCampaignSearch::AuthorizePantaAssessment { goal_id, request } => {
+            if request.goal_id != goal_id {
+                return Err(Error::InvalidRequest);
+            }
+            panta_assessment::authorize(&root, request)
+        }
+        GoalCampaignSearch::PantaAssessment { goal_id, request } => {
+            if request.goal_id != goal_id {
+                return Err(Error::InvalidRequest);
+            }
+            panta_assessment::get(&root, request)
+        }
+        GoalCampaignSearch::ReviewPantaOfficial { goal_id, request } => {
+            if request.goal_id != goal_id {
+                return Err(Error::InvalidRequest);
+            }
+            panta_official::review(&root, request)
+        }
+        GoalCampaignSearch::ReadPantaOfficial { goal_id, request } => {
+            if request.goal_id != goal_id {
+                return Err(Error::InvalidRequest);
+            }
+            panta_official::read(&root, request, now, verify::dispatch).await
+        }
+        GoalCampaignSearch::PantaOfficial { goal_id, request } => {
+            if request.goal_id != goal_id {
+                return Err(Error::InvalidRequest);
+            }
+            panta_official::get(&root, request)
+        }
+        GoalCampaignSearch::ReviewPantaIntake { goal_id, request } => {
+            if request.goal_id != goal_id {
+                return Err(Error::InvalidRequest);
+            }
+            panta_intake::review(&root, request, at)
+        }
+        GoalCampaignSearch::AuthorizePantaIntake { goal_id, request } => {
+            if request.goal_id != goal_id {
+                return Err(Error::InvalidRequest);
+            }
+            panta_intake::authorize(&root, request, at)
+        }
+        GoalCampaignSearch::PantaIntake { goal_id, request } => {
+            if request.goal_id != goal_id {
+                return Err(Error::InvalidRequest);
+            }
+            panta_intake::get(&root, request)
+        }
         GoalCampaignSearch::ReviewLocalContext { goal_id, request } => {
             if request.goal_id != goal_id {
                 return Err(Error::InvalidRequest);
@@ -1506,6 +1653,25 @@ pub(crate) fn with_eligible_vacancy<T>(
     use_eligibility(&eligibility, &observation)
 }
 
+/// Local Panta scope is distinct from a campaign and never runs discovery.
+pub(crate) fn with_eligible_panta<T>(
+    root: &Path,
+    goal_id: Uuid,
+    context_id: Uuid,
+    assessment_id: Uuid,
+    use_eligibility: impl FnOnce(
+        &crate::vacancy_assessment::matching::Eligibility,
+        &crate::vacancy_assessment::official_observation::OfficialObservation,
+    ) -> Result<T>,
+) -> Result<T> {
+    ids(1, &[goal_id, context_id, assessment_id])?;
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    let (eligibility, observation, _) =
+        panta_assessment::eligible_source(root, &tx, goal_id, context_id, assessment_id, now())?;
+    use_eligibility(&eligibility, &observation)
+}
+
 /// Hold campaign revisions stable while the application store commits its
 /// durable claim. The callback completes locally before returning an envelope.
 pub(crate) fn with_application_claim<T>(root: &Path, commit: impl FnOnce() -> T) -> Result<T> {
@@ -1556,6 +1722,18 @@ where
             let input: advance::Envelope<advance::Approval> = read(input)?;
             advance::execute(root, input.goal_id, input.request, now, reader).await
         }
+        Command::PantaAdoptionStatus => panta_assessment::adoption_status(root, read(input)?),
+        Command::ReviewPantaAdoption => panta_assessment::review_adoption(root, read(input)?),
+        Command::AdoptPanta => panta_assessment::adopt(root, read(input)?),
+        Command::ReviewPantaAssessment => panta_assessment::review(root, read(input)?),
+        Command::AuthorizePantaAssessment => panta_assessment::authorize(root, read(input)?),
+        Command::PantaAssessment => panta_assessment::get(root, read(input)?),
+        Command::ReviewPantaOfficial => panta_official::review(root, read(input)?),
+        Command::ReadPantaOfficial => panta_official::read(root, read(input)?, now, reader).await,
+        Command::PantaOfficial => panta_official::get(root, read(input)?),
+        Command::ReviewPantaIntake => panta_intake::review(root, read(input)?, at),
+        Command::AuthorizePantaIntake => panta_intake::authorize(root, read(input)?, at),
+        Command::PantaIntake => panta_intake::get(root, read(input)?),
         Command::ReviewLocalContext => local_context::review(root, read(input)?, at),
         Command::AuthorizeLocalContext => local_context::authorize(root, read(input)?, at),
         Command::LocalContext => local_context::get(root, read(input)?),

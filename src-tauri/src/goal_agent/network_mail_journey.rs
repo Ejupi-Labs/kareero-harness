@@ -35,6 +35,7 @@ pub(crate) async fn submit_mail(
             subject: "Synthetic bakery application".into(),
             body: "Please find my two reviewed documents.".into(),
             campaign_packet: Some(Box::new(packet.clone())),
+            panta_packet: None,
         })
     };
     assert_eq!(
@@ -47,7 +48,7 @@ pub(crate) async fn submit_mail(
     };
     assert_eq!(app.status, DeliveryStatus::Review);
     let source = app.review.campaign_mail.as_ref().unwrap();
-    assert_eq!(source.packet, packet);
+    assert_eq!(source.packet, MailPacketBinding::Campaign(packet.clone()));
     assert_eq!(source.source_url, SOURCE);
     assert!(source.excerpt.contains("hiring@example.invalid"));
     emit(work, "review.json", app);

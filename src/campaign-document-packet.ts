@@ -4,13 +4,13 @@ export type PacketRole = 'cv' | 'cover_letter' | 'other';
 export type PacketMember = { role: PacketRole; fileVersionId: string; filename: string; contentDigest: string };
 export type PacketOperation = { packetVersionId: string; reviewDigest: string };
 export type PacketSelection = { goalId: string; vacancyId: string; postingIndex: number | null; revision: string };
-export type PacketContext = { campaignId: string; assessmentId: string; selection: PacketSelection };
+export type PacketContext = { campaignId?: string; pantaContextId?: string; assessmentId: string; selection: PacketSelection };
 type SourceIdentity = { authority: string; tenant: string; postingId: string };
 type SourceVersion = SourceIdentity & { verificationId: string; responseSha256: string; contentSha256: string; textSha256: string };
 export type PacketReceipt = {
   operation: PacketOperation;
   state: 'reviewed' | 'saved';
-  binding: { campaignId: string; assessmentId: string; selection: PacketSelection; members: PacketMember[];
+  binding: { campaignId?: string; pantaContextId?: string; assessmentId: string; selection: PacketSelection; members: PacketMember[];
     eligibility: { goalId: string; assessmentId: string; vacancySourceIdentity: SourceIdentity; observationRevision: { identity: SourceIdentity; verificationId: string; responseSha256: string; contentSha256: string; textSha256: string }; selectedFacts: { id: string; revision: string }[] };
     source: { goalId: string; vacancyId: string; listingTitle: string; officialSource: SourceVersion } };
 };
@@ -23,8 +23,10 @@ export type CampaignPacketService = {
   save(operation: PacketOperation): Promise<Available<PacketReceipt>>;
   check(operation: PacketOperation): Promise<{ outcome: 'observed'; value: PacketReceipt } | { outcome: 'not_observed' | 'unavailable' }>;
 };
-type Options = { context: PacketContext; service: CampaignPacketService; onBack: () => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; announce?: (message: string) => void; deadlineMs?: number };
-const uuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
+type Options = { context: PacketContext; service: CampaignPacketService; onBack: () => void; onPrepareMaterial?: () => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; announce?: (message: string) => void; deadlineMs?: number };
+const uuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
+export const validPacketScope = (value: {campaignId?: string; pantaContextId?: string}) =>
+  (uuid(value.campaignId) && value.pantaContextId === undefined) || (uuid(value.pantaContextId) && value.campaignId === undefined);
 const digest = (value: string) => /^[a-f0-9]{64}$/u.test(value);
 const filename = (value: string) => typeof value === 'string' && !!value && new TextEncoder().encode(value).length <= 255 && !/[\u0000-\u001f\\/:]/u.test(value);
 const sameOperation = (a: PacketOperation, b: PacketOperation) => a.packetVersionId === b.packetVersionId && a.reviewDigest === b.reviewDigest;
@@ -35,7 +37,7 @@ function safeIdentity(i: SourceIdentity) { return !!i && [i.authority, i.tenant,
 function sameIdentity(a: SourceIdentity, b: SourceIdentity) { return a.authority === b.authority && a.tenant === b.tenant && a.postingId === b.postingId; }
 function sameBinding(a: PacketReceipt, b: PacketReceipt) {
   const x = a.binding, y = b.binding, p = x.source.officialSource, q = y.source.officialSource;
-  return x.campaignId === y.campaignId && x.assessmentId === y.assessmentId && sameSelection(x.selection, y.selection) && sameMembers(x.members, y.members)
+  return x.campaignId === y.campaignId && x.pantaContextId === y.pantaContextId && x.assessmentId === y.assessmentId && sameSelection(x.selection, y.selection) && sameMembers(x.members, y.members)
     && x.source.goalId === y.source.goalId && x.source.vacancyId === y.source.vacancyId && x.source.listingTitle === y.source.listingTitle
     && sameIdentity(p, q) && p.verificationId === q.verificationId && p.responseSha256 === q.responseSha256 && p.contentSha256 === q.contentSha256 && p.textSha256 === q.textSha256
     && x.eligibility.goalId === y.eligibility.goalId && x.eligibility.assessmentId === y.eligibility.assessmentId
@@ -45,7 +47,7 @@ function sameBinding(a: PacketReceipt, b: PacketReceipt) {
 function validReceipt(value: PacketReceipt, context: PacketContext): boolean {
   if (!value || !value.operation || !uuid(value.operation.packetVersionId) || !digest(value.operation.reviewDigest) || !['reviewed', 'saved'].includes(value.state)) return false;
   const b = value.binding;
-  return !!b && b.campaignId === context.campaignId && b.assessmentId === context.assessmentId && !!b.selection && sameSelection(b.selection, context.selection)
+  return !!b && validPacketScope(b) && validPacketScope(context) && b.campaignId === context.campaignId && b.pantaContextId === context.pantaContextId && b.assessmentId === context.assessmentId && !!b.selection && sameSelection(b.selection, context.selection)
     && !!b.eligibility && b.eligibility.goalId === context.selection.goalId && b.eligibility.assessmentId === context.assessmentId
     && safeIdentity(b.eligibility.vacancySourceIdentity) && !!b.eligibility.observationRevision && safeIdentity(b.eligibility.observationRevision.identity)
     && sameIdentity(b.eligibility.vacancySourceIdentity, b.eligibility.observationRevision.identity)
@@ -64,8 +66,8 @@ function validReceipt(value: PacketReceipt, context: PacketContext): boolean {
 }
 function validGoalReceipt(value: PacketReceipt, goalId: string): boolean {
   const b = value?.binding;
-  if (!b || !uuid(b.campaignId) || !uuid(b.assessmentId) || !b.selection || b.selection.goalId !== goalId || typeof b.selection.vacancyId !== 'string' || !b.selection.vacancyId || b.selection.vacancyId.length > 200 || !digest(b.selection.revision) || !(b.selection.postingIndex === null || (typeof b.selection.postingIndex === 'number' && Number.isSafeInteger(b.selection.postingIndex) && b.selection.postingIndex >= 0))) return false;
-  return validReceipt(value, { campaignId: b.campaignId, assessmentId: b.assessmentId, selection: b.selection });
+  if (!b || !validPacketScope(b) || !uuid(b.assessmentId) || !b.selection || b.selection.goalId !== goalId || typeof b.selection.vacancyId !== 'string' || !b.selection.vacancyId || b.selection.vacancyId.length > 200 || !digest(b.selection.revision) || !(b.selection.postingIndex === null || (typeof b.selection.postingIndex === 'number' && Number.isSafeInteger(b.selection.postingIndex) && b.selection.postingIndex >= 0))) return false;
+  return validReceipt(value, { ...(b.campaignId ? {campaignId:b.campaignId} : {pantaContextId:b.pantaContextId}), assessmentId: b.assessmentId, selection: b.selection });
 }
 function validLibraryRecord(value: SavedDocument): boolean {
   if (!value) return false;
@@ -83,7 +85,7 @@ function validDocument(value: SavedDocument): boolean {
 /** A persistent, scoped controller. Reads do not grant a save or an external action. */
 export function createCampaignPacket(options: Options) {
   const context = structuredClone(options.context);
-  const contextValid = !!context && uuid(context.campaignId) && uuid(context.assessmentId) && !!context.selection
+  const contextValid = !!context && validPacketScope(context) && uuid(context.assessmentId) && !!context.selection
     && uuid(context.selection.goalId) && typeof context.selection.vacancyId === 'string' && !!context.selection.vacancyId && context.selection.vacancyId.length <= 200
     && digest(context.selection.revision) && (context.selection.postingIndex === null || (typeof context.selection.postingIndex === 'number' && Number.isSafeInteger(context.selection.postingIndex) && context.selection.postingIndex >= 0));
   let host: HTMLElement | null = null, disposed = false, generation = 0, listGeneration = 0;
@@ -107,8 +109,9 @@ export function createCampaignPacket(options: Options) {
     const previous = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement.dataset.packetFocus : undefined;
     root.replaceChildren(); const section = doc.createElement('section'); section.className = 'profile campaign-document-packet';
     const h = doc.createElement('h1'); h.tabIndex = -1; h.dataset.packetFocus = 'heading'; h.textContent = 'Prepare documents'; section.append(h);
-    const intro = doc.createElement('p'); intro.className = 'intro'; intro.textContent = 'Choose saved originals for this opportunity. Preparing a packet does not share files or submit an application.'; section.append(intro);
+    const intro = doc.createElement('p'); intro.className = 'intro'; intro.textContent = 'Choose saved documents for this opportunity. Preparing a packet does not share files or submit an application.'; section.append(intro);
     const back = button(doc, 'Back', 'back', options.onBack, working || checking); section.append(back);
+    if (options.onPrepareMaterial) section.append(button(doc, 'Prepare a document from confirmed facts', 'prepare-material', options.onPrepareMaterial, !contextValid || working || checking || !!pending || loading));
     if (status) { const feedback = doc.createElement('div'); feedback.className = 'feedback'; const p = doc.createElement('p'); p.textContent = status; feedback.append(p); section.append(feedback); }
     if (pending?.kind === 'save' && !working) section.append(button(doc, 'Check this save', 'check', () => void check(), checking));
     if (pending?.kind === 'review' && !working) section.append(button(doc, 'Refresh saved reviews', 'refresh', () => void load(), loading));
@@ -116,8 +119,8 @@ export function createCampaignPacket(options: Options) {
       const card = doc.createElement('section'); const title = doc.createElement('h2'); title.tabIndex = -1; title.dataset.packetFocus = 'review'; title.textContent = review.state === 'saved' ? 'Saved packet' : 'Review your packet'; card.append(title);
       const source = doc.createElement('p'); source.textContent = `Opportunity: ${review.binding.source.listingTitle}`; card.append(source);
       const identity = review.binding.eligibility.vacancySourceIdentity; const reference = doc.createElement('p'); reference.textContent = `Verified source: ${identity.authority} · ${identity.tenant} · Posting reference: ${identity.postingId}`; card.append(reference);
-      const list = doc.createElement('ul'); for (const member of review.binding.members) { const item = doc.createElement('li'); item.textContent = `${member.filename} · ${member.role === 'cv' ? 'CV' : member.role === 'cover_letter' ? 'Cover letter' : 'Other document'} · ${member.contentDigest}`; list.append(item); } card.append(list);
-      const note = doc.createElement('p'); note.textContent = 'This view identifies the original files. It does not show their contents or verify their claims.'; card.append(note);
+      const list = doc.createElement('ul'); for (const member of review.binding.members) { const item = doc.createElement('li'); item.textContent = `${member.filename} · ${member.role === 'cv' ? 'CV' : member.role === 'cover_letter' ? 'Cover letter' : 'Other document'} · Version ${member.fileVersionId} · ${member.contentDigest}`; list.append(item); } card.append(list);
+      const note = doc.createElement('p'); note.textContent = 'This view identifies the exact files. It does not show their contents or verify their claims.'; card.append(note);
       if (review.state === 'reviewed') {
         card.append(button(doc, 'Save this packet', 'save', () => void save(), !!pending || working || checking));
       } else if (scoped(review)) {
@@ -168,7 +171,7 @@ export function createCampaignPacket(options: Options) {
     else { history = []; say('Saved reviews are unavailable. Refresh to try again.'); }
     render();
   }
-  function belongs(p: PacketReceipt) { return p.binding.campaignId === context.campaignId && p.binding.selection.vacancyId === context.selection.vacancyId; }
+  function belongs(p: PacketReceipt) { return p.binding.campaignId === context.campaignId && p.binding.pantaContextId === context.pantaContextId && p.binding.selection.vacancyId === context.selection.vacancyId; }
   function validDocumentPage(page: { documents: SavedDocument[]; nextBefore: string | null }) {
     return !!page && Array.isArray(page.documents) && page.documents.length <= 100 && page.documents.every(validLibraryRecord) && new Set(page.documents.map(d => d.fileVersionId)).size === page.documents.length
       && (page.nextBefore === null || (page.documents.length === 100 && page.nextBefore === page.documents[page.documents.length - 1].fileVersionId));
@@ -232,5 +235,5 @@ export function createCampaignPacket(options: Options) {
     if (result.outcome === 'observed' && scoped(result.value) && result.value.state === 'saved' && sameOperation(result.value.operation, request.receipt.operation) && sameBinding(result.value, request.receipt)) { review = structuredClone(result.value); pending = null; say('Packet saved on this device. Nothing has been shared.'); render('review'); void load(); }
     else { say('The save is not confirmed. A reviewed record does not show whether a save is still running.'); render('check'); }
   }
-  return { mount(target: HTMLElement) { if (disposed) return; host = target; if (!contextValid) say('This opportunity is unavailable. Return to the campaign and review it again.'); render('heading', true); if (contextValid) void load(); }, unmount() { host?.replaceChildren(); host = null; }, dispose() { disposed = true; generation++; listGeneration++; host?.replaceChildren(); host = null; } };
+  return { mount(target: HTMLElement, focus = 'heading') { if (disposed) return; host = target; if (!contextValid) say('This opportunity is unavailable. Return to the campaign and review it again.'); render(focus, true); if (contextValid) void load(); }, unmount() { host?.replaceChildren(); host = null; }, dispose() { disposed = true; generation++; listGeneration++; host?.replaceChildren(); host = null; } };
 }

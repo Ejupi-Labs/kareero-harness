@@ -21,6 +21,19 @@ pub(crate) enum Input {
         campaign_id: Uuid,
         assessment_id: Uuid,
     },
+    GetPanta {
+        version: u8,
+        goal_id: Uuid,
+        context_id: Uuid,
+        assessment_id: Uuid,
+    },
+    AdoptPanta {
+        version: u8,
+        goal_id: Uuid,
+        context_id: Uuid,
+        assessment_id: Uuid,
+        candidate_digest: String,
+    },
     ReviewAssessmentAdoption {
         request: matching::retained::adoption::ReviewInput,
     },
@@ -58,7 +71,7 @@ fn list(root: &Path, goal: Uuid, before: Option<Uuid>, at: i64) -> Result<Value>
         let owned: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM requests WHERE id=?1
-               AND json_extract(receipt,'$.kind')='vacancy_assessment'
+               AND json_extract(receipt,'$.kind') IN ('vacancy_assessment','panta_local_assessment')
                AND json_extract(receipt,'$.assessment.binding.goalId')=?2)",
                 params![cursor, goal_text],
                 |row| row.get(0),
@@ -71,23 +84,43 @@ fn list(root: &Path, goal: Uuid, before: Option<Uuid>, at: i64) -> Result<Value>
     // Bound the number of receipts revalidated even on a page of stale candidates.
     let refs = tx
         .prepare(
-            "SELECT id,json_extract(receipt,'$.assessment.binding.campaignId')
-         FROM requests WHERE json_extract(receipt,'$.kind')='vacancy_assessment'
+            "SELECT id,json_extract(receipt,'$.kind'),COALESCE(json_extract(receipt,'$.assessment.binding.campaignId'),json_extract(receipt,'$.assessment.binding.contextId'))
+         FROM requests WHERE json_extract(receipt,'$.kind') IN ('vacancy_assessment','panta_local_assessment')
            AND json_extract(receipt,'$.assessment.binding.goalId')=?1
            AND (?2 IS NULL OR id<?2) ORDER BY id DESC LIMIT ?3",
         )
         .and_then(|mut query| {
             query
                 .query_map(params![goal_text, before_text, (PAGE + 1) as i64], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
         })
         .map_err(database_error)?;
     let mut items = Vec::new();
-    for (assessment, campaign) in refs.iter().take(PAGE) {
+    for (assessment, kind, campaign) in refs.iter().take(PAGE) {
         let assessment_id = Uuid::parse_str(assessment).map_err(|_| Error::StoreUnavailable)?;
         let campaign_id = Uuid::parse_str(campaign).map_err(|_| Error::StoreUnavailable)?;
+        if kind == "panta_local_assessment" {
+            let (eligibility, observation, _) = match panta_assessment::eligible_source(
+                root,
+                &tx,
+                goal,
+                campaign_id,
+                assessment_id,
+                at,
+            ) {
+                Ok(candidate) => candidate,
+                Err(
+                    Error::StaleRevision | Error::ReviewUnavailable | Error::ConnectionUnavailable,
+                ) => continue,
+                Err(error) => return Err(error),
+            };
+            items.push(json!({"sourceKind":"panta_local","contextId":campaign_id,"assessmentId":assessment_id,
+                "title":observation.title,"organization":observation.organization,"officialIdentity":observation.identity,
+                "candidateDigest":digest(&("panta-packet-candidate-v1",campaign_id,&eligibility))?}));
+            continue;
+        }
         let (eligibility, observation) =
             match matching::eligible_source(root, &tx, campaign_id, assessment_id, at) {
                 Ok(candidate) => candidate,
@@ -108,6 +141,32 @@ fn list(root: &Path, goal: Uuid, before: Option<Uuid>, at: i64) -> Result<Value>
     }
     let next = refs.get(PAGE).map(|_| refs[PAGE - 1].0.as_str());
     Ok(rows(items, next))
+}
+
+fn panta_candidate(
+    root: &Path,
+    version: u8,
+    goal: Uuid,
+    context: Uuid,
+    assessment: Uuid,
+    expected: Option<&str>,
+    at: i64,
+) -> Result<Value> {
+    ids(version, &[goal, context, assessment])?;
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    let (eligibility, source, selection) =
+        panta_assessment::eligible_source(root, &tx, goal, context, assessment, at)?;
+    let candidate = digest(&("panta-packet-candidate-v1", context, &eligibility))?;
+    if expected.is_some_and(|value| value != candidate) {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(
+        json!({"version":1,"status":if expected.is_some(){"adopted"}else{"candidate"},
+        "sourceKind":"panta_local","goalId":goal,"contextId":context,"assessmentId":assessment,
+        "title":source.title,"organization":source.organization,"officialIdentity":source.identity,
+        "candidateDigest":candidate,"vacancyId":selection.vacancy_id,"selection":selection,"eligibility":eligibility}),
+    )
 }
 
 fn get(root: &Path, goal: Uuid, campaign: Uuid, assessment: Uuid, at: i64) -> Result<Value> {
@@ -143,6 +202,27 @@ fn get(root: &Path, goal: Uuid, campaign: Uuid, assessment: Uuid, at: i64) -> Re
 
 pub(super) fn execute(root: &Path, input: Input, at: i64) -> Result<Value> {
     match input {
+        Input::GetPanta {
+            version,
+            goal_id,
+            context_id,
+            assessment_id,
+        } => panta_candidate(root, version, goal_id, context_id, assessment_id, None, at),
+        Input::AdoptPanta {
+            version,
+            goal_id,
+            context_id,
+            assessment_id,
+            candidate_digest,
+        } => panta_candidate(
+            root,
+            version,
+            goal_id,
+            context_id,
+            assessment_id,
+            Some(&candidate_digest),
+            at,
+        ),
         Input::Get {
             version,
             goal_id,

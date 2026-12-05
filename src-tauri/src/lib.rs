@@ -8,6 +8,8 @@ pub mod browser_source_rule;
 pub mod campaign;
 mod campaign_document_packet;
 mod campaign_document_packet_commands;
+mod campaign_materials;
+mod campaign_materials_commands;
 pub mod career_document_commands;
 mod career_document_db;
 mod career_document_picker;
@@ -268,6 +270,7 @@ pub fn run() {
         .manage(portal_credentials::PreparationReviews::default())
         .manage(Arc::new(application_packet::PacketReviews::default()))
         .manage(Arc::new(campaign_document_packet::Reviews::default()))
+        .manage(Arc::new(campaign_materials::Reviews::default()))
         .manage(Arc::new(career_document_picker::SelectionOwner::default()))
         .setup(|app| {
             schedule_commands::start(app)?;
@@ -316,6 +319,13 @@ pub fn run() {
             campaign_document_packet_commands::present_campaign_document_packet,
             campaign_document_packet_commands::save_campaign_document_packet,
             campaign_document_packet_commands::check_campaign_document_packet,
+            campaign_materials_commands::read_campaign_narrative,
+            campaign_materials_commands::read_campaign_material_origin,
+            campaign_materials_commands::review_campaign_material,
+            campaign_materials_commands::list_campaign_materials,
+            campaign_materials_commands::present_campaign_material,
+            campaign_materials_commands::save_campaign_material,
+            campaign_materials_commands::check_campaign_material,
             portal_credentials::portal_credentials_list,
             portal_credentials::portal_credentials_check,
             portal_credentials::portal_credentials_add,

@@ -158,7 +158,8 @@ it('pairs only after the second explicit action and shows ownership conflicts wi
 });
 
 it('uses the read-only native packet context before separate inspection and reopens its saved attempt', async () => {
-  const { campaignId, assessmentId } = packet.binding;
+  const campaignId = packet.binding.campaignId!;
+  const { assessmentId } = packet.binding;
   const context = { goalId: id(3), campaignId, assessmentId, packet: packet.operation };
   const reference = { goalId: context.goalId, campaignId, operationId: id(15), verificationId: id(5) };
   const channelReview = { reference, assessmentId, authorizesSend: false, destination: origin + '/synthetic/apply', reviewDigest: digest };

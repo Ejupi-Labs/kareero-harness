@@ -14,10 +14,12 @@ use std::{
 static DOCUMENT_LOCK: Mutex<()> = Mutex::new(());
 static HISTORY_LOCK: Mutex<()> = Mutex::new(());
 static PACKET_LOCK: Mutex<()> = Mutex::new(());
+static MATERIALS_LOCK: Mutex<()> = Mutex::new(());
 pub(crate) enum StoreKind {
     Documents,
     History,
     Packet,
+    Materials,
 }
 pub(crate) struct BoundDatabase {
     pub db: Connection,
@@ -60,6 +62,7 @@ pub(crate) fn open(
         StoreKind::Documents => DOCUMENT_LOCK.lock(),
         StoreKind::History => HISTORY_LOCK.lock(),
         StoreKind::Packet => PACKET_LOCK.lock(),
+        StoreKind::Materials => MATERIALS_LOCK.lock(),
     }
     .map_err(|_| VacancyError::store())?;
     if !directory_exists(root).map_err(|_| VacancyError::store())? {

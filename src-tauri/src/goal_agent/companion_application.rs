@@ -1,5 +1,6 @@
 //! Native claim and result boundary for a human-reviewed Companion application.
 //! The caller owns the current form witness and the one-use browser transport.
+use super::material_claim::MaterialClaim;
 use super::{
     companion_delivery::{ReviewedDocument, role_name},
     history,
@@ -234,46 +235,52 @@ pub(crate) fn reserve_placement(
         return Err(AgentError::new("application_review_changed"));
     }
     let change = campaign::with_application_claim(root, || {
-        store.apply(key, "reserve_companion_placement", &input, |tx, session| {
-            if session.companion_applications.len() >= 128
-                || session.companion_applications.iter().any(|row| {
-                    row.attempt_id == request.attempt_id
-                        || row.binding.form_witness_digest == current.form_witness_digest
-                })
-            {
-                return Err(AgentError::new("request_conflict"));
-            }
-            uuid(&request.attempt_id.to_string())?;
-            let (packet, members) = current.materials(root)?;
-            if documents.is_empty()
-                || documents.len() > packet.members().len()
-                || !documents.iter().any(|file| file.role == "cv")
-                || documents.iter().enumerate().any(|(index, file)| {
-                    documents[..index].iter().any(|previous| {
-                        previous.control_id == file.control_id
-                            || previous.file_version_id == file.file_version_id
-                    }) || !packet.members().iter().any(|member| {
-                        member.file_version_id == file.file_version_id
-                            && member.filename == file.filename
-                            && member.content_digest == file.content_digest
-                            && role_name(&member.role) == file.role
+        store.apply_with_materials(
+            key,
+            "reserve_companion_placement",
+            &input,
+            |tx, session, materials| {
+                if session.companion_applications.len() >= 128
+                    || session.companion_applications.iter().any(|row| {
+                        row.attempt_id == request.attempt_id
+                            || row.binding.form_witness_digest == current.form_witness_digest
                     })
-                })
-            {
-                return Err(AgentError::new("application_review_changed"));
-            }
-            history::check_application(root, tx, packet.source())?;
-            let receipt = Receipt {
-                attempt_id: request.attempt_id,
-                review_digest: request.review_digest.clone(),
-                binding: current.clone(),
-                state: State::PlacementUncertain,
-                confirmation: None,
-                documents: documents.clone(),
-            };
-            session.companion_applications.push(receipt.clone());
-            Ok(PlacementReservation { receipt, members })
-        })
+                {
+                    return Err(AgentError::new("request_conflict"));
+                }
+                uuid(&request.attempt_id.to_string())?;
+                let (packet, members) = current.materials(root)?;
+                *materials = MaterialClaim::from_files(root, &members)?;
+                if documents.is_empty()
+                    || documents.len() > packet.members().len()
+                    || !documents.iter().any(|file| file.role == "cv")
+                    || documents.iter().enumerate().any(|(index, file)| {
+                        documents[..index].iter().any(|previous| {
+                            previous.control_id == file.control_id
+                                || previous.file_version_id == file.file_version_id
+                        }) || !packet.members().iter().any(|member| {
+                            member.file_version_id == file.file_version_id
+                                && member.filename == file.filename
+                                && member.content_digest == file.content_digest
+                                && role_name(&member.role) == file.role
+                        })
+                    })
+                {
+                    return Err(AgentError::new("application_review_changed"));
+                }
+                history::check_application(root, tx, packet.source())?;
+                let receipt = Receipt {
+                    attempt_id: request.attempt_id,
+                    review_digest: request.review_digest.clone(),
+                    binding: current.clone(),
+                    state: State::PlacementUncertain,
+                    confirmation: None,
+                    documents: documents.clone(),
+                };
+                session.companion_applications.push(receipt.clone());
+                Ok(PlacementReservation { receipt, members })
+            },
+        )
     })
     .map_err(|_| AgentError::new("application_review_changed"))??;
     Ok(change.effect)
@@ -320,11 +327,11 @@ pub(crate) fn approve(
         return Err(AgentError::new("application_review_changed"));
     }
     let change = campaign::with_application_claim(root, || {
-        store.apply(
+        store.apply_with_materials(
             key,
             "approve_companion_application",
             &input,
-            |_, session| {
+            |_, session, materials| {
                 let item = lookup(session, request.attempt_id)?;
                 if item.state != State::Placed
                     || item.review_digest != request.review_digest
@@ -332,7 +339,8 @@ pub(crate) fn approve(
                 {
                     return Err(AgentError::new("application_review_changed"));
                 }
-                current.materials(root)?;
+                let (_, members) = current.materials(root)?;
+                *materials = MaterialClaim::from_files(root, &members)?;
                 item.state = State::Approved;
                 Ok(())
             },
@@ -386,11 +394,11 @@ pub(crate) fn claim(
         return Ok(None);
     }
     let change = campaign::with_application_claim(root, || {
-        store.apply(
+        store.apply_with_materials(
             request_key,
             "claim_companion_application",
             request,
-            |tx, session| {
+            |tx, session, materials| {
                 let item = lookup(session, request.attempt_id)?;
                 if item.state != State::Approved || item.review_digest != request.review_digest {
                     return Err(AgentError::new("mandate_unavailable"));
@@ -400,7 +408,8 @@ pub(crate) fn claim(
                 if current != item.binding || current.digest()? != request.review_digest {
                     return Err(AgentError::new("application_review_changed"));
                 }
-                let (packet, _) = current.materials(root)?;
+                let (packet, members) = current.materials(root)?;
+                *materials = MaterialClaim::from_files(root, &members)?;
                 history::claim_application(
                     root,
                     tx,

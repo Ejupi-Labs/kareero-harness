@@ -12,6 +12,7 @@
     "allow-history-draft-staging",
     "allow-history-kind-revision",
     "allow-campaign-document-packets",
+    "allow-campaign-reviewed-materials",
     "allow-provider-connection-status",
     "allow-provider-connection-actions",
     "allow-portal-credentials",

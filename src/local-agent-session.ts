@@ -21,7 +21,7 @@ export type AgentTurn = {
   modelCalls: number; toolCalls: number;
   entries: { id: string; kind: string; text: string; createdAt: string; result?: unknown }[];
 };
-export type CampaignMailPacket = { campaignId: string; assessmentId: string; operation: PacketOperation };
+export type CampaignMailPacket = { campaignId: string; assessmentId: string; operation: PacketOperation } | { contextId: string; assessmentId: string; operation: PacketOperation };
 type CampaignMailEvidence = { packet: CampaignMailPacket; verificationId: string; sourceUrl: string; evidenceDigest: string; excerpt: string };
 
 export type AgentApplication = {
@@ -49,7 +49,7 @@ export type AgentAction =
   | { kind: 'search_saved_vacancies'; terms: string }
   | { kind: 'record_vacancy_search' | 'assess_vacancy' | 'prepare_materials'; vacancyId: string }
   | { kind: 'use_reviewed_packet'; vacancyId: string; packetOperationId: string }
-  | { kind: 'review_application'; accountId: string; accountGeneration: string; recipient: string; subject: string; body: string; campaignPacket?: CampaignMailPacket }
+  | { kind: 'review_application'; accountId: string; accountGeneration: string; recipient: string; subject: string; body: string; campaignPacket?: Extract<CampaignMailPacket,{campaignId:string}>; pantaPacket?: Extract<CampaignMailPacket,{contextId:string}> }
   | { kind: 'approve_application'; applicationId: string; reviewDigest: string }
   | { kind: 'revoke_application'; applicationId: string; mandateId: string }
   | { kind: 'save_followup'; applicationId: string; note: string; reminderOn: string | null };
@@ -113,7 +113,7 @@ function campaignMail(value: unknown, packetOperationId: string): value is Campa
   if (!object(value) || !object(value.packet) || !object(value.packet.operation)) return false;
   const { packet } = value;
   const { operation } = packet;
-  return isGoalId(packet.campaignId) && isGoalId(packet.assessmentId) && object(operation)
+  return ((isGoalId(packet.campaignId) && packet.contextId === undefined) || (isGoalId(packet.contextId) && packet.campaignId === undefined)) && isGoalId(packet.assessmentId) && object(operation)
     && operation.packetVersionId === packetOperationId && digest(operation.reviewDigest)
     && isGoalId(value.verificationId) && text(value.sourceUrl) && value.sourceUrl.startsWith('https://')
     && value.sourceUrl.length <= 2048 && digest(value.evidenceDigest) && key(value.excerpt);

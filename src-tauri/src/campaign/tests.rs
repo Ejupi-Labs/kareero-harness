@@ -3300,3 +3300,462 @@ fn installed_worker_settles_one_claim_and_stops_before_another() {
         assert_eq!(campaign_view["campaigns"][0]["used"], 1);
     });
 }
+
+#[test]
+fn generated_letter_uses_confirmed_sources_and_joins_the_original_cv_for_two_occupations() {
+    use crate::{
+        campaign_materials::{FactChoice, Kind, NarrativeChoice, Request, Reviews},
+        career_documents::{self, DocumentMember, DocumentStore},
+        profile_fact_store::ProfileFactStore,
+        profile_facts::{ConfirmationInput, ConfirmationResult, normalize},
+    };
+    tauri::async_runtime::block_on(async {
+        let cold_root = std::env::var_os("KAREERO_MATERIALS_PREP_ROOT");
+        for (index, (title, narrative, contribution)) in [
+            (
+                "Bakery role",
+                "I value careful early preparation.",
+                "I prepared dough for a small team.",
+            ),
+            (
+                "Warehouse role",
+                "I value orderly shared work.",
+                "I maintained a stock record for the team.",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if cold_root.is_some() && index > 0 {
+                break;
+            }
+            let fixture = tempfile::tempdir().unwrap();
+            let root = cold_root
+                .as_deref()
+                .map(Path::new)
+                .unwrap_or(fixture.path());
+            let goal = std::env::var("KAREERO_MATERIALS_PREP_GOAL")
+                .ok()
+                .map(|value| Uuid::parse_str(&value).unwrap())
+                .unwrap_or_else(Uuid::new_v4);
+            GoalStore::new(root)
+                .create_goal(crate::goals::CreateGoalInput {
+                    id: goal.to_string(),
+                    title: title.into(),
+                    aim: None,
+                })
+                .unwrap();
+            let campaign_id = Uuid::new_v4();
+            let at = now();
+            let url = "https://boards.greenhouse.io/synthetic/jobs/42";
+            let mut plan = review_input(goal, campaign_id, title, "boards.greenhouse.io", at);
+            plan.matching=Some(stored(&json!({"criteria":[{"key":"hours","label":"Weekly hours","mode":"required","rule":{"kind":"offer","phrases":[{"kind":"capture","prefix":"Weekly hours: ","suffix":""}],"accepted":"18 to 22 hours","values":{"kind":"number","unit":"hours","rangeSeparator":" to "}}}],"selectedFacts":[],"unknownEvidence":"ask","coverage":{"headings":["Requirements"],"obligationMarkers":["must"],"contextSentences":[],"noRequirementsSentences":["None"]},"semantic":{"connectionId":Uuid::new_v4(),"connectionGeneration":Uuid::new_v4(),"permission":"review","criteria":["hours"],"maxInterpretations":1}}).to_string()).unwrap());
+            authorize_plan(root, plan, at);
+            let attempt = run_due(
+                root,
+                RunDue { version: 1 },
+                worker::Mode::Manual,
+                || at,
+                accept,
+                |_| async {
+                    completed(vec![Lead {
+                        source_url: url.into(),
+                        title: title.into(),
+                    }])
+                },
+            )
+            .await
+            .unwrap();
+            let operation_id = attempt["operationId"].as_str().unwrap();
+            let verify_input=stored(&json!({"version":1,"campaignId":campaign_id,"operationId":operation_id,"sourceUrl":url,"allowedHosts":["boards.greenhouse.io","boards-api.greenhouse.io"]}).to_string()).unwrap();
+            let verification = verify::execute(
+                root,
+                verify_input,
+                || at,
+                |_| async {
+                    verify::RouteOutcome::Greenhouse(
+                        provider_connections::greenhouse::VerifyOutcome::Verified(Box::new(
+                            provider_connections::greenhouse::PostingObservation {
+                                source_url: url.into(),
+                                api_url:
+                                    "https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/42"
+                                        .into(),
+                                tenant: "synthetic".into(),
+                                posting_id: "42".into(),
+                                title: title.into(),
+                                company_name: None,
+                                location: None,
+                                content:
+                                    "<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p>"
+                                        .into(),
+                                response_sha256: "f".repeat(64),
+                                contact_hints: Vec::new(),
+                                reported_posting_url: None,
+                            },
+                        )),
+                    )
+                },
+            )
+            .await
+            .unwrap();
+            let assessment_id = Uuid::new_v4();
+            let assess = json!({"version":1,"campaignId":campaign_id,"requestId":assessment_id,"expectedRevision":1,"operationId":operation_id,"verificationId":verification["verificationId"]});
+            let decision = execute(
+                root,
+                Command::Assess,
+                assess.to_string().as_bytes(),
+                |_| async { panic!("no discovery") },
+            )
+            .await
+            .unwrap();
+            assert_eq!(decision["assessment"]["status"], "eligible");
+            let adopted = matching::adopt_for_packet(root, campaign_id, assessment_id).unwrap();
+            let input = normalize(ConfirmationInput {
+                request_id: Uuid::new_v4().to_string(),
+                fact_id: None,
+                expected_revision: None,
+                kind: "employment".into(),
+                contribution: contribution.into(),
+                source: "Synthetic personal notes".into(),
+            })
+            .unwrap();
+            let fact = match ProfileFactStore::new(root).confirm(input).unwrap() {
+                ConfirmationResult::Committed { current_fact, .. } => current_fact,
+                _ => panic!("confirmation"),
+            };
+            let library = DocumentStore::new(root);
+            let cv_bytes = b"%PDF-1.7\nSynthetic CV retained exactly";
+            let cv = career_documents::inspect("original.pdf", cv_bytes.to_vec()).unwrap();
+            let cv = library
+                .import(
+                    &cv,
+                    &cv.metadata().token,
+                    &cv.metadata().content_digest,
+                    "document",
+                    None,
+                    &Uuid::new_v4().to_string(),
+                )
+                .unwrap();
+            let original_narrative = format!("{narrative}\r\nSecond source line.");
+            let narrative_source =
+                career_documents::inspect("story.txt", original_narrative.as_bytes().to_vec())
+                    .unwrap();
+            let story = library
+                .import(
+                    &narrative_source,
+                    &narrative_source.metadata().token,
+                    &narrative_source.metadata().content_digest,
+                    "narrative",
+                    None,
+                    &Uuid::new_v4().to_string(),
+                )
+                .unwrap();
+            let request = Request {
+                campaign_id: Some(campaign_id),
+                panta_context_id: None,
+                assessment_id,
+                selection: adopted.selection.clone(),
+                kind: Kind::Letter,
+                language: "en".into(),
+                facts: vec![FactChoice {
+                    id: fact.id.clone(),
+                    revision: fact.revision.clone(),
+                    wording: fact.contribution.clone(),
+                }],
+                narrative: Some(NarrativeChoice {
+                    file_version_id: story.file_version_id.clone(),
+                    content_digest: story.content_digest.clone(),
+                    excerpt: narrative.into(),
+                }),
+            };
+            let reviews = Reviews::default();
+            let mut unapproved = request.clone();
+            unapproved.facts[0].wording = "Invented promotion".into();
+            assert!(reviews.review(root, unapproved).is_err());
+            let mut wrong_narrative = request.clone();
+            wrong_narrative.narrative.as_mut().unwrap().excerpt = "A different story".into();
+            assert!(reviews.review(root, wrong_narrative).is_err());
+            let review = reviews.review(root, request.clone()).unwrap();
+            let database_before =
+                std::fs::read(root.join("campaign-reviewed-materials.sqlite3")).unwrap();
+            let repeated = Reviews::default().review(root, request.clone()).unwrap();
+            assert_eq!(repeated.operation, review.operation);
+            assert_eq!(
+                std::fs::read(root.join("campaign-reviewed-materials.sqlite3")).unwrap(),
+                database_before
+            );
+            let source_page = crate::campaign_materials::narrative_page(
+                root,
+                &story.file_version_id,
+                &story.content_digest,
+                0,
+            )
+            .unwrap();
+            assert_eq!(
+                source_page.text,
+                format!("{narrative}\nSecond source line.")
+            );
+            assert_eq!(
+                library
+                    .read_narrative_source(&story.file_version_id, &story.content_digest)
+                    .unwrap(),
+                original_narrative
+            );
+            assert_eq!(
+                review
+                    .draft
+                    .paragraphs
+                    .iter()
+                    .map(|p| p.text.as_str())
+                    .collect::<Vec<_>>(),
+                vec![title, narrative, contribution]
+            );
+            let saved = reviews.save(root, &review.operation).unwrap();
+            assert_eq!(
+                Reviews::default()
+                    .check(root, &review.operation)
+                    .unwrap()
+                    .unwrap()
+                    .file_version_id,
+                saved.file_version_id
+            );
+            assert_eq!(reviews.save(root, &review.operation).unwrap(), saved);
+            let refs = vec![
+                DocumentMember {
+                    file_version_id: cv.file_version_id.clone(),
+                    filename: cv.filename.clone(),
+                    content_digest: cv.content_digest.clone(),
+                },
+                DocumentMember {
+                    file_version_id: saved.file_version_id.clone(),
+                    filename: saved.filename.clone(),
+                    content_digest: saved.content_digest.clone(),
+                },
+            ];
+            let bytes = library.read_verified_members(&refs).unwrap();
+            assert_eq!(bytes[0].bytes, cv_bytes);
+            assert!(matches!(
+                crate::campaign_materials::document_origin(
+                    root,
+                    &saved.file_version_id,
+                    &saved.content_digest
+                )
+                .unwrap(),
+                crate::campaign_materials::Origin::Generated { .. }
+            ));
+            let members = vec![
+                crate::campaign_document_packet::Member {
+                    role: crate::campaign_document_packet::Role::Cv,
+                    file_version_id: cv.file_version_id,
+                    filename: cv.filename,
+                    content_digest: cv.content_digest,
+                },
+                crate::campaign_document_packet::Member {
+                    role: crate::campaign_document_packet::Role::CoverLetter,
+                    file_version_id: saved.file_version_id,
+                    filename: saved.filename,
+                    content_digest: saved.content_digest,
+                },
+            ];
+            let packet_reviews = crate::campaign_document_packet::Reviews::default();
+            let packet = packet_reviews
+                .review(
+                    root,
+                    campaign_id,
+                    assessment_id,
+                    &adopted.selection,
+                    &members,
+                )
+                .unwrap();
+            assert_eq!(
+                packet_reviews
+                    .save(root, &packet.operation)
+                    .unwrap()
+                    .members(),
+                members.as_slice()
+            );
+            assert!(
+                super::with_eligible_vacancy(
+                    root,
+                    campaign_id,
+                    assessment_id,
+                    |eligibility, observation| {
+                        crate::campaign_document_packet::verify_for_claim(
+                            root,
+                            campaign_id,
+                            &packet.operation,
+                            eligibility,
+                            observation,
+                        )
+                        .map(|_| ())
+                    }
+                )
+                .is_ok()
+            );
+            assert!(
+                super::with_eligible_vacancy(
+                    root,
+                    campaign_id,
+                    assessment_id,
+                    |eligibility, observation| {
+                        crate::campaign_document_packet::bind_delegated(
+                            root,
+                            campaign_id,
+                            eligibility,
+                            observation,
+                            &adopted.selection,
+                            &members[1],
+                        )
+                        .map(|_| ())
+                    }
+                )
+                .is_ok()
+            );
+            if cold_root.is_none() {
+                let review_store = root.join("campaign-reviewed-materials.sqlite3");
+                let withheld_store = root.join("synthetic-withheld-materials.sqlite3");
+                std::fs::rename(&review_store, &withheld_store).unwrap();
+                assert!(
+                    packet_reviews
+                        .review(
+                            root,
+                            campaign_id,
+                            assessment_id,
+                            &adopted.selection,
+                            &members
+                        )
+                        .is_err()
+                );
+                assert!(
+                    crate::campaign_document_packet::check(root, &packet.operation)
+                        .unwrap()
+                        .is_some()
+                );
+                std::fs::rename(&withheld_store, &review_store).unwrap();
+                assert!(
+                    packet_reviews
+                        .review(
+                            root,
+                            campaign_id,
+                            assessment_id,
+                            &adopted.selection,
+                            &members
+                        )
+                        .is_ok()
+                );
+                // Simulate a process that admitted an import and disappeared before the outcome.
+                let mut uncertain_request = request.clone();
+                uncertain_request.language = "de".into();
+                let uncertain = reviews.review(root, uncertain_request).unwrap();
+                let db =
+                    rusqlite::Connection::open(root.join("campaign-reviewed-materials.sqlite3"))
+                        .unwrap();
+                assert_eq!(
+                    db.execute(
+                        "UPDATE material_reviews SET save_attempted=1 WHERE operation=?",
+                        [uncertain.operation.operation_id.to_string()]
+                    )
+                    .unwrap(),
+                    1
+                );
+                drop(db);
+                let restarted = Reviews::default();
+                assert!(matches!(
+                    restarted.present(root, &uncertain.operation).unwrap().state,
+                    crate::campaign_materials::State::SavePending
+                ));
+                assert!(
+                    restarted
+                        .check(root, &uncertain.operation)
+                        .unwrap()
+                        .is_none()
+                );
+                assert!(restarted.save(root, &uncertain.operation).is_err());
+                let mut cv_request = request.clone();
+                cv_request.kind = Kind::Cv;
+                cv_request.narrative = None;
+                let cv_review = reviews.review(root, cv_request).unwrap();
+                let cv_variant = reviews.save(root, &cv_review.operation).unwrap();
+                assert_eq!(cv_variant.filename, "CV variant.docx");
+                assert_ne!(cv_variant.file_version_id, members[0].file_version_id);
+                assert_ne!(cv_variant.content_digest, members[0].content_digest);
+                let mut stale_request = request;
+                stale_request.language = "fr".into();
+                let stale = reviews.review(root, stale_request).unwrap();
+                let changed = normalize(ConfirmationInput {
+                    request_id: Uuid::new_v4().to_string(),
+                    fact_id: Some(fact.id.clone()),
+                    expected_revision: Some(fact.revision.clone()),
+                    kind: "employment".into(),
+                    contribution: "A later confirmed contribution.".into(),
+                    source: "Synthetic personal notes".into(),
+                })
+                .unwrap();
+                assert!(matches!(
+                    ProfileFactStore::new(root).confirm(changed).unwrap(),
+                    ConfirmationResult::Committed { .. }
+                ));
+                assert!(reviews.save(root, &stale.operation).is_err());
+                assert!(reviews.check(root, &stale.operation).unwrap().is_none());
+                assert!(
+                    packet_reviews
+                        .review(
+                            root,
+                            campaign_id,
+                            assessment_id,
+                            &adopted.selection,
+                            &members
+                        )
+                        .is_err()
+                );
+                assert!(
+                    crate::campaign_document_packet::check(root, &packet.operation)
+                        .unwrap()
+                        .is_some()
+                );
+            }
+            if let Some(output) = std::env::var_os("KAREERO_SYNTHETIC_MATERIALS_OUTPUT") {
+                let name = if title == "Bakery role" {
+                    "bakery.docx"
+                } else {
+                    "warehouse.docx"
+                };
+                std::fs::write(Path::new(&output).join(name), &bytes[1].bytes).unwrap();
+            }
+        }
+    });
+}
+
+#[test]
+fn generated_material_is_found_after_the_writer_process_exits() {
+    let fixture = tempfile::tempdir().unwrap();
+    let goal = Uuid::new_v4();
+    let executable = std::env::current_exe().unwrap();
+    let writer=std::process::Command::new(&executable)
+        .args(["--exact","campaign::tests::generated_letter_uses_confirmed_sources_and_joins_the_original_cv_for_two_occupations","--nocapture"])
+        .env("KAREERO_MATERIALS_PREP_ROOT",fixture.path())
+        .env("KAREERO_MATERIALS_PREP_GOAL",goal.to_string())
+        .output().unwrap();
+    assert!(
+        writer.status.success(),
+        "writer failed: {}",
+        String::from_utf8_lossy(&writer.stderr)
+    );
+    assert!(String::from_utf8_lossy(&writer.stdout).contains("1 passed"));
+    let reader = std::process::Command::new(executable)
+        .args([
+            "--exact",
+            "campaign_materials::tests::cold_goal_reader_child",
+            "--nocapture",
+        ])
+        .env("KAREERO_MATERIALS_READ_ROOT", fixture.path())
+        .env("KAREERO_MATERIALS_READ_GOAL", goal.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        reader.status.success(),
+        "reader failed: {}",
+        String::from_utf8_lossy(&reader.stderr)
+    );
+    assert!(String::from_utf8_lossy(&reader.stdout).contains("1 passed"));
+}

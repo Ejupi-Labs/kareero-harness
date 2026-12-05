@@ -80,7 +80,11 @@ fn validate_facts(root: &Path, matching: &MatchingPlan) -> Result<()> {
         Err(Error::ReviewUnavailable)
     }
 }
-fn context(tx: &Transaction<'_>, context_id: Uuid, goal: Uuid) -> Result<Option<Context>> {
+pub(super) fn context(
+    tx: &Transaction<'_>,
+    context_id: Uuid,
+    goal: Uuid,
+) -> Result<Option<Context>> {
     let raw: Option<(String, String, String)> = tx.query_row(
         "SELECT id,digest,receipt FROM requests WHERE json_extract(receipt,'$.kind')=?1 AND json_extract(receipt,'$.contextId')=?2 ORDER BY CAST(json_extract(receipt,'$.revision') AS INTEGER) DESC LIMIT 1",
         params![CONTEXT, context_id.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -180,6 +184,7 @@ pub(super) fn review(root: &Path, input: ReviewInput, at: i64) -> Result<Value> 
     if let Some(prior) = replay(&tx, input.request_id, &hash)? {
         return Ok(prior);
     }
+    let at = now().max(at);
     if !valid_expiry(input.expires_at, at) {
         return Err(Error::InvalidRequest);
     }
@@ -190,6 +195,9 @@ pub(super) fn review(root: &Path, input: ReviewInput, at: i64) -> Result<Value> 
         input.goal_id,
         input.expected_revision,
     )?;
+    if !valid_expiry(input.expires_at, now().max(at)) {
+        return Err(Error::ReviewUnavailable);
+    }
     let receipt = ReviewReceipt {
         version: 1,
         kind: REVIEW.into(),
@@ -233,6 +241,7 @@ pub(super) fn authorize(root: &Path, input: AuthorizeInput, at: i64) -> Result<V
     if let Some(prior) = replay(&tx, input.request_id, &hash)? {
         return Ok(prior);
     }
+    let at = now().max(at);
     let saved = read_review(&tx, input.review_id)?;
     if saved.kind != REVIEW
         || saved.status != "review"
@@ -258,6 +267,10 @@ pub(super) fn authorize(root: &Path, input: AuthorizeInput, at: i64) -> Result<V
         return Err(Error::RequestConflict);
     }
     validate_facts(root, &saved.input.matching)?;
+    let at = now().max(at);
+    if !valid_expiry(saved.input.expires_at, at) {
+        return Err(Error::ReviewUnavailable);
+    }
     let receipt = Context {
         version: 1,
         kind: CONTEXT.into(),

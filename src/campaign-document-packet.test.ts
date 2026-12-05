@@ -31,6 +31,17 @@ beforeEach(() => { root = document.createElement('main'); document.body.append(r
 afterEach(() => { controller?.dispose(); document.body.replaceChildren(); vi.useRealTimers(); });
 
 describe('campaign document packet', () => {
+  it('reviews a locally assessed Panta source without substituting a campaign ID',async()=>{
+    const local:PacketContext={pantaContextId:id(20),assessmentId:context.assessmentId,selection:context.selection};
+    const reviewed=receipt(); delete reviewed.binding.campaignId; reviewed.binding.pantaContextId=id(20);
+    const saved=structuredClone(reviewed); saved.state='saved';
+    const service:CampaignPacketService={documents:vi.fn().mockResolvedValue(available({documents:[file],nextBefore:null})),
+      list:vi.fn().mockResolvedValue(available({packets:[],nextBefore:null})),review:vi.fn().mockResolvedValue(available(reviewed)),
+      present:vi.fn().mockResolvedValue(available(reviewed)),save:vi.fn().mockResolvedValue(available(saved)),check:vi.fn().mockResolvedValue({outcome:'observed',value:saved})};
+    controller=createCampaignPacket({context:local,service,onBack:vi.fn()});controller.mount(root);await flush();choose();button('start').click();await flush();
+    expect(service.review).toHaveBeenCalledWith(local,[member]);expect(root.textContent).toContain('Review the exact files');
+    button('save').click();await flush();expect(root.textContent).toContain('Packet saved on this device');
+  });
   it('reviews an exact original and saves only after the explicit action', async () => {
     const { service } = setup(); await flush(); choose(); button('start').click(); await flush();
     expect(service.review).toHaveBeenCalledWith(context, [member]); expect(service.save).not.toHaveBeenCalled();
