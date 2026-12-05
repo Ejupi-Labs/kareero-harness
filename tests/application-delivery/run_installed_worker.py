@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import time
 
 from run_installed_documents import two_closed_payloads
@@ -75,12 +76,13 @@ def confirm_default_setup(root, local, first):
           and not os.path.lexists(profile), "default_setup_readback_mismatch")
 
 
-def json_command(args, payload=None):
+def json_command(args, payload=None, *, timeout=16, creationflags=0, startupinfo=None):
     try:
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, text=True) as process:
+                              stderr=subprocess.DEVNULL, text=True, creationflags=creationflags,
+                              startupinfo=startupinfo) as process:
             try:
-                stdout, _ = process.communicate(json.dumps(payload) if payload is not None else "", timeout=16)
+                stdout, _ = process.communicate(json.dumps(payload) if payload is not None else "", timeout=timeout)
             except subprocess.TimeoutExpired:
                 # The stable launcher waits for a versioned child; bound both.
                 try:
@@ -116,6 +118,8 @@ class Installed:
         release = root / "releases" / args.source_revision
         self.payload = release / "kareero.exe"
         self.cli = root / "kareero-cli.exe"
+        self.worker_cli = release / "kareero-cli.exe"
+        self.worker_cli_sha256 = first["cliSha256"]
         check(all(hash_file(file) == first[digest] for file, digest in (
             (self.cli, "launcherSha256"), (root / "Kareero.exe", "launcherSha256"),
             (self.payload, "desktopSha256"), (release / "kareero-cli.exe", "cliSha256"))), "installation_hash_mismatch")
@@ -137,6 +141,17 @@ class Installed:
 
     def command(self, verb, **fields):
         return json_command([self.cli, "campaign", verb], {"version":1, **fields})
+
+
+    def manual_console(self):
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = subprocess.SW_HIDE
+        return json_command([sys.executable, "-B", str(Path(__file__).with_name("worker_manual_console.py")),
+                             "--cli", str(self.cli), "--worker-cli", str(self.worker_cli),
+                             "--worker-sha256", self.worker_cli_sha256, "--desktop", str(self.payload), "--shell", self.shell, "--sid", self.sid,
+                             "--task-name", self.name], timeout=49,
+                            creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=startup)
 
 
 def scoped_empty(api, goal_id):
@@ -181,8 +196,10 @@ def start_sample(stage, state, witness, baseline_run, started, sampled):
     return sample
 
 
-def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False):
+def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False, manual_console=False):
     qualification = "installed_worker_before_first_window" if before_window else "installed_worker_after_window_close"
+    if manual_console:
+        qualification = "installed_worker_manual_console"
     report = {"qualification":qualification, "actualSignIn":"NOT_RUN",
               "observed":{}, "cleanup":"NOT_RUN", "sourceRevision":first["sourceRevision"],
               "desktopSha256":first["desktopSha256"], "outcome":"INCOMPLETE"}
@@ -210,6 +227,27 @@ def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False)
               and initial["running"] is False and all(initial["activity"][k] is None for k in ("lastStart","lastStop","lastExecution"))
               and witness == {"task":None, "processes":[]}, "worker_or_task_preexists")
         observed["desktopAbsentAfterSetup" if before_window else "desktopClosed"] = "PASS"
+        if manual_console:
+            phase = "manual_console"
+            probe = api.manual_console()
+            check(isinstance(probe, dict), "manual_console_incomplete")
+            report.setdefault("diagnostics", {})["manualConsole"] = probe
+            report["cleanup"] = "PASS" if probe.get("cleanup") == "PASS" else "INCOMPLETE"
+            check(probe.get("outcome") == "PASS" and report["cleanup"] == "PASS"
+                  and probe.get("point") == "complete" and type(probe.get("aliveIntervals")) is int
+                  and probe["aliveIntervals"] == 2 and type(probe.get("elapsedMs")) is int
+                  and 4000 <= probe["elapsedMs"] <= 45_000 and probe.get("ctrlCReturned") is True
+                  and probe.get("payloadBound") is True and probe.get("desktopAndTaskAbsent") is True
+                  and probe.get("nativeStopped") is True and type(probe.get("exitCode")) is int and probe["exitCode"] == 0,
+                  "manual_console_incomplete")
+            observed["manualWorkerTwoIntervalsAndNormalExit"] = "PASS"
+            scoped_empty(api, goal)
+            state = action(api, "status")
+            check(state == initial and api.witness() == {"task":None,"processes":[]},
+                  "manual_console_final_state_changed")
+            observed["zeroCampaignsAndExecutions"] = "PASS"
+            report["outcome"] = "PASS"
+            return report
         phase = "review"
         review = action(api, "review", pollSeconds=2)
         check(review["expectedRevision"] == initial["revision"] and review["installedRevision"] == first["sourceRevision"]
@@ -336,6 +374,10 @@ def main(args):
     sid_rows = list(csv.reader(subprocess.check_output(["whoami","/user","/fo","csv","/nh"], text=True, timeout=8).splitlines()))
     check(len(sid_rows) == 1 and sid_rows[0][1] == args.disposable_sid, "wrong_disposable_user")
     check(re.fullmatch("[a-f0-9]{40}", args.source_revision), "source_mismatch")
+    if args.manual_console:
+        check(args.setup_receipt and args.source_revision == "912972c69621b158489f9f5fe29d9492d37b316a" and
+              args.archive_sha256 == "ea04b5d6158def2d22d18d64c06c3076bc04717712cefc3b8d30e6c00265dcb1",
+              "manual_console_requires_exact_archive")
     if args.setup_receipt:
         first = stock_setup_binding(json.loads(args.setup_receipt.read_bytes()), args.source_revision, args.archive_sha256)
         confirm_default_setup(args.installed_root.resolve(strict=True), local_app_data(), first)
@@ -344,7 +386,8 @@ def main(args):
         first = json.loads(args.first_run_receipt.read_bytes())
         check(args.source_revision == first["sourceRevision"], "source_mismatch")
     with args.evidence.open("x", encoding="utf-8") as file:
-        report = qualify(Installed(args, first), first, before_window=bool(args.setup_receipt))
+        report = qualify(Installed(args, first), first, before_window=bool(args.setup_receipt),
+                         manual_console=args.manual_console)
         json.dump(report, file)
     print(json.dumps(report))
     return 0 if report["outcome"] == "PASS" else 2
@@ -358,6 +401,7 @@ if __name__ == "__main__":
     receipt.add_argument("--first-run-receipt", type=Path)
     receipt.add_argument("--setup-receipt", type=Path)
     parser.add_argument("--archive-sha256")
+    parser.add_argument("--manual-console", action="store_true")
     for arg in ("source-revision", "disposable-sid"):
         parser.add_argument("--" + arg, required=True)
     raise SystemExit(main(parser.parse_args()))

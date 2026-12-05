@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from worker_registration_diagnostics import project
+
 from run_installed_worker import ObservationError, confirm_default_setup, qualify, stock_setup_binding
 
 
@@ -99,6 +101,30 @@ class InstalledWorkerTests(unittest.TestCase):
         self.assertEqual(report["actualSignIn"], "NOT_RUN")
         self.assertEqual(report["process"]["pid"], 67)
         self.assertEqual([x for x in api.calls if x != "status"], ["review","enable","start","stop","disable"])
+
+    def test_manual_console_requires_live_samples_and_native_exit_without_scheduler_operations(self):
+        for elapsed, cleanup, outcome in ((4050, "PASS", "PASS"), (3999, "PASS", "INCOMPLETE"),
+                                           (4050, "INCOMPLETE", "INCOMPLETE")):
+            with self.subTest(elapsed=elapsed, cleanup=cleanup):
+                api = Fixture()
+                api.goals = []
+                canary = "raw process, path or request"
+                api.manual_console = lambda: {
+                    "point":"complete", "outcome":"PASS", "cleanup":cleanup, "path":canary,
+                    "aliveIntervals":2, "elapsedMs":elapsed, "ctrlCReturned":True,
+                    "payloadBound":True,"desktopAndTaskAbsent":True, "nativeStopped":True,
+                    "exitCode":0, "launcherExitCode":0xC000013A,
+                }
+                report = qualify(api, stock_setup_binding(SETUP, REVISION, ARCHIVE), pause=lambda _:None,
+                                 before_window=True, manual_console=True)
+                self.assertEqual(report["outcome"], outcome)
+                self.assertEqual(report["qualification"], "installed_worker_manual_console")
+                self.assertEqual(report["actualSignIn"], "NOT_RUN")
+                self.assertEqual([x for x in api.calls if x != "status"], [])
+                self.assertNotIn("explicitStartBeforeFirstWindow", report["observed"])
+                projected = project(report)["manualConsole"]
+                self.assertEqual(projected["launcherExitCode"], 0xC000013A)
+                self.assertNotIn(canary, repr(projected))
 
     def test_worker_before_first_window_has_its_own_scope(self):
         baseline = stock_setup_binding(SETUP, REVISION, ARCHIVE)

@@ -4,14 +4,14 @@ from pathlib import Path
 import sys
 
 PHASES = {"baseline", "review", "enable", "enable_state", "task_definition", "start", "running", "stop",
-          "drain", "native_probe", "task_probe", "cleanup_status", "cleanup_definition", "disable", "cleanup_check"}
+          "drain", "manual_console", "native_probe", "task_probe", "cleanup_status", "cleanup_definition", "disable", "cleanup_check"}
 REASONS = {"subprocess_failed", "subprocess_timeout", "invalid_subprocess_json", "subprocess_unavailable",
            "missing_state", "missing_review", "launcher_protocol", "review_mismatch", "enable_not_observed",
            "scheduler_properties_mismatch", "registration_changed", "process_before_explicit_start",
            "cleanup_unconfirmed", "registration_replaced", "malformed_observation", "removal_not_attributed_to_disable",
            "normal_drain_not_observed", "stop_not_observed", "running_lease_or_process_missing", "running_process_mismatch",
            "expected_only_the_empty_first_run_goal", "unexpected_goals_campaigns_or_connections", "unexpected_campaign_execution",
-           "worker_or_task_preexists", "two_normal_closes_required", "missing_ui_goal"}
+           "worker_or_task_preexists", "two_normal_closes_required", "missing_ui_goal", "manual_console_incomplete", "manual_console_final_state_changed"}
 NATIVE_ERRORS = {"invalid_request", "installation_unavailable", "stale_review", "stale_revision",
                  "foreign_registration", "scheduler_unavailable", "store_unavailable", "busy", "platform_unsupported"}
 TASK_FLAGS = {"markerMatches", "principalLiteral", "principalResolved", "triggerLiteral", "triggerResolved",
@@ -26,6 +26,22 @@ TASK_FLAGS = {"markerMatches", "principalLiteral", "principalResolved", "trigger
 def project(report):
     source = report.get("diagnostics", {})
     out = {}
+    manual = source.get("manualConsole")
+    if isinstance(manual, dict):
+        view = {}
+        values = {"point":{"console","run","bind_payload","observe","ctrl_c","wait_exit","complete"},
+                  "outcome":{"PASS","INCOMPLETE"}, "cleanup":{"PASS","INCOMPLETE","NOT_RUN"}}
+        for key, allowed in values.items():
+            if isinstance(manual.get(key), str) and manual[key] in allowed:
+                view[key] = manual[key]
+        for key in ("payloadBound","desktopAndTaskAbsent","ctrlCReturned","nativeStopped"):
+            if type(manual.get(key)) is bool:
+                view[key] = manual[key]
+        for key, minimum, maximum in (("elapsedMs",0,45_000), ("aliveIntervals",0,2),
+                                      ("exitCode",-(2**31),2**32-1), ("launcherExitCode",-(2**31),2**32-1)):
+            if type(manual.get(key)) is int and minimum <= manual[key] <= maximum:
+                view[key] = manual[key]
+        out["manualConsole"] = view
     for key in ("failure", "cleanupFailure", "nativeProbeFailure", "taskProbeFailure"):
         if key in source:
             row = source[key]
