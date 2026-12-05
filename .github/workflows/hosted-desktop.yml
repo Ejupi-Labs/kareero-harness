@@ -8,7 +8,7 @@ on:
       operation:
         description: Run desktop checks or packaging, or replay a verified archive
         type: choice
-        options: [standard, archive-browser, archive-browser-pairing]
+        options: [standard, archive-browser, archive-browser-pairing, archive-browser-host-channel]
         default: standard
       package_revision:
         description: Full reviewed product commit to package or verify
@@ -310,7 +310,10 @@ jobs:
           compression-level: 0
 
   archive-browser:
-    if: github.event_name == 'workflow_dispatch' && (inputs.operation == 'archive-browser' || inputs.operation == 'archive-browser-pairing')
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.operation == 'archive-browser' || inputs.operation == 'archive-browser-pairing' ||
+       inputs.operation == 'archive-browser-host-channel')
     name: Installed Chrome QA from verified package
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -383,9 +386,9 @@ jobs:
       - name: Check out the reviewed QA source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: dbb23739ef11950376955afaa760489169b8cdd2
+          ref: c4f7c51529dc788bb70e73a654c2386ebf3e9e3f
           path: qa-source
-          fetch-depth: 20
+          fetch-depth: 24
           persist-credentials: false
       - name: Check out the carrier dependency lock
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -414,8 +417,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git -C qa-source rev-parse HEAD).Trim() -cne 'dbb23739ef11950376955afaa760489169b8cdd2' -or
-              (git -C qa-source rev-parse 'HEAD^{tree}').Trim() -cne 'cd2b7052bdb724843fbd727b129f0979e62cddd6' -or
+          if ((git -C qa-source rev-parse HEAD).Trim() -cne 'c4f7c51529dc788bb70e73a654c2386ebf3e9e3f' -or
+              (git -C qa-source rev-parse 'HEAD^{tree}').Trim() -cne '22da3bf25f84682e8d57623235673e72a195ea82' -or
               (git -C carrier-inputs rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
               (git -C companion-source rev-parse HEAD).Trim() -cne '773b16cfe8128c2d4133d0a33ef9aa014706514f' -or
               (git -C companion-source rev-parse 'HEAD^{tree}').Trim() -cne 'c62af83fc917eeda2f935751f8375cbd4fd6a889') {
@@ -446,14 +449,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $pairingOnly = $env:ARCHIVE_BROWSER_OPERATION -ceq 'archive-browser-pairing'
-          if (!$pairingOnly) { rustup toolchain install 1.96.0 --profile minimal }
           $arguments = @{
             PackageDirectory = Join-Path $env:RUNNER_TEMP 'reviewed-windows-package'
             InputRoot = Join-Path $env:RUNNER_TEMP 'installed-chrome-inputs'
             SourceRevision = $env:PACKAGE_REVISION
           }
-          if ($pairingOnly) { $arguments['PairingOnly'] = $true }
+          switch -CaseSensitive ($env:ARCHIVE_BROWSER_OPERATION) {
+            'archive-browser' {}
+            'archive-browser-pairing' { $arguments['PairingOnly'] = $true }
+            'archive-browser-host-channel' { $arguments['HostChannelOnly'] = $true }
+            default { throw 'Unexpected archive browser operation.' }
+          }
+          if (!$arguments.ContainsKey('PairingOnly')) { rustup toolchain install 1.96.0 --profile minimal }
           $result = & ./tests/hosted-desktop/run-installed-chrome-from-archive.ps1 @arguments
           $exitCode = $LASTEXITCODE
           $result
