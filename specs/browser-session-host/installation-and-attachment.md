@@ -11,3 +11,8 @@ Implementation and acceptance order
 3. Run the first owned HTTPS portal with one login and separately reviewed registration, attachment and submission as appropriate. Resolve the vault's scoped credential intent and release in the native worker. For writes, persist the exact attempt and claim before browser dispatch, then bind the receiver confirmation to that attempt. On ambiguous return, use a passive receipt check. No operation replay or release based on discovery alone.
 
 The initial worker continues to review each browser task. Later mandates require their own persisted goal, site, channel, allowed capabilities, expiry and usage bound with an explicit revocation path.
+
+The installed retained-reader relay and its I/O are compiled with the Windows
+host. Keep the retained-reader wire frames and binding validation available to
+cross-platform CLI tests. The non-Windows all-targets lint checks and Windows
+host checks cover the respective compilation boundaries.

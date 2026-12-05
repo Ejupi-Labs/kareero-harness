@@ -46,8 +46,72 @@ Known employer classes are optional. A new employer with a positive native asses
 2. With one synthetic discovery receipt and two distinct employer classes, qualify both under their respective limits. Reject case-equivalent and paused-scope overlaps, retain exact replay and show independent pause/revocation. Reopen SQLite between poll passes and give the second class a turn after the first holds a candidate at the same clock time. Assert the third, unconfigured employer still reaches the individual packet picker and gains no automatic claim.
 3. Keep the existing cross-goal/channel synthetic history regressions in the qualification. The production network journey and Run settings mount are separate integration checks.
 
+## Controlled network acceptance for the delegated worker
+
+A fresh synthetic profile uses the normal campaign review/authorization with automatic official-board reads, background opt-in, an imported original CV, and a separate native Gmail class review/authorization before any discovery. Use the existing built-in CV instruction to exercise initial enrollment without an earlier posting or individual saved packet. The observed-wording variant separately requires an earlier qualifying source. Use the reviewed recipient, literal message, real account generation in the synthetic catalog, a future expiry and a cap greater than one.
+
+Drive the normal worker scheduling cycle with the ordinary discovery, Greenhouse and Gmail implementations, directing HTTP exclusively to an independent loopback server. A single discovery returns three distinct new postings. One falls outside the approved hours, one employer additionally asks for a cover letter, and neither is sent. The third matches the run and delivery criteria, with only the exact published CV instruction. Neither receives an individual application review or send command. Before acknowledging the only Gmail POST, inspect the committed uncertain delegated claim and verify that the MIME recipient, subject, body, original CV bytes and Message-ID match the authorization and source. Test acknowledgement and disconnect-after-receipt in different profiles.
+
+After the writer exits, reopen the same profile in another process. Check the original attempt ID and provider reference or uncertainty, and poll again past the frequency interval with unused quota. The receiver must observe zero additional requests. Report the three reads, the single discovery/send, the held candidate and the independent MIME hash. The existing individual two-attachment acceptance remains available.
+
+Use `python -B tests/application-delivery/run_campaign_network.py --binary <libtest> --journey delegated` for both delegated cases; `--journey both` also runs individual review. The harness selects the ignored native writer and cold reader by exact name.
+
+## Application attempt readback
+
+When the existing native claim commits, include a publication snapshot in its attempt
+record. Copy the verified title, official authority, tenant and posting ID, and
+the observed employer name when present, from the exact observation used by the
+claim. Include the approved recipient and reviewed document name, version and
+content digest. Keep message text, file paths and attachment bytes out of this
+snapshot. This metadata is readback evidence only. Admission, quotas, deduplication
+and the transport use their existing inputs and limits.
+
+On reopening Manage Gmail approvals, each attempt shows the publication and its
+board and posting ID, the employer when recorded, the recipient, the reviewed
+document, and its own outcome and reference. Two publications with the same
+title remain distinguishable. Gmail acceptance means the connector accepted the
+message. An uncertain attempt says that Kareero could not confirm whether it
+was sent. Attempts recorded before this snapshot was introduced keep their
+recorded outcome and reference. The view does not fill missing historical
+details from a current review or from another publication.
+
+Use existing local readback after settlement, including after a restart. No
+network call or repeat delivery is needed. Verify accepted and uncertain
+attempts for different posting IDs with the same title, a missing employer,
+and a legacy record without a snapshot.
+
+In the independent network journey, compare the attempt snapshot at the receiving boundary with the verified posting and approved disclosure, including publication identity, title, optional organization, mailbox and selected original. The process opened after delivery must return the same snapshot for accepted and unconfirmed attempts.
+
+## Optional delegation to new verified employers
+
+The default review continues to require one known board and mailbox. A separate opt-in can approve sending to future eligible Greenhouse publications from the same campaign without a selected board or mailbox. The review shows who may receive the message and exact CV, the optional list of permitted exact email domains, the same native personal criteria and confirmed fact revisions, the literal message, sender, cap, frequency, expiry, and pause/revoke behavior. A person can approve only one such broad class per campaign until it is revoked. The class excludes every board with an explicit individual board-and-mailbox mandate recorded in that campaign, even if the narrower approval has been paused, revoked or has expired. There is no fall-through from a narrower approval.
+
+The authorized destination is the exact single mailbox written in the official posting's verified CV-only instruction. The native Greenhouse read must bind the current publication to its board and posting ID and carry the source-side CV-only attestation. When selected, the domain constraint compares the mailbox domain exactly. A missing, conflicting, unsupported or superseded source, competing form/link, unaccounted instruction, additional disclosure, changed fact revision or unproved requirement holds the candidate. A label, freehand claim, missing legacy attestation or model interpretation cannot supply this proof. The employer identity is the verified ATS publisher of the posting. This policy does not attest legal ownership of a DNS domain. It performs no extra website read or enquiry.
+
+The new opt-in also requires a native attestation that the exact written instruction is active. The parser withholds it for struck, hidden, inert, ambiguously styled or non-instructional content. A prior receipt without this attestation keeps its existing narrower uses. Matching-context text and arbitrary user-defined absence-of-requirements text cannot account for another line under the broad scope. The remainder of the posting must use recognized neutral absence-of-requirements wording or a positively cited, recognized occupational field in a simple label-and-value form. The first field set covers hours, location, employment type, language, experience, and certificates. A separately requested photo, document or answer holds the candidate, even if a matching rule cites the line.
+
+Under the existing campaign and shared history transaction fences, recheck the separate approval and resolve the destination from the exact observation. Bind that destination and its publication evidence to the exact packet and attempt before any dispatch. Consume the same cap and frequency as a narrow approval. Record the new destination on the attempt without changing existing review digests, receipt shapes for older grants, or ordinary individual review.
+
+1. Add the optional scope to the existing native review, controls and worker. Retain the current, narrow instruction resolver and use its complete evidence check for the new scope. Preserve the prior default wire format and native authority.
+2. Show the separate opt-in and its complete consent in the existing form. Keep the prior form and individual review routes available.
+3. Use a single synthetic campaign with standard Greenhouse URLs for several different boards. Admit two previously unnamed employers. Hold an excluded board, a conflicting or additional channel, a destination outside the reviewed domains, a struck-out instruction, a photo request labeled as matching context, and a candidate without the new consent. Exercise pause/revoke, cap, competing claims and durable readback without real accounts or transport. Run the existing fixed employer tests as regressions.
+
 ### Execution status in Gmail approvals
 
 A Gmail approval authorizes a class of future applications. The desktop displays the approval limits independently of permission for the campaign to run in the background and the observed state of the installed worker. Opening the desktop or granting Gmail approval does not start the worker. A time shown for an active approval is its earliest permitted attempt, subject to a matching vacancy and the remaining conditions.
 
 Selecting a campaign during setup, reviewing its approval and reopening a saved active approval read the campaign controls for the same goal, campaign and revision, and the worker status for this device. A paused or revoked campaign, background disabled, stopped worker and unavailable platform or status are distinguishable. Reading these states, including after returning from run settings, makes no control change or delivery request. The person may open the existing Run settings, review and change the campaign and device controls there, then return to the same approval and recover focus. Preserve an unfinished setup form. A stale revision must never open the controls of a newer campaign. Historical approvals remain readable.
+
+### Independent delivery to a new employer
+
+Run the same loopback discovery, official reader, matching, worker and MIME receiver with a separate future-employer approval. Review one exact mailbox domain, the message and the original CV before discovery. Leave the employer board and mailbox unspecified. Return a new board and its published address within the approved domain, a different eligible posting with an outside-domain mailbox and a posting outside the required hours. Only the first can reach the receiving server. Verify the actual recipient and source in the committed attempt snapshot, published destination and MIME, then reopen the receipt from a different process after success and after an acknowledgement is lost. Count every request. Keep the existing individual and single-employer qualification scenarios available.
+
+## Windows workspace regression
+
+The existing Windows ARM64 Checks job runs the controlled network journey after the locked workspace tests. It asks Cargo for the test artifacts from that same workspace, profile, target and feature selection with `--no-run`. Select the single application library test executable by its Cargo package, manifest, library target and test profile. Check that the selected file exists under the active target directory. Missing, ambiguous or out-of-directory artifacts fail the job.
+
+Run the versioned network driver with `--journey all`. It creates a new temporary profile for each of the individual, delegated and new-employer cases, exercises acceptance and a lost acknowledgement against its loopback receiver, and verifies each case in a fresh native process. Preserve the resulting synthetic JSON and show each outcome and its restart request count in the job. A Cargo error, a failed journey, or missing evidence fails the same job. The installed GUI verification has its own explicit build and checks.
+
+Verify the selector using synthetic Cargo output with valid, unrelated, ambiguous and missing artifacts, and run actionlint against the changed workflow. The hosted job verifies execution with the actual Windows binary.
+
+The future-employer HTTP journey includes three further eligible postings on approved mailbox domains before the accepted candidate. Two contain only a withdrawn CV instruction (HTML `del` and `s` respectively). The third has an active CV instruction but also asks for a photograph in a paragraph the search plan lists as context. Fetch each official posting once via the controlled HTTP reader. None may produce a mail claim or submission. Preserve the exact held assessment IDs and their verified source IDs in the receiver evidence, alongside the single accepted or uncertain attempt.
