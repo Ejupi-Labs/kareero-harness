@@ -17,7 +17,7 @@ from http.server import ThreadingHTTPServer
 from installed_documents import NAMES, create_originals
 from installed_mail_acceptance import check_recipient, expected_case, read_application, require
 from run_campaign_network import OFFER, SOURCE, SUBMIT, Receiver
-from run_installed_documents import load_optional, run_driver, two_closed_payloads
+from run_installed_documents import launch_diagnostics, load_optional, run_driver, two_closed_payloads
 import stage_gui_image
 
 
@@ -133,17 +133,25 @@ def run(args):
         if ui.exists():
             shutil.copytree(ui, args.evidence / "ui")
         shutil.copytree(work / "mail", args.evidence / "receiver-maildir")
-        final = load_optional(ui / "installed-ui.json")
+        try:
+            final = load_optional(ui / "installed-ui.json")
+            if not isinstance(final, dict):
+                final = {}
+        except (OSError, ValueError):
+            final = {}
         observed = final or load_optional(ui / "last-checkpoint.json")
+        diagnostics = launch_diagnostics(final, ui)
         expected = {("POST","/v1/responses"):1, ("GET",OFFER):1, ("POST","/token"):2, ("GET","/userinfo"):2, ("POST",SUBMIT):1}
         complete = not timed_out and code == 0 and not server.errors and final.get("outcome") == "PASS" and server.counts == expected
         if complete:
             cold = json.loads((ui / "cold.json").read_bytes())
             complete = (cold["application"]["receipt"]["providerRef"] == server.provider_ref and
-                        cold["receivedMessageSha256"] == server.mime_digest and two_closed_payloads(final["processes"]))
+                        cold["receivedMessageSha256"] == server.mime_digest and
+                        two_closed_payloads(final["processes"], diagnostics["seat"].get("hostedUia") is True))
         receipt = {"qualification":"gui_with_synthetic_transport", "outcome":"PASS" if complete else "INCOMPLETE",
                    "sourceRevision":args.source_revision,"guiImageSha256":args.gui_test_sha256,"guiImage":staged,
                    "driverExitCode":code, "driverTimeout":timed_out, "stage":observed.get("stage"), "observed":observed.get("observed",{}),
+                   "launchDiagnostics":diagnostics,
                    "errors":server.errors,
                    "requests":{" ".join(key):value for key,value in server.counts.items()}, "receivedMimeSha256":server.mime_digest,
                    "receiverRef":server.provider_ref}

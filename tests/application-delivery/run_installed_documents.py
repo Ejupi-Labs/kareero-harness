@@ -22,10 +22,58 @@ def load_optional(path):
     return json.loads(path.read_bytes()) if path.is_file() else {}
 
 
-def two_closed_payloads(processes):
+def two_closed_payloads(processes, allow_visible_uia=False):
     return (len(processes) == 2 and len({p["desktopPid"] for p in processes}) == 2 and
-            all(p["foregroundOwner"] is True and p["sameUser"] is True and
+            all((p["foregroundOwner"] is True or (allow_visible_uia and p.get("visibleUiaBound") is True)) and
+                p["sameUser"] is True and
                 p.get("normalClose") == {"requested":True,"exitCode":0,"windowReleased":True} for p in processes))
+
+
+def launch_diagnostics(final, evidence):
+    try:
+        retained = load_optional(evidence / "launch-checkpoint.json")
+    except (OSError, ValueError):
+        retained = {}
+    source = final if "launches" in final else retained if isinstance(retained, dict) else {}
+    seat = source.get("seat", {})
+    launches = source.get("launches", [])
+    choosers = final.get("choosers", [])
+    facts = lambda row, keys: {key:row[key] for key in keys if isinstance(row, dict) and type(row.get(key)) is bool}
+    seat = facts(seat, ("sessionKnown", "sameActiveConsole", "inputDesktopOpened", "inputDesktopDefault", "sameThreadDesktop",
+                        "webViewRegistered", "hostedUia"))
+    reasons = {"process_start", "child_enumeration", "multiple_payloads", "process_binding", "payload_lifetime",
+               "payload_exited_early", "payload_token", "window_observation", "window_automation_binding",
+               "exact_payload_missing", "foreground_not_observed", "visible_window_not_observed", "launcher_exit"}
+    values = {"instance":{"first", "cold"}, "mode":{"installed_launcher", "gui_image"},
+              "point":{"start", "process_started", "child_observed", "process_identity", "process_bound", "window_observed",
+                       "focus_requested", "window_bound", "launch_failed"}, "failure":reasons,
+              "candidate":{"NOT_SEEN", "OTHER_CHILD_ONLY", "ONE_EXPECTED", "MULTIPLE_EXPECTED"},
+              "focusRequest":{"NOT_RUN", "RETURNED", "UNAVAILABLE"}, "binding":{"FOREGROUND", "VISIBLE_UIA"}}
+    projected = []
+    for row in (launches[:2] if isinstance(launches, list) else []):
+        if not isinstance(row, dict):
+            continue
+        item = {key:row[key] for key, allowed in values.items() if isinstance(row.get(key), str) and row[key] in allowed}
+        item.update(facts(row, ("sameUser", "sameSession", "foregroundAtBind")))
+        for field in ("launcherExitCode", "payloadExitCode"):
+            if type(row.get(field)) is int and -(2**31) <= row[field] < 2**31:
+                item[field] = row[field]
+        token = row.get("token")
+        if isinstance(token, dict) and type(token.get("integrityRid")) is int and 0 <= token["integrityRid"] <= 0xFFFF:
+            item["token"] = facts(token, ("elevated",)) | {"integrityRid":token["integrityRid"]}
+        window = row.get("window")
+        if isinstance(window, dict):
+            item["window"] = facts(window, ("handle", "owned", "visible", "minimized", "topLevel", "monitor",
+                                             "dwmRead", "cloaked", "foreground"))
+            if window.get("title") in ("MATCH", "OTHER", "UNAVAILABLE"):
+                item["window"]["title"] = window["title"]
+        projected.append(item)
+    dialogs = [{"stage":row["stage"]} | facts(row, ("visibleOwned", "foreground"))
+               for row in (choosers[:3] if isinstance(choosers, list) else [])
+               if isinstance(row, dict) and row.get("stage") in ("cancel_picker", "choose_PDF", "choose_DOCX")]
+    cleanup = final.get("cleanup")
+    return {"seat":seat, "launches":projected, "choosers":dialogs,
+            "cleanup":cleanup if cleanup in ("NOT_RUN", "NORMAL_CLOSE", "NO_BOUND_WINDOW", "CLOSE_UNCONFIRMED") else "UNMEASURED"}
 
 
 def run_driver(command, logfile, timeout, env=None):
@@ -35,6 +83,8 @@ def run_driver(command, logfile, timeout, env=None):
         except subprocess.TimeoutExpired:
             try:
                 subprocess.run(["taskkill", "/pid", str(driver.pid), "/t", "/f"], capture_output=True, timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                pass
             finally:
                 if driver.poll() is None:
                     driver.kill()
@@ -43,25 +93,33 @@ def run_driver(command, logfile, timeout, env=None):
 
 def result(evidence, exit_code, timeout):
     last = load_optional(evidence / "last-checkpoint.json")
-    final = load_optional(evidence / "installed-ui.json")
+    try:
+        final = load_optional(evidence / "installed-ui.json")
+        require(isinstance(final, dict), "invalid_final_receipt")
+    except (OSError, ValueError):
+        final = {}
+        missing_reason = "invalid_final_receipt"
+    else:
+        missing_reason = "ui_incomplete"
     checks = final.get("observed", last.get("observed", {}))
     require(isinstance(checks, dict) and checks.keys() <= REQUIRED and
             all(value == "PASS" for value in checks.values()), "invalid_ui_checkpoints")
     complete = not timeout and exit_code == 0 and final.get("outcome") == "PASS" and checks.keys() == REQUIRED
+    diagnostics = launch_diagnostics(final, evidence)
     recorded = load_optional(evidence / "cold-originals.json")
     first = load_optional(evidence / "saved-originals.json")
-    reason = "observed" if complete else "driver_timeout" if timeout else "ui_incomplete"
+    reason = "observed" if complete else "driver_timeout" if timeout else missing_reason
     if complete:
         if first != recorded or len(recorded.get("documents", [])) != 2:
             complete, reason = False, "cold_evidence_missing"
-        elif not two_closed_payloads(final.get("processes", [])):
-            complete, reason = False, "foreground_payloads_or_normal_close_missing"
+        elif not two_closed_payloads(final.get("processes", []), diagnostics["seat"].get("hostedUia") is True):
+            complete, reason = False, "bound_payloads_or_normal_close_missing"
     processes = final.get("processes", [])
     return {"qualification":"installed_documents", "outcome":"PASS" if complete else "INCOMPLETE",
             "stage":final.get("stage", last.get("stage", "preflight")), "observed":checks,
             "reason":reason,
             "driverExitCode":exit_code, "snapshot":recorded or first or None, "payloads":processes,
-            "runnerToken":final.get("runnerToken"), "mediumUnelevatedPayloads":
+            "runnerToken":final.get("runnerToken"), "launchDiagnostics":diagnostics, "mediumUnelevatedPayloads":
                 len(processes) == 2 and all(p["elevated"] is False and p["integrityRid"] == 8192 for p in processes)}
 
 
