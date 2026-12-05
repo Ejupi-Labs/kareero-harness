@@ -3,7 +3,7 @@ function Invoke-InstalledDomRequest {
     param(
         [Parameter(Mandatory)][string]$Directory,
         [Parameter(Mandatory)][int]$Sequence,
-        [Parameter(Mandatory)][ValidateSet('press','heading','text','fill','select','check','candidate','choice')][string]$Action,
+        [Parameter(Mandatory)][ValidateSet('press','heading','goal_detail','text','fill','select','check','candidate','choice')][string]$Action,
         [Parameter(Mandatory)][string]$Name,
         [string]$Value,
         [ValidateRange(1000,100000)][int]$TimeoutMs = 12000
@@ -43,12 +43,19 @@ function Invoke-InstalledDomRequest {
     }
     $reply = [IO.File]::ReadAllText($replyPath) | ConvertFrom-Json -ErrorAction Stop
     $keys = @($reply.PSObject.Properties.Name)
-    if ($keys.Count -ne 3 -or 'seq' -cnotin $keys -or 'status' -cnotin $keys -or 'choice' -cnotin $keys -or
+    $hasPage = 'page' -cin $keys
+    if ($keys.Count -ne (3 + [int]$hasPage) -or 'seq' -cnotin $keys -or 'status' -cnotin $keys -or 'choice' -cnotin $keys -or
         ($reply.seq -isnot [int] -and $reply.seq -isnot [long]) -or $reply.seq -ne $Sequence -or
         ($reply.choice -isnot [int] -and $reply.choice -isnot [long]) -or
         $reply.status -isnot [string] -or $reply.status -cnotin @('done','ambiguous','unavailable','uncertain','invalid')) {
         throw 'Invalid test image reply.'
     }
+    if ($hasPage -and ($Action -cne 'goal_detail' -or
+        $reply.page -cnotin @('today','loading','missing','unavailable','detail-ready'))) {
+        throw 'Invalid test image goal page.'
+    }
+    if ($Action -ceq 'goal_detail' -and $reply.status -ceq 'done' -and
+        (!$hasPage -or $reply.page -cne 'detail-ready')) { throw 'The ready goal detail was not observed.' }
     if ($Action -ceq 'choice' -and $reply.status -ceq 'done') {
         if ($reply.choice -notin @(1,2)) { throw 'Invalid test image choice.' }
     } elseif ($reply.choice -ne 0) { throw 'Unexpected test image choice.' }

@@ -4,6 +4,8 @@ import hashlib
 import json
 import shutil
 import threading
+import pathlib
+import tempfile
 import unittest
 import urllib.error
 import urllib.request
@@ -16,21 +18,45 @@ from unittest.mock import patch
 import test_installed_mail_acceptance as comparator_tests
 import installed_campaign_case
 from run_campaign_network import SUBMIT
-from run_gui_network import GuiReceiver, completed_dom_phases
+from run_gui_network import GuiReceiver, completed_dom_phases, last_dom_checkpoint
 
 
 class GuiCampaignBindingTests(unittest.TestCase):
     def test_dom_proof_requires_single_send_and_passive_receipt_on_another_launch(self):
-        steps = [("return_to_today", "press"), ("run_search_once", "press"), ("run_search_once", "heading"),
+        steps = [("return_to_today", "press"), ("research_open_goal", "press"), ("research_open_goal", "goal_detail"),
+                 ("run_search_once", "press"), ("run_search_once", "heading"),
                  ("send_once", "press"), ("send_once", "text")]
         first = [{"instance": "first", "seq": i, "stage": stage, "action": action, "status": "done"}
                  for i, (stage, action) in enumerate(steps, 1)]
-        cold = {"instance": "cold", "seq": 1, "stage": "cold_readback", "action": "text", "status": "done"}
-        receipt = {"controlMode": "uia_then_dom", "domControls": [*first, cold]}
+        first[2]["page"] = "detail-ready"
+        cold = [{"instance": "cold", "seq": i, "stage": stage, "action": action, "status": "done"} for i, (stage, action) in
+                enumerate([("cold_today","heading"), ("cold_open_goal","press"), ("cold_open_goal","goal_detail"),
+                           ("cold_open_agent","press"), ("cold_open_agent","heading"), ("cold_readback","text")], 1)]
+        cold[2]["page"] = "detail-ready"
+        receipt = {"controlMode": "uia_then_dom", "domControls": first + cold}
         self.assertTrue(completed_dom_phases(receipt))
-        for rows in (first, [*first, cold | {"seq": 2}], [*first, cold | {"action": "press"}],
-                     [*first, first[-2] | {"seq": 6}, cold], [*first, cold | {"status": "uncertain"}]):
+        reordered = [r | {"seq": i} for i, r in enumerate([cold[0], *cold[3:5], *cold[1:3], cold[5]], 1)]
+        for rows in (first, first+cold[:-1], first+reordered, first[:-1]+cold, first+cold[:2]+[cold[2] | {"page":"today"}]+cold[3:],
+                     first+cold[:-1]+[cold[-1] | {"action":"press"}], first+cold[:-1]+[cold[-1] | {"status":"uncertain"}]):
             self.assertFalse(completed_dom_phases(receipt | {"domControls": rows}))
+
+    def test_dom_last_checkpoint_survives_timeout_with_closed_page_only(self):
+        first = {"instance":"first","seq":1,"stage":"return_to_today","action":"press","status":"done"}
+        cold = {"instance":"cold","seq":1,"stage":"cold_open_goal","action":"goal_detail","status":"requested"}
+        with tempfile.TemporaryDirectory() as work:
+            root = pathlib.Path(work)
+            ui = root / "ui"; ui.mkdir()
+            source = root / "dom-cold"; source.mkdir()
+            (ui / "dom-checkpoint.json").write_text(json.dumps([first, cold | {"label":"private title"}]))
+            observation = source / "page-1.json"
+            observation.write_text(json.dumps({"seq":1, "page":"loading", "feedback":"private text"}))
+            self.assertEqual(last_dom_checkpoint({}, ui), cold | {"page":"loading"})
+            observation.write_text(json.dumps({"seq":2, "page":"today"}))
+            self.assertEqual(last_dom_checkpoint({}, ui), cold)
+            observation.write_text(json.dumps({"seq":1, "page":"private text"}))
+            self.assertEqual(last_dom_checkpoint({}, ui), cold)
+            failed = cold | {"status":"unavailable", "page":"missing"}
+            self.assertEqual(last_dom_checkpoint({"domControls":[first, failed | {"title":"private"}]}, ui), failed)
 
     def test_exact_row_title_comes_from_the_single_verified_candidate(self):
         publication = "https://boards.greenhouse.io/synthetic/jobs/42"

@@ -362,13 +362,18 @@ function Invoke-Control($Item,$Trace) {
 }
 function Invoke-DomControl {
     param([string]$Action,[string]$Name,[string]$Value,[int]$Timeout = 12)
-    if (!$DomControls -or !$domActive -or !$GuiTestImage -or $proc.HasExited -or
-        ![InstalledWindow]::HasOwner($mainHwnd,$proc.Id)) { throw 'Bound test image unavailable.' }
+    if (!$DomControls -or !$domActive -or !$GuiTestImage) { throw 'DOM control mode unavailable.' }
     $script:domSequence++
     $request = @{ Directory=$domDirectory;Sequence=$domSequence;Action=$Action;Name=$Name;TimeoutMs=1000 * $Timeout }
     if ($PSBoundParameters.ContainsKey('Value')) { $request.Value = $Value }
     $trace = [ordered]@{ instance=$domInstance;seq=$domSequence;stage=$stage;action=$Action;status='requested';choice=0 }
     $domTrace.Add($trace)
+    if ($proc.HasExited -or [InstalledWindow]::Main($proc) -ne $mainHwnd -or
+        ![InstalledWindow]::HasOwner($mainHwnd,$proc.Id)) {
+        $trace.status = 'unavailable'
+        Write-Receipt 'dom-checkpoint.json' $domTrace.ToArray()
+        throw 'Bound main window unavailable for the DOM request.'
+    }
     Write-Receipt 'dom-checkpoint.json' $domTrace.ToArray()
     try { $reply = Invoke-InstalledDomRequest @request }
     catch {
@@ -378,6 +383,7 @@ function Invoke-DomControl {
     }
     $trace.status = $reply.status
     $trace.choice = $reply.choice
+    if ('page' -cin @($reply.PSObject.Properties.Name)) { $trace.page = $reply.page }
     Write-Receipt 'dom-checkpoint.json' $domTrace.ToArray()
     if ($reply.status -cne 'done') { throw "Test image action $Action at $stage ended with $($reply.status)." }
     return $reply.choice
@@ -814,7 +820,8 @@ function Goal-Session([string]$Phase) {
     Observe-Heading 'Today'
     $script:stage = "${Phase}_open_goal"
     Press 'Open goal'
-    Observe-Heading $caseData.goalTitle
+    if ($domActive) { $null = Invoke-DomControl 'goal_detail' $caseData.goalTitle }
+    else { Observe-Heading $caseData.goalTitle }
     Record "${Phase}GoalOpened"
     $script:stage = "${Phase}_open_agent"
     Press 'Open agent session'

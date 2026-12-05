@@ -47,6 +47,29 @@ test('only unique enabled visible actions run and retained candidates require th
   assert.equal(clicks.length, 2);
 });
 
+test('opening a goal requires the exact ready main h1 and exposes only observed page states', () => {
+  const { host, use } = fixture();
+  function read(markup) {
+    host.innerHTML = markup;
+    return JSON.parse(JSON.stringify(use('goal_detail', 'Synthetic goal')));
+  }
+  const card = '<section class="today-intro"><h1>Today</h1></section><article><h3>Synthetic goal</h3></article>';
+  assert.deepEqual(read(card), {status:'waiting',choice:0,page:'today'});
+  assert.equal(use('heading','Synthetic goal').status,'done');
+  const wrap = (heading, rest) => '<section class="detail"><h1>' + heading + '</h1>' + rest + '</section>';
+  assert.deepEqual(read(wrap('Opening goal','<p>Loading saved goal…</p>')), {status:'waiting',choice:0,page:'loading'});
+  assert.deepEqual(read(wrap('Goal unavailable','<p>This goal could not be found. Your saved work has not been changed.</p>')),
+    {status:'unavailable',choice:0,page:'missing'});
+  assert.deepEqual(read(wrap('Goal unavailable','<p>Can’t open this goal right now. Your saved work has not been changed.</p>')),
+    {status:'unavailable',choice:0,page:'unavailable'});
+  assert.deepEqual(read(wrap('Goal unavailable','<p>Other text</p>')), {status:'waiting',choice:0});
+  const ready = '<p>Saved on this device</p><button>Open agent session</button>';
+  assert.deepEqual(read(wrap('Other goal', ready)), {status:'waiting',choice:0});
+  assert.deepEqual(read(wrap('Synthetic goal', '<button disabled>Open agent session</button>')), {status:'waiting',choice:0});
+  assert.deepEqual(read(wrap('Synthetic goal', ready)), {status:'done',choice:0,page:'detail-ready'});
+  assert.equal(read(card + wrap('Synthetic goal', ready)).status, 'ambiguous');
+});
+
 test('the actual search form consumes the normal events from its labeled controls', async () => {
   const { mountOnlineDiscovery } = await import('../../src/online-discovery.ts');
   const { host, document, window, done } = fixture();

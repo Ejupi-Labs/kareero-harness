@@ -17,7 +17,10 @@ $null = $worker.AddScript({
         @{dir=$first;seq=3;action='choice';choice=2;status='done'},
         @{dir=$first;seq=4;action='check';choice=0;status='ambiguous'},
         @{dir=$first;seq=5;action='text';choice=0;status='done'},
-        @{dir=$cold;seq=1;action='heading';choice=0;status='done'}
+        @{dir=$cold;seq=1;action='heading';choice=0;status='done'},
+        @{dir=$cold;seq=2;action='goal_detail';choice=0;status='unavailable';page='missing'},
+        @{dir=$cold;seq=3;action='goal_detail';choice=0;status='done';page='today'},
+        @{dir=$cold;seq=4;action='goal_detail';choice=0;status='done';page='detail-ready'}
     )) {
         $seq = $case.seq
         $path = Join-Path $case.dir "request-$seq.json"
@@ -33,7 +36,9 @@ $null = $worker.AddScript({
         if ($request.action -ceq 'press' -and 'value' -cin @($request.PSObject.Properties.Name)) { throw 'Unexpected value.' }
         $path = Join-Path $case.dir "reply-$seq.json"
         $responseSeq = if ($seq -eq 5) { $seq - 1 } else { $seq }
-        $reply = @{seq=$responseSeq;choice=$case.choice;status=$case.status} | ConvertTo-Json -Compress
+        $fields = @{seq=$responseSeq;choice=$case.choice;status=$case.status}
+        if ($case.ContainsKey('page')) { $fields.page = $case.page }
+        $reply = $fields | ConvertTo-Json -Compress
         [IO.File]::WriteAllText($path + '.tmp',$reply)
         [IO.File]::Move($path + '.tmp',$path)
     }
@@ -52,6 +57,11 @@ try {
     try { $null = Invoke-InstalledDomRequest $first 1 press 'Today' -TimeoutMs 1000 } catch { $rejected = $true }
     if (!$rejected) { throw 'Reused an existing action sequence.' }
     $null = Invoke-InstalledDomRequest $cold 1 heading 'Today' -TimeoutMs 1000
+    if ((Invoke-InstalledDomRequest $cold 2 goal_detail 'Goal' -TimeoutMs 1000).page -cne 'missing') { throw 'Missing page evidence lost.' }
+    $rejected = $false
+    try { $null = Invoke-InstalledDomRequest $cold 3 goal_detail 'Goal' -TimeoutMs 1000 } catch { $rejected = $true }
+    if (!$rejected) { throw 'A Today card was accepted as goal detail.' }
+    if ((Invoke-InstalledDomRequest $cold 4 goal_detail 'Goal' -TimeoutMs 1000).page -cne 'detail-ready') { throw 'Goal detail missing.' }
     $null = $worker.EndInvoke($task)
     if ($worker.HadErrors) { throw 'Synthetic responder failed.' }
     Write-Output 'DOM exchange round-trip, correlated failure, single publication and cold sequence passed.'

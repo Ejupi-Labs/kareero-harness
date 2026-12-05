@@ -17,7 +17,7 @@ from http.server import ThreadingHTTPServer
 from installed_documents import NAMES, create_originals
 from installed_mail_acceptance import check_recipient, expected_case, read_application, require
 from run_campaign_network import OFFER, SOURCE, SUBMIT, Receiver
-from run_installed_documents import launch_diagnostics, load_optional, run_driver, two_closed_payloads
+from run_installed_documents import CONTROL_STAGES, launch_diagnostics, load_optional, run_driver, two_closed_payloads
 import stage_gui_image
 
 
@@ -78,26 +78,75 @@ class GuiReceiver(Receiver):
         return {"id":state.provider_ref}
 
 
+DOM_PAGES = ("today", "loading", "missing", "unavailable", "detail-ready")
+DOM_ACTIONS = ("press", "heading", "goal_detail", "text", "check", "choice", "select", "fill", "candidate")
+DOM_STATUSES = ("requested", "done", "ambiguous", "invalid", "uncertain", "unavailable")
+
+
+def dom_rows(rows):
+    if not isinstance(rows, list) or len(rows) > 512:
+        return []
+    seen = {"first": 0, "cold": 0}
+    result = []
+    for row in rows:
+        if not isinstance(row, dict):
+            break
+        phase, seq, stage, action, status = (row.get(k) for k in ("instance", "seq", "stage", "action", "status"))
+        if (phase not in ("first", "cold") or (phase == "first" and seen["cold"]) or type(seq) is not int or
+                seq != seen[phase] + 1 or seq > 256 or not isinstance(stage, str) or stage not in CONTROL_STAGES or
+                action not in DOM_ACTIONS or status not in DOM_STATUSES):
+            break
+        item = {"instance": phase, "seq": seq, "stage": stage, "action": action, "status": status}
+        if action == "goal_detail" and row.get("page") in DOM_PAGES:
+            item["page"] = row["page"]
+        if action == "choice" and status == "done" and type(row.get("choice")) is int and row["choice"] in (1, 2):
+            item["choice"] = row["choice"]
+        result.append(item)
+        seen[phase] = seq
+    return result
+
+
+def read_checkpoint(path):
+    try:
+        if path.is_file() and path.stat().st_size <= 200_000:
+            return load_optional(path)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def last_dom_checkpoint(final, ui):
+    traces = [dom_rows(rows) for rows in (final.get("domControls"), read_checkpoint(ui / "dom-checkpoint.json"))]
+    latest = max(traces, key=lambda t: (len(t), bool(t and t[-1]["status"] != "requested")))
+    if not latest:
+        return None
+    item = latest[-1]
+    if item["action"] == "goal_detail" and "page" not in item:
+        seen = read_checkpoint(ui.parent / ("dom-" + item["instance"]) / f"page-{item['seq']}.json")
+        if isinstance(seen, dict) and type(seen.get("seq")) is int and seen["seq"] == item["seq"] and seen.get("page") in DOM_PAGES:
+            item["page"] = seen["page"]
+    return item
+
+
 def completed_dom_phases(receipt):
     rows = receipt.get("domControls") or []
     if receipt.get("controlMode") != "uia_then_dom" or not isinstance(rows, list) or not rows:
         return False
-    seqs = {"first": 0, "cold": 0}
-    for row in rows:
-        if not isinstance(row, dict):
-            return False
-        phase = row.get("instance")
-        if phase not in ("first", "cold") or row.get("status") != "done" or (phase == "first" and seqs["cold"]):
-            return False
-        seqs[phase] += 1
-        if row.get("seq") != seqs[phase]:
-            return False
+    projected = dom_rows(rows)
+    if len(projected) != len(rows) or any(row["status"] != "done" for row in projected):
+        return False
     def actions(phase, stage):
         return [r.get("action") for r in rows if r["instance"] == phase and r.get("stage") == stage]
-    return (actions("first", "return_to_today") == ["press"] and
+    cold = [(r["stage"], r["action"]) for r in rows if r["instance"] == "cold"]
+    verified = [(r["instance"], r["stage"]) for r in rows
+                if r["action"] == "goal_detail" and r.get("page") == "detail-ready"]
+    return (cold == [("cold_today", "heading"), ("cold_open_goal", "press"), ("cold_open_goal", "goal_detail"),
+                     ("cold_open_agent", "press"), ("cold_open_agent", "heading"), ("cold_readback", "text")] and
+            verified == [("first", "research_open_goal"), ("cold", "cold_open_goal")] and
+            actions("first", "research_open_goal") == ["press", "goal_detail"] and
+            actions("first", "return_to_today") == ["press"] and
             actions("first", "run_search_once") == ["press", "heading"] and
-            actions("first", "send_once") == ["press", "text"] and
-            actions("cold", "cold_readback") == ["text"])
+            actions("first", "send_once") == ["press", "text"])
 
 
 def run(args):
@@ -163,10 +212,13 @@ def run(args):
                 final = {}
         except (OSError, ValueError):
             final = {}
-        observed = final or load_optional(ui / "last-checkpoint.json")
+        observed = final or read_checkpoint(ui / "last-checkpoint.json") or {}
         diagnostics = launch_diagnostics(final, ui)
         controls = diagnostics["controls"]
-        stage = final.get("stage") or (controls[-1]["stage"] if controls else observed.get("stage"))
+        dom_checkpoint = last_dom_checkpoint(final, ui) if args.dom_controls else None
+        stage = final.get("stage")
+        if stage not in (*CONTROL_STAGES, "first_launch", "close_delivery_window", "launch_cold"):
+            stage = dom_checkpoint["stage"] if dom_checkpoint else controls[-1]["stage"] if controls else None
         expected = {("POST","/v1/responses"):1, ("GET",OFFER):1, ("POST","/token"):2, ("GET","/userinfo"):2, ("POST",SUBMIT):1}
         mode = "uia_then_dom" if args.dom_controls else "uia"
         complete = not timed_out and code == 0 and not server.errors and final.get("outcome") == "PASS" and server.counts == expected
@@ -180,7 +232,7 @@ def run(args):
         receipt = {"qualification":"gui_with_synthetic_transport", "controlMode":mode, "outcome":"PASS" if complete else "INCOMPLETE",
                    "sourceRevision":args.source_revision,"guiImageSha256":args.gui_test_sha256,"guiImage":staged,
                    "driverExitCode":code, "driverTimeout":timed_out, "stage":stage, "observed":observed.get("observed",{}),
-                   "launchDiagnostics":diagnostics,
+                   "launchDiagnostics":diagnostics, "domCheckpoint":dom_checkpoint,
                    "errors":server.errors,
                    "requests":{" ".join(key):value for key,value in server.counts.items()}, "receivedMimeSha256":server.mime_digest,
                    "receiverRef":server.provider_ref}

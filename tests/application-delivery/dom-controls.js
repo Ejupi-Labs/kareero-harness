@@ -32,6 +32,26 @@ function performDomAction({ action, name, value }) {
   const click = el => { el.focus(); el.click(); return result('done'); };
   const emit = (element, event) => element.dispatchEvent(new Event(event, { bubbles: true }));
   switch (action) {
+    case 'goal_detail': {
+      const headings = all(document, 'main h1').filter(visible);
+      if (headings.length !== 1) return result(headings.length ? 'ambiguous' : 'waiting');
+      const heading = headings[0], title = text(heading);
+      if (title === 'Today' && heading.closest('section.today-intro')) return { ...result('waiting'), page: 'today' };
+      const detail = heading.closest('section.detail');
+      if (!detail) return result('waiting');
+      const feedback = all(detail, 'p').filter(visible).map(text);
+      if (title === 'Opening goal' && feedback.includes('Loading saved goal…')) return { ...result('waiting'), page: 'loading' };
+      if (title === 'Goal unavailable') {
+        if (feedback.includes('This goal could not be found. Your saved work has not been changed.'))
+          return { ...result('unavailable'), page: 'missing' };
+        if (feedback.includes('Can’t open this goal right now. Your saved work has not been changed.'))
+          return { ...result('unavailable'), page: 'unavailable' };
+      }
+      if (title === name && feedback.includes('Saved on this device') &&
+          buttons(detail).filter(b => visible(b) && enabled(b) && buttonName(b) === 'Open agent session').length === 1)
+        return { ...result('done'), page: 'detail-ready' };
+      return result('waiting');
+    }
     case 'heading':
     case 'text': {
       const selector = action === 'heading' ? 'h1,h2,h3,h4,h5,h6' : 'p,dt,dd,span,strong';

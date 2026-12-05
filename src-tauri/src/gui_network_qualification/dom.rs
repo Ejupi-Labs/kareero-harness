@@ -18,6 +18,8 @@ enum Action {
     Press,
     Choice,
     Heading,
+    #[serde(rename = "goal_detail")]
+    GoalDetail,
     Text,
     Fill,
     Select,
@@ -64,15 +66,31 @@ enum Status {
     Uncertain,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum Page {
+    Today,
+    Loading,
+    Missing,
+    Unavailable,
+    DetailReady,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ResultState {
     status: Status,
     choice: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page: Option<Page>,
 }
 
 fn state(status: Status) -> ResultState {
-    ResultState { status, choice: 0 }
+    ResultState {
+        status,
+        choice: 0,
+        page: None,
+    }
 }
 
 pub(super) fn plugin(directory: PathBuf) -> tauri::plugin::TauriPlugin<Wry> {
@@ -92,7 +110,7 @@ pub(super) fn plugin(directory: PathBuf) -> tauri::plugin::TauriPlugin<Wry> {
         .build()
 }
 
-fn evaluate(webview: &Webview<Wry>, request: &Request) -> ResultState {
+fn evaluate(dir: &Path, webview: &Webview<Wry>, request: &Request) -> ResultState {
     let data = serde_json::to_string(request).expect("serialize closed DOM action");
     let script = format!(
         "((location.host === 'tauri.localhost' && ['http:', 'https:'].includes(location.protocol)) ||
@@ -101,6 +119,7 @@ fn evaluate(webview: &Webview<Wry>, request: &Request) -> ResultState {
          ({SCRIPT})({data}) : ({{status:'invalid',choice:0}})"
     );
     let deadline = Instant::now() + Duration::from_millis(u64::from(request.timeout_ms));
+    let mut last_page = None;
     while Instant::now() < deadline {
         let (sender, receiver) = mpsc::channel();
         if webview
@@ -118,13 +137,32 @@ fn evaluate(webview: &Webview<Wry>, request: &Request) -> ResultState {
         let Ok(result) = serde_json::from_str::<ResultState>(&raw) else {
             return state(Status::Uncertain);
         };
+        if result.page != last_page {
+            if !matches!(request.action, Action::GoalDetail) {
+                return state(Status::Invalid);
+            }
+            let observation = serde_json::json!({"seq": request.seq, "page": result.page});
+            if publish(dir, "page", request.seq, &observation).is_err() {
+                return state(Status::Uncertain);
+            }
+            last_page = result.page;
+        }
         if result.status != Status::Waiting {
             return result;
         }
         // Only a completed lookup that performed no action can repeat.
         thread::sleep(Duration::from_millis(100));
     }
-    state(Status::Unavailable)
+    ResultState {
+        page: last_page,
+        ..state(Status::Unavailable)
+    }
+}
+
+fn publish(dir: &Path, kind: &str, seq: u32, value: &serde_json::Value) -> io::Result<()> {
+    let temp = dir.join(format!("{kind}-{seq}.tmp"));
+    fs::write(&temp, value.to_string())?;
+    fs::rename(temp, dir.join(format!("{kind}-{seq}.json")))
 }
 
 fn serve(dir: &Path, webview: &Webview<Wry>) -> io::Result<()> {
@@ -145,15 +183,13 @@ fn serve(dir: &Path, webview: &Webview<Wry>) -> io::Result<()> {
             && let Ok(request) = serde_json::from_slice::<Request>(&bytes)
             && request.valid(seq)
         {
-            evaluate(webview, &request)
+            evaluate(dir, webview, &request)
         } else {
             state(Status::Invalid)
         };
-        let response =
-            serde_json::json!({"seq": seq, "status": &result.status, "choice": result.choice});
-        let temp = dir.join(format!("reply-{seq}.tmp"));
-        fs::write(&temp, response.to_string())?;
-        fs::rename(temp, dir.join(format!("reply-{seq}.json")))?;
+        let mut response = serde_json::to_value(&result)?;
+        response["seq"] = serde_json::json!(seq);
+        publish(dir, "reply", seq, &response)?;
         if result.status != Status::Done {
             break;
         }
