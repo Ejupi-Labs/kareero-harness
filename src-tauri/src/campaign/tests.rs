@@ -3451,6 +3451,7 @@ fn generated_letter_uses_confirmed_sources_and_joins_the_original_cv_for_two_occ
                 )
                 .unwrap();
             let request = Request {
+                operation_id: None,
                 campaign_id: Some(campaign_id),
                 panta_context_id: None,
                 assessment_id,
@@ -3679,9 +3680,20 @@ fn generated_letter_uses_confirmed_sources_and_joins_the_original_cv_for_two_occ
                 assert_eq!(cv_variant.filename, "CV variant.docx");
                 assert_ne!(cv_variant.file_version_id, members[0].file_version_id);
                 assert_ne!(cv_variant.content_digest, members[0].content_digest);
-                let mut stale_request = request;
+                let mut stale_request = request.clone();
+                let exact_id = Uuid::new_v4();
+                stale_request.operation_id = Some(exact_id);
                 stale_request.language = "fr".into();
-                let stale = reviews.review(root, stale_request).unwrap();
+                let stale = reviews.review(root, stale_request.clone()).unwrap();
+                assert_eq!(stale.operation.operation_id, exact_id);
+                let fresh = Reviews::default();
+                let recovered = fresh.review(root, stale_request.clone()).unwrap();
+                assert_eq!(recovered.operation, stale.operation);
+                // This was an exact replay, so it cannot grant Save even while the facts still match.
+                assert!(fresh.save(root, &stale.operation).is_err());
+                let mut collision = stale_request.clone();
+                collision.language = "it".into();
+                assert!(fresh.review(root, collision).is_err());
                 let changed = normalize(ConfirmationInput {
                     request_id: Uuid::new_v4().to_string(),
                     fact_id: Some(fact.id.clone()),
@@ -3697,6 +3709,13 @@ fn generated_letter_uses_confirmed_sources_and_joins_the_original_cv_for_two_occ
                 ));
                 assert!(reviews.save(root, &stale.operation).is_err());
                 assert!(reviews.check(root, &stale.operation).unwrap().is_none());
+                assert!(fresh.present(root, &stale.operation).is_err());
+                let materials_path = root.join("campaign-reviewed-materials.sqlite3");
+                let snapshot = std::fs::read(&materials_path).unwrap();
+                let replay = fresh.review(root, stale_request).unwrap();
+                assert_eq!(replay.operation, stale.operation);
+                assert_eq!(replay.draft, stale.draft);
+                assert_eq!(std::fs::read(&materials_path).unwrap(), snapshot);
                 assert!(
                     packet_reviews
                         .review(
@@ -3714,6 +3733,12 @@ fn generated_letter_uses_confirmed_sources_and_joins_the_original_cv_for_two_occ
                         .is_some()
                 );
             }
+            if let Ok(id) = std::env::var("KAREERO_MATERIALS_LOST_REVIEW") {
+                // Only the ID allocated before the request survives the simulated lost reply.
+                let mut unacknowledged = request;
+                unacknowledged.operation_id = Some(id.parse().unwrap());
+                reviews.review(root, unacknowledged).unwrap();
+            }
             if let Some(output) = std::env::var_os("KAREERO_SYNTHETIC_MATERIALS_OUTPUT") {
                 let name = if title == "Bakery role" {
                     "bakery.docx"
@@ -3730,11 +3755,13 @@ fn generated_letter_uses_confirmed_sources_and_joins_the_original_cv_for_two_occ
 fn generated_material_is_found_after_the_writer_process_exits() {
     let fixture = tempfile::tempdir().unwrap();
     let goal = Uuid::new_v4();
+    let lost = Uuid::new_v4();
     let executable = std::env::current_exe().unwrap();
     let writer=std::process::Command::new(&executable)
         .args(["--exact","campaign::tests::generated_letter_uses_confirmed_sources_and_joins_the_original_cv_for_two_occupations","--nocapture"])
         .env("KAREERO_MATERIALS_PREP_ROOT",fixture.path())
         .env("KAREERO_MATERIALS_PREP_GOAL",goal.to_string())
+        .env("KAREERO_MATERIALS_LOST_REVIEW",lost.to_string())
         .output().unwrap();
     assert!(
         writer.status.success(),
@@ -3742,6 +3769,14 @@ fn generated_material_is_found_after_the_writer_process_exits() {
         String::from_utf8_lossy(&writer.stderr)
     );
     assert!(String::from_utf8_lossy(&writer.stdout).contains("1 passed"));
+    // Neither campaign eligibility nor the profile facts are available to the cold reader.
+    for leaf in ["campaigns.sqlite3", "career-profile.sqlite3"] {
+        std::fs::rename(
+            fixture.path().join(leaf),
+            fixture.path().join(format!("{leaf}.withheld")),
+        )
+        .unwrap();
+    }
     let reader = std::process::Command::new(executable)
         .args([
             "--exact",
@@ -3750,6 +3785,7 @@ fn generated_material_is_found_after_the_writer_process_exits() {
         ])
         .env("KAREERO_MATERIALS_READ_ROOT", fixture.path())
         .env("KAREERO_MATERIALS_READ_GOAL", goal.to_string())
+        .env("KAREERO_MATERIALS_LOST_REVIEW", lost.to_string())
         .output()
         .unwrap();
     assert!(

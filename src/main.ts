@@ -9,6 +9,7 @@ import { createOnlineDiscovery, type OnlineDiscovery } from './local-online-disc
 import { mountOnlineDiscovery } from './online-discovery';
 import { mountApplicationPacket } from './application-packet';
 import type { PacketRow } from './campaign-packet-row';
+import { mountGoalMaterialHistory } from './goal-material-history';
 import { mountCampaignPacketPicker } from './campaign-packet-picker';
 import { mountCampaignGmailMandate } from './campaign-gmail-mandate';
 import type { PacketReceipt } from './campaign-document-packet';
@@ -49,7 +50,7 @@ type AgentRoute = { kind: 'agent'; from: Detail; goal: Goal; view: AgentView };
 type AgentTool = { kind: 'panta' } | { kind: 'browser-inbox' } | { kind: 'online-discovery' }
   | { kind: 'campaign-packet' } | { kind: 'gmail-approvals' } | { kind: 'assessment' | 'packet'; vacancyId: string };
 type AgentToolRoute = { kind: 'agent-tool'; from: AgentRoute; tool: AgentTool };
-type WorkRoute = { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | Detail | AgentRoute | AgentToolRoute;
+type WorkRoute = { kind: 'goal-material-history'; from: Detail } | { kind: 'today' } | { kind: 'editor' } | { kind: 'profile' } | { kind: 'directions' } | { kind: 'goal-draft' } | ListingRoute | { kind: 'applications' } | Detail | AgentRoute | AgentToolRoute;
 type SettingsRoute = ({ kind: 'settings' } | { kind: 'connections' } | { kind: 'portal-passwords' } | { kind: 'career-documents' } | { kind: 'browser-companion' })
   & { from: WorkRoute; focus: string | null; direct: boolean };
 type Route = WorkRoute | SettingsRoute;
@@ -119,6 +120,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   const onlineDiscovery = options.onlineDiscovery ?? createOnlineDiscovery();
   const readAgentChoices = options.readAgentChoices ?? createAgentChoices();
   const doc = root.ownerDocument;
+  let materialHistory: Mounted | null = null;
   let route: Route = { kind: 'today' };
   let epoch = 0;
   let todaySequence = 0;
@@ -288,7 +290,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const back = button('Back to Today', 'back-detail', { secondary: true, focus: 'back-detail' });
     if (view.state === 'loading') return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">Opening goal</h1><p class="supporting">Loading saved goal…</p>${back}</section>`;
     if (view.state !== 'ready' || !view.goal) return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">Goal unavailable</h1><div class="feedback"><p>${view.state === 'missing' ? 'This goal could not be found. Your saved work has not been changed.' : 'Can’t open this goal right now. Your saved work has not been changed.'}</p>${button('Try opening again', 'retry-detail', { focus: 'retry-detail' })}</div>${back}</section>`;
-    return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">${escapeHtml(view.goal.title)}</h1><p class="supporting">Saved on this device</p><div class="detail-body"><h2>Aim</h2><p class="goal-aim">${view.goal.aim === null ? 'No aim added.' : escapeHtml(view.goal.aim)}</p></div><div class="actions agent-entry">${button('Open agent session', 'open-agent')}</div><div class="goal-search-host"></div>${back}</section>`;
+    return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">${escapeHtml(view.goal.title)}</h1><p class="supporting">Saved on this device</p><div class="detail-body"><h2>Aim</h2><p class="goal-aim">${view.goal.aim === null ? 'No aim added.' : escapeHtml(view.goal.aim)}</p></div><div class="actions agent-entry">${button('Open agent session', 'open-agent')}${button('Document review history', 'open-material-history', { secondary: true })}</div><div class="goal-search-host"></div>${back}</section>`;
   }
 
   function render(focus: string | null = null) {
@@ -340,6 +342,16 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       draftReview = null;
     }
     if (profileMounted && route.kind !== 'profile') { profile.unmount(); profileMounted = false; }
+    if (materialHistory && route.kind !== 'goal-material-history') { materialHistory.dispose(); materialHistory = null; }
+    if (route.kind === 'goal-material-history') {
+      const { from } = route;
+      materialHistory ??= mountGoalMaterialHistory(content, from.id, () => {
+        if (route.kind !== 'goal-material-history') return;
+        route = from;
+        render('open-material-history');
+      }, options.careerDocumentsInvoke);
+      return;
+    }
     if (route.kind === 'agent') {
       if (!agentSession) {
         const session = route;
@@ -839,6 +851,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (!target || !root.contains(target)) return;
     switch (target.dataset.action) {
       case 'open-agent': openAgent(); break;
+      case 'open-material-history':
+        if (route.kind === 'detail' && route.state === 'ready') {
+          route = { kind: 'goal-material-history', from: route };
+          render();
+        }
+        break;
       case 'settings': openSettings(); break;
       case 'open-connections':
         if (route.kind === 'settings') { route = { ...route, kind: 'connections' }; render('settings-heading'); }
@@ -907,6 +925,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     manualListings?.dispose();
     applications?.dispose();
     agentSession?.dispose();
+    materialHistory?.dispose();
     agentTool?.dispose();
     companionSettings?.dispose();
     connectionScreen.dispose();

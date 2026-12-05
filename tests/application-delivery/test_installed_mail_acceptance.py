@@ -72,6 +72,7 @@ class InstalledMailComparator(unittest.TestCase):
         msg = EmailMessage(policy=SMTP)
         msg["To"] = self.case["recipient"]
         msg["From"] = self.case["sender"]
+        msg["Date"] = "Sat, 5 Dec 2026 10:30:00 +0000"
         msg["Message-ID"] = f"<{self.attempt}@application.kareero.local>"
         msg["Subject"] = self.case["subject"]
         msg.set_content(self.case["body"].encode(), maintype="text", subtype="plain", cte="base64")

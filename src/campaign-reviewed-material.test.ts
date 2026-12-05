@@ -27,7 +27,7 @@ function setup(scope: PacketContext = context) {
     check: vi.fn<MaterialService['check']>(async () => ({ outcome: 'not_observed', operation })),
   };
   const root = document.createElement('main'); document.body.append(root);
-  const view = createCampaignReviewedMaterial({ context: scope, service, onBack: vi.fn(), deadlineMs: 20 }); view.mount(root);
+  const view = createCampaignReviewedMaterial({ context: scope, service, onBack: vi.fn(), makeId: () => operation.operationId, deadlineMs: 20 }); view.mount(root);
   const control = <T extends HTMLElement>(name: string) => root.querySelector<T>(`[data-material-focus="${name}"]`)!;
   return { root, service, view, control };
 }
@@ -37,7 +37,7 @@ describe('reviewed campaign material', () => {
   it('reviews selected facts and the actual opportunity before saving a version', async () => {
     const app = setup(); await flush(); expect(app.root.textContent).toContain('does not use a model'); setLanguage(app);
     app.control<HTMLInputElement>(`fact-${fact.id}`).click(); app.control<HTMLButtonElement>('review').click(); await flush();
-    expect(app.service.review).toHaveBeenCalledWith({ ...context, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null });
+    expect(app.service.review).toHaveBeenCalledWith({ ...context, operationId: operation.operationId, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null });
     expect(app.root.textContent).toContain('Synthetic opportunity'); expect(app.root.textContent).toContain('synthetic / sample / 42'); expect(app.root.textContent).toContain(fact.contribution);
     expect(app.service.save).not.toHaveBeenCalled(); app.control<HTMLButtonElement>('save').click(); await flush();
     expect(app.service.save).toHaveBeenCalledWith(operation); expect(app.root.textContent).toContain(saved.fileVersionId); expect(app.root.textContent).toContain('Nothing was sent'); app.view.dispose();
@@ -96,14 +96,34 @@ describe('reviewed campaign material', () => {
     await flush(); app.control<HTMLButtonElement>(`open-${operation.operationId}`).click(); await flush();
     expect(app.root.textContent).toContain(saved.fileVersionId); expect(app.service.save).not.toHaveBeenCalled(); app.view.dispose();
   });
-  it('retries an unconfirmed review only after an explicit refresh and gesture', async () => {
+  it('recovers the exact preparation after a lost reply when current sources are unavailable', async () => {
     const app = setup(); await flush(); setLanguage(app); app.control<HTMLInputElement>(`fact-${fact.id}`).click();
-    vi.mocked(app.service.review).mockResolvedValueOnce({ outcome: 'unavailable' });
-    app.control<HTMLButtonElement>('review').click(); await flush(); expect(app.service.review).toHaveBeenCalledTimes(1);
-    app.control<HTMLButtonElement>('refresh').click(); await flush(); expect(app.service.review).toHaveBeenCalledTimes(1);
+    let recorded!: MaterialReview;
+    vi.mocked(app.service.review).mockImplementationOnce(async input => {
+      recorded = value(input);
+      throw new Error('reply lost');
+    });
     app.control<HTMLButtonElement>('review').click(); await flush();
-    expect(app.service.review).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(app.service.review).mock.calls[0][0]).toEqual(vi.mocked(app.service.review).mock.calls[1][0]); app.view.dispose();
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'unavailable' });
+    vi.mocked(app.service.documents).mockResolvedValue({ outcome: 'unavailable' });
+    app.control<HTMLButtonElement>('refresh').click(); await flush();
+    const wrong = { ...recorded, operation: { ...operation, operationId: id(90) } };
+    vi.mocked(app.service.list)
+      .mockResolvedValueOnce({ outcome: 'available', value: { reviews: [], nextBefore: null } })
+      .mockResolvedValueOnce({ outcome: 'available', value: { reviews: [wrong], nextBefore: null } })
+      .mockResolvedValueOnce({ outcome: 'available', value: { reviews: [recorded], nextBefore: null } });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      app.control<HTMLButtonElement>('check-review').click(); await flush();
+      expect(app.root.textContent).toContain('has not been confirmed');
+    }
+    app.control<HTMLButtonElement>('check-review').click(); await flush();
+    expect(app.service.list).toHaveBeenLastCalledWith(context.selection.goalId, null, operation.operationId);
+    expect(app.root.textContent).toContain(fact.contribution);
+    expect(app.root.textContent).toContain(operation.operationId);
+    expect(app.root.querySelector('[data-material-focus="save"]')).toBeNull();
+    expect(app.service.review).toHaveBeenCalledTimes(1);
+    expect(app.service.present).not.toHaveBeenCalled(); expect(app.service.save).not.toHaveBeenCalled();
+    app.view.dispose();
   });
   it('reopens a cold pending save as check-only and never issues a second save', async () => {
     const app = setup(); const input: MaterialRequest = { ...context, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null };
@@ -148,5 +168,50 @@ describe('reviewed campaign material', () => {
     expect(app.root.textContent).toContain('I value organised work.'); expect(app.root.textContent).toContain(warehouse.contribution);
     expect(app.service.review).toHaveBeenCalledWith(expect.objectContaining({ narrative: { fileVersionId: story.fileVersionId, contentDigest: story.contentDigest, excerpt: 'I value organised work.' } }));
     app.view.dispose();
+  });
+});
+
+describe('document review history from the goal detail', () => {
+  it('reopens recorded facts without current sources or adoption and returns focus to the goal', async () => {
+    const { mountApp } = await import('./main');
+    const goal = { id: context.selection.goalId, title: 'Find work', aim: null, createdAt: fact.confirmedAt };
+    const adapter: import('./local-goals').GoalAdapter = {
+      today: async () => ({ ok: true, value: goal }), get: async () => ({ ok: true, value: goal }),
+      create: vi.fn(), listSavedGoals: vi.fn(),
+    };
+    const input: MaterialRequest = { ...context, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null };
+    const historical = value(input);
+    const call = vi.fn<import('./local-goals').Invoke>().mockImplementation(async (command, args) => {
+      if (command !== 'list_campaign_materials') throw Error('current sources unavailable');
+      const filter = args?.input as { goalId: string; before: string | null; operationId?: string };
+      expect(filter.goalId).toBe(goal.id);
+      if (filter.operationId) expect(filter.operationId).toBe(operation.operationId);
+      return { reviews: [historical], nextBefore: null };
+    });
+    for (let launch = 0; launch < 2; launch++) {
+      const root = document.createElement('main'); document.body.append(root);
+      const shell = mountApp(root, { adapter, careerDocumentsInvoke: call, entrance: false }); await flush();
+      const action = (name: string) => root.querySelector<HTMLButtonElement>(`[data-action="${name}"]`)!;
+      action('open-recent').click(); await flush();
+      action('open-material-history').click(); await flush();
+      const find = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.includes(label))!;
+      if (launch === 0) {
+        find(operation.operationId).click();
+      } else {
+        const form = root.querySelector<HTMLFormElement>('section form')!;
+        form.querySelector('input')!.value = operation.operationId;
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      }
+      await flush();
+      expect(root.textContent).toContain(fact.contribution);
+      expect(root.textContent).toContain(fact.source);
+      expect(root.textContent).toContain(fact.revision);
+      expect(root.textContent).not.toContain('Save this document');
+      find('Back to goal').click();
+      expect(document.activeElement).toBe(action('open-material-history'));
+      shell.dispose(); root.remove();
+    }
+    expect(call.mock.calls.map(([command]) => command)).toEqual(Array(4).fill('list_campaign_materials'));
+    expect(call.mock.calls[1][1]).toEqual({ input: { goalId: goal.id, before: null, operationId: operation.operationId } });
   });
 });

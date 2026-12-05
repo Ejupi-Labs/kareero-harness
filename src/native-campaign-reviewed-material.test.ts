@@ -24,10 +24,10 @@ describe('native reviewed campaign material adapter', () => {
       if (name === 'save_campaign_material') return { operation, document: doc };
       throw new Error('unexpected command');
     });
-    const view = createNativeCampaignReviewedMaterial({ context, onBack: vi.fn(), call }); view.mount(root); await flush();
+    const view = createNativeCampaignReviewedMaterial({ context, onBack: vi.fn(), call, makeId: () => operation.operationId }); view.mount(root); await flush();
     expect(call.mock.calls.map(([name]) => name)).toEqual(['list_profile_facts', 'list_career_documents', 'list_campaign_materials']);
     const lang = root.querySelector<HTMLInputElement>('[data-material-focus="language"]')!; lang.value = 'en'; lang.dispatchEvent(new Event('input')); root.querySelector<HTMLInputElement>(`[data-material-focus="fact-${fact.id}"]`)!.click(); root.querySelector<HTMLButtonElement>('[data-material-focus="review"]')!.click(); await flush();
-    expect(call).toHaveBeenCalledWith('review_campaign_material', { input: { ...context, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null } });
+    expect(call).toHaveBeenCalledWith('review_campaign_material', { input: { ...context, operationId: operation.operationId, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null } });
     expect(call.mock.calls.some(([name]) => name === 'save_campaign_material')).toBe(false);
     root.querySelector<HTMLButtonElement>('[data-material-focus="save"]')!.click(); await flush();
     expect(call).toHaveBeenCalledWith('save_campaign_material', { input: { operation } }); expect(root.textContent).toContain(doc.fileVersionId);

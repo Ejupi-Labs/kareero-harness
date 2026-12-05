@@ -60,7 +60,7 @@ describe('native campaign packet adapter', () => {
   });
   it('returns a reviewed local document to the packet alongside an unchanged original', async () => {
     const fact = { id: id(10), revision: id(11), kind: 'employment', contribution: 'Organised inventory.', source: 'Synthetic note', confirmedAt: '2026-12-01T09:00:00.000Z' };
-    const operation = { operationId: id(12), reviewDigest: '1'.repeat(64) };
+    let operation: { operationId: string; reviewDigest: string };
     const created = { fileVersionId: id(13), filename: 'Cover letter.docx', format: 'docx', interpretation: 'document', byteLength: 200, contentDigest: '2'.repeat(64), parentVersionId: null };
     let hasCreated = false;
     const call = vi.fn(async (command: string, args: Record<string, unknown>) => {
@@ -68,8 +68,8 @@ describe('native campaign packet adapter', () => {
       if (command === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
       if (command === 'list_profile_facts') return { facts: [fact] };
       if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
-      if (command === 'review_campaign_material') { const input = args.input; return { operation, contentDigest: created.contentDigest, state: 'reviewed', document: null, draft: { request: input, facts: [fact], paragraphs: [{ text: 'Synthetic opportunity', provenance: { kind: 'opportunity' } }, { text: fact.contribution, provenance: { kind: 'fact', id: fact.id, revision: fact.revision } }], eligibility: review.binding.eligibility, source: review.binding.source } }; }
-      if (command === 'save_campaign_material') { hasCreated = true; return { operation, document: created }; }
+      if (command === 'review_campaign_material') { const input = args.input as { operationId: string }; operation = { operationId: input.operationId, reviewDigest: '1'.repeat(64) }; return { operation, contentDigest: created.contentDigest, state: 'reviewed', document: null, draft: { request: input, facts: [fact], paragraphs: [{ text: 'Synthetic opportunity', provenance: { kind: 'opportunity' } }, { text: fact.contribution, provenance: { kind: 'fact', id: fact.id, revision: fact.revision } }], eligibility: review.binding.eligibility, source: review.binding.source } }; }
+      if (command === 'save_campaign_material') { expect(args.input).toEqual({ operation }); hasCreated = true; return { operation, document: created }; }
       if (command === 'review_campaign_document_packet') return { ...review, binding: { ...review.binding, members: (args.input as { members: unknown }).members } };
       throw new Error('unexpected command');
     });

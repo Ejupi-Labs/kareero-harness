@@ -372,6 +372,7 @@ mod tests {
             panic!("expected a confirmed fact")
         };
         let request = Request {
+            operation_id: None,
             campaign_id: None,
             panta_context_id: Some(context),
             assessment_id: assessment,

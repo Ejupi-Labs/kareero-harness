@@ -123,8 +123,10 @@ def check_recipient(folder, case, documents, attempt):
         return None
     raw = read_bounded(files[0], MAX_MESSAGE)
     msg = BytesParser(policy=policy.default).parsebytes(raw)
-    for header in ("To", "From", "Subject", "Message-ID"):
+    for header in ("To", "From", "Subject", "Message-ID", "Date"):
         require(len(msg.get_all(header, [])) == 1, "missing or duplicated message header")
+    date = msg["Date"]
+    require(not date.defects and date.datetime is not None and date.datetime.utcoffset() is not None, "invalid origination date")
     for header, key in (("To", "recipient"), ("From", "sender")):
         addresses = [addr.addr_spec.casefold() for addr in msg[header].addresses]
         require(addresses == [case[key].casefold()], "unexpected sender or recipient")

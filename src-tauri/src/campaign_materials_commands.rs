@@ -47,6 +47,8 @@ pub(crate) struct OriginInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ListInput {
     goal_id: Uuid,
+    #[serde(default)]
+    operation_id: Option<Uuid>,
     #[serde(deserialize_with = "required_option")]
     before: Option<Uuid>,
 }
@@ -117,7 +119,7 @@ pub(crate) async fn list_campaign_materials(
 ) -> Result<ReviewPage, Error> {
     let path = root(&app)?;
     let reviews = state.inner().clone();
-    local(move || reviews.list_goal(&path, input.goal_id, input.before)).await
+    local(move || reviews.list_goal(&path, input.goal_id, input.before, input.operation_id)).await
 }
 
 #[tauri::command]

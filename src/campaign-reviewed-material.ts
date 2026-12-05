@@ -1,23 +1,24 @@
+import { newGoalId } from './local-goals';
 import { validPacketScope, type PacketContext, type PacketReceipt } from './campaign-document-packet';
 import type { SavedDocument } from './career-documents';
 import { parseFact, type Fact } from './local-profile-facts';
 
 type Available<T> = { outcome: 'available'; value: T } | { outcome: 'unavailable' };
 export type MaterialOperation = { operationId: string; reviewDigest: string };
-export type MaterialRequest = PacketContext & { kind: 'letter' | 'cv'; language: string; facts: { id: string; revision: string; wording: string }[]; narrative: { fileVersionId: string; contentDigest: string; excerpt: string } | null };
+export type MaterialRequest = PacketContext & { operationId?: string; kind: 'letter' | 'cv'; language: string; facts: { id: string; revision: string; wording: string }[]; narrative: { fileVersionId: string; contentDigest: string; excerpt: string } | null };
 type Paragraph = { text: string; provenance: { kind: 'opportunity' } | { kind: 'fact'; id: string; revision: string } | { kind: 'narrative'; fileVersionId: string; contentDigest: string } };
 export type MaterialReview = { operation: MaterialOperation; contentDigest: string; state: 'reviewed' | 'save_pending' | 'saved'; document: SavedDocument | null; draft: { request: MaterialRequest; eligibility: PacketReceipt['binding']['eligibility']; source: PacketReceipt['binding']['source']; facts: Fact[]; paragraphs: Paragraph[] } };
 export type MaterialService = {
   facts(): Promise<Available<Fact[]>>;
   documents(before: string | null): Promise<Available<{ documents: SavedDocument[]; nextBefore: string | null }>>;
   narrative(fileVersionId: string, contentDigest: string, offset: number): Promise<Available<{ fileVersionId: string; contentDigest: string; offset: number; text: string; nextOffset: number | null }>>;
-  list(goalId: string, before: string | null): Promise<Available<{ reviews: MaterialReview[]; nextBefore: string | null }>>;
+  list(goalId: string, before: string | null, operationId?: string): Promise<Available<{ reviews: MaterialReview[]; nextBefore: string | null }>>;
   review(request: MaterialRequest): Promise<Available<MaterialReview>>;
   present(operation: MaterialOperation): Promise<Available<MaterialReview>>;
   save(operation: MaterialOperation): Promise<Available<{ operation: MaterialOperation; document: SavedDocument }>>;
   check(operation: MaterialOperation): Promise<{ outcome: 'saved'; operation: MaterialOperation; document: SavedDocument } | { outcome: 'not_observed'; operation: MaterialOperation } | { outcome: 'unavailable' }>;
 };
-type Options = { context: PacketContext; service: MaterialService; onBack: () => void; announce?: (text: string) => void; deadlineMs?: number };
+type Options = { context: PacketContext; service: MaterialService; onBack: () => void; announce?: (text: string) => void; deadlineMs?: number; makeId?: () => string };
 const uuid = (value: string) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 const hash = (value: string) => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
 const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
@@ -30,10 +31,10 @@ function bounded<T>(promise: Promise<T>, ms: number): Promise<T> { return new Pr
 function validDocument(value: SavedDocument, review: MaterialReview): boolean {
   return !!value && uuid(value.fileVersionId) && value.filename === (review.draft.request.kind === 'letter' ? 'Cover letter.docx' : 'CV variant.docx') && value.format === 'docx' && value.interpretation === 'document' && value.contentDigest === review.contentDigest && Number.isSafeInteger(value.byteLength) && value.byteLength > 0 && value.byteLength <= 512 * 1024 && value.parentVersionId === null && (value.duplicateOf == null || (uuid(value.duplicateOf) && value.duplicateOf !== value.fileVersionId));
 }
-function validReview(value: MaterialReview, context: PacketContext, facts: Fact[], request?: MaterialRequest): boolean {
+function validReview(value: MaterialReview, context: PacketContext, facts: Fact[] | null, request?: MaterialRequest): boolean {
   if (!value || !sameOperation(value.operation, value.operation) || !hash(value.contentDigest) || !['reviewed', 'save_pending', 'saved'].includes(value.state) || !value.draft || !value.draft.request) return false;
   const draft = value.draft, input = draft.request, eligibility = draft.eligibility, source = draft.source;
-  if (!validPacketScope(input) || input.pantaContextId !== context.pantaContextId || input.campaignId !== context.campaignId || input.assessmentId !== context.assessmentId || !same(input.selection, context.selection) || (request && !same(input, request)) || !['letter', 'cv'].includes(input.kind) || !validLanguage(input.language) || !Array.isArray(input.facts) || input.facts.length > 32 || (!input.facts.length && !input.narrative)) return false;
+  if ((input.operationId !== undefined && input.operationId !== value.operation.operationId) || !validPacketScope(input) || input.pantaContextId !== context.pantaContextId || input.campaignId !== context.campaignId || input.assessmentId !== context.assessmentId || !same(input.selection, context.selection) || (request && !same(input, request)) || !['letter', 'cv'].includes(input.kind) || !validLanguage(input.language) || !Array.isArray(input.facts) || input.facts.length > 32 || (!input.facts.length && !input.narrative)) return false;
   if (input.facts.some(f => !f || !uuid(f.id) || !uuid(f.revision) || !text(f.wording, 2000))) return false;
   if (!eligibility || eligibility.goalId !== context.selection.goalId || eligibility.assessmentId !== context.assessmentId || !source || source.goalId !== context.selection.goalId || source.vacancyId !== context.selection.vacancyId || !text(source.listingTitle, 2000) || !source.officialSource || !eligibility.vacancySourceIdentity || !eligibility.observationRevision) return false;
   const identity = eligibility.vacancySourceIdentity, version = eligibility.observationRevision, official = source.officialSource;
@@ -46,7 +47,7 @@ function validReview(value: MaterialReview, context: PacketContext, facts: Fact[
     for (const line of n.excerpt.split('\n').filter(line => line.trim())) expected.push({ text: line, provenance: { kind: 'narrative', fileVersionId: n.fileVersionId, contentDigest: n.contentDigest } });
   }
   for (let i = 0; i < input.facts.length; i++) {
-    const selected = input.facts[i], fact = value.state === 'reviewed' || request ? facts.find(item => item.id === selected.id && item.revision === selected.revision) : draft.facts[i];
+    const selected = input.facts[i], fact = facts && (value.state === 'reviewed' || request) ? facts.find(item => item.id === selected.id && item.revision === selected.revision) : draft.facts[i];
     if (!fact || !parseFact(fact) || fact.id !== selected.id || fact.revision !== selected.revision || !same(fact, draft.facts[i]) || !text(selected.wording, 2000) || selected.wording !== fact.contribution) return false;
     for (const line of selected.wording.split('\n').filter(line => line.trim())) expected.push({ text: line, provenance: { kind: 'fact', id: fact.id, revision: fact.revision } });
   }
@@ -54,16 +55,52 @@ function validReview(value: MaterialReview, context: PacketContext, facts: Fact[
   return value.state !== 'saved' ? value.document === null : !!value.document && validDocument(value.document, value);
 }
 
+export function validHistoricalMaterial(value: MaterialReview, goalId: string): boolean {
+  const request = value?.draft?.request, selection = request?.selection;
+  if (!request || !selection || !uuid(goalId) || selection.goalId !== goalId || !uuid(request.assessmentId)
+      || !text(selection.vacancyId, 200) || !hash(selection.revision)
+      || !(selection.postingIndex === null || (Number.isSafeInteger(selection.postingIndex) && selection.postingIndex >= 0))) return false;
+  return validReview(value, request, null);
+}
+
+export function appendMaterialText(area: HTMLElement, review: MaterialReview, narratives: SavedDocument[] = []): void {
+  const doc = area.ownerDocument;
+  const add = (tag: 'p' | 'small', value: string) => {
+    const element = doc.createElement(tag);
+    element.textContent = value;
+    area.append(element);
+  };
+  const draft = review.draft, source = draft.source.officialSource;
+  add('p', `${draft.source.listingTitle} · ${source.authority} / ${source.tenant} / ${source.postingId}`);
+  add('p', `Document language: ${draft.request.language}. Selected text is not translated.`);
+  add('p', `${draft.request.kind === 'letter' ? 'Cover letter.docx · Cover letter' : 'CV variant.docx · CV'} · ${review.contentDigest}`);
+  for (const paragraph of draft.paragraphs) {
+    add('p', paragraph.text);
+    const origin = paragraph.provenance;
+    if (origin.kind === 'fact') {
+      const fact = draft.facts.find(item => item.id === origin.id && item.revision === origin.revision);
+      add('small', `Confirmed fact · ${fact?.source ?? 'Source unavailable'} · Revision ${origin.revision}`);
+    } else if (origin.kind === 'narrative') {
+      const file = narratives.find(item => item.fileVersionId === origin.fileVersionId);
+      add('small', `Selected narrative · ${file?.filename ?? 'Saved source'} · Version ${origin.fileVersionId}`);
+    } else {
+      add('small', 'Verified opportunity');
+    }
+  }
+  add('p', `Review ID: ${review.operation.operationId}`);
+}
+
 export function createCampaignReviewedMaterial(options: Options) {
   const context = structuredClone(options.context), service = options.service;
-  let host: HTMLElement | null = null, disposed = false, epoch = 0, busy = false, checking = false, loading = false, reviewUnconfirmed = false, sourcesAvailable = false;
+  let host: HTMLElement | null = null, disposed = false, epoch = 0, busy = false, checking = false, loading = false, passiveReview = false, sourcesAvailable = false;
+  let awaitingReview: MaterialRequest | null = null;
   let facts: Fact[] = [], narratives: SavedDocument[] = [], reviews: MaterialReview[] = [], cursor: string | null = null, reviewCursor: string | null = null;
   let selected = new Map<string, { revision: string; wording: string }>(), narrative: MaterialRequest['narrative'] = null;
   let narrativePage = '', narrativeOffset = 0, narrativeNext: number | null = null;
   let kind: MaterialRequest['kind'] = 'letter', language = '', review: MaterialReview | null = null, pending: MaterialReview | null = null, message = '';
   const say = (value: string) => { message = value; if (host && !disposed) options.announce?.(value); };
   const request = (): MaterialRequest => ({ ...structuredClone(context), kind, language, facts: facts.filter(f => selected.has(f.id)).map(f => ({ id: f.id, revision: f.revision, wording: selected.get(f.id)!.wording })), narrative: structuredClone(narrative) });
-  const ready = () => sourcesAvailable && !loading && !busy && !checking && !pending && !reviewUnconfirmed && validLanguage(language) && (selected.size > 0 || !!narrative) && (!narrative || (text(narrative.excerpt, 2400) && narrativePage.includes(narrative.excerpt))) && [...selected].every(([id, choice]) => { const fact = facts.find(f => f.id === id); return !!fact && fact.revision === choice.revision && choice.wording === fact.contribution && text(choice.wording, 2000); });
+  const ready = () => sourcesAvailable && !loading && !busy && !checking && !pending && !awaitingReview && validLanguage(language) && (selected.size > 0 || !!narrative) && (!narrative || (text(narrative.excerpt, 2400) && narrativePage.includes(narrative.excerpt))) && [...selected].every(([id, choice]) => { const fact = facts.find(f => f.id === id); return !!fact && fact.revision === choice.revision && choice.wording === fact.contribution && text(choice.wording, 2000); });
   function render(focus?: string, force = false) {
     if (!host || disposed) return; const root = host, doc = root.ownerDocument;
     const active = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null;
@@ -75,6 +112,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     const intro = doc.createElement('p'); intro.textContent = 'Kareero assembles this starting draft on this device from the facts and narrative you choose. It does not use a model or send a document. The draft can be incomplete.'; section.append(intro);
     section.append(button('Back to packet', 'back', options.onBack, busy || checking || !!pending));
     if (message) { const status = doc.createElement('p'); status.className = 'feedback'; status.textContent = message; section.append(status); }
+    if (awaitingReview) section.append(button('Check this review', 'check-review', () => void checkReview(), loading || busy || checking));
     if (pending && !busy) section.append(button(checking ? 'Checking save…' : 'Check this save', 'check', () => void check(), checking));
     const form = doc.createElement('section'); const h = doc.createElement('h2'); h.textContent = 'Choose what to include'; h.tabIndex = -1; h.dataset.materialFocus = 'sources-heading'; form.append(h);
     if (loading) { const p = doc.createElement('p'); p.textContent = 'Loading confirmed facts and saved sources…'; form.append(p); }
@@ -95,13 +133,10 @@ export function createCampaignReviewedMaterial(options: Options) {
     form.append(button('Review draft text', 'review', () => void create(), !ready())); section.append(form);
     if (review) {
       const area = doc.createElement('section'), title = doc.createElement('h2'); title.tabIndex = -1; title.dataset.materialFocus = 'review-heading'; title.textContent = review.state === 'saved' ? 'Saved document' : 'Review draft text'; area.append(title);
-      const source = review.draft.source.officialSource; const identity = doc.createElement('p'); identity.textContent = `Opportunity: ${review.draft.source.listingTitle} · ${source.authority} / ${source.tenant} / ${source.postingId}`; area.append(identity);
-      const languageNote = doc.createElement('p'); languageNote.textContent = `Document language: ${review.draft.request.language}. Selected text is not translated.`; area.append(languageNote);
-      const file = doc.createElement('p'); file.textContent = `${review.draft.request.kind === 'letter' ? 'Cover letter.docx · Cover letter' : 'CV variant.docx · CV'} · ${review.contentDigest}`; area.append(file);
-      for (const paragraph of review.draft.paragraphs) { const line = doc.createElement('p'); line.textContent = paragraph.text; area.append(line); const attribution = doc.createElement('small'), provenance = paragraph.provenance; if (provenance.kind === 'fact') { const origin = review.draft.facts.find(item => item.id === provenance.id && item.revision === provenance.revision); attribution.textContent = `Confirmed fact · ${origin?.source ?? 'Source unavailable'} · Revision ${provenance.revision}`; } else if (provenance.kind === 'narrative') { const origin = narratives.find(item => item.fileVersionId === provenance.fileVersionId); attribution.textContent = `Selected narrative · ${origin?.filename ?? 'Saved source'} · Version ${provenance.fileVersionId}`; } else attribution.textContent = 'Verified opportunity'; area.append(attribution); }
+      appendMaterialText(area, review, narratives);
       const note = doc.createElement('p'); note.textContent = 'Check the wording and sources. This text review does not preview the Word document layout.'; area.append(note);
-      if (review.state === 'save_pending') { pending = review; const note = doc.createElement('p'); note.textContent = 'This save remains unconfirmed. Check the same save.'; area.append(note); }
-      if (review.state === 'reviewed') area.append(button('Save this document', 'save', () => void save(), busy || !!pending));
+      if (review.state === 'save_pending' && !passiveReview) { pending = review; const note = doc.createElement('p'); note.textContent = 'This save remains unconfirmed. Check the same save.'; area.append(note); }
+      if (review.state === 'reviewed' && !passiveReview) area.append(button('Save this document', 'save', () => void save(), busy || !!pending));
       else if (review.document) { const version = doc.createElement('p'); version.textContent = `Saved version: ${review.document.fileVersionId}`; area.append(version); }
       section.append(area);
     }
@@ -118,15 +153,39 @@ export function createCampaignReviewedMaterial(options: Options) {
     try { [f, d, h] = await bounded(Promise.all([service.facts(), service.documents(null), service.list(context.selection.goalId, null)]), options.deadlineMs ?? 10_000); } catch { f = d = h = { outcome: 'unavailable' }; }
     if (disposed || ticket !== epoch) return; loading = false;
     if (f.outcome !== 'available' || !Array.isArray(f.value) || f.value.some(item => !parseFact(item)) || new Set(f.value.map(item => item.id)).size !== f.value.length || d.outcome !== 'available' || !d.value || !Array.isArray(d.value.documents) || d.value.documents.length > 100 || d.value.documents.some(item => !item || !uuid(item.fileVersionId)) || (d.value.nextBefore !== null && (!uuid(d.value.nextBefore) || d.value.documents.length !== 100 || d.value.documents.at(-1)?.fileVersionId !== d.value.nextBefore)) || h.outcome !== 'available' || !h.value || !Array.isArray(h.value.reviews) || h.value.reviews.length > 20 || (h.value.nextBefore !== null && (!uuid(h.value.nextBefore) || h.value.reviews.length !== 20 || h.value.reviews.at(-1)?.operation?.operationId !== h.value.nextBefore))) { say('Confirmed facts or saved sources could not be loaded. Refresh and try again.'); render(); return; }
-    facts = structuredClone(f.value); for (const [id, choice] of selected) { const latest = facts.find(fact => fact.id === id); if (!latest || latest.revision !== choice.revision || latest.contribution !== choice.wording) selected.delete(id); } reviewUnconfirmed = false; narratives = structuredClone(d.value.documents.filter(item => ['text', 'markdown'].includes(item.format) && item.interpretation === 'narrative' && uuid(item.fileVersionId) && hash(item.contentDigest))); cursor = d.value.nextBefore;
+    facts = structuredClone(f.value); for (const [id, choice] of selected) { const latest = facts.find(fact => fact.id === id); if (!latest || latest.revision !== choice.revision || latest.contribution !== choice.wording) selected.delete(id); } narratives = structuredClone(d.value.documents.filter(item => ['text', 'markdown'].includes(item.format) && item.interpretation === 'narrative' && uuid(item.fileVersionId) && hash(item.contentDigest))); cursor = d.value.nextBefore;
     reviews = structuredClone(h.value.reviews.filter(item => validReview(item, context, facts))); reviewCursor = h.value.nextBefore; sourcesAvailable = true; render();
   }
   async function moreReviews() { if (!reviewCursor || busy || pending) return; const before = reviewCursor, ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['list']>>; try { r = await bounded(service.list(context.selection.goalId, before), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && r.value && Array.isArray(r.value.reviews) && r.value.reviews.length <= 20 && r.value.nextBefore !== before && (r.value.nextBefore === null || (uuid(r.value.nextBefore) && r.value.reviews.length === 20 && r.value.reviews.at(-1)?.operation?.operationId === r.value.nextBefore))) { for (const item of r.value.reviews) if (validReview(item, context, facts) && !reviews.some(old => old.operation.operationId === item.operation.operationId)) reviews.push(structuredClone(item)); reviewCursor = r.value.nextBefore; } else say('More saved drafts are unavailable.'); render(reviewCursor ? 'more-reviews' : 'history-heading'); }
   async function more() { if (!cursor || busy) return; const before = cursor, ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['documents']>>; try { r = await bounded(service.documents(before), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && r.value && Array.isArray(r.value.documents) && r.value.documents.length <= 100 && r.value.documents.every(item => !!item && uuid(item.fileVersionId)) && r.value.nextBefore !== before && (r.value.nextBefore === null || (uuid(r.value.nextBefore) && r.value.documents.length === 100 && r.value.documents.at(-1)?.fileVersionId === r.value.nextBefore))) { narratives.push(...structuredClone(r.value.documents.filter(item => ['text', 'markdown'].includes(item.format) && item.interpretation === 'narrative' && hash(item.contentDigest) && !narratives.some(old => old.fileVersionId === item.fileVersionId)))); cursor = r.value.nextBefore; } else say('More sources are unavailable.'); render(cursor ? 'more' : 'sources-heading'); }
   async function readNarrative(item: SavedDocument, offset = 0) { if (busy || pending) return; const ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['narrative']>>; try { r = await bounded(service.narrative(item.fileVersionId, item.contentDigest, offset), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && r.value.fileVersionId === item.fileVersionId && r.value.contentDigest === item.contentDigest && r.value.offset === offset && narrativePageText(r.value.text) && (r.value.nextOffset === null || (Number.isSafeInteger(r.value.nextOffset) && r.value.nextOffset > offset && r.value.nextOffset === offset + [...r.value.text].length))) { narrativePage = r.value.text; narrativeOffset = offset; narrativeNext = r.value.nextOffset; narrative = { fileVersionId: item.fileVersionId, contentDigest: item.contentDigest, excerpt: r.value.text }; review = null; say(r.value.nextOffset === null ? 'Review the selected narrative excerpt.' : 'Showing part of this narrative.'); render('excerpt'); } else { say('This narrative is unavailable.'); render(); } }
-  async function create() { if (!ready()) return; const input = request(), ticket = ++epoch; busy = true; review = null; say('Preparing the local draft…'); render(); let r: Awaited<ReturnType<MaterialService['review']>>; try { r = await bounded(service.review(structuredClone(input)), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && validReview(r.value, context, facts, input)) { review = structuredClone(r.value); if (review.state === 'save_pending') pending = review; say(review.state === 'save_pending' ? 'This save is not confirmed. Check this same save.' : 'Review the text and sources before saving.'); render('review-heading'); } else { reviewUnconfirmed = true; say('The draft is not confirmed. Refresh saved drafts to inspect the result.'); render('refresh'); } }
-  async function open(item: MaterialReview) { if (busy || pending) return; const ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['present']>>; try { r = await bounded(service.present(structuredClone(item.operation)), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && validReview(r.value, context, facts) && sameOperation(r.value.operation, item.operation) && same(r.value.draft, item.draft) && r.value.contentDigest === item.contentDigest) { reviewUnconfirmed = false; review = structuredClone(r.value); if (review.state === 'save_pending') pending = review; render('review-heading'); } else { say('The saved review is unavailable or its sources changed.'); render(); } }
-  async function save() { if (!review || review.state !== 'reviewed' || busy || pending) return; const item = structuredClone(review), ticket = ++epoch; pending = item; busy = true; say('Saving the document…'); render(); const timer = setTimeout(() => { if (pending === item && ticket === epoch && busy) { busy = false; epoch++; say('The save is not confirmed. Check this same save.'); render('check'); } }, options.deadlineMs ?? 10_000); let r: Awaited<ReturnType<MaterialService['save']>>; try { r = await service.save(item.operation); } catch { r = { outcome: 'unavailable' }; } clearTimeout(timer); if (disposed || ticket !== epoch || pending !== item) return; busy = false; if (r.outcome === 'available' && r.value && sameOperation(r.value.operation, item.operation) && validDocument(r.value.document, item)) { pending = null; review = { ...item, state: 'saved', document: structuredClone(r.value.document) }; say('Document saved on this device. Nothing was sent.'); render('review-heading'); } else { say('The save is not confirmed. Check this same save.'); render('check'); } }
+  async function create() { if (!ready()) return; const input = { ...request(), operationId: (options.makeId ?? newGoalId)() }, ticket = ++epoch; busy = true; passiveReview = false; review = null; say('Preparing the local draft…'); render(); let r: Awaited<ReturnType<MaterialService['review']>>; try { r = await bounded(service.review(structuredClone(input)), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && validReview(r.value, context, facts, input)) { review = structuredClone(r.value); if (review.state === 'save_pending') pending = review; say(review.state === 'save_pending' ? 'This save is not confirmed. Check this same save.' : 'Review the text and sources before saving.'); render('review-heading'); } else { awaitingReview = input; say(`The draft is not confirmed. Check review ${input.operationId} to look for its receipt.`); render('check-review'); } }
+  async function checkReview() {
+    const input = awaitingReview;
+    if (!input?.operationId || checking || busy) return;
+    const ticket = ++epoch;
+    checking = true;
+    render();
+    let result: Awaited<ReturnType<MaterialService['list']>>;
+    try { result = await bounded(service.list(context.selection.goalId, null, input.operationId), options.deadlineMs ?? 10_000); }
+    catch { result = { outcome: 'unavailable' }; }
+    if (disposed || ticket !== epoch) return;
+    checking = false;
+    const page = result.outcome === 'available' ? result.value : null;
+    const item = page?.nextBefore === null && Array.isArray(page.reviews) && page.reviews.length === 1 ? page.reviews[0] : null;
+    if (item && validHistoricalMaterial(item, context.selection.goalId) && same(item.draft.request, input) && item.operation.operationId === input.operationId) {
+      review = structuredClone(item);
+      passiveReview = true;
+      awaitingReview = null;
+      say('Recovered the recorded review. Its text and sources are shown below.');
+      render('review-heading');
+    } else {
+      say('This exact review has not been confirmed. You can check it again.');
+      render('check-review');
+    }
+  }
+  async function open(item: MaterialReview) { if (busy || pending) return; const ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['present']>>; try { r = await bounded(service.present(structuredClone(item.operation)), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && validReview(r.value, context, facts) && sameOperation(r.value.operation, item.operation) && same(r.value.draft, item.draft) && r.value.contentDigest === item.contentDigest) { passiveReview = false; review = structuredClone(r.value); if (review.state === 'save_pending') pending = review; render('review-heading'); } else { say('The saved review is unavailable or its sources changed.'); render(); } }
+  async function save() { if (passiveReview || !review || review.state !== 'reviewed' || busy || pending) return; const item = structuredClone(review), ticket = ++epoch; pending = item; busy = true; say('Saving the document…'); render(); const timer = setTimeout(() => { if (pending === item && ticket === epoch && busy) { busy = false; epoch++; say('The save is not confirmed. Check this same save.'); render('check'); } }, options.deadlineMs ?? 10_000); let r: Awaited<ReturnType<MaterialService['save']>>; try { r = await service.save(item.operation); } catch { r = { outcome: 'unavailable' }; } clearTimeout(timer); if (disposed || ticket !== epoch || pending !== item) return; busy = false; if (r.outcome === 'available' && r.value && sameOperation(r.value.operation, item.operation) && validDocument(r.value.document, item)) { pending = null; review = { ...item, state: 'saved', document: structuredClone(r.value.document) }; say('Document saved on this device. Nothing was sent.'); render('review-heading'); } else { say('The save is not confirmed. Check this same save.'); render('check'); } }
   async function check() { if (!pending || busy || checking) return; const item = pending, ticket = ++epoch; checking = true; render(); let r: Awaited<ReturnType<MaterialService['check']>>; try { r = await bounded(service.check(item.operation), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch || pending !== item) return; checking = false; if (r.outcome === 'saved' && sameOperation(r.operation, item.operation) && validDocument(r.document, item)) { pending = null; review = { ...item, state: 'saved', document: structuredClone(r.document) }; say('Document saved on this device. Nothing was sent.'); render('review-heading'); } else { say('The save is not confirmed. Check again before starting another.'); render('check'); } }
   return { mount(target: HTMLElement) { if (disposed) return; host = target; render('heading', true); if (!pending && !busy && !checking) void load(); }, unmount() { host?.replaceChildren(); host = null; }, dispose() { disposed = true; epoch++; host?.replaceChildren(); host = null; } };
 }

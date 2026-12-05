@@ -85,6 +85,10 @@ def delivery(work, payload):
 def receive_message(work, payload, attempt, review, names):
     raw = base64.b64decode(payload["raw"] + "=" * (-len(payload["raw"]) % 4), altchars=b"-_", validate=True)
     msg = BytesParser(policy=policy.default).parsebytes(raw)
+    require(msg.get_all("From") == ["sender@example.invalid"], "wrong authenticated sender in MIME")
+    dates = msg.get_all("Date", [])
+    require(len(dates) == 1 and not dates[0].defects and dates[0].datetime is not None
+            and dates[0].datetime.utcoffset() is not None, "missing or invalid origination date")
     require(msg.get_all("To") == [review["recipient"]]
             and not any(msg.get_all(k) for k in ("Cc", "Bcc")), "wrong addressee")
     require(msg["Message-ID"] == "<" + attempt + "@application.kareero.local>", "wrong message ID")
