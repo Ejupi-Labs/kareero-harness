@@ -436,15 +436,54 @@ function Choose-Original([string]$Path,[switch]$Cancel) {
         $picker.foreground = [InstalledWindow]::IsForeground($hwnd)
         Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
         if (!$Cancel) {
-            $reason = 'filename_control'
-            $edits = $dialog.FindAll($scope::Descendants, [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::Edit))
-            $field = @($edits | Where-Object {
-                $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and $_.Current.Name.Trim().TrimEnd(':').Trim() -ceq 'File name'
-            })
-            if ($field.Count -ne 1) { throw 'File name field unavailable in the English QA account.' }
-            $value = $field[0].GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-            $value.SetValue($Path)
-            if ($value.Current.Value -ine $Path) { throw 'File name field did not retain the selected path.' }
+            $reason = 'filename_lookup'
+            $editKind = [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::Edit)
+            $hostId = [System.Windows.Automation.PropertyCondition]::new($ui::AutomationIdProperty,'FileNameControlHost')
+            $value = $null
+            $filenameMethod = 'UNAVAILABLE'
+            $deadline = [DateTime]::UtcNow.AddSeconds(3)
+            do {
+                try {
+                    $field = @($dialog.FindAll($scope::Descendants,$editKind) | Where-Object {
+                        $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and $_.Current.Name.Trim().TrimEnd(':').Trim() -ceq 'File name'
+                    })
+                    if ($field.Count -eq 1 -and $field[0].TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$value)) {
+                        $filenameMethod = 'UIA_NAMED_EDIT'
+                        break
+                    }
+                    $hosts = @($dialog.FindAll($scope::Descendants,$hostId) | Where-Object { !$_.Current.IsOffscreen })
+                    if ($hosts.Count -eq 1) {
+                        $field = @($hosts[0].FindAll($scope::Descendants,$editKind) | Where-Object {
+                            $_.Current.IsEnabled -and !$_.Current.IsOffscreen
+                        })
+                        if ($field.Count -eq 1 -and $field[0].TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$value)) {
+                            $filenameMethod = 'UIA_FILENAME_HOST'
+                            break
+                        }
+                    }
+                } catch { $picker['uiaFilenameUnavailable'] = $true }
+                Start-Sleep -Milliseconds 125
+            } while ([DateTime]::UtcNow -lt $deadline)
+            $edit = [IntPtr]::Zero
+            if ($filenameMethod -ceq 'UNAVAILABLE' -and $hostedUia) {
+                $edit = [InstalledWindow]::ChooserFilenameEdit($hwnd,$mainHwnd,$proc.Id)
+                if ($edit -ne [IntPtr]::Zero) { $filenameMethod = 'WIN32_EDIT' }
+            }
+            $picker['filenameMethod'] = $filenameMethod
+            $picker.point = 'filename_observed'
+            Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
+            if ($filenameMethod -ceq 'UNAVAILABLE') { throw 'No verified file name control was available.' }
+            if (![InstalledWindow]::IsVisibleOwnedDialog($hwnd,$mainHwnd,$proc.Id)) { throw 'Native file chooser binding changed.' }
+            $reason = 'filename_write_unconfirmed'
+            $picker.point = 'filename_write_requested'
+            Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
+            if ($filenameMethod -ceq 'WIN32_EDIT') {
+                $verified = [InstalledWindow]::SetChooserFilename($hwnd,$mainHwnd,$proc.Id,$edit,$Path)
+            } else {
+                $value.SetValue($Path)
+                $verified = $value.Current.Value -ieq $Path
+            }
+            if (!$verified) { throw 'File name field did not retain the selected path.' }
             $picker.point = 'filename_verified'
             Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
         }

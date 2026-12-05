@@ -118,6 +118,11 @@ class FixtureTests(unittest.TestCase):
         (self.root / "chooser-checkpoint.json").write_text(json.dumps([request]), encoding="utf-8")
         observed = launch_diagnostics({}, self.root)["choosers"]
         self.assertEqual(observed, [{key:value for key, value in request.items() if value is not None}])
+        request = {"stage":"choose_PDF","point":"filename_write_requested","filenameMethod":"WIN32_EDIT",
+                   "failure":"filename_write_unconfirmed","selectedPath":"discard"}
+        (self.root / "chooser-checkpoint.json").write_text(json.dumps([request]), encoding="utf-8")
+        observed = launch_diagnostics({}, self.root)["choosers"]
+        self.assertEqual(observed, [{key:value for key, value in request.items() if key != "selectedPath"}])
 
     def test_interrupted_final_receipt_preserves_checkpoint_without_certifying_success(self):
         checkpoint = {"stage":"imported_PDF", "observed":{"imported_PDF":"PASS"}}
