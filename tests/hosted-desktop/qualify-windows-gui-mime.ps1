@@ -31,7 +31,9 @@ $report = [ordered]@{
     selectedControlMode = if ($DomControls) { 'uia_then_dom' } else { 'uia' }
 }
 
-function Select-DomControlEvidence($Rows) {
+if ($DomControls) { $report.domCheckpoint = $null }
+
+function Select-DomCheckpoint($Row) {
     $stages = @('return_to_today', 'research_today', 'research_open_goal', 'research_open_agent',
         'choose_search_source', 'open_online_search', 'campaign_search', 'review_search', 'authorize_search',
         'run_search_once', 'campaign_packet', 'select_packet_originals', 'review_packet', 'save_packet',
@@ -40,20 +42,17 @@ function Select-DomControlEvidence($Rows) {
     $actions = @('press', 'heading', 'goal_detail', 'text', 'fill', 'select', 'check', 'candidate', 'choice')
     $pages = @('today', 'loading', 'missing', 'unavailable', 'detail-ready')
     $statuses = @('requested', 'done', 'ambiguous', 'unavailable', 'uncertain', 'invalid')
-    if ($Rows -isnot [System.Collections.IList] -or $Rows.Count -gt 256) { return }
-    foreach ($row in $Rows) {
-        if ($row -isnot [System.Collections.IDictionary]) { continue }
-        $ordinal = $row['seq']
-        if (($ordinal -isnot [int] -and $ordinal -isnot [long]) -or $ordinal -lt 1 -or $ordinal -gt 256 -or
-            $row['instance'] -cnotin @('first', 'cold') -or $row['stage'] -cnotin $stages -or
-            $row['action'] -cnotin $actions -or $row['status'] -cnotin $statuses) { continue }
-        $item = [ordered]@{
-            instance = $row['instance']; ordinal = $ordinal; stage = $row['stage']
-            action = $row['action']; status = $row['status']
-        }
-        if ($row['action'] -ceq 'goal_detail' -and $row['page'] -cin $pages) { $item.page = $row['page'] }
-        $item
+    if ($Row -isnot [System.Collections.IDictionary]) { return }
+    $seq = $Row['seq']
+    if (($seq -isnot [int] -and $seq -isnot [long]) -or $seq -lt 1 -or $seq -gt 256 -or
+        $Row['instance'] -cnotin @('first', 'cold') -or $Row['stage'] -cnotin $stages -or
+        $Row['action'] -cnotin $actions -or $Row['status'] -cnotin $statuses) { return }
+    $item = [ordered]@{
+        instance = $Row['instance']; seq = $seq; stage = $Row['stage']
+        action = $Row['action']; status = $Row['status']
     }
+    if ($Row['action'] -ceq 'goal_detail' -and $Row['page'] -cin $pages) { $item.page = $Row['page'] }
+    return $item
 }
 
 function Confirm-Checkout {
@@ -235,8 +234,8 @@ try {
         } elseif ($DomControls) {
             throw 'The fixture GUI receipt did not confirm the requested control mode.'
         }
-        if ($DomControls -and $result.Contains('domControls')) {
-            $report.domControls = @(Select-DomControlEvidence $result.domControls)
+        if ($DomControls -and $result.Contains('domCheckpoint')) {
+            $report.domCheckpoint = Select-DomCheckpoint $result.domCheckpoint
         }
         $report.uiControllerExitCode = $result.driverExitCode
         $report.uiControllerTimedOut = $result.driverTimeout
