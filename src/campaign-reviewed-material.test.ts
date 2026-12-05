@@ -51,6 +51,40 @@ describe('reviewed campaign material', () => {
     expect(app.control<HTMLInputElement>(`fact-${fact.id}`).checked).toBe(false);
     app.control<HTMLButtonElement>('review').click(); expect(app.service.review).not.toHaveBeenCalled(); app.view.dispose();
   });
+  it('closes the editable review when a refreshed fact changes and permits a new review', async () => {
+    const app = setup(); await flush(); setLanguage(app);
+    app.control<HTMLInputElement>(`fact-${fact.id}`).click(); app.control<HTMLButtonElement>('review').click(); await flush();
+    expect(app.control('save')).not.toBeNull();
+    const newer = { ...fact, revision: id(66), contribution: 'A newly confirmed contribution.' };
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: [newer] });
+    app.control<HTMLButtonElement>('refresh').click();
+    app.control<HTMLButtonElement>('save').click();
+    await flush();
+    expect(app.service.save).not.toHaveBeenCalled();
+    expect(app.control('save')).toBeNull();
+    expect(app.control('check')).toBeNull();
+    expect(app.control<HTMLInputElement>(`fact-${fact.id}`).checked).toBe(false);
+    vi.mocked(app.service.review).mockImplementation(async input => ({ outcome: 'available', value: value(input, [newer]) }));
+    app.control<HTMLInputElement>(`fact-${fact.id}`).click(); app.control<HTMLButtonElement>('review').click(); await flush();
+    expect(app.service.review).toHaveBeenCalledTimes(2);
+    expect(app.root.textContent).toContain(newer.contribution);
+    expect(app.control('save')).not.toBeNull(); app.view.dispose();
+  });
+
+  it('retains the editable review for unrelated changes and keeps the saved version after a fact revision changes', async () => {
+    const app = setup(); await flush(); setLanguage(app);
+    app.control<HTMLInputElement>(`fact-${fact.id}`).click(); app.control<HTMLButtonElement>('review').click(); await flush();
+    const another = { ...fact, id: id(65), revision: id(66) };
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: [another, fact] });
+    app.control<HTMLButtonElement>('refresh').click(); await flush();
+    app.control<HTMLButtonElement>('save').click(); await flush();
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: [another] });
+    app.control<HTMLButtonElement>('refresh').click(); await flush();
+    expect(app.root.textContent).toContain(saved.fileVersionId);
+    expect(app.root.textContent).toContain(fact.contribution);
+    expect(app.service.save).toHaveBeenCalledTimes(1); app.view.dispose();
+  });
+
   it('keeps focus outside the panel when an asynchronous review completes', async () => {
     const app = setup(); await flush(); setLanguage(app); app.control<HTMLInputElement>(`fact-${fact.id}`).click();
     let complete!: (result: Awaited<ReturnType<MaterialService['review']>>) => void;
