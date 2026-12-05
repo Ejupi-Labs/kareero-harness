@@ -110,7 +110,7 @@ def native_snapshot(app, case, documents, stage):
     return {key: app[key] for key in ("id", "status", "reviewDigest", "mandateId", "attemptId", "receipt")}
 
 
-def check_recipient(folder, case, documents, attempt):
+def check_recipient(folder, case, documents, attempt, receiver_envelope=None):
     files = []
     for name in ("new", "cur"):
         directory = folder / name
@@ -120,12 +120,21 @@ def check_recipient(folder, case, documents, attempt):
             require(len(files) <= 1, "multiple items in the dedicated recipient folder")
     require(len(files) == int(attempt is not None), "unexpected recipient count")
     if not files:
+        require(receiver_envelope is None or not receiver_envelope.exists(), "unexpected prior receiver envelope")
         return None
     raw = read_bounded(files[0], MAX_MESSAGE)
     msg = BytesParser(policy=policy.default).parsebytes(raw)
+    if receiver_envelope is not None:
+        envelope = json.loads(read_bounded(receiver_envelope, 4096))
+        require(envelope == {"boundary":"synthetic_gmail_api", "subject":"synthetic-subject",
+                "sender":case["sender"], "attemptId":attempt, "sha256":digest(raw)}, "wrong authenticated receiver envelope")
     for header in ("To", "From", "Subject", "Message-ID"):
+        if header == "From" and receiver_envelope is not None and not msg.get_all(header):
+            continue
         require(len(msg.get_all(header, [])) == 1, "missing or duplicated message header")
     for header, key in (("To", "recipient"), ("From", "sender")):
+        if header == "From" and receiver_envelope is not None and not msg.get_all(header):
+            continue
         addresses = [addr.addr_spec.casefold() for addr in msg[header].addresses]
         require(addresses == [case[key].casefold()], "unexpected sender or recipient")
     require(not msg.get_all("Cc") and not msg.get_all("Bcc"), "unexpected additional recipient")
@@ -146,11 +155,11 @@ def check_recipient(folder, case, documents, attempt):
     return digest(raw)
 
 
-def capture(stage, case_path, database, maildir, evidence, originals=None):
+def capture(stage, case_path, database, maildir, evidence, originals=None, receiver_envelope=None):
     case, docs, case_digest = expected_case(case_path, originals)
     app = read_application(database, case)
     native = native_snapshot(app, case, docs, stage)
-    mail = check_recipient(maildir, case, docs, native["attemptId"])
+    mail = check_recipient(maildir, case, docs, native["attemptId"], receiver_envelope)
     result = {"stage": stage, "caseDigest": case_digest, "application": native, "receivedMessageSha256": mail}
     index = STAGES.index(stage)
     if index:
@@ -172,9 +181,10 @@ def main():
     for flag in ("case", "database", "maildir", "evidence"):
         parser.add_argument("--" + flag, type=Path, required=True)
     parser.add_argument("--originals", type=Path, help="directory containing the agreed original documents")
+    parser.add_argument("--synthetic-receiver-envelope", type=Path, help="OAuth envelope produced by the isolated loopback receiver")
     args = parser.parse_args()
     try:
-        capture(args.stage, args.case, args.database, args.maildir, args.evidence, args.originals)
+        capture(args.stage, args.case, args.database, args.maildir, args.evidence, args.originals, args.synthetic_receiver_envelope)
     except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error):
         print(f"INCOMPLETE: {args.stage} evidence did not match; no delivery action was taken.", file=sys.stderr)
         return 1

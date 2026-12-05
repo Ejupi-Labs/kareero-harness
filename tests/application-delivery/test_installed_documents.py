@@ -60,5 +60,20 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual((incomplete["outcome"], incomplete["stage"]), ("INCOMPLETE", "imported_PDF"))
         self.assertEqual(incomplete["observed"], {"imported_PDF":"PASS"})
         write("installed-ui.json", {"stage":"reopen_library","outcome":"PASS", "observed":dict.fromkeys(REQUIRED,"PASS")})
-        with self.assertRaisesRegex(ValueError, "cold_evidence_missing"):
-            result(self.root, 0, False)
+        incomplete = result(self.root, 0, False)
+        self.assertEqual((incomplete["outcome"], incomplete["reason"]), ("INCOMPLETE", "cold_evidence_missing"))
+
+    def test_a_premature_exit_cannot_complete_the_cold_journey(self):
+        complete_close = {"requested":True,"exitCode":0,"windowReleased":True}
+        payload = {"desktopPid":1,"foregroundOwner":True,"sameUser":True,"elevated":False,"integrityRid":8192}
+        final = {"outcome":"PASS", "observed":dict.fromkeys(REQUIRED,"PASS"),
+                 "processes":[payload.copy(), payload | {"desktopPid":2,"normalClose":complete_close}]}
+        for name in ("saved-originals", "cold-originals"):
+            (self.root / (name + ".json")).write_text(json.dumps({"documents":[{"id":1},{"id":2}]}))
+        receipt = self.root / "installed-ui.json"
+        receipt.write_text(json.dumps(final))
+        incomplete = result(self.root, 0, False)
+        self.assertEqual((incomplete["outcome"], incomplete["reason"]), ("INCOMPLETE", "foreground_payloads_or_normal_close_missing"))
+        final["processes"][0]["normalClose"] = complete_close
+        receipt.write_text(json.dumps(final))
+        self.assertEqual(result(self.root, 0, False)["outcome"], "PASS")

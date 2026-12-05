@@ -68,3 +68,25 @@ python -B tests/application-delivery/run_campaign_network.py --binary $testExecu
 ```
 
 The Python process creates fresh profiles and original documents, serves only its private IPv4 loopback endpoint, verifies every request and captures the actual MIME POST. Each ordinary native sequence and each cold check runs in a separate process. The negative address is rejected before the individual review, and a response lost after receipt leaves the attempt uncertain. Normal package installs, Google sign-in, a live provider tenant and the installed desktop are outside this development test.
+
+## GUI journey with a controlled receiver
+
+Use a separate fresh Windows hosted runner. Install the same-revision standard package for its real CLI and read-only state checks. Build the production frontend from its lockfile. Build the development-only window from the same commit using the ordinary Tauri commands and bundled pages, enabling the custom protocol so that the test does not use a Vite server.
+
+```powershell
+npm ci
+npm run build
+$env:KAREERO_QA_GUI_SOURCE_REVISION = (git rev-parse HEAD).Trim()
+cargo test --locked --manifest-path src-tauri/Cargo.toml --features gui-network-qualification --lib --no-run --message-format=json > $cargoReport
+if ($LASTEXITCODE) { throw 'GUI test build failed.' }
+python -B tests/application-delivery/stage_gui_image.py --cargo-report $cargoReport --source-revision $revision --out $newGuiStage
+if ($LASTEXITCODE) { throw 'GUI image staging failed.' }
+$staged = Get-Content -Raw (Join-Path $newGuiStage 'gui-image.json') | ConvertFrom-Json
+python -B tests/application-delivery/run_gui_network.py --installed-root $installed --release-manifest $verifiedManifest --source-revision $revision --launcher-sha256 $verifiedSetupSha256 --disposable-sid $disposableUserSid --gui-test-image (Join-Path $newGuiStage 'kareero-gui-libtest.exe') --gui-test-sha256 $staged.stagedSha256 --evidence $newEvidenceDirectory
+```
+
+Use PowerShell 7 on the ARM64 runner. The staging tool selects the opt-in `kareero_lib` compiler artifact and hashes it. It embeds the versioned Windows Common Controls v6 manifest into a fresh copy using the installed Windows SDK, extracts resource 1, compares its XML and requires successful enumeration of the GUI test. The receipt carries the input and staged hashes. The ordinary library test suite excludes this GUI test, including when a stock build selects Tauri's custom protocol.
+
+The ignored Windows test opens a real Tauri window and supplies only the fixture API connection, sender credentials and loopback HTTP transports. The driver creates a goal and confirms a synthetic contribution, imports the two original files with the normal chooser, runs the approved search, opens the eligible shortlist row, reviews the packet and source channel, then approves and sends one application. A separate process receives and verifies the MIME POST and records its reference before answering. A fresh UI process must reopen the same receipt. A five-minute deadline bounds the driver. This exercise measures a test image with synthetic services. The stock GUI import and a submission through a live provider have independent receipts.
+
+Run the stock import and the controlled GUI journey in different fresh disposable users or separate ephemeral jobs. Each independently opens the standard user profile for the first time. For a strict same-source measurement, build the test image in a clean checkout at the package revision. The test binary compares its compile-time revision to that package revision at startup. The runner must preserve logs and the last attained checkpoint on an incomplete run.

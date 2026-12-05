@@ -6,6 +6,8 @@ param(
     [string]$Maildir,
     [switch]$FirstRunOnly,
     [switch]$FirstRunWithDocuments,
+    [string]$GuiTestImage,
+    [string]$GuiTestSha256,
     [switch]$SendToOwnedReceiver
 )
 # Interactive acceptance on an ordinary, isolated installation. Passwords and OAuth never enter this driver.
@@ -33,6 +35,8 @@ $cli = Join-Path $InstalledRoot 'kareero-cli.exe'
 if ($caseData.sourceRevision -cnotmatch '^[a-f0-9]{40}$') { throw 'Invalid package revision.' }
 $release = Join-Path (Join-Path $InstalledRoot 'releases') $caseData.sourceRevision
 $desktopPayload = Join-Path $release 'kareero.exe'
+if ($GuiTestImage -and ($offline -or !$SendToOwnedReceiver -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+    !$GuiTestSha256 -or (Get-FileHash -LiteralPath $GuiTestImage).Hash -ine $GuiTestSha256)) { throw 'Controlled GUI test image mismatch.' }
 foreach ($pin in @(@($desktop,$caseData.launcherSha256), @($cli,$caseData.launcherSha256),
         @($desktopPayload,$caseData.desktopSha256), @((Join-Path $release 'kareero-cli.exe'),$caseData.cliSha256))) {
     if ($pin[1] -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $pin[0]).Hash -ine $pin[1]) { throw 'Installed launcher or payload digest mismatch.' }
@@ -61,9 +65,11 @@ $processes = [Collections.Generic.List[object]]::new()
 $ui = [System.Windows.Automation.AutomationElement]
 $types = [System.Windows.Automation.ControlType]
 $proc = $null
+$confirmedClose = $false
+. (Join-Path $PSScriptRoot 'installed-process-close.ps1')
 $observed = [ordered]@{}
 $stage = 'first_launch'
-$qualification = if ($FirstRunWithDocuments) { 'installed_documents' } elseif ($FirstRunOnly) { 'first_launch' } else { 'campaign_application' }
+$qualification = if ($FirstRunWithDocuments) { 'installed_documents' } elseif ($FirstRunOnly) { 'first_launch' } elseif ($GuiTestImage) { 'gui_with_synthetic_transport' } else { 'campaign_application' }
 function Record([string]$Point) {
     $observed[$Point] = 'PASS'
     $destination = Join-Path $Evidence 'last-checkpoint.json'
@@ -73,9 +79,24 @@ function Record([string]$Point) {
 }
 function Launch {
     $script:proc = $null
+    $script:confirmedClose = $false
+    $script:mainHwnd = [IntPtr]::Zero
     $born = [DateTime]::UtcNow
-    $launcher = Start-Process -FilePath $desktop -WorkingDirectory $InstalledRoot -PassThru
-    [void]$launcher.Handle
+    $launcher = $null
+    if ($GuiTestImage) {
+        $env:KAREERO_QA_GUI_STAGE = if ($processes.Count -eq 0) { 'first' } else { 'cold' }
+        $start = [Diagnostics.ProcessStartInfo]::new($GuiTestImage)
+        $start.WorkingDirectory = $InstalledRoot
+        $start.Arguments = '--ignored --exact gui_network_qualification::desktop --test-threads=1 --nocapture'
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $script:proc = [Diagnostics.Process]::Start($start)
+        [void]$proc.Handle
+        if ($proc.Path -ine $GuiTestImage -or $proc.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId) { throw 'Unexpected GUI test image.' }
+    } else {
+        $launcher = Start-Process -FilePath $desktop -WorkingDirectory $InstalledRoot -PassThru
+        [void]$launcher.Handle
+    }
     $deadline = [DateTime]::UtcNow.AddSeconds(25)
     try {
         while ([DateTime]::UtcNow -lt $deadline) {
@@ -101,25 +122,27 @@ function Launch {
             }
             Start-Sleep -Milliseconds 125
         }
-        if (!$proc -or $mainHwnd -eq [IntPtr]::Zero -or !$launcher.WaitForExit(5000) -or $launcher.ExitCode -ne 0) { throw 'Installed foreground desktop window unavailable.' }
+        if (!$proc -or $mainHwnd -eq [IntPtr]::Zero -or ($launcher -and (!$launcher.WaitForExit(5000) -or $launcher.ExitCode -ne 0))) { throw 'Foreground desktop window unavailable.' }
         $token = [InstalledWindow]::ReadToken($proc)
         try {
             $identity = [Security.Principal.WindowsIdentity]::new($token.DangerousGetHandle())
             try {
                 if ($identity.User.Value -cne $sid) { throw 'Desktop token owner differs.' }
-                $processes.Add([ordered]@{launcherPid=$launcher.Id;desktopPid=$proc.Id;desktopSession=$proc.SessionId;
+                $launcherId = if ($launcher) { $launcher.Id } else { $null }
+                $processes.Add([ordered]@{launcherPid=$launcherId;desktopPid=$proc.Id;desktopSession=$proc.SessionId;
                     sameUser=$true;foregroundOwner=$true;elevated=([HostedDesktopProbe]::TokenNumber($identity.Token,20) -ne 0);
                     integrityRid=[HostedDesktopProbe]::TokenNumber($identity.Token,25)})
             } finally { $identity.Dispose() }
         } finally { $token.Dispose() }
     } finally {
-        $launcher.Dispose()
+        if ($launcher) { $launcher.Dispose() }
     }
 }
 function Close-OwnedWindow {
-    if ($proc -and !$proc.HasExited) {
-        if (!$proc.CloseMainWindow() -or !$proc.WaitForExit(20000) -or $proc.ExitCode -ne 0) { throw 'Normal process exit unconfirmed.' }
-    }
+    if (!$processes.Count -or $processes[$processes.Count - 1].desktopPid -ne $proc.Id) { throw 'Desktop payload binding unavailable.' }
+    $close = Confirm-OwnedWindowClose $proc $mainHwnd { param($handle,$id) [InstalledWindow]::HasOwner($handle,$id) }
+    $processes[$processes.Count - 1]['normalClose'] = $close
+    $script:confirmedClose = $true
 }
 function Find-Control([string]$Name,[string]$Kind,[int]$Timeout = 12) {
     $deadline = [DateTime]::UtcNow.AddSeconds($Timeout)
@@ -127,9 +150,14 @@ function Find-Control([string]$Name,[string]$Kind,[int]$Timeout = 12) {
     $typeCondition = [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::$Kind)
     $condition = [System.Windows.Automation.AndCondition]::new($nameCondition,$typeCondition)
     do {
-        $root = $ui::FromHandle($proc.MainWindowHandle)
+        $root = $ui::FromHandle($mainHwnd)
         $found = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
         $active = @($found | Where-Object { $_.Current.IsEnabled })
+        if ($active.Count -gt 1 -and $Kind -eq 'Text') {
+            # The polite announcer may repeat the exact visible feedback.
+            $onscreen = @($active | Where-Object { !$_.Current.IsOffscreen })
+            if ($onscreen.Count) { return $onscreen[0] }
+        }
         if ($active.Count -eq 1) {
             $item = $active[0]
             if ($item.Current.IsOffscreen) {
@@ -150,6 +178,13 @@ function Press([string]$Name) {
 function Observe([string]$Name) { $null = Find-Control $Name Text }
 function Fill([string]$Name,[string]$Value,[string]$Kind = 'Edit') {
     $item = Find-Control $Name $Kind
+    if ($Kind -eq 'Spinner') {
+        $range = $null
+        if ($item.TryGetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern,[ref]$range)) {
+            $range.SetValue([double]$Value)
+            return
+        }
+    }
     $item.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
 }
 function Select-Option([string]$Name,[string]$Option) {
@@ -227,9 +262,11 @@ function Observe-Originals([string]$Point) {
     Record $Point
 }
 function Capture([string]$Point) {
-    & $python -B $comparator $Point --case $resolved --originals (Split-Path -LiteralPath $CaseFile) --database (Join-Path $localData 'goal-agent.sqlite3') --maildir $Maildir --evidence $Evidence
+    $argsExtra = @()
+    if ($GuiTestImage) { $argsExtra += @('--synthetic-receiver-envelope',(Join-Path $Maildir 'authenticated-envelope.json')) }
+    & $python -B $comparator $Point --case $resolved --originals (Split-Path -LiteralPath $CaseFile) --database (Join-Path $localData 'goal-agent.sqlite3') --maildir $Maildir --evidence $Evidence @argsExtra
     if ($LASTEXITCODE) { throw "Independent receiver/native comparison failed at $Point." }
-    $observed[$Point] = 'PASS'
+    Record $Point
 }
 function Goal-Session { Press 'Open goal'; Press 'Open agent session' }
 $outcome = 'INCOMPLETE'
@@ -257,7 +294,7 @@ try {
         Observe-Originals 'saved-originals'
         $stage = 'close_first_process'
         Close-OwnedWindow
-        if (!$proc.HasExited) { throw 'First process exit unconfirmed.' }
+        if (!$confirmedClose) { throw 'First process exit unconfirmed.' }
         Record 'firstProcessExited'
         $stage = 'reopen_goal'
         Launch
@@ -283,9 +320,13 @@ try {
     Fill 'What did you do?' $contribution
     Fill 'Source reference' $caseData.skillSource
     Press 'Review fact'; Press 'Confirm and save'; Press 'Back to Today'
+    $stage = 'import_originals'
+    Press 'Settings'; Press 'Career documents'; Import-Originals; Press 'Back'
     $stage = 'connections'
-    Press 'Settings'; Press 'Connections'
-    $null = Read-Host 'Connect the dedicated test Gmail and API accounts using their normal prompts, remain in Connections, then press Enter'
+    Press 'Connections'
+    if (!$GuiTestImage) {
+        $null = Read-Host 'Connect the dedicated test Gmail and API accounts using their normal prompts, remain in Connections, then press Enter'
+    }
     Press 'Back to Settings'; Press 'Today'
     Goal-Session
     Press 'Choose a source'; Press 'Search online'
@@ -306,15 +347,15 @@ try {
     $null = Find-Control 'Assessment complete' Text 100
     & $python -B $caseHelper campaign --case $CaseFile --cli $cli --binding $binding
     if ($LASTEXITCODE) { throw 'The native result did not have the one expected eligible source and published recipient.' }
-    $observed.discoveryThroughShortlist = 'PASS'
-    Press 'Back to campaigns'; Press 'Back to agent session'; Press 'Back to goal'; Press 'Back to Today'
-    $stage = 'import_originals'
-    Press 'Settings'; Press 'Career documents'
-    Import-Originals
-    Press 'Back'; Press 'Today'; Goal-Session
+    Record 'discoveryThroughShortlist'
     $stage = 'campaign_packet'
-    Press 'Review campaign documents'
-    Press ($caseData.pickerLabel + ' · Publication greenhouse / ' + $tenant + ' / ' + $postingId)
+    Press 'Prepare application'
+    $null = Find-Control 'Campaign document packet' Text
+    try { $null = Find-Control 'Review documents for this vacancy' Button 2 }
+    catch {
+        Press 'Review adoption of this vacancy'; Press 'Approve adoption'
+    }
+    Press 'Review documents for this vacancy'
     $formats = @('PDF','DOCX')
     $roles = @('CV','Cover letter')
     for ($i = 0; $i -lt 2; $i++) {
@@ -327,7 +368,7 @@ try {
     Press 'Save this packet'; Observe 'Saved packet'
     & $python -B $caseHelper packet --case $CaseFile --binding $binding --packet-database (Join-Path $localData 'campaign-document-packets.sqlite3') --resolved-case $resolved
     if ($LASTEXITCODE) { throw 'Could not confirm the saved packet and publication.' }
-    $observed.savedPacket = 'PASS'
+    Record 'savedPacket'
     $stage = 'individual_approval'
     Press 'Review application channels'; Press 'Review with Gmail'
     Select-Option 'Gmail account' $caseData.sender
@@ -341,14 +382,14 @@ try {
     $stage = 'send_once'
     Press 'Send approved application'
     $null = Find-Control 'Gmail accepted the application' Text 45
-    $null = Read-Host 'Wait for the independent dedicated receiver sync to complete, then press Enter'
+    if (!$GuiTestImage) { $null = Read-Host 'Wait for the independent dedicated receiver sync to complete, then press Enter' }
     Capture 'sent'
     $stage = 'cold_readback'
     Close-OwnedWindow; Launch; Goal-Session
     Observe 'Gmail accepted the application'; Capture 'cold'
     $outcome = 'PASS'
 } finally {
-    try { Close-OwnedWindow } catch { $outcome = 'INCOMPLETE'; throw } finally {
+    try { if ($proc -and !$confirmedClose) { Close-OwnedWindow } } catch { $outcome = 'INCOMPLETE'; throw } finally {
         [ordered]@{qualification=$qualification;outcome=$outcome;stage=$stage;observed=$observed;processes=$processes.ToArray();
             runnerToken=@{elevated=$seat.runnerElevated;integrityRid=$seat.runnerIntegrityRid}} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $Evidence 'installed-ui.json')
     }

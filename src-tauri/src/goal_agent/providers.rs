@@ -54,7 +54,9 @@ impl<'a> Connections<'a> {
             root,
             goal,
             vault: SystemVault::default(),
-            #[cfg(test)]
+            #[cfg(all(test, windows, feature = "gui-network-qualification"))]
+            receiver: crate::gui_network_qualification::for_profile(root),
+            #[cfg(all(test, not(all(windows, feature = "gui-network-qualification"))))]
             receiver: None,
         }
     }
