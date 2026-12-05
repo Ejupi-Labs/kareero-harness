@@ -4,13 +4,27 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      operation:
+        description: Desktop verification operation
+        type: choice
+        options: [standard, gui-with-controlled-receiver]
+        default: standard
+      fixture_revision:
+        description: Exact reviewed public fixture commit for the controlled GUI operation
+        type: string
+      fixture_tree:
+        description: Exact reviewed public fixture tree for the controlled GUI operation
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   hosted-desktop:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && inputs.operation == 'standard')
     name: Historical Windows ARM64 verification
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -49,7 +63,9 @@ jobs:
           @{sourceKind='HISTORICAL_BASELINE'; sourceRevision='598da66e77dbbe92140251b88df38160d74e9e1d'; workflowRevision=$env:GITHUB_SHA; normalOwner='NOT_LAUNCHED'; driver='NOT_ATTEMPTED'; coldReopen='NOT_RUN'; displayChecks='NOT_RUN'} | ConvertTo-Json -Compress
 
   current-windows-release:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && inputs.operation == 'standard')
     name: Current candidate Windows ARM64 release build
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -92,3 +108,67 @@ jobs:
           $item = Get-Item -LiteralPath $artifact
           $digest = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
           @{schema='current-desktop-build-v1'; outcome='PASS'; sourceRevision=$env:EXPECTED_REVISION; platform='windows-arm64'; sha256=$digest; bytes=$item.Length} | ConvertTo-Json -Compress
+
+  gui-with-controlled-receiver:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.operation == 'gui-with-controlled-receiver' &&
+      github.repository == 'Ejupi-Labs/kareero-harness' && github.run_attempt == 1
+    name: Windows GUI with independent MIME receiver
+    runs-on: windows-11-arm
+    timeout-minutes: 75
+    env:
+      FIXTURE_REVISION: ${{ inputs.fixture_revision }}
+      FIXTURE_TREE: ${{ inputs.fixture_tree }}
+      REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+      RUSTUP_TOOLCHAIN: 1.96.0
+      CARGO_BUILD_JOBS: '2'
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - name: Require exact reviewed public pins
+        shell: pwsh
+        run: |
+          if ($env:REPOSITORY_PRIVATE -cne 'false' -or
+              $env:FIXTURE_REVISION -cnotmatch '^[a-f0-9]{40}\z' -or
+              $env:FIXTURE_TREE -cnotmatch '^[a-f0-9]{40}\z') {
+            throw 'The verified public fixture commit and tree are required.'
+          }
+
+      - name: Check out the selected carrier
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: gui-carrier
+          persist-credentials: false
+
+      - name: Check out the exact reviewed fixture
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.fixture_revision }}
+          path: gui-fixture
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: 3.13.17
+          architecture: arm64
+
+      - name: Build once and observe the GUI-to-MIME journey
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git -C gui-carrier rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
+              (git -C gui-carrier status --porcelain --untracked-files=all)) {
+            throw 'The selected carrier checkout is different.'
+          }
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup target add aarch64-pc-windows-msvc --toolchain 1.96.0
+          ./gui-carrier/tests/hosted-desktop/qualify-windows-gui-mime.ps1 -FixtureSource gui-fixture -SourceRevision $env:FIXTURE_REVISION -SourceTree $env:FIXTURE_TREE
