@@ -45,6 +45,9 @@ class Fixture:
     def registration_probe(self):
         return {"presence":"present" if self.task else "missing"}
 
+    def start_events(self, started):
+        return {"channel":"disabled"}
+
     def command(self, verb, **inputs):
         if verb == "status":
             return {"status":"ok", "campaigns":self.campaigns, "choices":{

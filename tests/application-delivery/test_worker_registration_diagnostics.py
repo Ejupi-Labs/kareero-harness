@@ -8,6 +8,53 @@ from worker_registration_diagnostics import project
 
 
 class WorkerDiagnosticTests(unittest.TestCase):
+    def test_ack_without_running_reports_scheduler_result_and_preserves_no_start(self):
+        class NoInteractiveToken(Fixture):
+            def witness(self):
+                result = super().witness()
+                if result["task"]:
+                    after = "start" in self.calls
+                    result["task"]["startSample"] = {"taskState":"ready", "lastResult":2147943712 if after else 267011,
+                        "lastRunMs":20000 if after else -1, "runnerSessionZero":True,
+                        "canonicalPayloadCount":0, "unreadablePathCount":1}
+                return result
+
+            def start_events(self, started):
+                return {"channel":"read", "consoleAccountObserved":False,
+                        "events":[{"id":101,"result":2147943712,"name":"private-canary"}]}
+
+        api = NoInteractiveToken()
+        def absent():
+            api.processes = []
+            api.lease = False
+            api.activity["lastStart"] = None
+        api.on_start = absent
+        report = qualify(api, FIRST, pause=lambda _:None, now=lambda:20)
+        public = project(report)
+        self.assertEqual(report["cleanup"], "PASS")
+        self.assertEqual(report["observed"], {"desktopClosed":"PASS","configuredLogonTrigger":"PASS"})
+        self.assertEqual(api.calls.count("start"), 1)
+        samples = public["startSamples"]
+        self.assertEqual(len(samples), 10)
+        self.assertEqual(samples[1]["stage"], "acknowledged")
+        self.assertTrue(samples[-1]["lastRunChanged"] and samples[-1]["lastRunInWindow"])
+        self.assertFalse(samples[-1]["lease"] or samples[-1]["lastStartObserved"])
+        self.assertEqual(samples[-1]["lastResult"], 2147943712)
+        self.assertEqual(public["startEvents"]["events"], [{"id":101,"result":2147943712}])
+        self.assertNotIn("private-canary", json.dumps(public))
+
+    def test_process_can_exit_after_admission_before_first_poll(self):
+        api = Fixture()
+        def briefly_running():
+            api.processes = []
+            api.lease = False
+        api.on_start = briefly_running
+        report = qualify(api, FIRST, pause=lambda _:None, now=lambda:20)
+        sample = project(report)["startSamples"][-1]
+        self.assertTrue(sample["lastStartObserved"])
+        self.assertFalse(sample["lease"] or sample["lastStopObserved"])
+        self.assertNotIn("explicitStartWithWindowClosed", report["observed"])
+
     def test_native_error_after_valid_review_survives_cleanup_and_projection(self):
         class Refused(Fixture):
             def command(self, verb, **inputs):

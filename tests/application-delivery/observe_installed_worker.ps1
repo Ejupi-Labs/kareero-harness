@@ -1,11 +1,17 @@
 param([Parameter(Mandatory)][string]$Payload,
       [Parameter(Mandatory)][string]$TaskName,
       [Parameter(Mandatory)][string]$ExpectedSid,
-      [switch]$RegistrationOnly)
+      [switch]$RegistrationOnly,
+      [long]$StartEventsSince)
 $ErrorActionPreference = 'Stop'
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 if ($sid -cne $ExpectedSid) { throw 'wrong_disposable_user' }
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+. (Join-Path $PSScriptRoot 'worker_start_evidence.ps1')
+if ($StartEventsSince -gt 0) {
+    [Console]::WriteLine(((Get-WorkerStartEvents $TaskName $StartEventsSince $sid) | ConvertTo-Json -Depth 4 -Compress))
+    return
+}
 $task = $null
 $lookingUpTask = $false
 try {
@@ -53,8 +59,9 @@ if ($task) {
         properties = $properties
     }
 }
-$quoted = $Payload.Replace('\','\\').Replace("'","\'")
-$rows = @(Get-CimInstance Win32_Process -Filter "Name='kareero.exe' AND ExecutablePath='$quoted'")
+$candidates = @(Get-CimInstance Win32_Process -Filter "Name='kareero.exe'" -Property ExecutablePath,ProcessId,CommandLine)
+$rows = @($candidates | Where-Object { $_.ExecutablePath -ieq $Payload })
+if ($registration) { $registration.startSample = Get-WorkerStartSample $task $candidates $Payload $session }
 $processes = @()
 if ($rows.Count) {
     Add-Type -TypeDefinition @'

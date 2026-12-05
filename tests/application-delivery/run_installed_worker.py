@@ -132,6 +132,9 @@ class Installed:
     def registration_probe(self):
         return self.witness("-RegistrationOnly")
 
+    def start_events(self, started):
+        return self.witness("-StartEventsSince", str(started))
+
     def command(self, verb, **fields):
         return json_command([self.cli, "campaign", verb], {"version":1, **fields})
 
@@ -162,6 +165,22 @@ def task_marker(witness):
     return task["marker"]
 
 
+def start_sample(stage, state, witness, baseline_run, started, sampled):
+    sample = {"stage":stage, "elapsedMs":max(0, sampled-started), "lease":state["running"]}
+    activity = state["activity"]
+    for field in ("lastStart","lastStop"):
+        sample[field+"Observed"] = isinstance(activity.get(field), int) and activity[field] >= started // 1000
+    if witness is not None:
+        properties = (witness["task"] or {}).get("startSample", {})
+        sample.update({k:v for k,v in properties.items() if k != "lastRunMs"})
+        sample["payloadCount"] = len(witness["processes"])
+        last_run = properties.get("lastRunMs")
+        if isinstance(last_run, int) and isinstance(baseline_run, int):
+            sample["lastRunChanged"] = last_run != baseline_run
+            sample["lastRunInWindow"] = last_run // 1000 >= started // 1000
+    return sample
+
+
 def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False):
     qualification = "installed_worker_before_first_window" if before_window else "installed_worker_after_window_close"
     report = {"qualification":qualification, "actualSignIn":"NOT_RUN",
@@ -172,6 +191,7 @@ def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False)
     enable_attempted = False
     goal = None
     windows = []
+    started = None
     phase = "baseline"
     try:
         if before_window:
@@ -209,12 +229,17 @@ def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False)
         check(witness["processes"] == [], "process_before_explicit_start")
         observed["configuredLogonTrigger"] = "PASS"
         started = int(now() * 1000)
+        baseline_run = witness["task"].get("startSample", {}).get("lastRunMs")
+        samples = [start_sample("before", state, witness, baseline_run, started, started)]
+        report.setdefault("diagnostics", {})["startSamples"] = samples
         phase = "start"
-        action(api, "start", expectedRevision=state["revision"])
+        acknowledged = action(api, "start", expectedRevision=state["revision"])
+        samples.append(start_sample("acknowledged", acknowledged, None, baseline_run, started, int(now()*1000)))
         phase = "running"
         for _ in range(8):
             state = action(api, "status")
             witness = api.witness()
+            samples.append(start_sample("poll", state, witness, baseline_run, started, int(now()*1000)))
             check(task_marker(witness) == owned, "registration_changed")
             if state["running"] and witness["processes"]:
                 break
@@ -251,6 +276,11 @@ def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False)
         report["reason"] = str(exc) if isinstance(exc, ObservationError) else "malformed_observation"
         diagnostics = report.setdefault("diagnostics", {})
         diagnostics["failure"] = failure(phase, exc)
+        if started is not None and phase in ("start", "running"):
+            try:
+                diagnostics["startEvents"] = api.start_events(started)
+            except (ObservationError, KeyError, TypeError, ValueError):
+                diagnostics["startEvents"] = {"channel":"unknown"}
         if enable_attempted:
             try:
                 state = action(api, "status")

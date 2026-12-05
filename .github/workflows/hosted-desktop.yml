@@ -467,7 +467,7 @@ jobs:
                   @($checks.Values | Where-Object { $_ -cne 'PASS' }).Count -eq 0) { $receipt.outcome = 'PASS' }
             } catch { $receipt.outcome = 'INCOMPLETE' }
           }
-          $json = $receipt | ConvertTo-Json -Compress -Depth 4
+          $json = $receipt | ConvertTo-Json -Compress -Depth 7
           $json | Set-Content -LiteralPath (Join-Path $evidence 'installed-worker.json') -Encoding utf8NoBOM
           $json
           if ($receipt.outcome -cne 'PASS') { throw 'Installed worker qualification was incomplete.' }

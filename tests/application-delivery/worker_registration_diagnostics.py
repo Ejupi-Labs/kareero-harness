@@ -55,6 +55,43 @@ def project(report):
             if row["presence"] == "present":
                 task.update({k:row[k] for k in sorted(TASK_FLAGS) if k in row and (row[k] is None or type(row[k]) is bool)})
             out[task_key] = task
+    if isinstance(source.get("startSamples"), list):
+        samples = []
+        for row in source["startSamples"][:10]:
+            if not isinstance(row, dict) or row.get("stage") not in ("before","acknowledged","poll"):
+                continue
+            sample = {"stage":row["stage"]}
+            if row.get("taskState") in ("unknown","disabled","queued","ready","running"):
+                sample["taskState"] = row["taskState"]
+            limits = (("elapsedMs", 3_600_000), ("lastResult", 2**32-1), ("canonicalPayloadCount", 1000),
+                      ("unreadablePathCount", 1000), ("payloadCount", 1000))
+            for key, limit in limits:
+                if type(row.get(key)) is int and 0 <= row[key] <= limit:
+                    sample[key] = row[key]
+            for key in ("lease","lastStartObserved","lastStopObserved","lastRunChanged","lastRunInWindow","runnerSessionZero"):
+                if type(row.get(key)) is bool:
+                    sample[key] = row[key]
+            samples.append(sample)
+        out["startSamples"] = samples
+    if isinstance(source.get("startEvents"), dict):
+        row = source["startEvents"]
+        log = {}
+        if row.get("channel") in ("unknown","disabled","read"):
+            log["channel"] = row["channel"]
+        for key in ("consoleAccountObserved","consoleAccountMatches"):
+            if type(row.get(key)) is bool:
+                log[key] = row[key]
+        if log.get("channel") == "read" and isinstance(row.get("events"), list):
+            events = []
+            for event in row["events"][:24]:
+                if not isinstance(event, dict) or type(event.get("id")) is not int or not 0 <= event["id"] <= 65535:
+                    continue
+                item = {"id":event["id"]}
+                if type(event.get("result")) is int and 0 <= event["result"] <= 2**32-1:
+                    item["result"] = event["result"]
+                events.append(item)
+            log["events"] = events
+        out["startEvents"] = log
     return out
 
 
