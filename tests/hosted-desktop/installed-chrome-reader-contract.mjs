@@ -22,6 +22,23 @@ export function chromeQualification(config) {
       ['origin','tlsCert','tlsKey','seeder'].some(key => Object.hasOwn(config,key))) return null;
   return 'pairing';
 }
+
+export async function installReviewedCompanion(browser, directory, expectedId, expectedVersion) {
+  let id;
+  try { id = await browser.installExtension(directory); }
+  catch { return { reason:'companion_install_failed' }; }
+  if (id !== expectedId) return { reason:'companion_install_id_mismatch' };
+
+  let extension;
+  try { extension = (await browser.extensions()).get(id); }
+  catch { return { reason:'companion_inventory_failed' }; }
+  if (!extension) return { reason:'companion_not_listed' };
+  if (extension.enabled !== true) return { reason:'companion_disabled' };
+  if (extension.id !== expectedId || extension.version !== expectedVersion) {
+    return { reason:'companion_loaded_identity_mismatch' };
+  }
+  return { extension };
+}
 export function actionPopup(manifest, id) {
   const leaf = manifest?.action?.default_popup;
   if (id !== extensionId || typeof leaf !== 'string' || !/^[a-z0-9][a-z0-9_-]*\.html$/u.test(leaf)) return null;

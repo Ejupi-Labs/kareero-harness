@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { actionPopup, chromeQualification, equalReference, extensionId, fixtures, peMachine, publication, references, seedReceipt, seederArgs, validOrigin } from './installed-chrome-reader-contract.mjs';
+import { actionPopup, chromeQualification, equalReference, extensionId, fixtures, installReviewedCompanion, peMachine, publication, references, seedReceipt, seederArgs, validOrigin } from './installed-chrome-reader-contract.mjs';
 
 const origin = 'https://workshop.example';
 const id = value => `12345678-1234-4234-8234-${String(value).padStart(12,'0')}`;
@@ -44,6 +44,41 @@ test('pairing requires a configuration without site or fixture inputs', () => {
   assert.equal(chromeQualification({...pairing,qualification:'unknown'}),null);
   assert.equal(chromeQualification({...pairing,version:2}),null);
   assert.equal(chromeQualification({ version:1, origin }), 'reader');
+});
+
+test('awaits one explicit Companion installation before asking Chrome for its inventory', async () => {
+  const calls = [];
+  let finishInstall;
+  const install = new Promise(resolve => { finishInstall = resolve; });
+  const extension = { id:extensionId, enabled:true, version:'0.1.0' };
+  const browser = {
+    installExtension(path) { calls.push(['install',path]); return install; },
+    async extensions() { calls.push(['inventory']); return new Map([[extensionId,extension]]); },
+  };
+  const response = installReviewedCompanion(browser,'synthetic-directory',extensionId,'0.1.0');
+  await Promise.resolve();
+  assert.deepEqual(calls,[['install','synthetic-directory']]);
+  finishInstall(extensionId);
+  assert.deepEqual(await response,{ extension });
+  assert.deepEqual(calls,[['install','synthetic-directory'],['inventory']]);
+});
+
+test('distinguishes Companion API errors, unavailable states and identity mismatches', async () => {
+  const extension = { id:extensionId, enabled:true, version:'0.1.0' };
+  const accepted = async () => extensionId;
+  const failure = async () => { throw new Error('synthetic protocol failure'); };
+  const lookup = entry => async () => new Map([[extensionId,entry]]);
+  for (const [installExtension, extensions, reason] of [
+    [failure, failure, 'companion_install_failed'],
+    [async () => 'a'.repeat(32), failure, 'companion_install_id_mismatch'],
+    [accepted, failure, 'companion_inventory_failed'],
+    [accepted, async () => new Map(), 'companion_not_listed'],
+    [accepted, lookup({...extension,enabled:false}), 'companion_disabled'],
+    [accepted, lookup({...extension,version:'0.0.0'}), 'companion_loaded_identity_mismatch'],
+    [accepted, lookup({...extension,id:'a'.repeat(32)}), 'companion_loaded_identity_mismatch'],
+  ]) {
+    assert.deepEqual(await installReviewedCompanion({installExtension,extensions},'synthetic-directory',extensionId,'0.1.0'),{ reason });
+  }
 });
 
 test('observes the manifest action popup for both layouts and refuses scope changes', () => {

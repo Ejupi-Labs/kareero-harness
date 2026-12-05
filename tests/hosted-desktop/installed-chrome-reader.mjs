@@ -8,7 +8,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { actionPopup, chromeQualification, digest, equalReference, extensionId, extensionRevision, extensionSha, fixtures, peMachine, publication, seedReceipt, seederArgs, sha, statuses, validOrigin } from './installed-chrome-reader-contract.mjs';
+import { actionPopup, chromeQualification, digest, equalReference, extensionId, extensionRevision, extensionSha, fixtures, installReviewedCompanion, peMachine, publication, seedReceipt, seederArgs, sha, statuses, validOrigin } from './installed-chrome-reader-contract.mjs';
 
 const [installedRoot, sourceRevision, archiveSha256, companionRevision, companionArchiveSha256, companionExtensionId, invocationId] = process.argv.slice(2);
 const binding = { sourceRevision, archiveSha256, companionRevision, companionArchiveSha256, companionExtensionId, invocationId };
@@ -118,11 +118,11 @@ async function run() {
     const chrome = await pinned(temp,config.chrome).catch(() => null);
     const driver = await pinned(temp,config.puppeteer).catch(() => null);
     if (!chrome || !driver) stop(phase,'chrome_unavailable');
-    if (companionRevision !== extensionRevision || companionArchiveSha256 !== extensionSha || companionExtensionId !== extensionId) stop(phase,'companion_unavailable');
+    if (companionRevision !== extensionRevision || companionArchiveSha256 !== extensionSha || companionExtensionId !== extensionId) stop(phase,'companion_pin_mismatch');
     const architecture = peMachine(await readFile(chrome));
     if (!architecture) stop(phase,'chrome_unavailable');
     const packagePath = await pinned(temp,{ path:config.companionZip,sha256:companionArchiveSha256 }).catch(() => null);
-    if (!packagePath) stop(phase,'companion_unavailable');
+    if (!packagePath) stop(phase,'companion_archive_unavailable');
     let data;
     if (!pairingOnly) {
       if (!validOrigin(config.origin)) stop(phase,'fixture_unavailable');
@@ -133,12 +133,14 @@ async function run() {
     ownedWitness = await directoryIdentity(temp,owned);
     const extensionDir = join(owned,'companion');
     await mkdir(extensionDir);
-    await invoke(join(env.SystemRoot,'System32','tar.exe'),['-xf',packagePath,'-C',extensionDir]).completion;
-    const manifest = JSON.parse(await readFile(join(extensionDir,'manifest.json'),'utf8'));
+    await invoke(join(env.SystemRoot,'System32','tar.exe'),['-xf',packagePath,'-C',extensionDir]).completion
+      .catch(() => stop(phase,'companion_unpack_failed'));
+    const manifest = await readFile(join(extensionDir,'manifest.json'),'utf8').then(JSON.parse).catch(() => null);
+    if (typeof manifest?.key !== 'string') stop(phase,'companion_manifest_invalid');
     const id = Array.from(sha(Buffer.from(manifest.key,'base64')).slice(0,32), hex => 'abcdefghijklmnop'[parseInt(hex,16)]).join('');
     const action = actionPopup(manifest,id);
     if (!action || manifest.version !== '0.1.0' || manifest.manifest_version !== 3 ||
-        !await lstat(join(extensionDir,action.leaf)).then(file => file.isFile(), () => false)) stop(phase,'companion_unavailable');
+        !await lstat(join(extensionDir,action.leaf)).then(file => file.isFile(), () => false)) stop(phase,'companion_manifest_invalid');
     let resolver = 'MAP * ~NOTFOUND';
     if (!pairingOnly) {
       server = await serve(config.origin,data,config,temp).catch(() => null);
@@ -147,14 +149,14 @@ async function run() {
     }
     const puppeteer = await import(pathToFileURL(driver).href).then(module => module.default ?? module).catch(() => null);
     if (!puppeteer?.launch) stop(phase,'chrome_unavailable');
-    browser = await puppeteer.launch({ executablePath:chrome, headless: true, pipe: true, userDataDir:join(owned,'chrome'), enableExtensions:[extensionDir], timeout:15_000, protocolTimeout:10_000,
+    browser = await puppeteer.launch({ executablePath:chrome, headless: true, pipe: true, userDataDir:join(owned,'chrome'), enableExtensions:true, timeout:15_000, protocolTimeout:10_000,
       args:['--no-proxy-server',`--host-resolver-rules=${resolver}`] }).catch(() => null);
-    if (!browser) stop(phase,'chrome_unavailable');
-    const extension = await browser.extensions?.().then(list => list.get(extensionId)).catch(() => null);
-    if (!extension?.enabled || extension.id !== companionExtensionId || extension.version !== manifest.version) stop(phase,'companion_unavailable');
-    const liveVersion = await browser.version();
-    if (!/^(?:Chrome|HeadlessChrome)\/[0-9]+(?:\.[0-9]+){3}$/.test(liveVersion)) stop(phase,'chrome_unavailable');
+    if (!browser) stop(phase,'chrome_launch_failed');
+    const liveVersion = await browser.version().catch(() => null);
+    if (!/^(?:Chrome|HeadlessChrome)\/[0-9]+(?:\.[0-9]+){3}$/.test(liveVersion)) stop(phase,'chrome_version_unavailable');
     result.browser = { version:liveVersion,architecture };
+    const { extension, reason } = await installReviewedCompanion(browser,extensionDir,companionExtensionId,manifest.version);
+    if (!extension) stop(phase,reason);
     result.companion = { revision:companionRevision,archiveSha256:companionArchiveSha256,archiveVersion:manifest.version,loadedVersion:extension.version,loadedExtensionId:extension.id };
     assert((await cli('browser-session','status').result()).status === 'unpaired',phase);
     assert(await missing(profile),phase);
