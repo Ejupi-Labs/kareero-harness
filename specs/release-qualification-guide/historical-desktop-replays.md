@@ -25,3 +25,5 @@ In Actions, select **Historical desktop replays**, choose a revision containing 
 | `offline-observations` | Exercise pure startup image classification, the historical inbox's published popup receipt and a goal switch against a temporary SQLite database. |
 
 The original Qwen and macOS verifier revisions are in this branch's Git history at `0436da32`, `90ee5dbd` and `a062bd5b`. Earlier experiments in display timing, calibration, assessment, search and browser process diagnostics also depended on their original runner environment. The inventory and backup identify those earlier experiments by commit. Current candidate qualification uses the current release checks.
+
+The offline startup check must also validate the order of native window observations. Cover both a directly mapped client and a window-manager frame that reparents the client. A visible first frame requires a complete event history and the same observed window and geometry at both ends of a sample. Synthetic records exercise the validation logic. A measurement of the installed desktop requires the live observer on its platform.
