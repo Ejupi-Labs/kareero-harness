@@ -13,11 +13,12 @@ import subprocess
 import tempfile
 import threading
 import uuid
-import zipfile
 from email import policy
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
+
+from installed_documents import NAMES, create_originals
 
 SOURCE = "https://boards.greenhouse.io/synthetic/jobs/42"
 OFFER = "/v1/boards/synthetic/jobs/42"
@@ -26,7 +27,6 @@ FIRST = "campaign::tests::network_journey::submit"
 COLD = "goal_agent::tests::network_mail_journey::cold"
 CONTENT = ("<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p>"
            "<h2>How to apply</h2><p>To apply, send your CV to hiring@example.invalid.</p>")
-NAMES = ("synthetic.pdf", "letter.docx")
 NARROW_RECIPIENT = "hiring@example.invalid"
 FUTURE_RECIPIENT = "recruiting@breadworks.example.invalid"
 PORTRAIT_RECIPIENT = "portraits@breadworks.example.invalid"
@@ -50,13 +50,6 @@ def require(ok, message):
 
 def read(path):
     return json.loads(path.read_bytes())
-
-
-def fixture_files(work):
-    (work / NAMES[0]).write_bytes(b"%PDF-1.7\nSynthetic bakery applicant.\n%%EOF\n")
-    with zipfile.ZipFile(work / NAMES[1], "x") as archive:
-        archive.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
-        archive.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Synthetic letter</w:t></w:r></w:p></w:body></w:document>')
 
 
 def delivery(work, payload):
@@ -291,7 +284,7 @@ def run(binary, lost, journey="individual"):
     future = journey == "future"
     with tempfile.TemporaryDirectory(prefix="kareero-network-") as directory, ThreadingHTTPServer(("127.0.0.1",0),Receiver) as server:
         work = pathlib.Path(directory).resolve()
-        fixture_files(work)
+        create_originals(work)
         server.work, server.lost, server.delegated, server.future = work, lost, delegated, future
         server.errors, server.counts, server.provider_ref = [], collections.Counter(), None
         thread = threading.Thread(target=server.serve_forever)

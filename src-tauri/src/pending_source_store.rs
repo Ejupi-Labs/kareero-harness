@@ -6,7 +6,10 @@ use crate::{
 use rusqlite::{Connection, TransactionBehavior, params, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 const APP: i64 = 0x4b505352;
@@ -97,30 +100,44 @@ pub(crate) fn connection(dir: &Path, create: bool) -> Result<Option<Connection>,
     else {
         return Ok(None);
     };
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let app: i64 = tx.query_row("PRAGMA application_id", [], |r| r.get(0))?;
-    let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    let count: i64 = tx.query_row(
-        "SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL",
-        [],
-        |r| r.get(0),
-    )?;
-    if app == 0 && version == 0 && count == 0 && create {
-        tx.execute(SCHEMA, [])?;
-        tx.pragma_update(None, "application_id", APP)?;
-        tx.pragma_update(None, "user_version", 2)?;
-    } else {
-        let valid: i64 = tx.query_row(
-            "SELECT count(*) FROM sqlite_schema WHERE name='pending_sources' AND sql=?1",
-            [SCHEMA],
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let app: i64 = tx.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let count: i64 = tx.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL",
+            [],
             |r| r.get(0),
         )?;
-        if app != APP || version != 2 || count != 1 || valid != 1 {
-            return Err(VacancyError::store());
+        if app == 0 && version == 0 && count == 0 {
+            if create {
+                tx.execute(SCHEMA, [])?;
+                tx.pragma_update(None, "application_id", APP)?;
+                tx.pragma_update(None, "user_version", 2)?;
+            } else {
+                // A creator may have created the file but not yet begun its schema transaction.
+                // Release our SQLite lock before waiting; an abandoned file still fails closed.
+                drop(tx);
+                if Instant::now() >= deadline {
+                    return Err(VacancyError::store());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+        } else {
+            let valid: i64 = tx.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name='pending_sources' AND sql=?1",
+                [SCHEMA],
+                |r| r.get(0),
+            )?;
+            if app != APP || version != 2 || count != 1 || valid != 1 {
+                return Err(VacancyError::store());
+            }
         }
+        tx.commit()?;
+        return Ok(Some(db));
     }
-    tx.commit()?;
-    Ok(Some(db))
 }
 
 #[derive(Debug)]

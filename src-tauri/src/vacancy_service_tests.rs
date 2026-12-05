@@ -447,6 +447,79 @@ fn read_pending_source_in_fresh_process() {
 }
 
 #[test]
+fn pending_first_read_waits_for_schema_without_creating_it() {
+    use std::{sync::mpsc, time::Duration};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pending-panta-sources-v2.sqlite3");
+    std::fs::File::create(&path).unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (result_tx, result_rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            ready_tx.send(()).unwrap();
+            let result = crate::pending_source_store::operation(
+                dir.path(),
+                FIRST,
+                "synthetic-read",
+                "panta/1",
+                "123e4567-e89b-42d3-a456-426614174000",
+            );
+            result_tx
+                .send(result.map(|v| matches!(v, crate::pending_source_store::Existing::Missing)))
+                .unwrap();
+        });
+        ready_rx.recv().unwrap();
+        let early = result_rx.recv_timeout(Duration::from_millis(100));
+        let waited = matches!(early, Err(mpsc::RecvTimeoutError::Timeout));
+        // Only the creator is allowed to initialize the file.
+        crate::pending_source_store::connection(dir.path(), true)
+            .unwrap()
+            .unwrap();
+        let result = match early {
+            Ok(value) => value,
+            Err(_) => result_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        };
+        assert!(waited);
+        assert!(result.is_ok_and(|missing| missing));
+    });
+}
+
+#[test]
+fn pending_first_read_refuses_stalled_or_invalid_store_without_rewriting() {
+    for contents in [&b""[..], &b"not a SQLite database"[..]] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pending-panta-sources-v2.sqlite3");
+        std::fs::write(&path, contents).unwrap();
+        let result = crate::pending_source_store::operation(
+            dir.path(),
+            FIRST,
+            "synthetic-read",
+            "panta/1",
+            "123e4567-e89b-42d3-a456-426614174000",
+        );
+        assert!(result.is_err_and(|e| e.code == "store_unavailable"));
+        assert_eq!(std::fs::read(path).unwrap(), contents);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pending-panta-sources-v2.sqlite3");
+    let db = Connection::open(&path).unwrap();
+    db.execute("CREATE TABLE foreign_store(value TEXT)", [])
+        .unwrap();
+    drop(db);
+    let before = std::fs::read(&path).unwrap();
+    let result = crate::pending_source_store::operation(
+        dir.path(),
+        FIRST,
+        "synthetic-read",
+        "panta/1",
+        "123e4567-e89b-42d3-a456-426614174000",
+    );
+    assert!(result.is_err_and(|e| e.code == "store_unavailable"));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
 fn concurrent_pending_keeps_fence_the_losing_operation() {
     let f = Fixture::new();
     let mut body = page();
