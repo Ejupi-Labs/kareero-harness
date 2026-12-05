@@ -99,15 +99,20 @@ class GuiNetworkReceiverTests(unittest.TestCase):
         self.assertIsNone(self.server.provider_ref)
         self.assertIn("wrong received bytes", self.server.errors)
 
-    def test_api_raw_without_from_requires_the_correlated_receiver_envelope(self):
+    def test_api_raw_without_from_is_refused_even_with_a_verified_account(self):
         message = BytesParser(policy=policy.SMTP).parsebytes(self.fixture.received())
         del message["From"]
-        raw = message.as_bytes()
+        with self.assertRaises(urllib.error.HTTPError) as failure:
+            self.send(message.as_bytes())
+        failure.exception.close()
+        self.assertIsNone(self.server.provider_ref)
+        self.assertIn("missing or duplicated message header", self.server.errors)
+
+    def test_receiver_envelope_must_match_the_reviewed_sender(self):
+        raw = self.fixture.received()
         self.send(raw)
         folder = self.fixture.home / "mail"
         compare = comparator_tests.qa.check_recipient
-        with self.assertRaisesRegex(ValueError, "message header"):
-            compare(folder, self.fixture.case, self.fixture.docs, self.fixture.attempt)
         envelope = folder / "authenticated-envelope.json"
         self.assertEqual(compare(folder, self.fixture.case, self.fixture.docs, self.fixture.attempt, envelope), hashlib.sha256(raw).hexdigest())
         altered = json.loads(envelope.read_bytes()) | {"sender":"other@example.invalid"}

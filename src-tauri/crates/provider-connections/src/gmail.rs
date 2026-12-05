@@ -300,6 +300,7 @@ fn mime(account: &GmailAccount, message: &ClaimedEmail) -> Result<Zeroizing<Vec<
         || account.generation != message.account_generation
         || message.attempt_id.get_version_num() != 4
         || !valid_message_id(&message.message_id)
+        || !valid_recipient(&account.label)
         || !valid_recipient(&message.recipient)
         || !valid_header(&message.subject, 512)
         || message.body.is_empty()
@@ -320,7 +321,9 @@ fn mime(account: &GmailAccount, message: &ClaimedEmail) -> Result<Zeroizing<Vec<
     }
     let boundary = format!("kareero-{}", Uuid::new_v4().simple());
     let mut raw = Zeroizing::new(format!(
-        "To: {}\r\nSubject: {}\r\nMessage-ID: {}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"{}\"\r\n\r\n--{}\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
+        "From: {}\r\nDate: {}\r\nTo: {}\r\nSubject: {}\r\nMessage-ID: {}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"{}\"\r\n\r\n--{}\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
+        account.label,
+        chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).to_rfc2822(),
         message.recipient,
         encoded_subject(&message.subject),
         message.message_id,
@@ -617,6 +620,7 @@ mod tests {
                             .decode(json["raw"].as_str().unwrap())
                             .unwrap();
                         let text = String::from_utf8(raw).unwrap();
+                        assert!(text.starts_with("From: owner@example.org\r\nDate: "));
                         assert!(text.contains("To: recipient@example.org\r\n"));
                         assert!(text.contains("Message-ID: <synthetic@example.org>\r\n"));
                         let formats = [

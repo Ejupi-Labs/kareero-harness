@@ -128,13 +128,11 @@ def check_recipient(folder, case, documents, attempt, receiver_envelope=None):
         envelope = json.loads(read_bounded(receiver_envelope, 4096))
         require(envelope == {"boundary":"synthetic_gmail_api", "subject":"synthetic-subject",
                 "sender":case["sender"], "attemptId":attempt, "sha256":digest(raw)}, "wrong authenticated receiver envelope")
-    for header in ("To", "From", "Subject", "Message-ID"):
-        if header == "From" and receiver_envelope is not None and not msg.get_all(header):
-            continue
+    for header in ("To", "From", "Subject", "Message-ID", "Date"):
         require(len(msg.get_all(header, [])) == 1, "missing or duplicated message header")
+    date = msg["Date"]
+    require(not date.defects and date.datetime is not None and date.datetime.utcoffset() is not None, "invalid origination date")
     for header, key in (("To", "recipient"), ("From", "sender")):
-        if header == "From" and receiver_envelope is not None and not msg.get_all(header):
-            continue
         addresses = [addr.addr_spec.casefold() for addr in msg[header].addresses]
         require(addresses == [case[key].casefold()], "unexpected sender or recipient")
     require(not msg.get_all("Cc") and not msg.get_all("Bcc"), "unexpected additional recipient")
