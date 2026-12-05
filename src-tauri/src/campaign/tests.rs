@@ -184,8 +184,8 @@ fn delegated_gmail_worker_uses_one_review_and_never_resends_uncertain() {
                         assert_eq!(
                             gmail_candidates::check(root, &approved, id, selected, at, at + 3)
                                 .is_ok(),
-                            !matches!(posting, "41" | "45")
-                                && !(posting == "44" && wording.is_some())
+                            matches!(posting, "42" | "43")
+                                || (posting == "44" && wording.is_none())
                         );
                     }
                 },

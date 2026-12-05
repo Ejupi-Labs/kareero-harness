@@ -417,7 +417,14 @@ mod tests {
     fn explicitly_classified_rows_keep_outcomes_and_canonical_mapping_identity() {
         use crate::career_documents::{DocumentStore, inspect_history_document};
         use uuid::Uuid;
-        let rows: Vec<_>=(0..61).map(|i|serde_json::json!({"source":"synthetic","posting":if i==52 { None } else { Some(i.to_string()) },"status":if i<23 || i>=53 { "sent" } else if i<39 { "waiting" } else { "unclassified" }})).collect();
+        let rows: Vec<_> = (0..61).map(|i| {
+            let status = match i {
+                23..39 => "waiting",
+                39..53 => "unclassified",
+                _ => "sent",
+            };
+            serde_json::json!({"source":"synthetic","posting": (i != 52).then(|| i.to_string()),"status":status})
+        }).collect();
         let bytes = serde_json::to_vec(&serde_json::json!({"version":1,"rows":rows})).unwrap();
         let preview = inspect_history(bytes).unwrap();
         let original = map_history(&preview, &mapping()).unwrap();

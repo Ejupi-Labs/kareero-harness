@@ -391,13 +391,11 @@ impl HistoryDraftStore {
             bound.recheck()?;
             return Ok(receipt);
         }
-        if revision {
-            if let Some(existing) = self.equivalent(&tx, &input)? {
-                career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)?;
-                tx.commit()?;
-                bound.recheck()?;
-                return Ok(existing);
-            }
+        if revision && let Some(existing) = self.equivalent(&tx, &input)? {
+            career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)?;
+            tx.commit()?;
+            bound.recheck()?;
+            return Ok(existing);
         }
         tx.execute("INSERT INTO history_drafts(operation,source_id,source_digest,mapping_digest,mapping,accepted) VALUES(?,?,?,?,?,?)", params![input.operation_id,input.file_version_id,input.content_digest,input.mapping_digest,mapping,accepted])?;
         career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)?;
@@ -413,8 +411,28 @@ impl HistoryDraftStore {
         if !uuid(operation) {
             return Err(invalid());
         }
-        let row: Option<(Option<String>,Option<String>,Option<String>,Option<String>,Option<String>)> = db.query_row("SELECT CASE WHEN length(CAST(source_id AS BLOB))<=36 THEN source_id END,CASE WHEN length(CAST(source_digest AS BLOB))<=64 THEN source_digest END,CASE WHEN length(CAST(mapping_digest AS BLOB))<=64 THEN mapping_digest END,CASE WHEN length(CAST(mapping AS BLOB))<=131072 THEN mapping END,CASE WHEN length(CAST(accepted AS BLOB))<=262144 THEN accepted END FROM history_drafts WHERE operation=?", [operation], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
-        let Some((file_version_id, content_digest, mapping_digest, mapping, accepted)) = row else {
+        let row: Option<[Option<String>; 5]> = db
+            .query_row(
+                "SELECT CASE WHEN length(CAST(source_id AS BLOB))<=36 THEN source_id END,
+                    CASE WHEN length(CAST(source_digest AS BLOB))<=64 THEN source_digest END,
+                    CASE WHEN length(CAST(mapping_digest AS BLOB))<=64 THEN mapping_digest END,
+                    CASE WHEN length(CAST(mapping AS BLOB))<=131072 THEN mapping END,
+                    CASE WHEN length(CAST(accepted AS BLOB))<=262144 THEN accepted END
+             FROM history_drafts WHERE operation=?",
+                [operation],
+                |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?]),
+            )
+            .optional()?;
+        let Some(
+            [
+                file_version_id,
+                content_digest,
+                mapping_digest,
+                mapping,
+                accepted,
+            ],
+        ) = row
+        else {
             return Ok(None);
         };
         let input = HistoryDraftInput {

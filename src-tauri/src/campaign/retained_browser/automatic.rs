@@ -306,7 +306,7 @@ pub fn admit(root: &Path, input: Start) -> Result<Admission> {
             && receipt.reference == input.reference
             && receipt.kind == AUTO_KIND
         {
-            Ok(Admission::Existing(receipt))
+            Ok(Admission::Existing(Box::new(receipt)))
         } else {
             Err(Error::RequestConflict)
         };

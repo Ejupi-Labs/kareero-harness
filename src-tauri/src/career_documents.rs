@@ -22,6 +22,7 @@ const DOCUMENT_LIMIT: usize = 16 * 1024 * 1024;
 const TEXT_LIMIT: usize = 256 * 1024;
 const MEMBER_LIMIT: usize = 32;
 const TOTAL_MEMBER_LIMIT: usize = 64 * 1024 * 1024;
+type HistorySourceRow = (Option<String>, Option<String>, u32, Vec<u8>);
 type StoredRow = (
     String,
     String,
@@ -595,7 +596,14 @@ impl DocumentStore {
             return Err(refused());
         }
         let bound = self.connection(false)?.ok_or_else(VacancyError::store)?;
-        let row: Option<(Option<String>, Option<String>, u32, Vec<u8>)> = bound.db.query_row("SELECT CASE WHEN length(CAST(filename AS BLOB))<=255 THEN filename END,CASE WHEN length(CAST(digest AS BLOB))<=64 THEN digest END,byte_length,bytes FROM document_versions WHERE version_id=? AND format='history_json' AND interpretation='history' AND length(bytes)<=?", params![file_version_id, 1024u32 * 1024], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
+        let row: Option<HistorySourceRow> = bound.db.query_row(
+            "SELECT CASE WHEN length(CAST(filename AS BLOB))<=255 THEN filename END,
+                    CASE WHEN length(CAST(digest AS BLOB))<=64 THEN digest END,
+                    byte_length,bytes FROM document_versions
+             WHERE version_id=? AND format='history_json' AND interpretation='history' AND length(bytes)<=?",
+            params![file_version_id, 1024u32 * 1024],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        ).optional()?;
         let (filename, stored_digest, length, bytes) = row.ok_or_else(conflict)?;
         let filename = filename.ok_or_else(conflict)?;
         let stored_digest = stored_digest.ok_or_else(conflict)?;

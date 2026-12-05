@@ -162,7 +162,7 @@ pub(crate) enum Input {
         version: u8,
         goal_id: Uuid,
         request_id: String,
-        draft: Draft,
+        draft: Box<Draft>,
     },
     Authorize {
         version: u8,
@@ -405,7 +405,7 @@ fn mutate(
         Input::Review {
             request_id, draft, ..
         } => {
-            let reviewed = resolve(root, goal, &request_id, draft, mail, at)?;
+            let reviewed = resolve(root, goal, &request_id, *draft, mail, at)?;
             Ok(
                 json!({"version":1,"status":"review","reviewDigest":digest(&reviewed)?,"review":reviewed}),
             )

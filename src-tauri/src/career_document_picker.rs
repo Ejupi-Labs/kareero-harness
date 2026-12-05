@@ -415,7 +415,9 @@ mod tests {
     #[test]
     fn empty_profile_cancel_and_explicit_import_keep_exact_snapshots_after_reopen() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("profile");
+        let writer_root = std::env::var_os("KAREERO_SYNTHETIC_DOCUMENT_WRITE_ROOT");
+        let workspace = writer_root.as_deref().map(Path::new).unwrap_or(dir.path());
+        let root = workspace.join("profile");
         let owner = SelectionOwner::default();
         let generation = owner.begin().unwrap();
         assert!(owner.begin().is_err());
@@ -425,7 +427,7 @@ mod tests {
         ));
         assert!(!root.exists());
         let pdf = b"%PDF-1.7\nSynthetic source";
-        let source = dir.path().join("original.pdf");
+        let source = workspace.join("original.pdf");
         fs::write(&source, pdf).unwrap();
         let view = match owner.accept_path(&root, owner.begin().unwrap(), Some(&source)) {
             Choice::Inspected { document } => document,
@@ -454,7 +456,7 @@ mod tests {
             .write_all(b"<document>synthetic</document>")
             .unwrap();
         let docx = archive.finish().unwrap().into_inner();
-        let path = dir.path().join("original.docx");
+        let path = workspace.join("original.docx");
         fs::write(&path, &docx).unwrap();
         let view = match owner.accept_path(&root, owner.begin().unwrap(), Some(&path)) {
             Choice::Inspected { document } => document,
@@ -468,6 +470,113 @@ mod tests {
         assert_eq!(members[0].bytes, pdf);
         assert_eq!(members[1].bytes, docx);
         assert_eq!(reopened.list_documents(None).unwrap().documents.len(), 2);
+        if writer_root.is_some() {
+            let receipt = serde_json::json!({"pdfId":saved.file_version_id,"pdfDigest":saved.content_digest,"docxId":second.file_version_id,"docxDigest":second.content_digest});
+            fs::write(
+                workspace.join("synthetic-receipt.json"),
+                serde_json::to_vec(&receipt).unwrap(),
+            )
+            .unwrap();
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "career_document_picker::tests::cold_document_reader_child",
+                "--nocapture",
+            ])
+            .env("KAREERO_SYNTHETIC_DOCUMENT_ROOT", &root)
+            .env("KAREERO_SYNTHETIC_DOCUMENT_PDF_ID", &saved.file_version_id)
+            .env(
+                "KAREERO_SYNTHETIC_DOCUMENT_PDF_DIGEST",
+                &saved.content_digest,
+            )
+            .env(
+                "KAREERO_SYNTHETIC_DOCUMENT_DOCX_ID",
+                &second.file_version_id,
+            )
+            .env(
+                "KAREERO_SYNTHETIC_DOCUMENT_DOCX_DIGEST",
+                &second.content_digest,
+            )
+            .env("KAREERO_SYNTHETIC_DOCUMENT_DOCX_SOURCE", &path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+    #[test]
+    fn exact_document_bytes_survive_writer_exit_and_read_only_cold_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let writer = std::process::Command::new(&exe)
+            .args(["--exact", "career_document_picker::tests::empty_profile_cancel_and_explicit_import_keep_exact_snapshots_after_reopen", "--nocapture"])
+            .env("KAREERO_SYNTHETIC_DOCUMENT_WRITE_ROOT", dir.path())
+            .output().unwrap();
+        assert!(writer.status.success());
+        assert!(String::from_utf8_lossy(&writer.stdout).contains("1 passed"));
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.path().join("synthetic-receipt.json")).unwrap())
+                .unwrap();
+        let profile = dir.path().join("profile");
+        let database = profile.join("career-documents.sqlite3");
+        let before = fs::read(&database).unwrap();
+        let reader = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "career_document_picker::tests::cold_document_reader_child",
+                "--nocapture",
+            ])
+            .env("KAREERO_SYNTHETIC_DOCUMENT_ROOT", &profile)
+            .env(
+                "KAREERO_SYNTHETIC_DOCUMENT_PDF_ID",
+                receipt["pdfId"].as_str().unwrap(),
+            )
+            .env(
+                "KAREERO_SYNTHETIC_DOCUMENT_PDF_DIGEST",
+                receipt["pdfDigest"].as_str().unwrap(),
+            )
+            .env(
+                "KAREERO_SYNTHETIC_DOCUMENT_DOCX_ID",
+                receipt["docxId"].as_str().unwrap(),
+            )
+            .env(
+                "KAREERO_SYNTHETIC_DOCUMENT_DOCX_DIGEST",
+                receipt["docxDigest"].as_str().unwrap(),
+            )
+            .env(
+                "KAREERO_SYNTHETIC_DOCUMENT_DOCX_SOURCE",
+                dir.path().join("original.docx"),
+            )
+            .output()
+            .unwrap();
+        assert!(reader.status.success());
+        assert!(String::from_utf8_lossy(&reader.stdout).contains("1 passed"));
+        assert_eq!(fs::read(&database).unwrap(), before);
+    }
+    #[test]
+    fn cold_document_reader_child() {
+        let Some(root) = std::env::var_os("KAREERO_SYNTHETIC_DOCUMENT_ROOT") else {
+            return;
+        };
+        let pdf = DocumentMember {
+            file_version_id: std::env::var("KAREERO_SYNTHETIC_DOCUMENT_PDF_ID").unwrap(),
+            filename: "original.pdf".into(),
+            content_digest: std::env::var("KAREERO_SYNTHETIC_DOCUMENT_PDF_DIGEST").unwrap(),
+        };
+        let docx = DocumentMember {
+            file_version_id: std::env::var("KAREERO_SYNTHETIC_DOCUMENT_DOCX_ID").unwrap(),
+            filename: "original.docx".into(),
+            content_digest: std::env::var("KAREERO_SYNTHETIC_DOCUMENT_DOCX_DIGEST").unwrap(),
+        };
+        let members = DocumentStore::new(Path::new(&root))
+            .read_verified_members(&[pdf, docx])
+            .unwrap();
+        assert_eq!(members[0].bytes, b"%PDF-1.7\nSynthetic source");
+        assert_eq!(
+            members[1].bytes,
+            fs::read(std::env::var_os("KAREERO_SYNTHETIC_DOCUMENT_DOCX_SOURCE").unwrap()).unwrap()
+        );
     }
     #[test]
     fn abandoned_dialog_and_invalid_file_do_not_authorize_import() {

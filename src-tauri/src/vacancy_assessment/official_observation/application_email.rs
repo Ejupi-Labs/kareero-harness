@@ -139,13 +139,13 @@ fn visible_content(root: NodeRef<'_>) -> Option<(String, Vec<String>)> {
                 return None;
             }
         } else {
-            if name == "a" {
-                if let Some(address) = node.attr("href").as_deref().and_then(mailto) {
-                    if links.len() >= 4 {
-                        return None;
-                    }
-                    links.push(address.to_owned());
+            if name == "a"
+                && let Some(address) = node.attr("href").as_deref().and_then(mailto)
+            {
+                if links.len() >= 4 {
+                    return None;
                 }
+                links.push(address.to_owned());
             }
             if name == "br" {
                 text.push(' ');

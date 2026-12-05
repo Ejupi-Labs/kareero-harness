@@ -477,19 +477,22 @@ pub(super) struct Attachment<'a> {
     rename_all_fields = "camelCase"
 )]
 enum AttachmentAction<'a> {
-    FileBegin {
+    #[serde(rename = "file_begin")]
+    Begin {
         transfer_id: Uuid,
         route: &'a Value,
         control_id: &'a str,
         witness: &'a str,
         file: &'a Value,
     },
-    FileChunk {
+    #[serde(rename = "file_chunk")]
+    Chunk {
         transfer_id: Uuid,
         offset: usize,
         data: &'a str,
     },
-    FileFinish {
+    #[serde(rename = "file_finish")]
+    Finish {
         transfer_id: Uuid,
     },
 }
@@ -514,7 +517,7 @@ fn transfer_attachment(
     }
 
     let transfer_id = Uuid::new_v4();
-    let begin = send(AttachmentAction::FileBegin {
+    let begin = send(AttachmentAction::Begin {
         transfer_id,
         route,
         control_id,
@@ -527,7 +530,7 @@ fn transfer_attachment(
     let mut offset = 0;
     for chunk in bytes.chunks(CHUNK_BYTES) {
         let data = Zeroizing::new(STANDARD.encode(chunk));
-        let received = send(AttachmentAction::FileChunk {
+        let received = send(AttachmentAction::Chunk {
             transfer_id,
             offset,
             data: data.as_str(),
@@ -537,7 +540,7 @@ fn transfer_attachment(
             return Err(io::ErrorKind::PermissionDenied.into());
         }
     }
-    if send(AttachmentAction::FileFinish { transfer_id })?
+    if send(AttachmentAction::Finish { transfer_id })?
         != json!({"outcome":"placement_attempted"})
     {
         return Err(io::ErrorKind::PermissionDenied.into());
@@ -698,33 +701,6 @@ impl<'a> Client<'a> {
         result
     }
 
-    pub(super) fn submit_with_admission(
-        &mut self,
-        route: &Value,
-        command: Value,
-        confirmation_url: &str,
-        deadline: i64,
-        admit: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
-    ) -> io::Result<io::Result<Value>> {
-        let deadline = Deadline::new(deadline, COMMAND_MS)?;
-        deadline.check()?;
-        self.binding.deadline.check()?;
-        if !self.healthy
-            || route["intent"] != "submit"
-            || command["kind"] != "submit"
-            || !on_origin(confirmation_url, self.origin)
-        {
-            return Err(invalid());
-        }
-        let action = json!({
-            "kind":"form", "route":route, "command":command, "confirmationUrl":confirmation_url
-        });
-        once_admitted(admit, || {
-            deadline.check()?;
-            self.command(action, Uuid::new_v4(), deadline.utc)
-        })
-    }
-
     pub(super) fn receipt(
         &mut self,
         url: &str,
@@ -761,6 +737,7 @@ impl<'a> Client<'a> {
     }
 }
 
+#[cfg(test)]
 fn once_admitted<T>(
     admit: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<()>,
     activate: impl FnOnce() -> io::Result<T>,

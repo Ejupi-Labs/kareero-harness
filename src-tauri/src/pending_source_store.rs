@@ -126,7 +126,7 @@ fn connection(dir: &Path, create: bool) -> Result<Option<Connection>, VacancyErr
 #[derive(Debug)]
 pub enum Existing {
     Missing,
-    Active(PendingSource),
+    Active(Box<PendingSource>),
     Removed,
     Rejected,
 }
@@ -168,7 +168,7 @@ fn read_row(
             if digest != format!("{:x}", Sha256::digest(record.as_bytes())) {
                 return Err(VacancyError::store());
             }
-            let parsed: PendingSource =
+            let parsed: Box<PendingSource> =
                 serde_json::from_str(record).map_err(|_| VacancyError::store())?;
             validate(&parsed, goal, key, operation, tuple_hash)?;
             Existing::Active(parsed)
@@ -235,7 +235,7 @@ pub fn operation(
 pub fn outcome(value: Existing) -> Result<Option<PendingSource>, VacancyError> {
     match value {
         Existing::Missing => Ok(None),
-        Existing::Active(row) => Ok(Some(row)),
+        Existing::Active(row) => Ok(Some(*row)),
         Existing::Removed => Err(VacancyError::new("source_removed")),
         Existing::Rejected => Err(VacancyError::new("source_already_kept")),
     }
@@ -325,7 +325,7 @@ pub fn list(dir: &Path, goal: &str) -> Result<Vec<PendingSource>, VacancyError> 
             return Err(VacancyError::store());
         }
         if let (_, _, _, Existing::Active(item)) = read_row(row, goal)? {
-            result.push(item)
+            result.push(*item)
         }
     }
     Ok(result)
@@ -343,7 +343,7 @@ pub fn get(dir: &Path, goal: &str, key: &str) -> Result<Option<PendingSource>, V
         return Ok(None);
     };
     match read_row(row, goal)?.3 {
-        Existing::Active(item) => Ok(Some(item)),
+        Existing::Active(item) => Ok(Some(*item)),
         Existing::Removed | Existing::Rejected => Ok(None),
         Existing::Missing => Err(VacancyError::store()),
     }

@@ -119,12 +119,15 @@ impl Dispatch {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
 enum Kind {
-    CredentialPreflight,
-    CredentialReady,
-    CredentialFill,
-    CredentialResult,
+    #[serde(rename = "credential_preflight")]
+    Preflight,
+    #[serde(rename = "credential_ready")]
+    Ready,
+    #[serde(rename = "credential_fill")]
+    Fill,
+    #[serde(rename = "credential_result")]
+    Result,
 }
 
 #[derive(Serialize)]
@@ -147,7 +150,7 @@ pub struct Preflight<'a> {
 impl<'a> Preflight<'a> {
     pub(super) fn new(dispatch: &'a Dispatch, attempt_ref: &'a str) -> Self {
         Self {
-            kind: Kind::CredentialPreflight,
+            kind: Kind::Preflight,
             session_id: &dispatch.form.session.session_id,
             grant_revision: dispatch.form.session.grant_revision,
             seq: dispatch.seq,
@@ -175,7 +178,7 @@ pub struct ReadyFrame {
 
 impl ReadyFrame {
     pub(super) fn checked_ref(&self, dispatch: &Dispatch) -> Result<&str> {
-        if self.kind != Kind::CredentialReady
+        if self.kind != Kind::Ready
             || self.session_id != dispatch.form.session.session_id
             || self.seq != dispatch.seq
             || self.action_id != dispatch.action_id
@@ -241,7 +244,7 @@ impl<'a> CredentialFrame<'a> {
         let invalid = || io::Error::from(io::ErrorKind::InvalidData);
         validate_secret(self.secret).map_err(|_| invalid())?;
         let wire = Wire {
-            kind: Kind::CredentialFill,
+            kind: Kind::Fill,
             session_id: &self.dispatch.form.session.session_id,
             grant_revision: self.dispatch.form.session.grant_revision,
             seq: self.dispatch.seq + 1,
@@ -300,7 +303,7 @@ impl FillResult {
         &self,
         dispatch: &Dispatch,
     ) -> Result<(FillOutcome, Option<FillRefusal>)> {
-        if self.kind != Kind::CredentialResult
+        if self.kind != Kind::Result
             || self.session_id != dispatch.form.session.session_id
             || self.seq != dispatch.seq + 1
             || self.action_id != dispatch.action_id

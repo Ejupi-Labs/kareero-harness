@@ -242,7 +242,7 @@ pub fn status(root: &Path, input: StatusInput) -> Result<Value> {
 
 pub enum Admission {
     Ready(Box<Lease>),
-    Existing(Receipt),
+    Existing(Box<Receipt>),
 }
 
 #[derive(Clone, Copy)]
@@ -313,7 +313,7 @@ pub fn admit(root: &Path, input: StartInput) -> Result<Admission> {
             && receipt.reference == scope
             && receipt.kind == KIND
         {
-            Ok(Admission::Existing(receipt))
+            Ok(Admission::Existing(Box::new(receipt)))
         } else {
             Err(Error::RequestConflict)
         };

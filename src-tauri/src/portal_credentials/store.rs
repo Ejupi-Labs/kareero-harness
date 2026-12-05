@@ -28,78 +28,6 @@ pub struct Entry {
     pub removed: bool,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_version_one_catalog_upgrades_without_rewriting_existing_credentials() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("portal-credentials");
-        fs::create_dir(&root).unwrap();
-        let leaf = root.join(DATABASE);
-        new_file(&leaf).unwrap();
-        let database = Connection::open(leaf).unwrap();
-        database
-            .execute_batch(
-                "CREATE TABLE credentials(
-                 id TEXT PRIMARY KEY, origin TEXT NOT NULL, realm TEXT NOT NULL,
-                 account TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(origin, realm, account)
-             );
-             CREATE TABLE taken_mutations(id TEXT PRIMARY KEY);
-             PRAGMA user_version=1;",
-            )
-            .unwrap();
-        let row = Entry {
-            id: fresh(),
-            identity: Identity {
-                origin: "https://careers.example.test".into(),
-                realm: Realm::Single,
-                account: "Candidate".into(),
-            },
-            revision: 3,
-            enabled: true,
-            policy: Policy::uniform(Decision::Manual),
-            registration: RegistrationStatus::None,
-            attempt_ref: None,
-            slot: Some(fresh()),
-            pending_slot: None,
-            retired_slot: None,
-            removed: false,
-        };
-        let encoded = serde_json::to_string(&row).unwrap();
-        database
-            .execute(
-                "INSERT INTO credentials VALUES (?1,?2,?3,?4,?5)",
-                params![
-                    row.id,
-                    row.identity.origin,
-                    row.identity.realm.key(),
-                    row.identity.account,
-                    encoded
-                ],
-            )
-            .unwrap();
-        drop(database);
-        let original = Store::open(temp.path(), false).unwrap().unwrap();
-        assert_eq!(original.version, 1);
-        assert_eq!(original.by_id(&row.id).unwrap().unwrap().slot, row.slot);
-        drop(original);
-        let migrated = Store::open(temp.path(), true).unwrap().unwrap();
-        assert_eq!(migrated.version, 2);
-        let retained: String = migrated
-            .database
-            .query_row(
-                "SELECT body FROM credentials WHERE id=?1",
-                [&row.id],
-                |entry| entry.get(0),
-            )
-            .unwrap();
-        assert_eq!(retained, encoded);
-        assert!(migrated.attempt(&fresh()).unwrap().is_none());
-    }
-}
-
 impl Entry {
     pub fn public(&self, status: LocalStatus) -> Credential {
         Credential {
@@ -588,5 +516,77 @@ impl Store {
         tx.execute("DELETE FROM credentials WHERE id=?1", [reference])?;
         tx.commit()?;
         self.recheck()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_one_catalog_upgrades_without_rewriting_existing_credentials() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("portal-credentials");
+        fs::create_dir(&root).unwrap();
+        let leaf = root.join(DATABASE);
+        new_file(&leaf).unwrap();
+        let database = Connection::open(leaf).unwrap();
+        database
+            .execute_batch(
+                "CREATE TABLE credentials(
+                 id TEXT PRIMARY KEY, origin TEXT NOT NULL, realm TEXT NOT NULL,
+                 account TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(origin, realm, account)
+             );
+             CREATE TABLE taken_mutations(id TEXT PRIMARY KEY);
+             PRAGMA user_version=1;",
+            )
+            .unwrap();
+        let row = Entry {
+            id: fresh(),
+            identity: Identity {
+                origin: "https://careers.example.test".into(),
+                realm: Realm::Single,
+                account: "Candidate".into(),
+            },
+            revision: 3,
+            enabled: true,
+            policy: Policy::uniform(Decision::Manual),
+            registration: RegistrationStatus::None,
+            attempt_ref: None,
+            slot: Some(fresh()),
+            pending_slot: None,
+            retired_slot: None,
+            removed: false,
+        };
+        let encoded = serde_json::to_string(&row).unwrap();
+        database
+            .execute(
+                "INSERT INTO credentials VALUES (?1,?2,?3,?4,?5)",
+                params![
+                    row.id,
+                    row.identity.origin,
+                    row.identity.realm.key(),
+                    row.identity.account,
+                    encoded
+                ],
+            )
+            .unwrap();
+        drop(database);
+        let original = Store::open(temp.path(), false).unwrap().unwrap();
+        assert_eq!(original.version, 1);
+        assert_eq!(original.by_id(&row.id).unwrap().unwrap().slot, row.slot);
+        drop(original);
+        let migrated = Store::open(temp.path(), true).unwrap().unwrap();
+        assert_eq!(migrated.version, 2);
+        let retained: String = migrated
+            .database
+            .query_row(
+                "SELECT body FROM credentials WHERE id=?1",
+                [&row.id],
+                |entry| entry.get(0),
+            )
+            .unwrap();
+        assert_eq!(retained, encoded);
+        assert!(migrated.attempt(&fresh()).unwrap().is_none());
     }
 }
