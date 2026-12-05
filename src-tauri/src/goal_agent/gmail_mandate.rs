@@ -5,7 +5,7 @@ use super::{
     types::{AgentError, Result, new_id, text, unavailable, uuid},
 };
 use crate::{
-    campaign::gmail_candidates::{self, Class},
+    campaign::gmail_candidates::{self, Class, InstructionPolicy, ObservedInstruction},
     career_documents::{DocumentMember, DocumentStore},
     goal_store::GoalStore,
     profile_facts::ProfileFact,
@@ -80,6 +80,8 @@ pub(crate) struct Draft {
     account_generation: String,
     tenant: String,
     mailbox: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instruction_assessment_id: Option<Uuid>,
     subject: String,
     body: String,
     document: Original,
@@ -94,11 +96,23 @@ struct ClassReview {
     id: String,
     draft: Draft,
     class: Class,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instruction: Option<ObservedInstruction>,
     account_label: String,
     sender_key: String,
     document_bytes: usize,
     confirmed_facts: Vec<ProfileFact>,
     confirm_until: i64,
+}
+
+impl ClassReview {
+    fn instruction_policy(&self) -> InstructionPolicy<'_> {
+        InstructionPolicy {
+            tenant: &self.draft.tenant,
+            mailbox: &self.draft.mailbox,
+            observed: self.instruction.as_ref(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -251,6 +265,17 @@ fn resolve(
     if draft.expires_at > class.expires_at {
         return Err(AgentError::new("mandate_outlasts_campaign"));
     }
+    let instruction = draft
+        .instruction_assessment_id
+        .map(|id| {
+            let example = gmail_candidates::example(root, &class, id, at)
+                .map_err(|_| AgentError::new("instruction_changed"))?;
+            if example.tenant != draft.tenant || example.mailbox != draft.mailbox {
+                return Err(AgentError::new("instruction_changed"));
+            }
+            Ok(example)
+        })
+        .transpose()?;
     let facts = crate::profile_fact_store::ProfileFactStore::new(root)
         .list()
         .map_err(|_| unavailable())?;
@@ -289,6 +314,7 @@ fn resolve(
         id: id.into(),
         draft,
         class,
+        instruction,
         account_label: account.label,
         sender_key: account.sender_key,
         document_bytes,
@@ -360,7 +386,11 @@ fn list(root: &Path, goal: Uuid, at: i64) -> Result<Value> {
             Ok(out)
         })?
         .unwrap_or_default();
-    Ok(json!({"version":1,"status":"listed","campaigns":classes,"mandates":rows}))
+    let instructions =
+        gmail_candidates::examples(root, goal, &classes, at).map_err(|_| unavailable())?;
+    Ok(
+        json!({"version":1,"status":"listed","campaigns":classes,"instructions":instructions,"mandates":rows}),
+    )
 }
 
 fn mutate(

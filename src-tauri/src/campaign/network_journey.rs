@@ -80,7 +80,7 @@ fn submit() {
             "version":1,"requestId":Uuid::new_v4(),"campaignId":campaign,"expectedRevision":0,
             "goalId":goal,"connectionId":receiver.provider.id,"connectionGeneration":receiver.provider.generation,
             "query":"part-time bakery","allowedDomains":["boards.greenhouse.io"],"maxCandidates":1,"intervalMinutes":15,
-            "maxRuns":1,"expiresAt":now()+3600,"matching":{
+            "maxRuns":1,"expiresAt":now()+3600,"sourcePolicy":"official_boards_v1","matching":{
                 "criteria":[{"key":"hours","label":"Weekly hours","mode":"required","rule":{"kind":"offer",
                     "phrases":[{"kind":"capture","prefix":"Weekly hours: ","suffix":""}],"accepted":"18 to 22 hours",
                     "values":{"kind":"number","unit":"hours","rangeSeparator":" to "}}}],"selectedFacts":[],
@@ -99,13 +99,34 @@ fn submit() {
         assert_eq!(authorization["status"], "authorized");
         let run = invoke(&root, &receiver, "run-due", json!({"version":1})).await;
         let operation = &run["operationId"];
-        let verified = invoke(&root,&receiver,"verify-lead",json!({"version":1,"campaignId":campaign,
-            "operationId":operation,"sourceUrl":SOURCE,"allowedHosts":["boards.greenhouse.io","boards-api.greenhouse.io"]})).await;
-        assert_eq!(verified["status"], "verified", "{verified}");
-        let assessment = Uuid::new_v4();
-        let decision = invoke(&root,&receiver,"assess",json!({"version":1,"requestId":assessment,"campaignId":campaign,
-            "expectedRevision":1,"operationId":operation,"verificationId":verified["verificationId"]})).await;
-        assert_eq!(decision["assessment"]["status"], "eligible");
+        let scope =
+            json!({"version":1,"campaignId":campaign,"expectedRevision":1,"operationId":operation});
+        let status_request = json!({"goalId":goal,"request":scope});
+        let mut state = invoke(&root, &receiver, "candidate-status", status_request.clone()).await;
+        assert_eq!(state["authorized"], true, "{state}");
+        for _ in 0..8 {
+            if state["status"] != "progressed" {
+                break;
+            }
+            let mut action = scope.clone();
+            action["reviewDigest"] = state["reviewDigest"].clone();
+            state = invoke(
+                &root,
+                &receiver,
+                "advance-candidates",
+                json!({"goalId":goal,"request":action}),
+            )
+            .await;
+        }
+        assert_eq!(state["status"], "shortlisted", "{state}");
+        assert_eq!(state["candidates"][0]["sourceUrl"], SOURCE);
+        assert_eq!(
+            invoke(&root, &receiver, "candidate-status", status_request).await["shortlist"],
+            state["shortlist"]
+        );
+        let assessment: Uuid =
+            serde_json::from_value(state["candidates"][0]["assessmentId"].clone()).unwrap();
+        assert_eq!(state["shortlist"], json!([assessment]));
         let picker = |input: Value| {
             packet_picker::execute(&root, stored(&input.to_string()).unwrap(), now()).unwrap()
         };

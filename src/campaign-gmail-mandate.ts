@@ -8,14 +8,18 @@ type CampaignClass = {
   goalId: string; campaignId: string; revision: number; query: string; expiresAt: number;
   matching: { criteria: Criterion[]; coverage: object; unknownEvidence?: 'ask' | 'skip' };
 };
+type ObservedInstruction = {
+  assessmentId: string; campaignId: string; verificationId: string; proofDigest: string;
+  heading: string; excerpt: string; title: string; postingId: string; mailbox: string; tenant: string;
+};
 type Draft = {
   campaignId: string; campaignRevision: number; accountId: string; accountGeneration: string;
-  tenant: string; mailbox: string; subject: string; body: string;
+  tenant: string; mailbox: string; instructionAssessmentId?: string; subject: string; body: string;
   document: Pick<SavedDocument, 'fileVersionId' | 'filename' | 'contentDigest'>;
   intervalMinutes: number; maxAttempts: number; expiresAt: number;
 };
 type Review = {
-  id: string; draft: Draft; class: CampaignClass; accountLabel: string; documentBytes: number;
+  id: string; draft: Draft; class: CampaignClass; instruction?: ObservedInstruction; accountLabel: string; documentBytes: number;
   confirmedFacts: Array<{ contribution: string; source: string; revision: string }>;
   confirmUntil: number;
 };
@@ -24,7 +28,7 @@ type Mandate = {
   id: string; revision: number; status: string; review: Review; used: number; nextAt: number;
   lastCheck?: { reason?: string }; attempts: Attempt[];
 };
-type List = { status: 'listed'; campaigns: CampaignClass[]; mandates: Mandate[] };
+type List = { status: 'listed'; campaigns: CampaignClass[]; instructions?: ObservedInstruction[]; mandates: Mandate[] };
 type ReviewReply = { status: 'review'; reviewDigest: string; review: Review };
 type Options = { goal: Goal; readChoices: ReadAgentChoices; makeId: () => string; back: () => void; call?: Invoke };
 
@@ -37,6 +41,7 @@ const errors: Record<string, string> = {
   candidate_outside_class: 'The vacancy or its application instructions fell outside this approval.',
   duplicate_application: 'An earlier application already covers this publication.',
   application_history_requires_review: 'A matching history entry needs review.',
+  instruction_changed: 'The saved instruction or its publication changed. Choose a current example.',
   campaign_changed: 'The campaign or its criteria changed. Review the current campaign.',
   profile_facts_changed: 'A selected profile fact changed. Review the matching criteria again.',
   stale_packet: 'The selected original no longer matches. Choose its current version.',
@@ -150,7 +155,8 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       ['Sender', review.accountLabel],
       ['Recipient', draft.mailbox],
       ['Official source', `Greenhouse board ${draft.tenant}`],
-      ['Required application instruction', `To apply, email your CV to ${draft.mailbox}`],
+      ['Application section', review.instruction?.heading ?? 'How to apply'],
+      ['Required application instruction', review.instruction?.excerpt ?? `To apply, email your CV to ${draft.mailbox}`],
       ['Subject', draft.subject],
       ['Message', draft.body],
       ['CV original', `${draft.document.filename} · ${review.documentBytes} bytes`],
@@ -160,6 +166,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       ['Maximum attempts', String(draft.maxAttempts)],
       ['Expires', stamp(draft.expiresAt)],
     ]));
+    if (review.instruction) group.append(el('p', `Reviewed publication: ${review.instruction.title} · ${review.instruction.tenant}/${review.instruction.postingId}`));
     const criteria = el('ul');
     for (const criterion of approved.matching.criteria) {
       const item = el('li', [criterion.label, criterion.mode === 'required' ? 'Required' : 'Preferred', criterion.rule.accepted].filter(Boolean).join(' · '));
@@ -261,6 +268,28 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     const input = (type: string, value = '') => { const node = el('input'); node.type = type; node.required = true; node.value = value; return node; };
     const tenant = input('text', previous?.tenant); tenant.maxLength = 80;
     const mailbox = input('email', previous?.mailbox); mailbox.maxLength = 254;
+    const wording = el('select');
+    let examples: ObservedInstruction[] = [];
+    function applyWording() {
+      const example = examples.find(row => row.assessmentId === wording.value);
+      tenant.readOnly = !!example;
+      mailbox.readOnly = !!example;
+      if (example) { tenant.value = example.tenant; mailbox.value = example.mailbox; }
+    }
+    function loadWording(selected?: string) {
+      examples = (listing?.instructions ?? []).filter(row => row.campaignId === campaign.value);
+      const standard = el('option', '“How to apply” · “To apply, email your CV to …”');
+      standard.value = '';
+      wording.replaceChildren(standard);
+      for (const example of examples) {
+        const option = el('option', `${example.heading} · ${example.excerpt} (${example.title} · ${example.tenant}/${example.postingId})`);
+        option.value = example.assessmentId; wording.append(option);
+      }
+      wording.value = selected ?? '';
+      applyWording();
+    }
+    campaign.addEventListener('change', () => loadWording());
+    wording.addEventListener('change', applyWording);
     const subject = input('text', previous?.subject); subject.maxLength = 180;
     const body = el('textarea', previous?.body); body.required = true; body.maxLength = 4000; body.rows = 6;
     const interval = input('number', String(previous?.intervalMinutes ?? 60)); interval.min = '15'; interval.max = '1440';
@@ -278,6 +307,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       expiry.value = localDate(new Date(previous.expiresAt * 1000));
     }
     expiryLimit();
+    loadWording(previous?.instructionAssessmentId);
     const more = button('Load more saved documents', () => void perform(async () => {
       if (!nextBefore) return;
       const page = await getDocuments(nextBefore);
@@ -294,7 +324,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     document.setAttribute('aria-describedby', 'gmail-approval-cv-help');
     const cvHelp = el('p', 'Choose an original PDF or DOCX saved in Career documents.', 'supporting'); cvHelp.id = 'gmail-approval-cv-help';
     form.append(field('Campaign', campaign), field('Gmail account', account),
-      field('Greenhouse board', tenant), field('Published application email', mailbox),
+      field('Accepted application instruction', wording), field('Greenhouse board', tenant), field('Published application email', mailbox),
       field('Subject', subject), field('Message', body), field('CV original', document), cvHelp, more,
       field('Minimum minutes between attempts', interval), field('Maximum attempts', cap), field('Expires at', expiry));
     const submit = el('button', 'Review approval', 'button button-primary'); submit.type = 'submit';
@@ -309,7 +339,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         const expiresAt = Math.floor(new Date(expiry.value).getTime() / 1000);
         const draft: Draft = {
           campaignId: selected.campaignId, campaignRevision: selected.revision, accountId: sender.id, accountGeneration: sender.generation,
-          tenant: tenant.value.trim(), mailbox: mailbox.value.trim(), subject: subject.value.trim(), body: body.value.trim(),
+          tenant: tenant.value.trim(), mailbox: mailbox.value.trim(), ...(wording.value ? { instructionAssessmentId: wording.value } : {}), subject: subject.value.trim(), body: body.value.trim(),
           document: { fileVersionId: cv.fileVersionId, filename: cv.filename, contentDigest: cv.contentDigest },
           intervalMinutes: interval.valueAsNumber, maxAttempts: cap.valueAsNumber, expiresAt,
         };
@@ -317,6 +347,12 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         if (disposed) return;
         if (!object(result) || result.status !== 'review' || !knownReview(result.review) || typeof result.reviewDigest !== 'string'
           || result.review.class.goalId !== options.goal.id || result.review.class.campaignId !== draft.campaignId) throw new Error();
+        const requested = examples.find(row => row.assessmentId === draft.instructionAssessmentId);
+        if (result.review.draft.instructionAssessmentId !== draft.instructionAssessmentId
+          || result.review.instruction?.assessmentId !== draft.instructionAssessmentId
+          || (requested && (result.review.instruction?.proofDigest !== requested.proofDigest
+            || result.review.instruction.heading !== requested.heading || result.review.instruction.excerpt !== requested.excerpt
+            || result.review.instruction.tenant !== requested.tenant || result.review.instruction.mailbox !== requested.mailbox))) throw new Error();
         staged = result as ReviewReply; status.textContent = ''; showReview();
       });
     });

@@ -33,3 +33,28 @@ The tooling regression uses isolated temporary data and does not send anything:
 ```powershell
 python -B -m unittest discover -s tests/application-delivery -p test_installed_mail_acceptance.py -v
 ```
+
+## Installed Windows journey
+
+`installed-ui.ps1` operates the accessible controls of the ordinary Kareero window in an interactive disposable Windows account. Prepare the owner-controlled publication and receiving mailbox first. Run the normal installer and verify the desktop and CLI digests against the approved package. The driver requires a fresh standard Known Folder profile. It stops on the first missing control or evidence and writes the completed stages to the fresh evidence directory.
+
+The case file supplied at launch contains the expected desktop and CLI SHA-256 values as `desktopSha256` and `cliSha256`, the disposable account's `disposableUserSid`, ownership attestations `controlledPosting` and `controlledRecipient`, synthetic `goalTitle`, `aim`, `query`, discovery `model`, accepted `weeklyHours` (for example 18–22), and the title and organization prefix the picker shows in `pickerLabel`. Put `sourceUrl`, `sender`, `recipient`, `subject`, `body` and `documents` in the same file. Place the original synthetic PDF and DOCX in that directory in CV and letter order. The read-only helper resolves campaign/assessment/packet IDs from the actual outcome. Exact source, published mailbox and packet checks must pass before the delivery control is used.
+
+```powershell
+./tests/application-delivery/installed-ui.ps1 -InstalledRoot $installed -CaseFile $caseFile -Evidence $freshEvidence -Maildir $testMailbox -SendToOwnedReceiver
+```
+
+The driver pauses for the dedicated provider credentials and independently refreshed recipient mailbox. It selects the agreed original in the English Windows file chooser owned by the app process. It waits for the first process to exit before starting the same image again. Opening the window and protected credential setup require an interactive desktop. On revisions without a registered document picker the run ends at the original-document import stage. The ordinary installer and developer-only library tests have separate qualifications.
+
+To check the installed first launch and two-process local goal readback alone, pass `-FirstRunOnly` in a fresh disposable user. The minimal case fields are `disposableUserSid`, `desktopSha256`, `cliSha256`, `goalTitle` and `aim`. This stage requires neither providers nor a receipt mailbox. It records `qualification: first_launch`.
+
+## Development network journey
+
+Build only the native library tests, with the locked dependency graph and the normal host toolchain. Supply the executable Cargo identifies as the `kareero_lib` test artifact, including the .exe suffix on Windows.
+
+```powershell
+cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --lib --no-run --message-format=json
+python -B tests/application-delivery/run_campaign_network.py --binary $testExecutable --evidence $newLocalReceipt
+```
+
+The Python process creates fresh profiles and original documents, serves only its private IPv4 loopback endpoint, verifies every request and captures the actual MIME POST. Each ordinary native sequence and each cold check runs in a separate process. The negative address is rejected before the individual review, and a response lost after receipt leaves the attempt uncertain. Normal package installs, Google sign-in, a live provider tenant and the installed desktop are outside this development test.

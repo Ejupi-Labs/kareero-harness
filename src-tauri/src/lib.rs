@@ -10,6 +10,7 @@ mod campaign_document_packet;
 mod campaign_document_packet_commands;
 pub mod career_document_commands;
 mod career_document_db;
+mod career_document_picker;
 pub mod career_documents;
 pub mod career_history;
 pub mod career_history_drafts;
@@ -267,6 +268,7 @@ pub fn run() {
         .manage(portal_credentials::PreparationReviews::default())
         .manage(Arc::new(application_packet::PacketReviews::default()))
         .manage(Arc::new(campaign_document_packet::Reviews::default()))
+        .manage(Arc::new(career_document_picker::SelectionOwner::default()))
         .setup(|app| {
             schedule_commands::start(app)?;
             app.manage(Arc::new(SearchService::new(
@@ -300,6 +302,9 @@ pub fn run() {
             goal_agent::gmail_mandate::manage_goal_gmail_mandate,
             career_document_commands::list_career_documents,
             career_document_commands::check_career_document_import,
+            career_document_picker::choose_career_document,
+            career_document_picker::import_career_document,
+            career_document_picker::abandon_career_document_selection,
             career_document_commands::preview_career_history,
             career_document_commands::list_history_drafts,
             goal_agent::history::manage_history_draft,

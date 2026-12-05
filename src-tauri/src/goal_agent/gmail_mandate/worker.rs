@@ -123,8 +123,7 @@ impl Ready {
             root,
             class,
             self.assessment_id,
-            &draft.tenant,
-            &draft.mailbox,
+            review.instruction_policy(),
             self.mandate.authorized_at,
             at,
         )
@@ -356,8 +355,7 @@ async fn run(
         root,
         &review.class,
         ready.assessment_id,
-        &review.draft.tenant,
-        &review.draft.mailbox,
+        review.instruction_policy(),
         ready.mandate.authorized_at,
         at,
     )
@@ -470,6 +468,7 @@ pub(crate) mod tests {
         goal: Uuid,
         campaign: Uuid,
         at: i64,
+        instruction: Option<&ObservedInstruction>,
         retain_candidates: impl FnOnce() -> F,
     ) {
         let mail = SyntheticMail {
@@ -493,13 +492,32 @@ pub(crate) mod tests {
             |value: Value, when| execute(root, serde_json::from_value(value).unwrap(), &mail, when);
         assert!(next_ready(root, at).unwrap().is_none());
         let review_id = new_id();
-        let review = invoke(json!({"version":1,"action":"review","goalId":goal,"requestId":review_id,"draft":{
+        let mut input = json!({"version":1,"action":"review","goalId":goal,"requestId":review_id,"draft":{
             "campaignId":campaign,"campaignRevision":1,"accountId":mail.id,"accountGeneration":mail.generation,
             "tenant":"synthetic","mailbox":"applications@example.invalid","subject":"Bakery application",
             "body":"Please find my CV attached.","document":{"fileVersionId":original.file_version_id,
                 "filename":original.filename,"contentDigest":original.content_digest},
             "intervalMinutes":15,"maxAttempts":2,"expiresAt":at+3500
-        }}), at).unwrap();
+        }});
+        if let Some(selected) = instruction {
+            let list = invoke(json!({"version":1,"action":"list","goalId":goal}), at).unwrap();
+            assert!(
+                list["instructions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e == &json!(selected))
+            );
+            input["draft"]["instructionAssessmentId"] = json!(selected.assessment_id);
+            let mut wrong = input.clone();
+            wrong["requestId"] = json!(new_id());
+            wrong["draft"]["mailbox"] = json!("other@example.invalid");
+            assert_eq!(invoke(wrong, at).unwrap_err().code, "instruction_changed");
+        }
+        let review = invoke(input, at).unwrap();
+        if let Some(selected) = instruction {
+            assert_eq!(review["review"]["instruction"], json!(selected));
+        }
         assert!(next_ready(root, at).unwrap().is_none());
         let id = new_id();
         let authorization = json!({"version":1,"action":"authorize","goalId":goal,"requestId":id,
@@ -509,6 +527,15 @@ pub(crate) mod tests {
         assert_eq!(mail.messages.lock().unwrap().len(), 0);
         retain_candidates().await;
         let clock = || at + 10;
+        if instruction.is_some() {
+            let previous = next_ready(root, clock()).unwrap().unwrap();
+            assert_eq!(
+                run(root, &previous, &mail, clock, |claim| Some(claim()))
+                    .await
+                    .unwrap()["reason"],
+                "candidate_outside_class"
+            );
+        }
         let first = next_ready(root, clock()).unwrap().unwrap();
         let held = run(root, &first, &mail, clock, |claim| Some(claim()))
             .await

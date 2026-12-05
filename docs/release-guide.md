@@ -18,6 +18,19 @@ Close the app before upgrading or rolling back. The program and its user data ha
 2. Select a saved listing before assessing or drafting materials. For a live Swiss search, review the goal, source and search inputs before you authorize the request.
 3. For local role suggestions, use a compatible single-model llama.cpp server listening on `127.0.0.1`. Choose it from **Suggest role terms** for the goal, then review what will be sent to the model. Manual entry remains available.
 
+## Search and apply from a goal
+
+1. In **Career profile**, confirm the facts you want to use. Keep the CV or letter you intend to share in **Settings → Career documents**. Use **Settings → Connections** to select a discovery provider and, for email applications, connect a Gmail account.
+2. Open the saved goal and choose **Open agent session → Opportunities → Search online**. Enter search terms, an interval, an expiry and limits. Select **Assess vacancies against my criteria** to specify requirements, preferences, confirmed facts and what to do with missing information. Review the exact provider, query and spending limits before choosing **Authorize campaign**.
+3. Choose **Run due search**. To have Kareero check sources after each search, select **Automatically process supported official postings after each search** when setting up the campaign. You can also choose **Open retained candidates** after a search to review the listed sources and authorize their checks for that search. The source review shows which job boards Kareero can verify. The campaign shortlist shows each assessment with its evidence.
+4. On an eligible result, choose **Prepare application** and check the publication. Choose the documents and their roles, review the packet and select **Save this packet**. Reopening its review shows the exact saved versions. When a previous assessment was authorized only for evaluation, Kareero asks for a separate adoption decision before opening the packet.
+5. Choose **Review application channels**. For a supported published email destination, **Review with Gmail** opens the application's individual review. Check the recipient, account, text and attachments, then approve and send once. For a supported hosted Lever form on Windows with Chrome, follow the Companion setup and site-access prompts. Inspect the official form, review the entries and files, approve placement, then choose **Approve and submit once** when the form is ready.
+6. Reopen the same application to check its outcome. An accepted Gmail request has a provider message ID. A portal confirmation needs evidence from the portal. If the result is uncertain, use the status check for that attempt. Checking leaves the original attempt in place.
+
+**Delegating future applications.** From **Applications → Manage Gmail approvals** you can review a class of future applications for one campaign. The review identifies the board, published mailbox and supported application instruction, the sending account, CV, message, frequency, claim limit and expiry. Approving this class allows qualifying applications within those terms. Pause or revoke it in the same view. The individual review remains available for applications outside the class.
+
+**Running with the window closed.** In **Search online → Run settings** you can pause, resume or revoke the campaign. On Windows, allow background search for the campaign and review the separate **start at sign-in** setting for the installed worker. The controls show both the campaign's permission and the worker's state on this device.
+
 ## Connections
 
 Open **Settings → Connections** to see saved connections. A configured connection records your settings. The verification matrix lists the paths observed in testing. [Release support and verification](release-support.md)

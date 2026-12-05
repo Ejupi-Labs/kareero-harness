@@ -100,7 +100,7 @@ impl Receipt {
         self.state == State::Saved
             && self.binding.campaign_id == campaign_id
             && self.binding.assessment_id == assessment_id
-            && self.binding.selection.goal_id == goal_id.to_string()
+            && self.selection().goal_id == goal_id.to_string()
     }
 
     pub(crate) fn selection(&self) -> &Selection {

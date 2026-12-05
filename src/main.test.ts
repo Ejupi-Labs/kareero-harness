@@ -52,6 +52,7 @@ describe('Career documents navigation', () => {
     const call = vi.fn(async (command: string) => {
       if (command === 'list_career_documents') return { documents: [], nextBefore: null };
       if (command === 'list_history_drafts') return { drafts: [], nextBefore: null };
+      if (command === 'abandon_career_document_selection') return;
       throw new Error('Unexpected native call');
     });
     dispose = mountApp(root, { adapter: mocks().adapter, careerDocumentsInvoke: call, entrance: false }).dispose;
@@ -63,15 +64,18 @@ describe('Career documents navigation', () => {
     expect(document.activeElement?.textContent).toBe('Career documents');
     await flush();
     expect(root.textContent).toContain('Imported application history');
-    expect(root.querySelector('[data-document-focus="choose"]')).toBeNull();
+    expect(root.querySelector<HTMLButtonElement>('[data-document-focus="choose"]')?.disabled).toBe(false);
     root.querySelector<HTMLButtonElement>('[data-document-focus="back"]')!.click();
     expect(document.activeElement).toBe(byAction('open-career-documents'));
+    await flush();
     byAction('open-career-documents').click();
     await flush();
     byAction('today').click();
+    await flush();
     expect(root.textContent).not.toContain('Imported application history');
     expect(call.mock.calls.map(([command]) => command)).toEqual([
-      'list_career_documents', 'list_history_drafts', 'list_career_documents', 'list_history_drafts',
+      'list_career_documents', 'list_history_drafts', 'abandon_career_document_selection',
+      'list_career_documents', 'list_history_drafts', 'abandon_career_document_selection',
     ]);
   });
 

@@ -147,43 +147,148 @@ pub(crate) fn current(root: &Path, approved: &Class, at: i64) -> Result<()> {
     Ok(())
 }
 
-/// Check the retained class and all visible application text before adopting.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ObservedInstruction {
+    pub campaign_id: Uuid,
+    pub assessment_id: Uuid,
+    pub verification_id: Uuid,
+    pub posting_id: String,
+    pub title: String,
+    pub tenant: String,
+    pub mailbox: String,
+    pub proof_digest: String,
+    pub heading: String,
+    pub excerpt: String,
+}
+
+pub(crate) struct InstructionPolicy<'a> {
+    pub tenant: &'a str,
+    pub mailbox: &'a str,
+    pub observed: Option<&'a ObservedInstruction>,
+}
+
 pub(crate) fn check(
     root: &Path,
     approved: &Class,
     assessment_id: Uuid,
-    tenant: &str,
-    mailbox: &str,
+    policy: InstructionPolicy<'_>,
     authorized_at: i64,
     at: i64,
 ) -> Result<(Eligibility, OfficialObservation)> {
     let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
     let tx = db.transaction().map_err(database_error)?;
+    let (eligible, source, instruction) = qualified(
+        root,
+        &tx,
+        approved,
+        assessment_id,
+        at,
+        policy.observed.is_none(),
+    )?;
+    if source.observed_at < authorized_at
+        || instruction.tenant != policy.tenant
+        || instruction.mailbox != policy.mailbox
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    let approved_wording = match policy.observed {
+        Some(example) => {
+            example.tenant == instruction.tenant
+                && example.mailbox == instruction.mailbox
+                && example.campaign_id == instruction.campaign_id
+                && example.excerpt == instruction.excerpt
+                && example.heading == instruction.heading
+        }
+        None => {
+            instruction.heading == APPLICATION_HEADING
+                && instruction
+                    .excerpt
+                    .strip_suffix('.')
+                    .unwrap_or(&instruction.excerpt)
+                    == format!("To apply, email your CV to {}", policy.mailbox)
+        }
+    };
+    if !approved_wording {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok((eligible, source))
+}
+
+pub(crate) fn example(
+    root: &Path,
+    approved: &Class,
+    id: Uuid,
+    at: i64,
+) -> Result<ObservedInstruction> {
+    let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    Ok(qualified(root, &tx, approved, id, at, false)?.2)
+}
+
+pub(crate) fn examples(
+    root: &Path,
+    goal: Uuid,
+    classes: &[Class],
+    at: i64,
+) -> Result<Vec<ObservedInstruction>> {
+    let Some(mut db) = open(root, false)? else {
+        return Ok(Vec::new());
+    };
+    let tx = db.transaction().map_err(database_error)?;
+    let mut stmt = tx
+        .prepare(
+            "SELECT id,json_extract(receipt,'$.assessment.binding.campaignId') FROM requests
+          WHERE json_extract(receipt,'$.kind')='vacancy_assessment'
+            AND json_extract(receipt,'$.assessment.binding.goalId')=?1
+            AND json_extract(receipt,'$.assessment.status')='eligible'
+          ORDER BY rowid DESC LIMIT 64",
+        )
+        .map_err(database_error)?;
+    let rows = stmt
+        .query_map([goal.to_string()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(database_error)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, campaign) = row.map_err(database_error)?;
+        let campaign = Uuid::parse_str(&campaign).map_err(|_| Error::StoreUnavailable)?;
+        let id = Uuid::parse_str(&id).map_err(|_| Error::StoreUnavailable)?;
+        let Some(class) = classes.iter().find(|class| class.campaign_id == campaign) else {
+            continue;
+        };
+        match qualified(root, &tx, class, id, at, false) {
+            Ok((_, _, example)) => out.push(example),
+            Err(Error::ReviewUnavailable | Error::StaleRevision | Error::ConnectionUnavailable) => {
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(out)
+}
+
+fn qualified(
+    root: &Path,
+    tx: &Transaction<'_>,
+    approved: &Class,
+    assessment_id: Uuid,
+    at: i64,
+    allow_legacy: bool,
+) -> Result<(Eligibility, OfficialObservation, ObservedInstruction)> {
     let (eligible, source) =
-        matching::eligible_source(root, &tx, approved.campaign_id, assessment_id, at)?;
+        matching::eligible_source(root, tx, approved.campaign_id, assessment_id, at)?;
     if eligible.goal_id != approved.goal_id
         || eligible.interpretation_id.is_some()
         || eligible.selected_facts != approved.matching.selected_facts
         || source.identity.authority != "greenhouse"
-        || source.identity.tenant != tenant
         || !source.text_complete
-        || source.observed_at < authorized_at
         || source.observed_at > at
     {
         return Err(Error::ReviewUnavailable);
     }
-    let proof = source
-        .application_email
-        .as_ref()
-        .filter(|proof| proof.mailbox == mailbox)
-        .ok_or(Error::ReviewUnavailable)?;
-    let expected = format!("To apply, email your CV to {mailbox}");
-    if proof.excerpt.strip_suffix('.').unwrap_or(&proof.excerpt) != expected
-        || source.application_email_digest().is_none()
-    {
-        return Err(Error::ReviewUnavailable);
-    }
-    let recorded = matching::read_receipt(&tx, approved.campaign_id, assessment_id)?.assessment;
+    let recorded = matching::read_receipt(tx, approved.campaign_id, assessment_id)?.assessment;
     if recorded.binding.revision != approved.revision || recorded.plan != approved.matching {
         return Err(Error::ReviewUnavailable);
     }
@@ -211,28 +316,126 @@ pub(crate) fn check(
             }
         })
         .collect::<Vec<_>>();
-    if !covered_text(&source, &approved.matching, &cites) {
+    let proof = source
+        .application_email
+        .as_ref()
+        .ok_or(Error::ReviewUnavailable)?;
+    let line = proof
+        .cv_only_line(allow_legacy)
+        .ok_or(Error::ReviewUnavailable)?;
+    if allow_legacy && line != "To apply, email your CV to [contact omitted]" {
         return Err(Error::ReviewUnavailable);
     }
-    Ok((eligible, source))
+    let heading = covered_heading(&source, &approved.matching, &cites, &line)
+        .ok_or(Error::ReviewUnavailable)?;
+    let example = ObservedInstruction {
+        campaign_id: approved.campaign_id,
+        assessment_id,
+        verification_id: source.verification_id,
+        title: source.title.clone(),
+        posting_id: source.identity.posting_id.clone(),
+        tenant: source.identity.tenant.clone(),
+        mailbox: proof.mailbox.clone(),
+        proof_digest: source
+            .application_email_digest()
+            .ok_or(Error::ReviewUnavailable)?,
+        excerpt: proof.excerpt.clone(),
+        heading: heading.to_owned(),
+    };
+    Ok((eligible, source, example))
 }
 
-fn covered_text(
-    source: &OfficialObservation,
+// A matching rule may classify source prose as context. A request to an applicant still
+// needs its own review, even if the same sentence was allowed as matching context.
+fn other_application_request(line: &str) -> bool {
+    let line = line.to_lowercase();
+    line.contains('?')
+        || [
+            "cover letter",
+            "salary expectation",
+            "salary requirement",
+            "application form",
+            "lettera di presentazione",
+            "lettera motivazionale",
+            "aspettative salariali",
+            "lettre de motivation",
+            "prétentions salariales",
+            "motivationsschreiben",
+            "gehaltsvorstellung",
+        ]
+        .iter()
+        .any(|term| line.contains(term))
+        || line.split(|c: char| !c.is_alphabetic()).any(|word| {
+            matches!(
+                word,
+                "attach"
+                    | "enclose"
+                    | "submit"
+                    | "send"
+                    | "upload"
+                    | "answer"
+                    | "allega"
+                    | "allegare"
+                    | "invia"
+                    | "inviare"
+                    | "carica"
+                    | "rispondi"
+                    | "rispondere"
+                    | "joignez"
+                    | "joindre"
+                    | "envoyez"
+                    | "envoyer"
+                    | "répondez"
+                    | "répondre"
+                    | "senden"
+                    | "schicken"
+                    | "beifügen"
+                    | "beantworten"
+                    | "hochladen"
+            )
+        })
+}
+
+fn covered_heading<'a>(
+    source: &'a OfficialObservation,
     matching: &MatchingPlan,
     cites: &[crate::vacancy_assessment::official_observation::TextSpan],
-) -> bool {
+    instruction_line: &str,
+) -> Option<&'a str> {
     let mut offset = 0;
     let mut in_application = false;
-    let mut saw_heading = false;
+    let mut application_heading = None;
     let mut saw_instruction = false;
     for full in source.text.split_inclusive('\n') {
         let line = full.trim_end_matches('\n');
         let start = offset;
         offset += full.len();
         if source.heading_spans.iter().any(|span| span.start == start) {
-            if line == APPLICATION_HEADING && !saw_heading {
-                saw_heading = true;
+            let application_section = [
+                APPLICATION_HEADING,
+                "Application instructions",
+                "Apply by email",
+                "Come candidarsi",
+                "Candidatura",
+                "Modalità di candidatura",
+                "Your application",
+                "Application",
+                "Comment postuler",
+                "Candidature",
+                "Postuler",
+                "Bewerbung",
+                "So bewerben Sie sich",
+                "Ihre Bewerbung",
+            ]
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(line));
+            if application_section {
+                if application_heading.is_some()
+                    || matching.coverage.headings.iter().any(|h| h == line)
+                {
+                    return None;
+                }
+                application_heading = Some(line);
                 in_application = true;
             } else if matching
                 .coverage
@@ -242,25 +445,26 @@ fn covered_text(
             {
                 in_application = false;
             } else {
-                return false;
+                return None;
             }
         } else if in_application {
-            if saw_instruction || line != "To apply, email your CV to [contact omitted]" {
-                return false;
+            if saw_instruction || line != instruction_line {
+                return None;
             }
             saw_instruction = true;
-        } else if !matching
-            .coverage
-            .context_sentences
-            .iter()
-            .chain(&matching.coverage.no_requirements_sentences)
-            .any(|text| text == line)
-            && !cites
+        } else if other_application_request(line)
+            || !matching
+                .coverage
+                .context_sentences
                 .iter()
-                .any(|span| span.start == start && span.end == start + line.len())
+                .chain(&matching.coverage.no_requirements_sentences)
+                .any(|text| text == line)
+                && !cites
+                    .iter()
+                    .any(|span| span.start == start && span.end == start + line.len())
         {
-            return false;
+            return None;
         }
     }
-    saw_heading && saw_instruction
+    application_heading.filter(|_| saw_instruction)
 }

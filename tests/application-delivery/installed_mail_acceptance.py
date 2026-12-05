@@ -40,7 +40,7 @@ def read_bounded(path, maximum):
     return data
 
 
-def expected_case(path):
+def expected_case(path, originals=None):
     raw = read_bounded(path, 64 * 1024)
     case = json.loads(raw)
     for key in ("goalId", "campaignId", "assessmentId", "verificationId", "packetVersionId"):
@@ -56,7 +56,7 @@ def expected_case(path):
     require(len(set(names)) == len(names), "duplicate document")
     expected = []
     for name in names:
-        data = read_bounded(path.parent / name, MAX_MESSAGE)
+        data = read_bounded((originals or path.parent) / name, MAX_MESSAGE)
         expected.append({"name": name, "bytes": len(data), "sha256": digest(data)})
     return case, expected, digest(raw)
 
@@ -84,6 +84,7 @@ def native_snapshot(app, case, documents, stage):
     for key in ("recipient", "subject", "body"):
         require(review[key] == case[key], "review differs from expected case")
     require(review["attachments"] == documents, "reviewed documents differ from originals")
+    require(review["accountLabel"].casefold() == case["sender"].casefold(), "wrong reviewed sender")
     require(review["packetOperationId"] == case["packetVersionId"], "wrong packet")
     mail = review["campaignMail"]
     packet = mail["packet"]
@@ -145,8 +146,8 @@ def check_recipient(folder, case, documents, attempt):
     return digest(raw)
 
 
-def capture(stage, case_path, database, maildir, evidence):
-    case, docs, case_digest = expected_case(case_path)
+def capture(stage, case_path, database, maildir, evidence, originals=None):
+    case, docs, case_digest = expected_case(case_path, originals)
     app = read_application(database, case)
     native = native_snapshot(app, case, docs, stage)
     mail = check_recipient(maildir, case, docs, native["attemptId"])
@@ -170,9 +171,10 @@ def main():
     parser.add_argument("stage", choices=STAGES)
     for flag in ("case", "database", "maildir", "evidence"):
         parser.add_argument("--" + flag, type=Path, required=True)
+    parser.add_argument("--originals", type=Path, help="directory containing the agreed original documents")
     args = parser.parse_args()
     try:
-        capture(args.stage, args.case, args.database, args.maildir, args.evidence)
+        capture(args.stage, args.case, args.database, args.maildir, args.evidence, args.originals)
     except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error):
         print(f"INCOMPLETE: {args.stage} evidence did not match; no delivery action was taken.", file=sys.stderr)
         return 1

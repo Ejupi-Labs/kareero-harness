@@ -1,8 +1,36 @@
-use super::hidden_subtree;
+use super::{ProjectedText, hidden_subtree};
 use dom_query::{Document, NodeRef};
 use serde::{Deserialize, Serialize};
 
 const EXCERPT_LIMIT: usize = 512;
+
+const CV_PHRASES: &[&str] = &[
+    "email your cv",
+    "send your cv",
+    "send us your cv",
+    "email your resume",
+    "send your resume",
+    "email your résumé",
+    "send your résumé",
+    "invia il cv",
+    "inviare il cv",
+    "invia il curriculum",
+    "inviare il curriculum",
+    "envoyez votre cv",
+    "envoyer votre cv",
+    "senden sie ihren lebenslauf",
+    "schicken sie ihren lebenslauf",
+];
+const OTHER_PHRASES: &[&str] = &[
+    "apply by email",
+    "email your application",
+    "send your application",
+    "send your cv and cover letter",
+    "send your cv and a cover letter",
+    "candidati via email",
+    "invia la candidatura",
+    "inviare la candidatura",
+];
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -12,15 +40,48 @@ enum Kind {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum CvLayout {
+    Plain { line: String },
+    AdditionalSurface,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ApplicationEmail {
     pub(crate) mailbox: String,
     pub(crate) excerpt: String,
     element: u32,
     kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cv_layout: Option<CvLayout>,
 }
 
 impl ApplicationEmail {
+    pub(crate) fn cv_only_line(&self, allow_legacy: bool) -> Option<String> {
+        if !self.valid() {
+            return None;
+        }
+        let (phrase, written) = written_instruction(&self.excerpt).ok()??;
+        if written.as_deref() != Some(self.mailbox.as_str()) || !CV_PHRASES.contains(&phrase) {
+            return None;
+        }
+        match &self.cv_layout {
+            Some(CvLayout::Plain { line })
+                if !line.is_empty()
+                    && line.len() <= EXCERPT_LIMIT
+                    && !line.chars().any(char::is_control) =>
+            {
+                Some(line.clone())
+            }
+            None if allow_legacy => {
+                let (prefix, _) = self.excerpt.rsplit_once(' ')?;
+                Some(format!("{prefix} [contact omitted]"))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn valid(&self) -> bool {
         self.element > 0
             && mailbox(&self.mailbox).as_deref() == Some(self.mailbox.as_str())
@@ -96,30 +157,9 @@ fn visible_content(root: NodeRef<'_>) -> Option<(String, Vec<String>)> {
     (!text.is_empty() && text.len() <= EXCERPT_LIMIT).then_some((text, links))
 }
 
-fn instruction(excerpt: &str, links: &[String]) -> Result<Option<String>, ()> {
+fn written_instruction(excerpt: &str) -> Result<Option<(&'static str, Option<String>)>, ()> {
     let trimmed = excerpt.trim_end_matches('.');
     let lower = trimmed.to_lowercase();
-    let phrases = [
-        "apply by email",
-        "email your application",
-        "send your application",
-        "email your cv",
-        "send your cv",
-        "send your cv and cover letter",
-        "send your cv and a cover letter",
-        "send us your cv",
-        "email your resume",
-        "send your resume",
-        "email your résumé",
-        "send your résumé",
-        "candidati via email",
-        "invia la candidatura",
-        "inviare la candidatura",
-        "invia il cv",
-        "inviare il cv",
-        "invia il curriculum",
-        "inviare il curriculum",
-    ];
     let prefixes = [
         "to apply, please ",
         "to apply, ",
@@ -127,13 +167,18 @@ fn instruction(excerpt: &str, links: &[String]) -> Result<Option<String>, ()> {
         "per candidarti, ",
         "per candidarsi, ",
         "per candidarsi ",
+        "pour postuler, veuillez ",
+        "pour postuler, ",
+        "veuillez ",
+        "bitte ",
     ];
     let skip = prefixes
         .iter()
         .find(|prefix| lower.starts_with(**prefix))
         .map_or(0, |p| p.len());
-    let Some((phrase, tail)) = phrases
+    let Some((phrase, tail)) = CV_PHRASES
         .iter()
+        .chain(OTHER_PHRASES)
         .filter_map(|phrase| {
             lower[skip..]
                 .strip_prefix(*phrase)
@@ -149,6 +194,8 @@ fn instruction(excerpt: &str, links: &[String]) -> Result<Option<String>, ()> {
         let Some(separator) = [
             " to ",
             " via ",
+            " à ",
+            " an ",
             " a ",
             " all’indirizzo ",
             " all'indirizzo ",
@@ -162,6 +209,13 @@ fn instruction(excerpt: &str, links: &[String]) -> Result<Option<String>, ()> {
             .get(skip + phrase.len() + separator.len()..)
             .ok_or(())?;
         Some(mailbox(raw).ok_or(())?)
+    };
+    Ok(Some((*phrase, written)))
+}
+
+fn instruction(excerpt: &str, links: &[String]) -> Result<Option<String>, ()> {
+    let Some((_, written)) = written_instruction(excerpt)? else {
+        return Ok(None);
     };
     let [link] = links else {
         return if links.is_empty() {
@@ -216,11 +270,24 @@ pub(super) fn read(html: &str) -> Option<ApplicationEmail> {
     let mut stack = vec![document.root()];
     let mut element = 0u32;
     let mut selected: Option<ApplicationEmail> = None;
+    let mut extra_surface = false;
+    let mut links_seen = 0usize;
+    let mut instruction_links = 0usize;
     while let Some(node) = stack.pop() {
         let name = node.node_name();
         let name = name.as_deref().unwrap_or("");
+        if matches!(
+            name,
+            "form" | "input" | "button" | "select" | "textarea" | "iframe" | "object" | "embed"
+        ) || node.has_attr("contenteditable")
+        {
+            extra_surface = true;
+        }
         if hidden_subtree(name, node) {
             continue;
+        }
+        if name == "a" && node.has_attr("href") {
+            links_seen += 1;
         }
         element = element.checked_add(1)?;
         let block = instruction_block(node, name);
@@ -239,17 +306,27 @@ pub(super) fn read(html: &str) -> Option<ApplicationEmail> {
                     excerpt,
                     element,
                     kind,
+                    cv_layout: Some(CvLayout::Plain {
+                        line: ProjectedText::from_node(node).text,
+                    }),
                 };
                 if let Some(prior) = &selected {
+                    extra_surface = true;
                     if prior.mailbox != evidence.mailbox {
                         return None;
                     }
                 } else {
+                    instruction_links = links.len();
                     selected = Some(evidence);
                 }
             }
         }
         stack.extend(node.children_it(true));
+    }
+    if (extra_surface || links_seen != instruction_links)
+        && let Some(proof) = &mut selected
+    {
+        proof.cv_layout = Some(CvLayout::AdditionalSurface);
     }
     selected.filter(ApplicationEmail::valid)
 }
@@ -257,6 +334,52 @@ pub(super) fn read(html: &str) -> Option<ApplicationEmail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delegated_cv_instruction_accounts_for_omitted_controls_and_links() {
+        let written = "<p>Per candidarsi, inviare il CV a personale@example.invalid.</p>";
+        assert_eq!(
+            read(written).unwrap().cv_only_line(false).as_deref(),
+            Some("Per candidarsi, inviare il CV a [contact omitted]")
+        );
+        let linked = "<p>Please send your CV to <a href='mailto:hiring@example.invalid'>hiring@example.invalid</a>.</p>";
+        assert_eq!(
+            read(linked).unwrap().cv_only_line(false).as_deref(),
+            Some("Please send your CV to .")
+        );
+        for extra in [
+            "<input required>",
+            "<form></form>",
+            "<textarea></textarea>",
+            "<a href='/application'>Apply</a>",
+            "<a href='mailto:hiring@example.invalid'>Send answers</a>",
+            "<button></button>",
+        ] {
+            let proof = read(&format!("{written}{extra}")).unwrap();
+            assert!(proof.cv_only_line(false).is_none());
+            assert!(proof.cv_only_line(true).is_none());
+        }
+        for html in [
+            "<p>Pour postuler, veuillez envoyer votre CV à recrutement@example.invalid.</p>",
+            "<p>Bitte senden Sie Ihren Lebenslauf an stelle@example.invalid.</p>",
+        ] {
+            assert!(read(html).unwrap().cv_only_line(false).is_some());
+        }
+        let more =
+            read("<p>Send your CV and a cover letter to hiring@example.invalid.</p>").unwrap();
+        assert!(more.cv_only_line(false).is_none());
+        let mut legacy = serde_json::to_value(
+            read("<p>To apply, email your CV to hiring@example.invalid.</p>").unwrap(),
+        )
+        .unwrap();
+        legacy.as_object_mut().unwrap().remove("cvLayout");
+        let legacy: ApplicationEmail = serde_json::from_value(legacy).unwrap();
+        assert!(legacy.cv_only_line(false).is_none());
+        assert_eq!(
+            legacy.cv_only_line(true).as_deref(),
+            Some("To apply, email your CV to [contact omitted]")
+        );
+    }
 
     #[test]
     fn application_email_requires_an_explicit_attributed_instruction() {

@@ -18,7 +18,7 @@ export type SavedDocument = Omit<InspectedDocument, 'token' | 'text' | 'format' 
 export type ImportRequest = { token: string; contentDigest: string; interpretation: DocumentInterpretation; parentVersionId: string | null; operationId: string };
 export type DocumentService = {
   list(before: string | null): Promise<{ outcome: 'available'; documents: SavedDocument[]; nextBefore: string | null } | { outcome: 'unavailable' }>;
-  choose(): Promise<{ outcome: 'inspected'; document: InspectedDocument } | { outcome: 'cancelled' | 'unsupported' | 'unavailable' }>;
+  choose(): Promise<{ outcome: 'inspected'; document: InspectedDocument } | { outcome: 'cancelled' | 'cancelled_or_unavailable' | 'unsupported' | 'unavailable' }>;
   import(request: ImportRequest): Promise<{ outcome: 'saved'; document: SavedDocument } | { outcome: 'unavailable' | 'conflict' }>;
   checkImport(request: ImportRequest): Promise<{ outcome: 'saved'; document: SavedDocument } | { outcome: 'absent' | 'pending' | 'unavailable' | 'conflict' }>;
 };
@@ -119,6 +119,7 @@ export function createCareerDocuments(options: Options) {
   }
   async function choose() {
     if (choosing || pending || disposed) return;
+    selected = null; saved = null; parentVersionId = null; message = '';
     choosing = true; const current = ++epoch; render();
     let response: Awaited<ReturnType<DocumentService['choose']>>;
     try { response = await options.service.choose(); } catch { response = { outcome: 'unavailable' }; }
@@ -126,7 +127,7 @@ export function createCareerDocuments(options: Options) {
     choosing = false;
     if (response?.outcome === 'inspected' && validDocument(response.document)) {
       selected = structuredClone(response.document); saved = null; parentVersionId = null; interpretation = ['text', 'markdown'].includes(selected.format) ? 'narrative' : 'document'; message = ''; render('import');
-    } else { message = response?.outcome === 'cancelled' ? 'No file selected.' : response?.outcome === 'unsupported' ? 'This file format is not supported.' : 'The file could not be inspected. Try choosing it again.'; render('choose'); announce(message); }
+    } else { message = response?.outcome === 'cancelled' ? 'No file selected.' : response?.outcome === 'cancelled_or_unavailable' ? 'No file was selected or the file chooser could not open.' : response?.outcome === 'unsupported' ? 'This file format is not supported.' : 'The file could not be inspected. Try choosing it again.'; render('choose'); announce(message); }
   }
   function settle(result: { outcome: string; document?: SavedDocument }) {
     if (!pending || !selected) return;
@@ -158,7 +159,7 @@ export function createCareerDocuments(options: Options) {
   }
   return {
     mount(target: HTMLElement) { if (disposed) return; host = target; render('heading', true); void load(); },
-    unmount() { host?.replaceChildren(); host = null; },
+    unmount() { epoch++; choosing = false; if (!pending) { selected = null; saved = null; } host?.replaceChildren(); host = null; },
     dispose() { disposed = true; epoch++; if (timer) clearTimeout(timer); host?.replaceChildren(); host = null; },
   };
 }

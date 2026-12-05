@@ -2,7 +2,7 @@
 
 Kareero is a Tauri desktop app for managing a career search. Start on **Today**, save a career goal, then reopen it to review search inputs and listings. The app stores goals, confirmed profile facts and saved work in the current user's local application data.
 
-[Installation and connections guide](docs/release-guide.md) · [Release support and verification](docs/release-support.md)
+[Installation and connections guide](docs/release-guide.md) · [Search and apply from a goal](docs/release-guide.md#search-and-apply-from-a-goal) · [Release support and verification](docs/release-support.md)
 
 ## What you can do
 

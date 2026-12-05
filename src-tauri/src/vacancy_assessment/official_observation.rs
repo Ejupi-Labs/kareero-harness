@@ -198,8 +198,12 @@ impl ProjectedText {
 
     fn from_html(html: &str) -> Self {
         let document = Document::fragment(html);
+        Self::from_node(document.root())
+    }
+
+    fn from_node(root: NodeRef<'_>) -> Self {
         let mut projection = Self::default();
-        let mut stack = vec![(document.root(), false)];
+        let mut stack = vec![(root, false)];
         while let Some((node, leaving)) = stack.pop() {
             let name = node.node_name();
             let name = name.as_deref().unwrap_or("");

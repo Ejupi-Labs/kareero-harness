@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-career-document-selection"
+description = "Choose and explicitly import a local document in the main window."
+commands.allow = ["choose_career_document", "import_career_document", "abandon_career_document_selection"]

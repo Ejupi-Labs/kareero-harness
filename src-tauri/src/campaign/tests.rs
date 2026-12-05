@@ -56,69 +56,143 @@ fn accept(_: &Path, _: &Plan) -> Result<()> {
 fn delegated_gmail_worker_uses_one_review_and_never_resends_uncertain() {
     use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};
 
-    tauri::async_runtime::block_on(async {
-        let fixture = tempfile::tempdir().unwrap();
-        let root = fixture.path();
-        let at = now();
-        let goal = Uuid::new_v4();
-        let campaign_id = Uuid::new_v4();
-        GoalStore::new(root)
-            .create_goal(crate::goals::CreateGoalInput {
-                id: goal.to_string(),
-                title: "Synthetic bakery goal".into(),
-                aim: None,
-            })
-            .unwrap();
-        let mut plan = review_input(
-            goal,
-            campaign_id,
-            "part-time baking",
-            "boards.greenhouse.io",
-            at,
-        );
-        plan.max_candidates = 4;
-        plan.matching = Some(stored(&json!({
+    for wording in [
+        None,
+        Some((
+            "Application instructions",
+            "Please send us your CV to applications@example.invalid.",
+        )),
+        Some((
+            "Come candidarsi",
+            "Per candidarsi, inviare il curriculum a applications@example.invalid.",
+        )),
+    ] {
+        tauri::async_runtime::block_on(async {
+            let fixture = tempfile::tempdir().unwrap();
+            let root = fixture.path();
+            let at = now();
+            let goal = Uuid::new_v4();
+            let campaign_id = Uuid::new_v4();
+            GoalStore::new(root)
+                .create_goal(crate::goals::CreateGoalInput {
+                    id: goal.to_string(),
+                    title: "Synthetic bakery goal".into(),
+                    aim: None,
+                })
+                .unwrap();
+            let mut plan = review_input(
+                goal,
+                campaign_id,
+                "part-time baking",
+                "boards.greenhouse.io",
+                at - 30,
+            );
+            plan.max_candidates = 6;
+            plan.matching = Some(stored(&json!({
             "criteria":[{"key":"hours","label":"Weekly hours","mode":"required","rule":{"kind":"offer",
                 "phrases":[{"kind":"capture","prefix":"Weekly hours: ","suffix":""}],"accepted":"20 hours",
                 "values":{"kind":"number","unit":"hours","rangeSeparator":" to "}}}],
             "selectedFacts":[],"unknownEvidence":"skip","coverage":{
                 "headings":["Requirements"],"obligationMarkers":["must"],
-                "contextSentences":[],"noRequirementsSentences":["None"]
+                "contextSentences":["Include a cover letter."],"noRequirementsSentences":["None"]
             }
         }).to_string()).unwrap());
-        authorize_plan(root, plan, at);
-        change_control(root, campaign_id, 1, 0, "enable_background").unwrap();
-        crate::goal_agent::gmail_mandate::worker_tests::exercise(root, goal, campaign_id, at, || async {
+            authorize_plan(root, plan, at - 30);
+            change_control(root, campaign_id, 1, 0, "enable_background").unwrap();
             let origin = "https://boards.greenhouse.io/synthetic/jobs/";
-            let attempt = run_due(root, RunDue { version: 1 }, worker::Mode::Background,
-                || at + 1, accept, |_| async {
-                    completed(["41", "42", "43", "44"].into_iter().map(|posting| Lead {
-                        source_url: format!("{origin}{posting}"), title: "Synthetic bakery posting".into(),
-                    }).collect())
-                }).await.unwrap();
-            for posting in ["41", "42", "43", "44"] {
+            let attempt = run_due(
+                root,
+                RunDue { version: 1 },
+                worker::Mode::Background,
+                || at - 20,
+                accept,
+                |_| async {
+                    completed(
+                        ["40", "41", "42", "43", "44", "45"]
+                            .into_iter()
+                            .map(|posting| Lead {
+                                source_url: format!("{origin}{posting}"),
+                                title: "Synthetic bakery posting".into(),
+                            })
+                            .collect(),
+                    )
+                },
+            )
+            .await
+            .unwrap();
+            let operation = Uuid::parse_str(attempt["operationId"].as_str().unwrap()).unwrap();
+            let (heading, instruction) = wording.unwrap_or((
+                "How to apply",
+                "To apply, email your CV to applications@example.invalid.",
+            ));
+            let retain = |posting: &'static str, observed: i64| async move {
                 let source_url = format!("{origin}{posting}");
-                let read = stored(&json!({"version":1,"campaignId":campaign_id,"operationId":attempt["operationId"],
-                    "sourceUrl":source_url,"allowedHosts":["boards.greenhouse.io","boards-api.greenhouse.io"]}).to_string()).unwrap();
-                let mut html = "<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p><h2>How to apply</h2><p>To apply, email your CV to applications@example.invalid.</p>".to_owned();
-                if posting == "41" { html.push_str("<p>Include a cover letter.</p>"); }
-                let verified = verify::execute(root, read, || at + 2, |_| async {
-                    verify::RouteOutcome::Greenhouse(VerifyOutcome::Verified(Box::new(PostingObservation {
-                        source_url, api_url: format!("https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/{posting}"),
-                        tenant: "synthetic".into(), posting_id: posting.into(), title: "Synthetic bakery posting".into(),
-                        company_name: None, location: None, content: html, response_sha256: "a".repeat(64),
-                        contact_hints: Vec::new(), reported_posting_url: None,
-                    })))
-                }).await.unwrap();
-                let assessment = json!({"version":1,"requestId":Uuid::new_v4(),"campaignId":campaign_id,
-                    "expectedRevision":1,"operationId":attempt["operationId"],"verificationId":verified["verificationId"]});
-                let assessment = execute_with_reader(root, Command::Assess, assessment.to_string().as_bytes(),
-                    |_| async { panic!("unexpected discovery") }, |_| async { panic!("unexpected source read") })
-                    .await.unwrap();
-                assert_eq!(assessment["assessment"]["status"], "eligible");
-            }
-        }).await;
-    });
+                let read=stored(&json!({"version":1,"campaignId":campaign_id,"operationId":operation,
+                "sourceUrl":source_url,"allowedHosts":["boards.greenhouse.io","boards-api.greenhouse.io"]}).to_string()).unwrap();
+                let text = if posting == "44" && wording.is_some() {
+                    "To apply, email your CV to applications@example.invalid."
+                } else {
+                    instruction
+                };
+                let mut html = format!(
+                    "<p>Weekly hours: 20 hours</p><h2>Requirements</h2><p>None</p><h2>{heading}</h2><p>{text}</p>"
+                );
+                if posting == "41" {
+                    html.push_str("<p>Include a cover letter and answer the salary question.</p>");
+                }
+                if posting == "45" {
+                    html.insert_str(0, "<p>Include a cover letter.</p>");
+                }
+                let verified=verify::execute(root,read,||observed,|_|async{
+                verify::RouteOutcome::Greenhouse(VerifyOutcome::Verified(Box::new(PostingObservation{
+                    source_url,api_url:format!("https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/{posting}"),
+                    tenant:"synthetic".into(),posting_id:posting.into(),title:"Synthetic bakery posting".into(),
+                    company_name:None,location:None,content:html,response_sha256:"a".repeat(64),contact_hints:Vec::new(),reported_posting_url:None
+                })))
+            }).await.unwrap();
+                let id = Uuid::new_v4();
+                let assessment:matching::Assess=serde_json::from_value(json!({"version":1,"requestId":id,"campaignId":campaign_id,
+                "expectedRevision":1,"operationId":operation,"verificationId":verified["verificationId"]})).unwrap();
+                assert_eq!(
+                    matching::assess(root, assessment, observed).unwrap()["assessment"]["status"],
+                    "eligible"
+                );
+                id
+            };
+            let approved = gmail_candidates::class(root, goal, campaign_id, 1).unwrap();
+            let example = if wording.is_some() {
+                let sample = retain("40", at - 10).await;
+                Some(gmail_candidates::example(root, &approved, sample, at).unwrap())
+            } else {
+                None
+            };
+            let candidate_example = example.clone();
+            crate::goal_agent::gmail_mandate::worker_tests::exercise(
+                root,
+                goal,
+                campaign_id,
+                at,
+                example.as_ref(),
+                || async move {
+                    for posting in ["41", "42", "43", "44", "45"] {
+                        let id = retain(posting, at + 2).await;
+                        let selected = gmail_candidates::InstructionPolicy {
+                            tenant: "synthetic",
+                            mailbox: "applications@example.invalid",
+                            observed: candidate_example.as_ref(),
+                        };
+                        assert_eq!(
+                            gmail_candidates::check(root, &approved, id, selected, at, at + 3)
+                                .is_ok(),
+                            !matches!(posting, "41" | "45")
+                                && !(posting == "44" && wording.is_some())
+                        );
+                    }
+                },
+            )
+            .await;
+        });
+    }
 }
 
 #[test]

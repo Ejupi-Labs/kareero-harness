@@ -60,7 +60,9 @@ def delivery(work, payload):
     require(len(claims) == 1 and len(app_state["applications"]) == 1, "wrong number of claims")
     attempt = claims[0][0]
     app = app_state["applications"][0]
-    require(app["attemptId"] == attempt and app["id"] == approved["id"] and app["review"] == approved["review"], "claim differs from approval")
+    require(app["status"] == "uncertain" and app["receipt"] is None and app["attemptId"] == attempt
+            and app["id"] == approved["id"] and app["mandateId"] == approved["mandateId"]
+            and app["review"] == approved["review"], "durable claim differs from individual approval")
     raw = base64.b64decode(payload["raw"] + "=" * (-len(payload["raw"]) % 4), altchars=b"-_", validate=True)
     msg = BytesParser(policy=policy.default).parsebytes(raw)
     require(msg.get_all("To") == ["hiring@example.invalid"] and not any(msg.get_all(k) for k in ("Cc", "Bcc")), "wrong addressee")
@@ -179,11 +181,23 @@ def run(binary, lost):
         else:
             require(cold["status"] == "sent" and cold["receipt"]["providerRef"] == server.provider_ref, "provider reference differs")
         print(("lost response" if lost else "accepted") + ": observed one POST, exact packet, persisted attempt and zero replay traffic")
+        return {"result":cold["status"],"attemptId":cold["attemptId"],"providerRefAtReceiver":server.provider_ref,
+                "providerRefOnColdRead":None if lost else cold["receipt"]["providerRef"],
+                "requestCounts":{method+" "+path:count for (method,path),count in sorted(server.counts.items())},
+                "receivedMimeSha256":hashlib.sha256((work/"received.eml").read_bytes()).hexdigest(),
+                "deliveredAttachments":cold["review"]["attachments"],"coldRequestCount":0}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=pathlib.Path, help="exact kareero_lib test executable")
-    binary = parser.parse_args().binary.resolve(strict=True)
-    for lost_response in (False, True):
-        run(binary, lost_response)
+    parser.add_argument("--evidence",type=pathlib.Path,help="new local file for the synthetic receipt and request counts")
+    args = parser.parse_args()
+    binary = args.binary.resolve(strict=True)
+    require(args.evidence is None or not args.evidence.exists(),"evidence file already exists")
+    results = [run(binary, lost_response) for lost_response in (False, True)]
+    if args.evidence:
+        with binary.open("rb") as file:
+            binary_digest = hashlib.file_digest(file,"sha256").hexdigest()
+        with args.evidence.open("x", encoding="utf-8") as file:
+            json.dump({"binarySha256":binary_digest,"profiles":results},file,indent=2)

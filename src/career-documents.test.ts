@@ -61,6 +61,19 @@ describe('career document import', () => {
     button('choose').click(); controller.unmount(); const elsewhere = document.createElement('button'); document.body.append(elsewhere); elsewhere.focus();
     finish({ outcome: 'inspected', document: sample }); await flush(); expect(document.activeElement).toBe(elsewhere);
   });
+  it('does not expose an older selection when a later choice is cancelled', async () => {
+    const api = setup(); button('choose').click(); await flush(); expect(button('import')).toBeTruthy();
+    api.choose.mockResolvedValueOnce({ outcome: 'cancelled_or_unavailable' }); button('choose').click(); await flush();
+    expect(root.querySelector('[data-document-focus="import"]')).toBeNull();
+    expect(root.textContent).not.toContain('source.txt'); expect(api.save).not.toHaveBeenCalled();
+  });
+  it('ignores a late choice after leaving and reopening the library', async () => {
+    const api = setup(); let finish!: (value: Awaited<ReturnType<DocumentService['choose']>>) => void;
+    api.choose.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    button('choose').click(); controller.unmount(); controller.mount(root); await flush();
+    finish({ outcome: 'inspected', document: sample }); await flush();
+    expect(root.querySelector('[data-document-focus="import"]')).toBeNull(); expect(root.textContent).not.toContain('source.txt');
+  });
   it('pins the inspected source if a service later mutates its response object', async () => {
     const api = setup(); const inspected = structuredClone(sample); api.choose.mockResolvedValueOnce({ outcome: 'inspected', document: inspected });
     button('choose').click(); await flush(); inspected.contentDigest = 'f'.repeat(64); button('import').click(); await flush();

@@ -36,6 +36,7 @@ class InstalledMailComparator(unittest.TestCase):
         self.app = {"id": str(uuid4()), "attemptId": None, "batchId": None,
                     "mandateId": None, "receipt": None}
         self.review = {
+            "accountLabel": self.case["sender"],
             **{k: self.case[k] for k in ("recipient", "subject", "body")},
             "packetOperationId": self.case["packetVersionId"], "attachments": self.docs,
             "campaignMail": {**{k: self.case[k] for k in ("sourceUrl", "verificationId")},
