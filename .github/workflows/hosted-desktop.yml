@@ -383,7 +383,7 @@ jobs:
       - name: Check out the reviewed QA source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: 86afc3fdcaa343e70a6e39c2ed5dc2f57e1057b3
+          ref: dbb23739ef11950376955afaa760489169b8cdd2
           path: qa-source
           fetch-depth: 20
           persist-credentials: false
@@ -414,8 +414,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git -C qa-source rev-parse HEAD).Trim() -cne '86afc3fdcaa343e70a6e39c2ed5dc2f57e1057b3' -or
-              (git -C qa-source rev-parse 'HEAD^{tree}').Trim() -cne '72e6d9cb9e699b78465279055657d026c0496f4b' -or
+          if ((git -C qa-source rev-parse HEAD).Trim() -cne 'dbb23739ef11950376955afaa760489169b8cdd2' -or
+              (git -C qa-source rev-parse 'HEAD^{tree}').Trim() -cne 'cd2b7052bdb724843fbd727b129f0979e62cddd6' -or
               (git -C carrier-inputs rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
               (git -C companion-source rev-parse HEAD).Trim() -cne '773b16cfe8128c2d4133d0a33ef9aa014706514f' -or
               (git -C companion-source rev-parse 'HEAD^{tree}').Trim() -cne 'c62af83fc917eeda2f935751f8375cbd4fd6a889') {
