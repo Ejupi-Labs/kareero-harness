@@ -26,9 +26,12 @@ public static class InstalledWindow
     delegate bool WindowVisitor(IntPtr hwnd, IntPtr context);
     [DllImport("user32", SetLastError = true)]
     static extern bool EnumWindows(WindowVisitor visitor, IntPtr context);
+    [DllImport("user32")]
+    static extern bool EnumChildWindows(IntPtr parent, WindowVisitor visitor, IntPtr context);
     [DllImport("user32")] static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+    [DllImport("user32")] static extern int GetDlgCtrlID(IntPtr control);
     [DllImport("user32")] static extern IntPtr GetParent(IntPtr hwnd);
-    [DllImport("user32", SetLastError = true)]
+    [DllImport("user32", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam,
         uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32", SetLastError = true)]
@@ -103,8 +106,14 @@ public static class InstalledWindow
 
     static bool HasDialogClass(IntPtr hwnd)
     {
-        var name = new StringBuilder(32);
-        return GetClassName(hwnd, name, name.Capacity) != 0 && name.ToString() == "#32770";
+        return HasClass(hwnd, "#32770");
+    }
+
+    static bool HasClass(IntPtr hwnd, string expected)
+    {
+        var type = new StringBuilder(64);
+        return GetClassName(hwnd, type, type.Capacity) != 0 &&
+            String.Equals(type.ToString(), expected, StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsVisibleOwnedDialog(IntPtr hwnd, IntPtr owner, int pid)
@@ -148,9 +157,7 @@ public static class InstalledWindow
         IntPtr button = GetDlgItem(dialog, id);
         if (!HasOwner(button, pid) || GetParent(button) != dialog || !IsWindowVisible(button) || !IsWindowEnabled(button))
             return IntPtr.Zero;
-        var type = new StringBuilder(32);
-        return GetClassName(button, type, type.Capacity) != 0 && String.Equals(type.ToString(), "Button", StringComparison.OrdinalIgnoreCase)
-            ? button : IntPtr.Zero;
+        return HasClass(button, "Button") ? button : IntPtr.Zero;
     }
 
     public static void ClickChooserButton(IntPtr dialog, IntPtr owner, int pid, int id, IntPtr expected)
@@ -161,6 +168,62 @@ public static class InstalledWindow
         // BM_CLICK operates on the Button itself. The caller still observes dismissal.
         if (SendMessageTimeout(expected, 0x00F5, IntPtr.Zero, IntPtr.Zero, 3, 3000, out result) == IntPtr.Zero)
             throw new Win32Exception();
+    }
+
+    static bool IsFilenameEdit(IntPtr edit, IntPtr dialog, int pid)
+    {
+        if (!HasOwner(edit, pid) || !HasClass(edit, "Edit") || !IsWindowVisible(edit) || !IsWindowEnabled(edit))
+            return false;
+        IntPtr parent = GetParent(edit);
+        if (parent == dialog) return GetDlgCtrlID(edit) == 0x0480; // edt1
+        bool fileCombo = false;
+        for (int depth = 0; depth < 8 && HasOwner(parent, pid); depth++)
+        {
+            if (parent == dialog) return fileCombo;
+            if (GetDlgCtrlID(parent) == 0x047C && (HasClass(parent, "ComboBox") || HasClass(parent, "ComboBoxEx32")))
+                fileCombo = true; // cmb13
+            parent = GetParent(parent);
+        }
+        return false;
+    }
+
+    public static IntPtr ChooserFilenameEdit(IntPtr dialog, IntPtr owner, int pid)
+    {
+        if (!IsVisibleOwnedDialog(dialog, owner, pid)) return IntPtr.Zero;
+        var edits = new List<IntPtr>(2);
+        EnumChildWindows(dialog, delegate(IntPtr child, IntPtr unused)
+        {
+            if (IsFilenameEdit(child, dialog, pid)) edits.Add(child);
+            return edits.Count < 2;
+        }, IntPtr.Zero);
+        return edits.Count == 1 ? edits[0] : IntPtr.Zero;
+    }
+
+    public static bool SetChooserFilename(IntPtr dialog, IntPtr owner, int pid, IntPtr expected, string path)
+    {
+        if (expected == IntPtr.Zero || ChooserFilenameEdit(dialog, owner, pid) != expected ||
+            !System.IO.Path.IsPathFullyQualified(path) || path.Length >= 4095)
+            throw new InvalidOperationException("Native filename binding changed.");
+        IntPtr buffer = Marshal.StringToHGlobalUni(path);
+        try
+        {
+            UIntPtr accepted;
+            if (SendMessageTimeout(expected, 0x000C, IntPtr.Zero, buffer, 3, 3000, out accepted) == IntPtr.Zero ||
+                accepted == UIntPtr.Zero) throw new Win32Exception();
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+        if (ChooserFilenameEdit(dialog, owner, pid) != expected)
+            throw new InvalidOperationException("Native filename binding changed after write.");
+        buffer = Marshal.AllocHGlobal(4096 * sizeof(char));
+        try
+        {
+            UIntPtr length;
+            if (SendMessageTimeout(expected, 0x000D, (IntPtr)4096, buffer, 3, 3000, out length) == IntPtr.Zero)
+                throw new Win32Exception();
+            return length.ToUInt64() == (ulong)path.Length &&
+                String.Equals(Marshal.PtrToStringUni(buffer, path.Length), path, StringComparison.OrdinalIgnoreCase);
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
     }
 
     public static IntPtr Main(Process app)
