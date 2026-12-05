@@ -492,9 +492,7 @@ enum AttachmentAction<'a> {
         data: &'a str,
     },
     #[serde(rename = "file_finish")]
-    Finish {
-        transfer_id: Uuid,
-    },
+    Finish { transfer_id: Uuid },
 }
 
 fn transfer_attachment(
@@ -540,9 +538,7 @@ fn transfer_attachment(
             return Err(io::ErrorKind::PermissionDenied.into());
         }
     }
-    if send(AttachmentAction::Finish { transfer_id })?
-        != json!({"outcome":"placement_attempted"})
-    {
+    if send(AttachmentAction::Finish { transfer_id })? != json!({"outcome":"placement_attempted"}) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(())
