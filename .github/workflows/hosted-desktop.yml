@@ -5,6 +5,23 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      operation:
+        description: Run normal checks or replay a verified Windows archive
+        type: choice
+        options: [standard, archive-installed-documents]
+        default: standard
+      archive_run_id:
+        description: Successful official Windows package run ID
+        type: string
+      archive_artifact_id:
+        description: Artifact ID from that package run
+        type: string
+      artifact_sha256:
+        description: SHA-256 of the outer GitHub artifact ZIP
+        type: string
+      archive_sha256:
+        description: SHA-256 of the original inner Windows ZIP
+        type: string
       package_revision:
         description: Full reviewed product commit to package (empty runs the normal checks)
         type: string
@@ -19,7 +36,7 @@ permissions:
 
 jobs:
   hosted-desktop:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.package_revision == '')
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || (inputs.operation == 'standard' && inputs.package_revision == ''))
     name: Historical Windows ARM64 verification
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -58,7 +75,7 @@ jobs:
           @{sourceKind='HISTORICAL_BASELINE'; sourceRevision='598da66e77dbbe92140251b88df38160d74e9e1d'; workflowRevision=$env:GITHUB_SHA; normalOwner='NOT_LAUNCHED'; driver='NOT_ATTEMPTED'; coldReopen='NOT_RUN'; displayChecks='NOT_RUN'} | ConvertTo-Json -Compress
 
   current-windows-release:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.package_revision == '')
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || (inputs.operation == 'standard' && inputs.package_revision == ''))
     name: Current candidate Windows ARM64 release build
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -103,7 +120,7 @@ jobs:
           @{schema='current-desktop-build-v1'; outcome='PASS'; sourceRevision=$env:EXPECTED_REVISION; platform='windows-arm64'; sha256=$digest; bytes=$item.Length} | ConvertTo-Json -Compress
 
   windows-package:
-    if: github.event_name == 'workflow_dispatch' && inputs.package_revision != ''
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'standard' && inputs.package_revision != ''
     name: Reviewed Windows ARM64 package
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -294,3 +311,109 @@ jobs:
             ${{ steps.package.outputs.evidence }}/package-receipt.json
           if-no-files-found: error
           compression-level: 0
+
+  archive-installed-documents:
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'archive-installed-documents'
+    name: Installed documents from a verified Windows ZIP
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PACKAGE_REVISION: ${{ inputs.package_revision }}
+      PACKAGE_CARRIER: 730cd59c08cd6bf83f3446fab2ed2f338d34fe77
+      PACKAGE_RUN_ID: ${{ inputs.archive_run_id }}
+      PACKAGE_ARTIFACT_ID: ${{ inputs.archive_artifact_id }}
+      ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
+      ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+      REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+    steps:
+      - name: Check out the reviewed installed document controller
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: 3.13.17
+          architecture: arm64
+
+      - name: Verify the official run and download the approved artifact bytes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:GITHUB_REPOSITORY -cne 'Ejupi-Labs/kareero-harness' -or
+              $env:REPOSITORY_PRIVATE -cne 'false' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'ARM64' -or
+              $env:PACKAGE_REVISION -cnotmatch '^[a-f0-9]{40}\z' -or
+              $env:PACKAGE_RUN_ID -cnotmatch '^[1-9][0-9]*\z' -or $env:PACKAGE_ARTIFACT_ID -cnotmatch '^[1-9][0-9]*\z' -or
+              $env:ARTIFACT_SHA256 -cnotmatch '^[a-f0-9]{64}\z' -or $env:ARCHIVE_SHA256 -cnotmatch '^[a-f0-9]{64}\z' -or
+              (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or (git status --porcelain --untracked-files=all)) {
+            throw 'The verified product selector and a clean, hosted Windows ARM64 carrier are required.'
+          }
+
+          $repo = 'repos/Ejupi-Labs/kareero-harness'
+          $run = gh api "$repo/actions/runs/$env:PACKAGE_RUN_ID" | ConvertFrom-Json
+          if ($run.id.ToString() -cne $env:PACKAGE_RUN_ID -or $run.event -cne 'workflow_dispatch' -or
+              $run.path -cne '.github/workflows/hosted-desktop.yml' -or
+              $run.head_branch -cne 'prepare/windows-arm64-package-carrier' -or $run.head_sha -cne $env:PACKAGE_CARRIER -or
+              $run.status -cne 'completed' -or $run.conclusion -cne 'success') {
+            throw 'Expected a successful run of the reviewed package carrier.'
+          }
+          $artifacts = gh api "$repo/actions/runs/$env:PACKAGE_RUN_ID/artifacts?per_page=100" | ConvertFrom-Json
+          $artifact = @($artifacts.artifacts | Where-Object { $_.id.ToString() -ceq $env:PACKAGE_ARTIFACT_ID })
+          $expected = "kareero-windows-arm64-$env:PACKAGE_REVISION-$($run.run_attempt)"
+          if ($artifact.Count -ne 1 -or $artifact[0].name -cne $expected -or $artifact[0].expired -or
+              $artifact[0].digest -cne "sha256:$env:ARTIFACT_SHA256" -or $artifact[0].size_in_bytes -gt 500MB) {
+            throw 'The selected package artifact is unavailable or has different metadata.'
+          }
+
+          $file = Join-Path $env:RUNNER_TEMP 'kareero-installer-artifact.zip'
+          $package = Join-Path $env:RUNNER_TEMP 'kareero-package-input'
+          if ((Test-Path -LiteralPath $file) -or (Test-Path -LiteralPath $package)) {
+            throw 'The package paths must be unused.'
+          }
+          gh api "$repo/actions/artifacts/$env:PACKAGE_ARTIFACT_ID/zip" > $file
+          if ((Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -cne $env:ARTIFACT_SHA256) {
+            throw 'Downloaded artifact digest mismatch.'
+          }
+          $outer = [IO.Compression.ZipFile]::OpenRead($file)
+          try {
+            $archive = @($outer.Entries | Where-Object FullName -cmatch '^Kareero-[0-9]+\.[0-9]+\.[0-9]+-windows-arm64-[a-f0-9]{12}\.zip\z')
+            if ($archive.Count -ne 1) { throw 'Expected one standard Windows ZIP.' }
+            $names = @($archive[0].FullName, 'archive.sha256', 'release.json', 'package-receipt.json')
+            if ($outer.Entries.Count -ne $names.Count -or (Compare-Object $names @($outer.Entries.FullName) -CaseSensitive) -or
+                @($outer.Entries | Where-Object { $_.Length -lt 1 -or $_.Length -gt 450MB }).Count) {
+              throw 'Unexpected outer artifact contents.'
+            }
+          } finally { $outer.Dispose() }
+          [IO.Compression.ZipFile]::ExtractToDirectory($file, $package)
+
+      - name: Install normally and exercise the offline document chooser
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $inputs = @{
+            PackageDirectory = (Join-Path $env:RUNNER_TEMP 'kareero-package-input')
+            EvidenceDirectory = (Join-Path $env:RUNNER_TEMP 'kareero-document-qualification')
+            SourceRevision = $env:PACKAGE_REVISION
+            CarrierRevision = $env:PACKAGE_CARRIER
+            ArchiveSha256 = $env:ARCHIVE_SHA256
+          }
+          ./tests/application-delivery/qualify-stock-windows-archive.ps1 @inputs
+
+      - name: Upload the synthetic qualification receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installed-documents-${{ inputs.package_revision }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/kareero-document-qualification/archive-qualification.json
+            ${{ runner.temp }}/kareero-document-qualification/documents/installed-documents.json
+          if-no-files-found: ignore

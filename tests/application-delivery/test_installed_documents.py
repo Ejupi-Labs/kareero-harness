@@ -1,0 +1,64 @@
+import hashlib
+import json
+import pathlib
+import sqlite3
+import tempfile
+import unittest
+import uuid
+import zipfile
+from contextlib import closing
+from xml.etree import ElementTree
+
+from installed_documents import NAMES, create_originals, snapshot
+from run_installed_documents import REQUIRED, result
+
+
+class FixtureTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = pathlib.Path(work.name)
+        self.case = {"goalTitle":"Synthetic goal", "aim":"Synthetic aim"}
+        create_originals(self.root)
+
+    def test_synthetic_files_are_structural_and_reproducible(self):
+        pdf = (self.root / NAMES[0]).read_bytes()
+        offset = int(pdf.split(b"startxref\n")[1].splitlines()[0])
+        self.assertTrue(pdf[offset:].startswith(b"xref\n"))
+        with zipfile.ZipFile(self.root / NAMES[1]) as archive:
+            for name in ("_rels/.rels", "[Content_Types].xml", "word/document.xml"):
+                ElementTree.fromstring(archive.read(name))
+        second = self.root / "second"
+        second.mkdir()
+        create_originals(second)
+        for name in NAMES:
+            self.assertEqual((self.root / name).read_bytes(), (second / name).read_bytes())
+
+    def test_observer_rejects_different_originals_and_does_not_create_missing_stores(self):
+        with self.assertRaises(sqlite3.OperationalError):
+            snapshot(self.root, self.root, self.case)
+        self.assertFalse((self.root / "goals.sqlite3").exists())
+        goal = str(uuid.uuid4())
+        with closing(sqlite3.connect(self.root / "goals.sqlite3")) as db, db:
+            db.execute("create table goals(id,title,aim)")
+            db.execute("insert into goals values(?,?,?)", (goal, *self.case.values()))
+        with closing(sqlite3.connect(self.root / "career-documents.sqlite3")) as db, db:
+            db.execute("create table document_versions(version_id,filename,format,interpretation,byte_length,digest,bytes,parent_version_id,duplicate_of)")
+            for name in NAMES:
+                data = (self.root / name).read_bytes()
+                db.execute("insert into document_versions values(?,?,?,?,?,?,?,?,?)", (str(uuid.uuid4()), name, name.split(".")[-1],
+                           "document", len(data), hashlib.sha256(data).hexdigest(), data, None, None))
+        self.assertEqual(snapshot(self.root, self.root, self.case)["goalId"], goal)
+        (self.root / NAMES[0]).write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "original_bytes"):
+            snapshot(self.root, self.root, self.case)
+
+    def test_watchdog_retains_observed_stages_and_requires_cold_snapshot(self):
+        write = lambda name, data: (self.root / name).write_text(json.dumps(data), encoding="utf-8")
+        write("last-checkpoint.json", {"stage":"imported_PDF", "observed":{"imported_PDF":"PASS"}})
+        incomplete = result(self.root, 1, True)
+        self.assertEqual((incomplete["outcome"], incomplete["stage"]), ("INCOMPLETE", "imported_PDF"))
+        self.assertEqual(incomplete["observed"], {"imported_PDF":"PASS"})
+        write("installed-ui.json", {"stage":"reopen_library","outcome":"PASS", "observed":dict.fromkeys(REQUIRED,"PASS")})
+        with self.assertRaisesRegex(ValueError, "cold_evidence_missing"):
+            result(self.root, 0, False)

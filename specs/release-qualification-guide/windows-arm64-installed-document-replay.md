@@ -15,4 +15,3 @@ Qualify an already-built standard Windows ARM64 package on a new hosted runner. 
 ## Implementation order
 
 Bring over the approved controller's fixture, tests and updated installed acceptance contract. Add the separate archive selector and bounded handoff using the existing carrier. Verify the carrier diff and compare the fixture files with their source pin before review.
-
