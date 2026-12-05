@@ -55,6 +55,12 @@ def project(report):
             if row["presence"] == "present":
                 task.update({k:row[k] for k in sorted(TASK_FLAGS) if k in row and (row[k] is None or type(row[k]) is bool)})
             out[task_key] = task
+    startup = source.get("startupObservation")
+    if isinstance(startup, dict):
+        ranges = (("quietSeconds", 30, 30), ("observationLimitSeconds", 55, 55),
+                  ("betweenSamplesSeconds", 4, 4), ("maxSamples", 3, 3))
+        if all(type(startup.get(key)) is int and low <= startup[key] <= high for key, low, high in ranges):
+            out["startupObservation"] = {key: startup[key] for key, _, _ in ranges}
     if isinstance(source.get("startSamples"), list):
         samples = []
         for row in source["startSamples"][:10]:
@@ -63,7 +69,7 @@ def project(report):
             sample = {"stage":row["stage"]}
             if row.get("taskState") in ("unknown","disabled","queued","ready","running"):
                 sample["taskState"] = row["taskState"]
-            limits = (("elapsedMs", 3_600_000), ("lastResult", 2**32-1), ("canonicalPayloadCount", 1000),
+            limits = (("elapsedMs", 3_600_000), ("afterAcknowledgedMs", 60_000), ("lastResult", 2**32-1), ("canonicalPayloadCount", 1000),
                       ("unreadablePathCount", 1000), ("payloadCount", 1000))
             for key, limit in limits:
                 if type(row.get(key)) is int and 0 <= row[key] <= limit:

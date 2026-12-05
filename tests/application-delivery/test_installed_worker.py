@@ -39,7 +39,7 @@ class Fixture:
         self.on_start = lambda: None
         self.on_stop = lambda: None
 
-    def witness(self):
+    def witness(self, *, timeout=16):
         return copy.deepcopy({"task":self.task, "processes":self.processes})
 
     def registration_probe(self):
@@ -99,6 +99,73 @@ class InstalledWorkerTests(unittest.TestCase):
         self.assertEqual(report["actualSignIn"], "NOT_RUN")
         self.assertEqual(report["process"]["pid"], 67)
         self.assertEqual([x for x in api.calls if x != "status"], ["review","enable","start","stop","disable"])
+
+    def test_bootstrap_budget_keeps_observers_quiet_and_samples_serially_once(self):
+        api = Fixture()
+        trace = []
+        now = [20]
+        command, witness = api.command, api.witness
+
+        def observe_command(verb, **fields):
+            trace.append(fields.get("action", "campaign_state"))
+            return command(verb, **fields)
+
+        def observe_witness(**options):
+            trace.append("witness")
+            return witness(**options)
+
+        def enter_late():
+            api.lease, api.processes, api.activity["lastStart"] = False, [], None
+
+        def wait(seconds):
+            trace.append(seconds)
+            now[0] += seconds
+            if seconds == 4:
+                api.lease = True
+                api.processes = [PROCESS.copy()]
+                api.activity["lastStart"] = now[0]
+
+        api.command, api.witness, api.on_start = observe_command, observe_witness, enter_late
+        api.on_stop = lambda: api.activity.update(lastStop=now[0])
+        report = qualify(api, FIRST, pause=wait, now=lambda:now[0],
+                         monotonic=lambda:now[0], quiet_bootstrap=True)
+        self.assertEqual(report["outcome"], "PASS")
+        self.assertEqual(trace.count("start"), 1)
+        self.assertEqual(trace[trace.index("start"):trace.index("stop")],
+                         ["start",30,"status","witness",4,"status","witness"])
+        samples = report["diagnostics"]["startSamples"]
+        self.assertEqual([row["elapsedMs"] for row in samples], [0,0,30000,34000])
+        self.assertEqual(report["diagnostics"]["startupObservation"],
+                         {"quietSeconds":30,"observationLimitSeconds":55,"betweenSamplesSeconds":4,"maxSamples":3})
+
+    def test_quiet_observer_caps_children_by_remaining_time(self):
+        api = Fixture()
+        now = [20]
+        command, witness = api.command, api.witness
+        observed_timeouts = []
+
+        def observe_command(verb, **fields):
+            if fields.get("action") == "status" and now[0] == 50:
+                observed_timeouts.append(fields["timeout"])
+                now[0] += 15
+            return command(verb, **fields)
+
+        def observe_witness(*, timeout=16):
+            if now[0] == 65:
+                observed_timeouts.append(timeout)
+                now[0] += 11  # The host failed to return within the remaining interval.
+            return witness(timeout=timeout)
+
+        def wait(seconds):
+            now[0] += seconds
+
+        api.command, api.witness = observe_command, observe_witness
+        report = qualify(api, FIRST, pause=wait, now=lambda:now[0],
+                         monotonic=lambda:now[0], quiet_bootstrap=True)
+        self.assertEqual(observed_timeouts, [16, 10])
+        self.assertEqual(report["outcome"], "INCOMPLETE")
+        self.assertNotIn("stop", api.calls)
+        self.assertEqual(api.calls.count("start"), 1)
 
     def test_worker_before_first_window_has_its_own_scope(self):
         baseline = stock_setup_binding(SETUP, REVISION, ARCHIVE)

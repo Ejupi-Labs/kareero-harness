@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      worker_quiet_bootstrap:
+        description: Observe the new managed-worker startup without competing observer processes
+        type: boolean
+        default: false
       operation:
         description: Run normal checks or replay a verified Windows archive
         type: choice
@@ -412,6 +416,8 @@ jobs:
       - name: Observe the installed worker before the first desktop window
         if: inputs.operation == 'archive-installed-worker-before-window'
         shell: pwsh
+        env:
+          WORKER_QUIET_BOOTSTRAP: ${{ inputs.worker_quiet_bootstrap }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
@@ -428,6 +434,7 @@ jobs:
           $raw = Join-Path $evidence 'worker-local.json'
           $arguments = @('--installed-root', $root, '--source-revision', $env:PACKAGE_REVISION,
             '--disposable-sid', $sid, '--setup-receipt', $setupReceipt, '--archive-sha256', $env:ARCHIVE_SHA256, '--evidence', $raw)
+          if ($env:WORKER_QUIET_BOOTSTRAP -ceq 'true') { $arguments += '--quiet-bootstrap' }
           & python -B ./tests/application-delivery/run_installed_worker.py @arguments *> (Join-Path $evidence 'worker-local.log')
           $exit = $LASTEXITCODE
 

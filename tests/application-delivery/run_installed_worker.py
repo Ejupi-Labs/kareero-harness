@@ -75,12 +75,12 @@ def confirm_default_setup(root, local, first):
           and not os.path.lexists(profile), "default_setup_readback_mismatch")
 
 
-def json_command(args, payload=None):
+def json_command(args, payload=None, *, timeout=16):
     try:
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True) as process:
             try:
-                stdout, _ = process.communicate(json.dumps(payload) if payload is not None else "", timeout=16)
+                stdout, _ = process.communicate(json.dumps(payload) if payload is not None else "", timeout=timeout)
             except subprocess.TimeoutExpired:
                 # The stable launcher waits for a versioned child; bound both.
                 try:
@@ -124,10 +124,10 @@ class Installed:
         self.name = "Kareero Campaign Worker " + name_hash
         self.shell = shutil.which("pwsh") or "powershell.exe"
 
-    def witness(self, *options):
+    def witness(self, *options, timeout=16):
         return json_command([self.shell, "-NoProfile", "-NonInteractive", "-File",
                              str(Path(__file__).with_name("observe_installed_worker.ps1")), "-Payload",
-                             str(self.payload), "-TaskName", self.name, "-ExpectedSid", self.sid, *options])
+                             str(self.payload), "-TaskName", self.name, "-ExpectedSid", self.sid, *options], timeout=timeout)
 
     def registration_probe(self):
         return self.witness("-RegistrationOnly")
@@ -135,8 +135,8 @@ class Installed:
     def start_events(self, started):
         return self.witness("-StartEventsSince", str(started))
 
-    def command(self, verb, **fields):
-        return json_command([self.cli, "campaign", verb], {"version":1, **fields})
+    def command(self, verb, *, timeout=16, **fields):
+        return json_command([self.cli, "campaign", verb], {"version":1, **fields}, timeout=timeout)
 
 
 def scoped_empty(api, goal_id):
@@ -147,8 +147,8 @@ def scoped_empty(api, goal_id):
           "unexpected_goals_campaigns_or_connections")
 
 
-def action(api, name, **fields):
-    reply = api.command("launcher", action=name, **fields)
+def action(api, name, *, timeout=16, **fields):
+    reply = api.command("launcher", action=name, timeout=timeout, **fields)
     check(reply.get("version") == 1, "launcher_protocol")
     if name == "review":
         check(reply.get("status") == "reviewed", "missing_review")
@@ -181,7 +181,8 @@ def start_sample(stage, state, witness, baseline_run, started, sampled):
     return sample
 
 
-def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False):
+def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False,
+            quiet_bootstrap=False, monotonic=time.monotonic):
     qualification = "installed_worker_before_first_window" if before_window else "installed_worker_after_window_close"
     report = {"qualification":qualification, "actualSignIn":"NOT_RUN",
               "observed":{}, "cleanup":"NOT_RUN", "sourceRevision":first["sourceRevision"],
@@ -234,17 +235,38 @@ def qualify(api, first, pause=time.sleep, now=time.time, *, before_window=False)
         report.setdefault("diagnostics", {})["startSamples"] = samples
         phase = "start"
         acknowledged = action(api, "start", expectedRevision=state["revision"])
+        acknowledged_at = monotonic()
         samples.append(start_sample("acknowledged", acknowledged, None, baseline_run, started, int(now()*1000)))
         phase = "running"
-        for _ in range(8):
-            state = action(api, "status")
-            witness = api.witness()
-            samples.append(start_sample("poll", state, witness, baseline_run, started, int(now()*1000)))
+        scans, spacing = (3, 4) if quiet_bootstrap else (8, 0.5)
+        deadline = acknowledged_at + 55
+        observed_in_window = not quiet_bootstrap
+        if quiet_bootstrap:
+            report["diagnostics"]["startupObservation"] = {
+                "quietSeconds":30, "observationLimitSeconds":55, "betweenSamplesSeconds":spacing, "maxSamples":scans,
+            }
+            pause(30)
+        for scan in range(scans):
+            remaining = deadline - monotonic() if quiet_bootstrap else 16
+            if remaining <= 0:
+                break
+            state = action(api, "status", timeout=min(16, remaining))
+            remaining = deadline - monotonic() if quiet_bootstrap else 16
+            if remaining <= 0:
+                break
+            witness = api.witness(timeout=min(16, remaining))
+            sample = start_sample("poll", state, witness, baseline_run, started, int(now()*1000))
+            remaining = deadline - monotonic()
+            if quiet_bootstrap:
+                sample["afterAcknowledgedMs"] = int(1000 * (55 - remaining))
+            samples.append(sample)
             check(task_marker(witness) == owned, "registration_changed")
             if state["running"] and witness["processes"]:
+                observed_in_window = not quiet_bootstrap or remaining >= 0
                 break
-            pause(0.5)
-        check(state["running"] is True and state["configured"] is True and state["intent"] == "enabled"
+            if scan + 1 < scans:
+                pause(min(spacing, max(0, remaining)) if quiet_bootstrap else spacing)
+        check(observed_in_window and state["running"] is True and state["configured"] is True and state["intent"] == "enabled"
               and len(witness["processes"]) == 1, "running_lease_or_process_missing")
         process = witness["processes"][0]
         activity = state["activity"]
@@ -344,7 +366,8 @@ def main(args):
         first = json.loads(args.first_run_receipt.read_bytes())
         check(args.source_revision == first["sourceRevision"], "source_mismatch")
     with args.evidence.open("x", encoding="utf-8") as file:
-        report = qualify(Installed(args, first), first, before_window=bool(args.setup_receipt))
+        report = qualify(Installed(args, first), first, before_window=bool(args.setup_receipt),
+                         quiet_bootstrap=args.quiet_bootstrap)
         json.dump(report, file)
     print(json.dumps(report))
     return 0 if report["outcome"] == "PASS" else 2
@@ -358,6 +381,7 @@ if __name__ == "__main__":
     receipt.add_argument("--first-run-receipt", type=Path)
     receipt.add_argument("--setup-receipt", type=Path)
     parser.add_argument("--archive-sha256")
+    parser.add_argument("--quiet-bootstrap", action="store_true")
     for arg in ("source-revision", "disposable-sid"):
         parser.add_argument("--" + arg, required=True)
     raise SystemExit(main(parser.parse_args()))
