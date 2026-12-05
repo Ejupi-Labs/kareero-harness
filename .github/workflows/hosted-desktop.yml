@@ -416,4 +416,5 @@ jobs:
           path: |
             ${{ runner.temp }}/kareero-document-qualification/archive-qualification.json
             ${{ runner.temp }}/kareero-document-qualification/documents/installed-documents.json
+            ${{ runner.temp }}/kareero-document-qualification/documents/ui/last-checkpoint.json
           if-no-files-found: ignore

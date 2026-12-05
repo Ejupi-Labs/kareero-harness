@@ -39,6 +39,34 @@ function Confirm-InstalledFile([string]$Path, [string]$Digest) {
     if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ine $Digest) { throw 'Installed file digest mismatch.' }
 }
 
+function Invoke-VerifiedSetup(
+    [string]$Program,
+    [ValidateSet('install','status')][string]$Operation,
+    [string]$Evidence,
+    [int]$TimeoutMs = 45000
+) {
+    $stdout = Join-Path $Evidence "setup-$Operation.stdout"
+    $processArgs = @{
+        FilePath = $Program
+        ArgumentList = $Operation
+        WorkingDirectory = [IO.Path]::GetDirectoryName($Program)
+        RedirectStandardOutput = $stdout
+        RedirectStandardError = (Join-Path $Evidence "setup-$Operation.stderr")
+        WindowStyle = 'Hidden'
+        PassThru = $true
+    }
+    $process = Start-Process @processArgs
+    try {
+        if (!$process.WaitForExit($TimeoutMs)) {
+            if (!$process.HasExited) { $process.Kill() }
+            if (!$process.WaitForExit(5000)) { throw 'Setup process termination was not observed.' }
+            throw 'Setup exceeded the operation deadline.'
+        }
+        if ($process.ExitCode -ne 0) { throw 'Setup did not complete successfully.' }
+        Get-Content -Raw -LiteralPath $stdout | ConvertFrom-Json -AsHashtable
+    } finally { $process.Dispose() }
+}
+
 if (!$VerifyOnly -and (
     [Environment]::OSVersion.Platform -ne 'Win32NT' -or
     [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64' -or
@@ -122,9 +150,8 @@ try {
     [IO.Compression.ZipFile]::ExtractToDirectory($archive[0].FullName, $unpacked)
     $setup = Join-Path $unpacked 'Kareero Setup.exe'
     Confirm-InstalledFile $setup $receipt.setup.sha256
-    $setupJson = & $setup install
-    if ($LASTEXITCODE -ne 0) { throw 'Default Setup installation did not complete.' }
-    $installed = $setupJson | ConvertFrom-Json -AsHashtable
+    $report.stage = 'setup_install'
+    $installed = Invoke-VerifiedSetup $setup install $evidence
     $desktop = Join-Path $installedRoot 'Kareero.exe'
     $cli = Join-Path $installedRoot 'kareero-cli.exe'
     if ($installed.state -cne 'ready' -or $installed.revision -cne $SourceRevision -or
@@ -135,9 +162,8 @@ try {
     foreach ($path in @($desktop, $cli, $installedSetup)) {
         Confirm-InstalledFile $path $receipt.setup.sha256
     }
-    $statusJson = & $installedSetup status
-    if ($LASTEXITCODE -ne 0) { throw 'Installed Setup could not read the active state.' }
-    $status = $statusJson | ConvertFrom-Json -AsHashtable
+    $report.stage = 'setup_status'
+    $status = Invoke-VerifiedSetup $installedSetup status $evidence
     if ($status.state -cne 'ready' -or $status.revision -cne $SourceRevision -or
         $status.applicationData -ine $profile -or $status.desktop -ine $desktop -or $status.cli -ine $cli) {
         throw 'Installed Setup status did not identify the active program pair.'
@@ -148,6 +174,7 @@ try {
     $report.defaultInstallation = 'PASS'
 
     $report.documentImport = 'INCOMPLETE'
+    $report.stage = 'installed_documents'
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $controllerEvidence = Join-Path $evidence 'documents'
     $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
@@ -159,6 +186,7 @@ try {
         $result.desktopSha256 -cne $manifest.desktop.sha256 -or $result.cliSha256 -cne $manifest.cli.sha256 -or
         $result.launcherSha256 -cne $receipt.setup.sha256) { throw 'Installed document receipt provenance mismatch.' }
     $report.documentImport = 'PASS'
+    $report.stage = 'complete'
 } finally {
     $summary = $report | ConvertTo-Json -Compress
     [IO.File]::WriteAllText($reportPath, $summary)
