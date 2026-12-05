@@ -5,21 +5,62 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      operation:
+        description: Select one Windows qualification operation
+        type: choice
+        options:
+          - standard
+          - archive-installed-documents
+          - archive-installed-worker
+          - archive-installed-worker-before-window
+          - archive-installed-worker-quiet-bootstrap
+          - archive-installed-worker-limited-readback
+          - archive-installed-worker-manual-console
+          - archive-browser
+          - archive-browser-pairing
+          - archive-browser-host-channel
+          - gui-with-controlled-receiver
+        default: standard
       package_revision:
-        description: Full reviewed product commit to package (empty runs the normal checks)
+        description: Full reviewed product commit to package or verify
         type: string
-        required: false
       package_branch:
-        description: Published branch pointing to the reviewed product commit
+        description: Public branch containing the exact product commit when packaging
         type: string
         default: main
+      archive_run_id:
+        description: Successful official Windows package run
+        type: string
+      archive_artifact_id:
+        description: Artifact ID from that exact package run
+        type: string
+      artifact_sha256:
+        description: Independently verified SHA-256 of the outer GitHub artifact
+        type: string
+      archive_sha256:
+        description: Independently verified SHA-256 of the inner Windows ZIP
+        type: string
+      fixture_revision:
+        description: Reviewed source commit for the controlled GUI operation
+        type: string
+        default: 0af4b80df448e9657420d0907034ca4ff352c080
+      fixture_tree:
+        description: Git tree of the reviewed GUI fixture
+        type: string
+        default: 863549e6e9984a3639534ff3c47140b708fbc193
+      dom_controls:
+        description: Use test-only DOM controls after native document import
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 jobs:
   hosted-desktop:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.package_revision == '')
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && inputs.operation == 'standard' && inputs.package_revision == '')
     name: Historical Windows ARM64 verification
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -58,7 +99,9 @@ jobs:
           @{sourceKind='HISTORICAL_BASELINE'; sourceRevision='598da66e77dbbe92140251b88df38160d74e9e1d'; workflowRevision=$env:GITHUB_SHA; normalOwner='NOT_LAUNCHED'; driver='NOT_ATTEMPTED'; coldReopen='NOT_RUN'; displayChecks='NOT_RUN'} | ConvertTo-Json -Compress
 
   current-windows-release:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || inputs.package_revision == '')
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && inputs.operation == 'standard' && inputs.package_revision == '')
     name: Current candidate Windows ARM64 release build
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -103,7 +146,9 @@ jobs:
           @{schema='current-desktop-build-v1'; outcome='PASS'; sourceRevision=$env:EXPECTED_REVISION; platform='windows-arm64'; sha256=$digest; bytes=$item.Length} | ConvertTo-Json -Compress
 
   windows-package:
-    if: github.event_name == 'workflow_dispatch' && inputs.package_revision != ''
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.operation == 'standard' && inputs.package_revision != '' &&
+      github.repository == 'Ejupi-Labs/kareero-harness' && github.ref == 'refs/heads/main'
     name: Reviewed Windows ARM64 package
     runs-on: windows-11-arm
     timeout-minutes: 60
@@ -133,18 +178,21 @@ jobs:
           }
           $ref = "refs/heads/$env:PACKAGE_BRANCH"
           git check-ref-format $ref
-          "ref=$ref" >> $env:GITHUB_OUTPUT
+          "tracking_ref=refs/remotes/origin/$env:PACKAGE_BRANCH" >> $env:GITHUB_OUTPUT
 
       - name: Check out the selected product source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ steps.source.outputs.ref }}
+          ref: ${{ inputs.package_revision }}
           path: package-source
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Verify the checkout and standard app ID
         shell: pwsh
         working-directory: package-source
+        env:
+          PACKAGE_TRACKING_REF: ${{ steps.source.outputs.tracking_ref }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -152,6 +200,7 @@ jobs:
               (git status --porcelain --untracked-files=all)) {
             throw 'The checked-out product is not the selected clean commit.'
           }
+          git merge-base --is-ancestor $env:PACKAGE_REVISION $env:PACKAGE_TRACKING_REF
           $identifier = 'com.ejupilabs.kareero'
           $config = Get-Content -Raw -LiteralPath 'src-tauri/tauri.conf.json' | ConvertFrom-Json -AsHashtable
           $platformConfig = 'src-tauri/tauri.windows.conf.json'
@@ -242,9 +291,22 @@ jobs:
             if ($actual.Length -ne $pin.bytes -or $digest -cne $pin.sha256) {
               throw 'Package binary does not match its pin.'
             }
+            $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($path))
+            try {
+              if ($actual.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5a4d) { throw 'Expected a PE package member.' }
+              $reader.BaseStream.Position = 60
+              $offset = $reader.ReadUInt32()
+              if ($offset -lt 64 -or $offset -gt ($actual.Length - 6)) { throw 'Invalid package PE header.' }
+              $reader.BaseStream.Position = $offset
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0xaa64) {
+                throw 'Expected an ARM64 PE package member.'
+              }
+            } finally { $reader.Dispose() }
           }
           $setup = Join-Path $unpacked 'Kareero Setup.exe'
           Confirm-Binary $setup $report.setup
+          Confirm-Binary (Join-Path $unpacked 'payload/kareero.exe') $manifest.desktop
+          Confirm-Binary (Join-Path $unpacked 'payload/kareero-cli.exe') $manifest.cli
           $local = [Environment]::GetFolderPath('LocalApplicationData')
           $data = Join-Path $local 'com.ejupilabs.kareero'
           $installRoot = Join-Path $local ('KareeroPackageTest-' + [guid]::NewGuid().ToString('N'))
@@ -284,6 +346,7 @@ jobs:
           "evidence=$output" >> $env:GITHUB_OUTPUT
 
       - name: Upload the installable ZIP and digests
+        id: upload-package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: kareero-windows-arm64-${{ inputs.package_revision }}-${{ github.run_attempt }}
@@ -294,3 +357,316 @@ jobs:
             ${{ steps.package.outputs.evidence }}/package-receipt.json
           if-no-files-found: error
           compression-level: 0
+
+      - name: Record the standard-user installer QA handback
+        shell: pwsh
+        working-directory: package-source
+        env:
+          PACKAGE_EVIDENCE: ${{ steps.package.outputs.evidence }}
+          PACKAGE_ARTIFACT_ID: ${{ steps.upload-package.outputs.artifact-id }}
+          PACKAGE_ARTIFACT_DIGEST: ${{ steps.upload-package.outputs.artifact-digest }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $receipt = Get-Content -Raw -LiteralPath (Join-Path $env:PACKAGE_EVIDENCE 'package-receipt.json') | ConvertFrom-Json -AsHashtable
+          $manifestPath = Join-Path $env:PACKAGE_EVIDENCE 'release.json'
+          $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json -AsHashtable
+          $head = (git rev-parse HEAD).Trim()
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          $artifactDigest = $env:PACKAGE_ARTIFACT_DIGEST -creplace '^sha256:', ''
+          if ($head -cne $env:PACKAGE_REVISION -or $tree -cnotmatch '^[a-f0-9]{40}\z' -or
+              (git status --porcelain --untracked-files=all) -or
+              $receipt.schema -cne 'hosted-windows-package-v1' -or $receipt.sourceRevision -cne $head -or
+              $receipt.builderRevision -cne $head -or $receipt.carrierRevision -cne $env:GITHUB_SHA -or
+              $receipt.installedSmoke -cne 'passed' -or $receipt.integrationChecks -cne 'passed' -or
+              $receipt.archive -cnotmatch '^Kareero-[0-9]+\.[0-9]+\.[0-9]+-windows-arm64-[a-f0-9]{12}\.zip\z' -or
+              $manifest.revision -cne $head -or $manifest.platform -cne 'windows-arm64' -or
+              (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $receipt.manifestSha256 -or
+              $env:GITHUB_RUN_ID -cnotmatch '^[1-9][0-9]*\z' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[1-9][0-9]*\z' -or
+              $env:PACKAGE_ARTIFACT_ID -cnotmatch '^[1-9][0-9]*\z' -or $artifactDigest -cnotmatch '^[a-f0-9]{64}\z') {
+            throw 'The verified package or upload provenance is unavailable for QA.'
+          }
+          foreach ($digest in @($receipt.sha256, $receipt.setup.sha256, $manifest.desktop.sha256, $manifest.cli.sha256)) {
+            if ($digest -cnotmatch '^[a-f0-9]{64}\z') { throw 'The verified package has an invalid member digest.' }
+          }
+          $checks = [ordered]@{
+            independentIntegrity = 'NOT_RUN'
+            standardUserToken = 'NOT_RUN'
+            defaultSetup = 'NOT_RUN'
+            visibleWindow = 'NOT_RUN'
+            savedSyntheticSource = 'NOT_RUN'
+            reviewedPacket = 'NOT_RUN'
+            coldReadback = 'NOT_RUN'
+            cleanup = 'NOT_RUN'
+          }
+          $handoff = [ordered]@{
+            schema = 'windows-standard-installer-qa-handoff-v1'
+            productRevision = $head
+            productTree = $tree
+            packagerRevision = $receipt.builderRevision
+            carrierRevision = $receipt.carrierRevision
+            applicationId = 'com.ejupilabs.kareero'
+            architecture = 'ARM64'
+            runId = $env:GITHUB_RUN_ID
+            runAttempt = $env:GITHUB_RUN_ATTEMPT
+            artifactId = $env:PACKAGE_ARTIFACT_ID
+            artifactSha256 = $artifactDigest
+            archive = $receipt.archive
+            archiveSha256 = $receipt.sha256
+            manifestSha256 = $receipt.manifestSha256
+            setupSha256 = $receipt.setup.sha256
+            desktopSha256 = $manifest.desktop.sha256
+            cliSha256 = $manifest.cli.sha256
+            carrierCustomRootSmoke = 'PASS'
+            installedChecks = $checks
+            deliveryChecks = [ordered]@{
+              controlledPortalPreview = 'NOT_RUN'
+              controlledPortalSend = 'NOT_RUN'
+              gmailReview = 'NOT_RUN'
+              gmailDelivery = 'NOT_RUN'
+            }
+          }
+          $json = $handoff | ConvertTo-Json -Compress -Depth 4
+          $json
+          @('### Standard-user installer QA handback', '', '```json', $json, '```') >> $env:GITHUB_STEP_SUMMARY
+
+  archive-installed-documents:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.operation == 'archive-installed-documents' || startsWith(inputs.operation, 'archive-installed-worker'))
+    name: Installed documents or worker from a verified Windows ZIP
+    runs-on: windows-11-arm
+    timeout-minutes: 18
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PACKAGE_REVISION: ${{ inputs.package_revision }}
+      PACKAGE_RUN_ID: ${{ inputs.archive_run_id }}
+      PACKAGE_ARTIFACT_ID: ${{ inputs.archive_artifact_id }}
+      ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
+      ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+      REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+      QUALIFICATION_OPERATION: ${{ inputs.operation }}
+    steps:
+      - name: Check out the reviewed installed document and worker controllers
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: 3.13.17
+          architecture: arm64
+
+      - name: Verify the official run and download the approved artifact bytes
+        id: package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tests/hosted-desktop/receive-windows-package.ps1
+
+      - name: Install the verified archive with default Setup
+        shell: pwsh
+        env:
+          PACKAGE_CARRIER: ${{ steps.package.outputs.carrier_revision }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = @{
+            PackageDirectory = Join-Path $env:RUNNER_TEMP 'kareero-package-input'
+            EvidenceDirectory = Join-Path $env:RUNNER_TEMP 'kareero-document-qualification'
+            SourceRevision = $env:PACKAGE_REVISION
+            CarrierRevision = $env:PACKAGE_CARRIER
+            ArchiveSha256 = $env:ARCHIVE_SHA256
+          }
+          if ($env:QUALIFICATION_OPERATION -cnotin @('archive-installed-documents', 'archive-installed-worker')) {
+            $package['SetupOnly'] = $true
+          }
+          ./tests/application-delivery/qualify-stock-windows-archive.ps1 @package
+
+      - name: Observe the selected installed worker operation
+        if: startsWith(inputs.operation, 'archive-installed-worker')
+        shell: pwsh
+        run: ./tests/application-delivery/qualify-stock-windows-worker.ps1 -Operation $env:QUALIFICATION_OPERATION
+
+      - name: Upload the synthetic qualification receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installed-documents-${{ inputs.package_revision }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/kareero-document-qualification/archive-qualification.json
+            ${{ runner.temp }}/kareero-document-qualification/documents/installed-documents.json
+            ${{ runner.temp }}/kareero-document-qualification/documents/ui/last-checkpoint.json
+            ${{ runner.temp }}/kareero-document-qualification/installed-worker.json
+          if-no-files-found: ignore
+
+  archive-browser:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.operation == 'archive-browser' || inputs.operation == 'archive-browser-pairing' ||
+       inputs.operation == 'archive-browser-host-channel')
+    name: Installed Chrome using the reviewed Companion and Windows ZIP
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PACKAGE_REVISION: ${{ inputs.package_revision }}
+      PACKAGE_RUN_ID: ${{ inputs.archive_run_id }}
+      PACKAGE_ARTIFACT_ID: ${{ inputs.archive_artifact_id }}
+      ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
+      ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+      REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+      ARCHIVE_BROWSER_OPERATION: ${{ inputs.operation }}
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - name: Check out the carrier and browser dependency lock
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: carrier-inputs
+          persist-credentials: false
+
+      - name: Verify the official run and download the approved artifact bytes
+        id: package
+        shell: pwsh
+        working-directory: carrier-inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tests/hosted-desktop/receive-windows-package.ps1
+
+      - name: Select the reviewed fixture for the installed product
+        id: fixture
+        shell: pwsh
+        working-directory: carrier-inputs
+        run: ./tests/hosted-desktop/select-windows-chrome-fixture.ps1
+
+      - name: Check out the exact reviewed QA fixture
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.fixture.outputs.qa_revision }}
+          path: qa-source
+          fetch-depth: 64
+          persist-credentials: false
+
+      - name: Check out the exact reviewed Companion
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: Ejupi-Labs/kareero-browser-extension
+          ref: ${{ steps.fixture.outputs.companion_revision }}
+          path: companion-source
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: '3.13.17'
+          architecture: arm64
+
+      - name: Stage only the pinned browser inputs
+        shell: pwsh
+        run: ./carrier-inputs/tests/hosted-desktop/select-windows-chrome-fixture.ps1 -Stage
+
+      - name: Exercise the original archive with the installed Chrome vector
+        shell: pwsh
+        working-directory: qa-source
+        env:
+          PACKAGE_CARRIER: ${{ steps.package.outputs.carrier_revision }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $arguments = @{
+            PackageDirectory = Join-Path $env:RUNNER_TEMP 'kareero-package-input'
+            InputRoot = Join-Path $env:RUNNER_TEMP 'installed-chrome-inputs'
+            SourceRevision = $env:PACKAGE_REVISION
+            CarrierRevision = $env:PACKAGE_CARRIER
+          }
+          switch -CaseSensitive ($env:ARCHIVE_BROWSER_OPERATION) {
+            'archive-browser' {}
+            'archive-browser-pairing' { $arguments['PairingOnly'] = $true }
+            'archive-browser-host-channel' { $arguments['HostChannelOnly'] = $true }
+            default { throw 'Unexpected archive browser operation.' }
+          }
+          if (!$arguments.ContainsKey('PairingOnly')) { rustup toolchain install 1.96.0 --profile minimal }
+          $result = & ../carrier-inputs/tests/hosted-desktop/run-installed-chrome-from-archive.ps1 @arguments
+          $exitCode = $LASTEXITCODE
+          $result
+          'Installed Chrome result' >> $env:GITHUB_STEP_SUMMARY
+          '' >> $env:GITHUB_STEP_SUMMARY
+          "    $result" >> $env:GITHUB_STEP_SUMMARY
+          if ($exitCode) { exit $exitCode }
+
+  gui-with-controlled-receiver:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.operation == 'gui-with-controlled-receiver' &&
+      github.repository == 'Ejupi-Labs/kareero-harness' && github.run_attempt == 1
+    name: Windows GUI with independent MIME receiver
+    runs-on: windows-11-arm
+    timeout-minutes: 75
+    env:
+      FIXTURE_REVISION: ${{ inputs.fixture_revision }}
+      FIXTURE_TREE: ${{ inputs.fixture_tree }}
+      GUI_DOM_CONTROLS: ${{ inputs.dom_controls }}
+      REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+      RUSTUP_TOOLCHAIN: 1.96.0
+      CARGO_BUILD_JOBS: '2'
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+    steps:
+      - name: Require exact reviewed public pins
+        shell: pwsh
+        run: |
+          if ($env:REPOSITORY_PRIVATE -cne 'false' -or
+              $env:FIXTURE_REVISION -cnotmatch '^[a-f0-9]{40}\z' -or
+              $env:FIXTURE_TREE -cnotmatch '^[a-f0-9]{40}\z' -or
+              $env:GUI_DOM_CONTROLS -cnotin @('true', 'false')) {
+            throw 'The verified public fixture commit and tree are required.'
+          }
+
+      - name: Check out the selected carrier
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: gui-carrier
+          persist-credentials: false
+
+      - name: Check out the exact reviewed fixture
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.fixture_revision }}
+          path: gui-fixture
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.18.1
+
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: 3.13.17
+          architecture: arm64
+
+      - name: Build once and observe the GUI-to-MIME journey
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git -C gui-carrier rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
+              (git -C gui-carrier status --porcelain --untracked-files=all)) {
+            throw 'The selected carrier checkout is different.'
+          }
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup target add aarch64-pc-windows-msvc --toolchain 1.96.0
+          ./gui-carrier/tests/hosted-desktop/qualify-windows-gui-mime.ps1 -FixtureSource gui-fixture -SourceRevision $env:FIXTURE_REVISION -SourceTree $env:FIXTURE_TREE -DomControls:($env:GUI_DOM_CONTROLS -ceq 'true')
