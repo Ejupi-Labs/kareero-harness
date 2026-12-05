@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -19,6 +20,11 @@ public static class InstalledWindow
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32", CharSet = CharSet.Unicode)]
     static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int length);
+    [DllImport("user32", CharSet = CharSet.Unicode)]
+    static extern int GetClassName(IntPtr hwnd, StringBuilder text, int length);
+    delegate bool WindowVisitor(IntPtr hwnd, IntPtr context);
+    [DllImport("user32", SetLastError = true)]
+    static extern bool EnumWindows(WindowVisitor visitor, IntPtr context);
     [DllImport("user32", SetLastError = true)]
     static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
 
@@ -71,10 +77,63 @@ public static class InstalledWindow
         return hwnd != IntPtr.Zero && hwnd == GetForegroundWindow();
     }
 
+    static bool IsOwnedDialog(IntPtr hwnd, IntPtr owner, int pid)
+    {
+        if (hwnd == owner || !HasOwner(hwnd, pid) || !HasOwner(owner, pid)) return false;
+        for (int depth = 0; depth < 8; depth++)
+        {
+            hwnd = GetWindow(hwnd, 4);
+            if (hwnd == owner) return true;
+            if (!HasOwner(hwnd, pid)) break;
+        }
+        return false;
+    }
+
+    static bool HasChooserCaption(IntPtr hwnd)
+    {
+        var title = new StringBuilder(128);
+        return GetWindowText(hwnd, title, title.Capacity) > 0 && title.ToString() == "Choose a career document";
+    }
+
+    static bool HasDialogClass(IntPtr hwnd)
+    {
+        var name = new StringBuilder(32);
+        return GetClassName(hwnd, name, name.Capacity) != 0 && name.ToString() == "#32770";
+    }
+
     public static bool IsVisibleOwnedDialog(IntPtr hwnd, IntPtr owner, int pid)
     {
-        return HasOwner(hwnd, pid) && GetWindow(hwnd, 4) == owner &&
+        return IsOwnedDialog(hwnd, owner, pid) && HasDialogClass(hwnd) && HasChooserCaption(hwnd) &&
             IsWindowVisible(hwnd) && !IsIconic(hwnd) && MonitorFromWindow(hwnd, 0) != IntPtr.Zero;
+    }
+
+    public sealed class ChooserObservation
+    {
+        public bool OwnedWindow, DialogClass, Caption, RecognizedDialog;
+        public IntPtr[] Candidates;
+    }
+
+    public static ChooserObservation ObserveChooser(IntPtr owner, int pid)
+    {
+        if (!HasOwner(owner, pid)) throw new InvalidOperationException("Main window owner changed.");
+        var result = new ChooserObservation();
+        var eligible = new List<IntPtr>(2);
+        if (!EnumWindows(delegate(IntPtr hwnd, IntPtr unused)
+        {
+            if (!IsOwnedDialog(hwnd, owner, pid)) return true;
+            result.OwnedWindow = true;
+            bool dialog = HasDialogClass(hwnd);
+            bool caption = HasChooserCaption(hwnd);
+            result.DialogClass |= dialog;
+            result.Caption |= caption;
+            result.RecognizedDialog |= dialog && caption;
+            if (eligible.Count < 2 && dialog && caption && IsWindowVisible(hwnd) &&
+                !IsIconic(hwnd) && MonitorFromWindow(hwnd, 0) != IntPtr.Zero)
+                eligible.Add(hwnd);
+            return true;
+        }, IntPtr.Zero)) throw new Win32Exception();
+        result.Candidates = eligible.ToArray();
+        return result;
     }
 
     public static IntPtr Main(Process app)

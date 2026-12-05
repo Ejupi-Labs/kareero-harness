@@ -37,7 +37,10 @@ def launch_diagnostics(final, evidence):
     source = final if "launches" in final else retained if isinstance(retained, dict) else {}
     seat = source.get("seat", {})
     launches = source.get("launches", [])
-    choosers = final.get("choosers", [])
+    try:
+        choosers = final.get("choosers") if "choosers" in final else load_optional(evidence / "chooser-checkpoint.json")
+    except (OSError, ValueError):
+        choosers = []
     facts = lambda row, keys: {key:row[key] for key in keys if isinstance(row, dict) and type(row.get(key)) is bool}
     seat = facts(seat, ("sessionKnown", "sameActiveConsole", "inputDesktopOpened", "inputDesktopDefault", "sameThreadDesktop",
                         "webViewRegistered", "hostedUia"))
@@ -68,9 +71,26 @@ def launch_diagnostics(final, evidence):
             if window.get("title") in ("MATCH", "OTHER", "UNAVAILABLE"):
                 item["window"]["title"] = window["title"]
         projected.append(item)
-    dialogs = [{"stage":row["stage"]} | facts(row, ("visibleOwned", "foreground"))
-               for row in (choosers[:3] if isinstance(choosers, list) else [])
-               if isinstance(row, dict) and row.get("stage") in ("cancel_picker", "choose_PDF", "choose_DOCX")]
+    chooser_values = {
+        "point":("choose_invocation", "choose_returned", "native_window_observed", "dialog_unavailable", "dialog_bound",
+                 "cancel_returned", "open_returned"),
+        "failure":("choose_invocation", "native_dialog_enumeration", "multiple_visible_dialogs", "dialog_foreground_not_observed",
+                   "dialog_uia_not_bound", "dialog_not_visible", "expected_native_dialog_missing", "dialog_binding_changed",
+                   "dialog_control"),
+        "feedback":("NOT_READ", "APP_WINDOW_UNAVAILABLE", "CANCELLED_OR_UNAVAILABLE", "CANCELLED", "INSPECTION_UNAVAILABLE",
+                    "CHOICE_PENDING", "NO_KNOWN_FEEDBACK"),
+        "uia":("NOT_SEEN", "UNAVAILABLE", "BOUND"),
+    }
+    dialogs = []
+    for row in (choosers[:3] if isinstance(choosers, list) else []):
+        if not isinstance(row, dict) or row.get("stage") not in ("cancel_picker", "choose_PDF", "choose_DOCX", "import_originals"):
+            continue
+        dialog = {"stage":row["stage"]} | facts(row, ("visibleOwned", "foreground", "ownedWindow", "dialogClass", "caption",
+                                                      "recognizedDialog"))
+        dialog.update({key:row[key] for key, allowed in chooser_values.items() if row.get(key) in allowed})
+        if type(row.get("eligibleWindows")) is int and 0 <= row["eligibleWindows"] <= 2:
+            dialog["eligibleWindows"] = row["eligibleWindows"]
+        dialogs.append(dialog)
     cleanup = final.get("cleanup")
     return {"seat":seat, "launches":projected, "choosers":dialogs,
             "cleanup":cleanup if cleanup in ("NOT_RUN", "NORMAL_CLOSE", "NO_BOUND_WINDOW", "CLOSE_UNCONFIRMED") else "UNMEASURED"}

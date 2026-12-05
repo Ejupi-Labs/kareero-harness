@@ -104,6 +104,16 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(observed["cleanup"], "CLOSE_UNCONFIRMED")
         self.assertEqual(observed["choosers"], [{"stage":"choose_PDF","visibleOwned":True,"foreground":False}])
 
+    def test_chooser_retains_native_and_fixed_feedback_on_interruption(self):
+        stored = [{"stage":"cancel_picker", "point":"dialog_unavailable", "failure":"expected_native_dialog_missing",
+                   "feedback":"CANCELLED_OR_UNAVAILABLE","visibleOwned":False,"eligibleWindows":0,
+                   "uia":"NOT_SEEN","ownedWindow":False,"rawCaption":"discard","hwnd":17}]
+        (self.root / "chooser-checkpoint.json").write_text(json.dumps(stored), encoding="utf-8")
+        observed = launch_diagnostics({}, self.root)["choosers"]
+        self.assertEqual(observed, [{"stage":"cancel_picker","point":"dialog_unavailable","failure":"expected_native_dialog_missing",
+                                    "feedback":"CANCELLED_OR_UNAVAILABLE","visibleOwned":False,"eligibleWindows":0,
+                                    "uia":"NOT_SEEN","ownedWindow":False}])
+
     def test_interrupted_final_receipt_preserves_checkpoint_without_certifying_success(self):
         checkpoint = {"stage":"imported_PDF", "observed":{"imported_PDF":"PASS"}}
         (self.root / "last-checkpoint.json").write_text(json.dumps(checkpoint), encoding="utf-8")
