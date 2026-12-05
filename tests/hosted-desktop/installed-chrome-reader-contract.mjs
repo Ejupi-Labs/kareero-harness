@@ -18,6 +18,10 @@ export const validOrigin = origin => origin === 'https://workshop.example';
 export function chromeQualification(config) {
   if (config?.version !== 1) return null;
   if (!Object.hasOwn(config,'qualification')) return 'reader';
+  if (config.qualification === 'host_channel') {
+    return validOrigin(config.origin) && typeof config.seeder?.path === 'string' && digest(config.seeder.sha256) &&
+      !['tlsCert','tlsKey'].some(key => Object.hasOwn(config,key)) ? 'host_channel' : null;
+  }
   if (config.qualification !== 'pairing' ||
       ['origin','tlsCert','tlsKey','seeder'].some(key => Object.hasOwn(config,key))) return null;
   return 'pairing';
@@ -39,6 +43,18 @@ export async function installReviewedCompanion(browser, directory, expectedId, e
   }
   return { extension };
 }
+
+export function hostOfferMatches(text, origin, permitted) {
+  return validOrigin(origin) && permitted === false && text === 'Kareero requests read access to ' + origin + '.';
+}
+
+export function hostStopMatches(receipt, request, permitted, connections) {
+  return permitted === false && connections === 0 && receipt?.version === 1 &&
+    receipt.kind === 'retained_companion_automatic_read' && receipt.readId === request.readId &&
+    equalReference(receipt.reference,request.reference) && receipt.navigation?.grantId === request.grantId &&
+    receipt.navigation.grantRevision === 1 && receipt.navigation.dispatched === false && receipt.publication == null;
+}
+
 export function actionPopup(manifest, id) {
   const leaf = manifest?.action?.default_popup;
   if (id !== extensionId || typeof leaf !== 'string' || !/^[a-z0-9][a-z0-9_-]*\.html$/u.test(leaf)) return null;

@@ -75,9 +75,12 @@ if (mode === 'nonzero-exit') {
   checkpoint('pairing','PASS');
   process.exitCode = 17;
 }
-if (mode === 'pairing-only') {
+if (mode === 'pairing-only' || mode === 'host-channel-only') {
   checks.pairing = 'PASS';
   checks.cleanup = 'PASS';
+  if (mode === 'host-channel-only') {
+    for (const key of ['foreground','attachment','deniedAccess']) checks[key] = 'PASS';
+  }
   final(checks, {
     browser: {version:'Chrome/151.0.7922.47', architecture:'x64'},
     companion: {revision:companionRevision, archiveSha256:companionArchiveSha256, archiveVersion:'0.1.0',
@@ -166,6 +169,41 @@ try {
   [void]$paired.Remove('companion')
   Assert-QA ((Get-ChromeQaOutcome $paired 'NOT_RUN' 'PASS' -PairingOnly) -ceq 'INCOMPLETE') 'Pairing requires a measured Companion identity.'
   Write-Output 'PASS pairing verdict requires live identity and cleanup and leaves seven reader checks unmeasured'
+
+  $hostChannel = Invoke-ChromeQaDriver -Node $node -Driver $driver -InstalledRoot 'host-channel-only' @pins -TimeoutMilliseconds 5000
+  Assert-QA ((Get-ChromeQaOutcome $hostChannel 'NOT_RUN' 'PASS' -HostChannelOnly) -ceq 'PASS' -and
+    @($hostChannel['checks'].get_Values() | Where-Object { $_ -ceq 'NOT_RUN' }).Length -eq 4 -and
+    (Get-ChromeQaOutcome $hostChannel 'NOT_RUN' 'PASS') -ceq 'INCOMPLETE' -and
+    (Get-ChromeQaOutcome $hostChannel 'NOT_RUN' 'PASS' -PairingOnly) -ceq 'FAIL') 'Host channel success must be scoped.'
+  Assert-QA ((Get-ChromeQaOutcome $hostChannel 'NOT_RUN' 'INCOMPLETE' -HostChannelOnly) -ceq 'INCOMPLETE' -and
+    (Get-ChromeQaOutcome $hostChannel 'PASS' 'PASS' -HostChannelOnly) -ceq 'FAIL') 'Host channel requires cleanup and no TLS operation.'
+  $hostChannel['checks']['deniedAccess'] = 'INCOMPLETE'
+  Assert-QA ((Get-ChromeQaOutcome $hostChannel 'NOT_RUN' 'PASS' -HostChannelOnly) -ceq 'INCOMPLETE') 'An offer alone cannot pass.'
+  $hostChannel['checks']['deniedAccess'] = 'PASS'
+  $hostChannel['checks']['originPermission'] = 'PASS'
+  Assert-QA ((Get-ChromeQaOutcome $hostChannel 'NOT_RUN' 'PASS' -HostChannelOnly) -ceq 'FAIL') 'Host channel may not grant permission.'
+  $hostChannel['checks']['originPermission'] = 'NOT_RUN'
+  $hostChannel['fixtureSha256'] = $expectedMeasurements.fixtureSha256
+  Assert-QA ((Get-ChromeQaOutcome $hostChannel 'NOT_RUN' 'PASS' -HostChannelOnly) -ceq 'FAIL') 'Host channel may not project publication evidence.'
+  Write-Output 'PASS host channel verdict requires bound Stop and leaves the four site checks unmeasured'
+
+  $archiveHelper = Join-Path $PSScriptRoot 'run-installed-chrome-from-archive.ps1'
+  $tokens = $null
+  $parseErrors = $null
+  $archiveParameters = [Management.Automation.Language.Parser]::ParseFile($archiveHelper,[ref]$tokens,[ref]$parseErrors)
+  Assert-QA (!$parseErrors.Count) 'The archive helper must parse.'
+  $attributes = $archiveParameters.ParamBlock.Attributes.Extent.Text -join [Environment]::NewLine
+  $bindingProbe = [scriptblock]::Create($attributes + [Environment]::NewLine +
+    $archiveParameters.ParamBlock.Extent.Text + [Environment]::NewLine + '$PSCmdlet.ParameterSetName')
+  $archiveArgs = @{PackageDirectory = 'synthetic'; InputRoot = 'synthetic'; SourceRevision = $pins.SourceRevision}
+  Assert-QA ((& $bindingProbe @archiveArgs) -ceq 'Reader' -and
+    (& $bindingProbe @archiveArgs -PairingOnly) -ceq 'Pairing' -and
+    (& $bindingProbe @archiveArgs -HostChannelOnly) -ceq 'HostChannel') 'The archive helper must retain the default reader and two explicit modes.'
+  $mixedModesRejected = $false
+  try { & $bindingProbe @archiveArgs -PairingOnly -HostChannelOnly | Out-Null }
+  catch [Management.Automation.ParameterBindingException] { $mixedModesRejected = $true }
+  Assert-QA $mixedModesRejected 'The archive helper must reject mixed scoped modes.'
+  Write-Output 'PASS archive helper parameter binding preserves the default and rejects mixed modes'
 
   $binding = @{
     sourceRevision = $pins.SourceRevision

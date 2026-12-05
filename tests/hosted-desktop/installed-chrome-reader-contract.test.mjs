@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { actionPopup, chromeQualification, equalReference, extensionId, fixtures, installReviewedCompanion, peMachine, publication, references, seedReceipt, seederArgs, validOrigin } from './installed-chrome-reader-contract.mjs';
+import { actionPopup, chromeQualification, equalReference, extensionId, fixtures, hostOfferMatches, hostStopMatches, installReviewedCompanion, peMachine, publication, references, seedReceipt, seederArgs, validOrigin } from './installed-chrome-reader-contract.mjs';
 
 const origin = 'https://workshop.example';
 const id = value => `12345678-1234-4234-8234-${String(value).padStart(12,'0')}`;
@@ -79,6 +79,45 @@ test('distinguishes Companion API errors, unavailable states and identity mismat
   ]) {
     assert.deepEqual(await installReviewedCompanion({installExtension,extensions},'synthetic-directory',extensionId,'0.1.0'),{ reason });
   }
+});
+
+test('host channel qualification requires a synthetic seeder and excludes TLS', () => {
+  const seeder = { path: 'scratch/kareero_lib.exe', sha256: 'a'.repeat(64) };
+  const host = { version:1, qualification:'host_channel', origin, seeder };
+  assert.equal(chromeQualification(host), 'host_channel');
+  for (const change of [{origin:'https://other.example'}, {origin:undefined}, {tlsCert:null}, {tlsKey:null},
+    {seeder:undefined}, {seeder:{...seeder,sha256:'bad'}}]) {
+    assert.equal(chromeQualification({...host,...change}), null);
+  }
+});
+
+test('host channel evidence requires the native offer and bound Stop with no grant or connection', () => {
+  const request = { reference:refs[0], readId:id(7), grantId:id(8) };
+  const offer = 'Kareero requests read access to https://workshop.example.';
+  assert(hostOfferMatches(offer,origin,false));
+  assert(!hostOfferMatches(offer,origin,true));
+  assert(!hostOfferMatches(offer,origin,undefined));
+  assert(!hostOfferMatches(offer.replace('workshop','other'),origin,false));
+  assert(!hostOfferMatches('No active Kareero browser session.',origin,false));
+
+  const receipt = { version:1, kind:'retained_companion_automatic_read', status:'uncertain',
+    reference:refs[0], readId:id(7), navigation:{ grantId:id(8), grantRevision:1, dispatched:false } };
+  assert(hostStopMatches(receipt,request,false,0));
+  for (const change of [
+    value => value.reference = refs[1],
+    value => value.readId = id(19),
+    value => value.navigation.grantId = id(19),
+    value => value.navigation.grantRevision = 2,
+    value => value.navigation.dispatched = true,
+    value => value.publication = {},
+  ]) {
+    const changed = structuredClone(receipt);
+    change(changed);
+    assert(!hostStopMatches(changed,request,false,0));
+  }
+  assert(!hostStopMatches(receipt,request,true,0));
+  assert(!hostStopMatches(receipt,request,undefined,0));
+  assert(!hostStopMatches(receipt,request,false,1));
 });
 
 test('observes the manifest action popup for both layouts and refuses scope changes', () => {
