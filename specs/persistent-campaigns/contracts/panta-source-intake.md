@@ -44,3 +44,13 @@ The ordinary email or portal handoff must accept the same discriminated packet s
 Verify both scopes through the normal picker, packet and delivery APIs using synthetic files and controlled transports. Include two distinct local contexts for one goal, wrong goal/context/occurrence, source or fact revision changes, stale packet, lost replies, URL-only source and unverified recipient, plus cold readback and replay. Existing campaign packet, picker, authorization and sender regressions must remain unchanged; no account or employer is contacted.
 
 Synthetic tests cover two unrelated Panta sources, exact review/approval and cold readback, duplicate/request-ID reuse, changed key or snapshot, removal, cross-goal/campaign, stale revision, no network on intake, a single separately approved mocked source read, wrong authority/tenant/posting, URL-only non-adoption and a strong identity proceeding through the existing assessment/adoption gates. Include a late/uncertain read without an implicit retry and confirm the historical discovery receipt is unchanged. No operational Panta or employer account is used.
+
+### Desktop handoff from a saved packet
+
+The normal desktop uses the saved packet scope to offer its supported actions.
+A campaign packet retains the application-channel view and its Gmail review
+action. A local Panta packet opens individual Gmail review directly and passes
+the exact local context, assessment, packet operation and review digest. It does
+not open the campaign-only browser view. Verify both transitions in the mounted
+desktop shell where the picker receives both callbacks. Checking the review
+request and the returned review must not authorize or send the application.
