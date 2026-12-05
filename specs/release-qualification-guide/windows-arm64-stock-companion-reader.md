@@ -9,3 +9,5 @@ Verify the QA source pins, Companion ZIP SHA-256 from the public source package 
 ## Native channel before navigation
 
 Select the native-channel replay of the exact same package, Companion and QA checkout. This selection runs without a fixture certificate or trust store operation. The synthetic seeder gives the normal native host an approved target without navigating to it. Require the real popup offer and Stop receipt on a fresh Chrome profile. Verify pairing, attachment and denied access independently. The blank page must remain open and the loopback destination must observe zero connections. Site permission, page reads and cold readback stay unmeasured.
+
+The foreground follow-up binds the exact blank tab in the disposable Chrome context before activation and rechecks it before invoking the toolbar action. Keep the visibility, foreground, popup target, native offer, Stop and loopback observations independent. Record only the closed foreground witness and its reason.
