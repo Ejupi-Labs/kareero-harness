@@ -344,7 +344,10 @@ jobs:
               $env:RUNNER_ARCH -cne 'ARM64' -or $env:PACKAGE_REVISION -cnotmatch '^[a-f0-9]{40}\z' -or
               $env:ARCHIVE_SHA256 -cnotmatch '^[a-f0-9]{64}\z' -or
               $env:ARCHIVE_RUN_ID -cnotmatch '^[1-9][0-9]{0,17}\z' -or
-              $env:ARCHIVE_ARTIFACT_ID -cnotmatch '^[1-9][0-9]{0,17}\z') {
+              $env:ARCHIVE_ARTIFACT_ID -cne '15939192874' -or $env:ARCHIVE_RUN_ID -cne '47534895953' -or
+              $env:PACKAGE_REVISION -cne 'dad07feedb547dddd882eeafd1c6bc0eadc4a7b4' -or
+              $env:ARCHIVE_SHA256 -cne 'ff20e2d7ec1e447037d3e536e3795b30b6b25ef038f2bd38f8d9bec38e89e542' -or
+              $env:ARCHIVE_BROWSER_OPERATION -cne 'archive-browser') {
             throw 'The verified product pin, ZIP SHA-256 and official artifact identifiers are required.'
           }
           $run = gh api "repos/$repo/actions/runs/$env:ARCHIVE_RUN_ID" | ConvertFrom-Json -AsHashtable
@@ -355,7 +358,7 @@ jobs:
               $run.head_sha -cne '730cd59c08cd6bf83f3446fab2ed2f338d34fe77' -or
               $artifact.id -ne [long]$env:ARCHIVE_ARTIFACT_ID -or $artifact.workflow_run.id -ne $run.id -or
               $artifact.expired -or $artifact.name -cne "kareero-windows-arm64-$env:PACKAGE_REVISION-$($run.run_attempt)" -or
-              $artifact.digest -cnotmatch '^sha256:[a-f0-9]{64}\z') {
+              $artifact.digest -cne 'sha256:c148d5e56ed5b492fc277bc6f76f7df3ec746adb6c9df6ce3c1d37bc53ec4eac') {
             throw 'The selected artifact is not the package from the reviewed successful official run.'
           }
           "Official package run $($run.id), artifact $($artifact.id), outer digest $($artifact.digest)" >> $env:GITHUB_STEP_SUMMARY
@@ -386,9 +389,9 @@ jobs:
       - name: Check out the reviewed QA source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: c4f7c51529dc788bb70e73a654c2386ebf3e9e3f
+          ref: 16ca4fdcb48cbd121bb4aca20baa5ec6e5766fb0
           path: qa-source
-          fetch-depth: 24
+          fetch-depth: 3
           persist-credentials: false
       - name: Check out the carrier dependency lock
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -401,7 +404,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Ejupi-Labs/kareero-browser-extension
-          ref: 773b16cfe8128c2d4133d0a33ef9aa014706514f
+          ref: 1f69c785ff1e90c9923e1319f5a1bf1b32303d28
           path: companion-source
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -417,11 +420,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          if ((git -C qa-source rev-parse HEAD).Trim() -cne 'c4f7c51529dc788bb70e73a654c2386ebf3e9e3f' -or
-              (git -C qa-source rev-parse 'HEAD^{tree}').Trim() -cne '22da3bf25f84682e8d57623235673e72a195ea82' -or
+          if ((git -C qa-source rev-parse HEAD).Trim() -cne '16ca4fdcb48cbd121bb4aca20baa5ec6e5766fb0' -or
+              (git -C qa-source rev-parse 'HEAD^{tree}').Trim() -cne '86de7af182664993e91d7966659a00c4eff2544e' -or
               (git -C carrier-inputs rev-parse HEAD).Trim() -cne $env:GITHUB_SHA -or
-              (git -C companion-source rev-parse HEAD).Trim() -cne '773b16cfe8128c2d4133d0a33ef9aa014706514f' -or
-              (git -C companion-source rev-parse 'HEAD^{tree}').Trim() -cne 'c62af83fc917eeda2f935751f8375cbd4fd6a889') {
+              (git -C companion-source rev-parse HEAD).Trim() -cne '1f69c785ff1e90c9923e1319f5a1bf1b32303d28' -or
+              (git -C companion-source rev-parse 'HEAD^{tree}').Trim() -cne '1f34b5aa54445bb7baf67aeeeccdc356f87abf9b') {
             throw 'The reviewed browser inputs or QA checkout changed.'
           }
           git -C qa-source merge-base --is-ancestor $env:PACKAGE_REVISION HEAD
@@ -441,7 +444,13 @@ jobs:
           }
           npm.cmd ci --prefix $deps --ignore-scripts --no-audit --no-fund
           $companion = Join-Path $inputs 'companion.zip'
-          python -B companion-source/verification/approved-listing-reader/package.py $companion --expected-sha256 59d5d4f60933a11faeb9bc10cf812968753bd1ec5c1a9fe913e1f29e2bc6677f
+          $companionOutput = Join-Path $inputs 'companion-build'
+          $built = & ./companion-source/tools/package.ps1 -OutputDirectory $companionOutput -BrowserSession
+          if (@($built).Count -ne 1 -or (Get-FileHash -LiteralPath $built).Hash.ToLowerInvariant() -cne
+              'b98de439ed17074dbdcb068a382ee31d288379d8fa82d76a0cc1511dde7ee93f') {
+            throw 'Stock Companion ZIP does not match the reviewed bytes.'
+          }
+          Copy-Item -LiteralPath $built -Destination $companion
 
       - name: Exercise the original archive with the installed Chrome vector
         shell: pwsh
