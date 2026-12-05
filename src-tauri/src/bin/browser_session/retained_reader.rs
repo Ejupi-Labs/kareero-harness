@@ -1,7 +1,11 @@
-use super::{Frame, invalid, public_url, read_frame, write_frame};
+use super::{Frame, invalid, public_url};
+#[cfg(windows)]
+use super::{read_frame, write_frame};
 use kareero_lib::browser_source_rule::{reader_text, uuid4};
 use serde::{Deserialize, Serialize};
-use std::io::{self, Read, Write};
+use std::io;
+#[cfg(windows)]
+use std::io::{Read, Write};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -45,6 +49,7 @@ impl Binding<'_> {
         })
     }
 
+    #[cfg(windows)]
     pub(super) fn command(&self) -> Frame {
         Frame::RetainedReaderCommand {
             version: 2,
@@ -54,6 +59,7 @@ impl Binding<'_> {
         }
     }
 
+    #[cfg(windows)]
     fn accepts(&self, frame: &Frame) -> bool {
         matches!(frame, Frame::RetainedReaderCommand {
             version: 2, sequence: 1, session_id, goal_id,
@@ -97,6 +103,7 @@ impl Binding<'_> {
     }
 }
 
+#[cfg(windows)]
 pub(super) fn relay(
     attached: &Frame,
     hello: &str,
