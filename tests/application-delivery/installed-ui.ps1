@@ -82,7 +82,7 @@ $qualification = if ($FirstRunWithDocuments) { 'installed_documents' } elseif ($
 function Write-Receipt([string]$Name, $Receipt) {
     $destination = Join-Path $Evidence $Name
     $temporary = $destination + '.new'
-    [IO.File]::WriteAllText($temporary, ($Receipt | ConvertTo-Json -Depth 5))
+    [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $Receipt -Depth 5))
     if ([IO.File]::Exists($destination)) { [IO.File]::Replace($temporary,$destination,$destination + '.bak') } else { [IO.File]::Move($temporary,$destination) }
 }
 function Record([string]$Point) {
@@ -314,49 +314,127 @@ function Check([string]$Name) {
 }
 function Choose-Original([string]$Path,[switch]$Cancel) {
     $scope = [System.Windows.Automation.TreeScope]
-    $owner = [System.Windows.Automation.PropertyCondition]::new($ui::ProcessIdProperty,$proc.Id)
-    $class = [System.Windows.Automation.PropertyCondition]::new($ui::ClassNameProperty,'#32770')
-    $title = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,'Choose a career document')
-    $condition = [System.Windows.Automation.AndCondition]::new($owner,[System.Windows.Automation.AndCondition]::new($class,$title))
-    $deadline = [DateTime]::UtcNow.AddSeconds(15)
-    $dialog = $null
-    $hwnd = [IntPtr]::Zero
-    do {
-        $dialogs = $ui::RootElement.FindAll($scope::Children,$condition)
-        if ($dialogs.Count -eq 1) {
-            $hwnd = [IntPtr]$dialogs[0].Current.NativeWindowHandle
-            if ([InstalledWindow]::IsVisibleOwnedDialog($hwnd,$mainHwnd,$proc.Id) -and !$dialogs[0].Current.IsOffscreen -and
-                ($hostedUia -or [InstalledWindow]::IsForeground($hwnd))) { $dialog = $dialogs[0]; break }
+    $picker = [ordered]@{
+        stage=$stage; point='choose_invocation'; failure=$null; feedback='NOT_READ'; ownedWindow=$false
+        dialogClass=$false; caption=$false; recognizedDialog=$false; eligibleWindows=0
+        visibleOwned=$false; foreground=$null; uia='NOT_SEEN'
+    }
+    $choosers.Add($picker)
+    Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
+    $reason = 'choose_invocation'
+    try {
+        Press 'Choose a file'
+        $picker.point = 'choose_returned'
+        Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        $dialog = $null
+        $hwnd = [IntPtr]::Zero
+        $reason = 'native_dialog_enumeration'
+        do {
+            $native = [InstalledWindow]::ObserveChooser($mainHwnd,$proc.Id)
+            $picker.ownedWindow = $picker.ownedWindow -or $native.OwnedWindow
+            $picker.dialogClass = $picker.dialogClass -or $native.DialogClass
+            $picker.caption = $picker.caption -or $native.Caption
+            $picker.recognizedDialog = $picker.recognizedDialog -or $native.RecognizedDialog
+            $picker.eligibleWindows = [Math]::Max($picker.eligibleWindows,$native.Candidates.Count)
+            if ($native.Candidates.Count -gt 1) {
+                $reason = 'multiple_visible_dialogs'
+                throw 'Multiple visible native file choosers match the installed window.'
+            }
+            if ($native.Candidates.Count -eq 1) {
+                $hwnd = $native.Candidates[0]
+                $picker.foreground = [InstalledWindow]::IsForeground($hwnd)
+                if (!$picker.visibleOwned) {
+                    $picker.visibleOwned = $true
+                    $picker.point = 'native_window_observed'
+                    Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
+                }
+                try {
+                    $element = $ui::FromHandle($hwnd)
+                    if ($element.Current.ProcessId -eq $proc.Id -and $element.Current.NativeWindowHandle -eq $hwnd.ToInt64() -and
+                        !$element.Current.IsOffscreen) {
+                        $picker.uia = 'BOUND'
+                        if ($hostedUia -or $picker.foreground) { $dialog = $element; break }
+                    } else { $picker.uia = 'UNAVAILABLE' }
+                } catch { $picker.uia = 'UNAVAILABLE' }
+            }
+            Start-Sleep -Milliseconds 125
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if (!$dialog) {
+            if ($picker.visibleOwned) {
+                $reason = if ($picker.uia -eq 'BOUND') { 'dialog_foreground_not_observed' } else { 'dialog_uia_not_bound' }
+            } elseif ($picker.recognizedDialog) {
+                $reason = 'dialog_not_visible'
+            } else {
+                $reason = 'expected_native_dialog_missing'
+            }
+            $picker.point = 'dialog_unavailable'
+            $picker.failure = $reason
+            Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
+            $picker.feedback = Read-ChooserFeedback
+            throw 'The verified native file chooser is unavailable.'
         }
-        Start-Sleep -Milliseconds 125
-    } while ([DateTime]::UtcNow -lt $deadline)
-    if (!$dialog -or ![InstalledWindow]::IsVisibleOwnedDialog($hwnd,$mainHwnd,$proc.Id)) {
-        throw 'Expected a visible native file chooser owned by the installed window.'
+        $reason = 'dialog_binding_changed'
+        if (![InstalledWindow]::IsVisibleOwnedDialog($hwnd,$mainHwnd,$proc.Id) -or
+            (!$hostedUia -and ![InstalledWindow]::IsForeground($hwnd))) {
+            throw 'Native file chooser binding changed.'
+        }
+        $picker.point = 'dialog_bound'
+        $picker.foreground = [InstalledWindow]::IsForeground($hwnd)
+        Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
+        $reason = 'dialog_control'
+        $buttons = $dialog.FindAll($scope::Descendants, [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::Button))
+        if ($Cancel) {
+            $dismiss = @($buttons | Where-Object { $_.Current.AutomationId -ceq '2' -and $_.Current.Name -ceq 'Cancel' -and $_.Current.IsEnabled })
+            if ($dismiss.Count -ne 1) { throw 'Native Cancel control unavailable.' }
+            $dismiss[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            $picker.point = 'cancel_returned'
+        } else {
+            $edits = $dialog.FindAll($scope::Descendants, [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::Edit))
+            $field = @($edits | Where-Object { $_.Current.Name.TrimEnd(':') -ceq 'File name' })
+            if ($field.Count -ne 1) { throw 'File name field unavailable in the English QA account.' }
+            $field[0].GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Path)
+            $confirm = @($buttons | Where-Object { $_.Current.AutomationId -ceq '1' -and $_.Current.IsEnabled })
+            if ($confirm.Count -ne 1) { throw 'Native file-open control unavailable.' }
+            $confirm[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            $picker.point = 'open_returned'
+        }
+        Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray()
+    } catch {
+        $original = $_
+        $picker.failure = $reason
+        try { Write-Receipt 'chooser-checkpoint.json' $choosers.ToArray() } catch { Write-Warning 'Chooser checkpoint could not be written.' }
+        throw $original
     }
-    $foreground = [InstalledWindow]::IsForeground($hwnd)
-    if (!$hostedUia -and !$foreground) { throw 'Native file chooser lost foreground.' }
-    $choosers.Add([ordered]@{stage=$stage; visibleOwned=$true; foreground=$foreground})
-    $buttons = $dialog.FindAll($scope::Descendants, [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::Button))
-    if ($Cancel) {
-        $dismiss = @($buttons | Where-Object { $_.Current.AutomationId -ceq '2' -and $_.Current.Name -ceq 'Cancel' -and $_.Current.IsEnabled })
-        if ($dismiss.Count -ne 1) { throw 'Native Cancel control unavailable.' }
-        $dismiss[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-        return
-    }
-    $edits = $dialog.FindAll($scope::Descendants, [System.Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$types::Edit))
-    $field = @($edits | Where-Object { $_.Current.Name.TrimEnd(':') -ceq 'File name' })
-    if ($field.Count -ne 1) { throw 'File name field unavailable in the English QA account.' }
-    $field[0].GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Path)
-    $confirm = @($buttons | Where-Object { $_.Current.AutomationId -ceq '1' -and $_.Current.IsEnabled })
-    if ($confirm.Count -ne 1) { throw 'Native file-open control unavailable.' }
-    $confirm[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function Read-ChooserFeedback {
+    try {
+        if ([InstalledWindow]::Main($proc) -ne $mainHwnd) { return 'APP_WINDOW_UNAVAILABLE' }
+        $root = $ui::FromHandle($mainHwnd)
+        if ($root.Current.ProcessId -ne $proc.Id -or $root.Current.IsOffscreen) { return 'APP_WINDOW_UNAVAILABLE' }
+        $scope = [System.Windows.Automation.TreeScope]::Descendants
+        $known = [ordered]@{
+            CANCELLED_OR_UNAVAILABLE='No file was selected or the file chooser could not open.'
+            CANCELLED='No file selected.'
+            INSPECTION_UNAVAILABLE='The file could not be inspected. Try choosing it again.'
+        }
+        foreach ($kind in $known.Keys) {
+            $condition = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,$known[$kind])
+            if (@($root.FindAll($scope,$condition) | Where-Object { !$_.Current.IsOffscreen }).Count) { return $kind }
+        }
+        $choose = [System.Windows.Automation.PropertyCondition]::new($ui::NameProperty,'Choose a file')
+        $buttons = @($root.FindAll($scope,$choose) | Where-Object {
+            $_.Current.ControlType -eq $types::Button -and !$_.Current.IsOffscreen
+        })
+        if ($buttons.Count -eq 1 -and !$buttons[0].Current.IsEnabled) { return 'CHOICE_PENDING' }
+        return 'NO_KNOWN_FEEDBACK'
+    } catch { return 'APP_WINDOW_UNAVAILABLE' }
 }
 function Import-Originals {
     foreach ($name in $caseData.documents) {
         $file = Get-Item -LiteralPath (Join-Path (Split-Path -LiteralPath $CaseFile) $name)
         $format = $file.Extension.Substring(1).ToUpperInvariant()
         $script:stage = "choose_$format"
-        Press 'Choose a file'
         Choose-Original $file.FullName
         $script:stage = "review_$format"
         Observe 'Review selected file'
@@ -407,7 +485,7 @@ try {
         Press 'Settings'; Press 'Career documents'
         Observe 'No saved sources yet.'
         $stage = 'cancel_picker'
-        Press 'Choose a file'; Choose-Original -Cancel
+        Choose-Original -Cancel
         Observe 'No file was selected or the file chooser could not open.'
         Observe 'No saved sources yet.'
         & $python -B (Join-Path $PSScriptRoot 'installed_documents.py') empty --profile $localData --case $CaseFile
