@@ -23,6 +23,8 @@ const AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN: &str = "https://oauth2.googleapis.com/token";
 const USERINFO: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 const GMAIL_SEND: &str = "https://www.googleapis.com/auth/gmail.send";
+const GMAIL_METADATA: &str = "https://www.googleapis.com/auth/gmail.metadata";
+const GMAIL_READONLY: &str = "https://www.googleapis.com/auth/gmail.readonly";
 const LIFETIME: Duration = Duration::from_secs(120);
 
 /// A newly entered client secret is removed on a best-effort basis on
@@ -80,6 +82,7 @@ pub struct PendingAuthorization {
     verifier: Zeroizing<String>,
     state: Zeroizing<String>,
     deadline: Instant,
+    required_scope: &'static str,
 }
 
 fn random_token() -> Zeroizing<String> {
@@ -99,6 +102,32 @@ impl PendingAuthorization {
     }
 
     async fn prepare(client_id: String, client_secret: Option<SecretRef>) -> Result<(Self, Url)> {
+        Self::prepare_scope(client_id, client_secret, GMAIL_SEND).await
+    }
+
+    pub(crate) async fn begin_metadata(
+        client_id: String,
+        client_secret: Option<SecretRef>,
+    ) -> Result<Self> {
+        let (pending, url) = Self::prepare_scope(client_id, client_secret, GMAIL_METADATA).await?;
+        webbrowser::open(url.as_str()).map_err(|_| Failure::Unavailable)?;
+        Ok(pending)
+    }
+
+    pub(crate) async fn begin_readonly(
+        client_id: String,
+        client_secret: Option<SecretRef>,
+    ) -> Result<Self> {
+        let (pending, url) = Self::prepare_scope(client_id, client_secret, GMAIL_READONLY).await?;
+        webbrowser::open(url.as_str()).map_err(|_| Failure::Unavailable)?;
+        Ok(pending)
+    }
+
+    async fn prepare_scope(
+        client_id: String,
+        client_secret: Option<SecretRef>,
+        required_scope: &'static str,
+    ) -> Result<(Self, Url)> {
         if !gmail::valid_client_id(&client_id) {
             return Err(Failure::InvalidInput);
         }
@@ -118,7 +147,7 @@ impl PendingAuthorization {
             .append_pair("client_id", &client_id)
             .append_pair("redirect_uri", &redirect)
             .append_pair("response_type", "code")
-            .append_pair("scope", &format!("openid email {GMAIL_SEND}"))
+            .append_pair("scope", &format!("openid email {required_scope}"))
             .append_pair("access_type", "offline")
             .append_pair("prompt", "consent")
             .append_pair("code_challenge", &challenge)
@@ -132,6 +161,7 @@ impl PendingAuthorization {
             verifier,
             state,
             deadline: Instant::now() + LIFETIME,
+            required_scope,
         };
         Ok((pending, url))
     }
@@ -211,6 +241,18 @@ impl PendingAuthorization {
     /// Completes consent, verifies the Google identity over TLS, and stores the
     /// refresh token in the system vault. No send or mailbox read occurs here.
     pub async fn finish<V: Vault>(self, vault: &V) -> Result<GmailAccount> {
+        self.finish_reserved(vault, SecretRef::fresh()).await
+    }
+
+    /// The native owner persists this reserved reference before starting OAuth.
+    pub(crate) async fn finish_reserved<V: Vault>(
+        self,
+        vault: &V,
+        reference: SecretRef,
+    ) -> Result<GmailAccount> {
+        if !reference.valid() || self.client_secret.as_ref() == Some(&reference) {
+            return Err(Failure::InvalidInput);
+        }
         let code = self.callback().await?;
         let secret = match &self.client_secret {
             Some(id) => Some(vault.get(id)?),
@@ -242,12 +284,22 @@ impl PendingAuthorization {
         )
         .await?;
         let scopes = token["scope"].as_str().ok_or(Failure::Unavailable)?;
-        if !["openid", GMAIL_SEND]
+        if !["openid", self.required_scope]
             .iter()
             .all(|scope| scopes.split_whitespace().any(|s| s == *scope))
             || !scopes
                 .split_whitespace()
                 .any(|s| s == "email" || s == "https://www.googleapis.com/auth/userinfo.email")
+        {
+            return Err(Failure::Refused);
+        }
+        if matches!(self.required_scope, GMAIL_METADATA | GMAIL_READONLY)
+            && scopes.split_whitespace().any(|scope| {
+                !matches!(
+                    scope,
+                    "openid" | "email" | "https://www.googleapis.com/auth/userinfo.email"
+                ) && scope != self.required_scope
+            })
         {
             return Err(Failure::Refused);
         }
@@ -288,7 +340,6 @@ impl PendingAuthorization {
         if identity["email_verified"].as_bool() != Some(true) {
             return Err(Failure::Refused);
         }
-        let reference = SecretRef::fresh();
         let account = GmailAccount {
             id: Uuid::new_v4(),
             generation: Uuid::new_v4(),
@@ -324,6 +375,49 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
     use tokio::{io::AsyncWriteExt, net::TcpStream};
+
+    #[tokio::test]
+    async fn metadata_consent_requests_a_distinct_minimal_grant() {
+        let (_, url) = PendingAuthorization::prepare_scope(
+            "synthetic.apps.googleusercontent.com".into(),
+            None,
+            GMAIL_METADATA,
+        )
+        .await
+        .unwrap();
+        let scope = url
+            .query_pairs()
+            .find(|(key, _)| key == "scope")
+            .unwrap()
+            .1
+            .into_owned();
+        assert_eq!(scope, format!("openid email {GMAIL_METADATA}"));
+        assert!(!scope.contains(GMAIL_SEND));
+        assert!(
+            !url.query_pairs()
+                .any(|(key, _)| key == "include_granted_scopes")
+        );
+    }
+
+    #[tokio::test]
+    async fn readonly_discovery_requires_a_separate_broad_grant() {
+        let (_, url) = PendingAuthorization::prepare_scope(
+            "synthetic.apps.googleusercontent.com".into(),
+            None,
+            GMAIL_READONLY,
+        )
+        .await
+        .unwrap();
+        let scope = url
+            .query_pairs()
+            .find(|(key, _)| key == "scope")
+            .unwrap()
+            .1
+            .into_owned();
+        assert_eq!(scope, format!("openid email {GMAIL_READONLY}"));
+        assert!(!scope.contains(GMAIL_SEND));
+        assert!(!scope.contains(GMAIL_METADATA));
+    }
 
     struct TrackingVault(Mutex<Vec<String>>);
     impl Vault for TrackingVault {

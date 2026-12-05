@@ -1,4 +1,4 @@
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::{
     Engine as _,
@@ -344,6 +344,17 @@ pub(crate) async fn access_token<V: Vault>(
     client: &Client,
     endpoints: &Endpoints<'_>,
 ) -> Result<Zeroizing<String>> {
+    checked_access_token(account, vault, client, endpoints, None, None).await
+}
+
+async fn checked_access_token<V: Vault>(
+    account: &GmailAccount,
+    vault: &V,
+    client: &Client,
+    endpoints: &Endpoints<'_>,
+    deadline: Option<Instant>,
+    check: Option<&(dyn Fn() -> Result<()> + Sync)>,
+) -> Result<Zeroizing<String>> {
     account.validate()?;
     let refresh = vault.get(&account.refresh_token)?;
     let refresh = std::str::from_utf8(&refresh).map_err(|_| Failure::VaultUnavailable)?;
@@ -364,6 +375,12 @@ pub(crate) async fn access_token<V: Vault>(
     if let Some(value) = secret {
         form.push(("client_secret", value));
     }
+    if let Some(check) = check {
+        check()?;
+    }
+    if deadline.is_some_and(|end| Instant::now() >= end) {
+        return Err(Failure::Timeout);
+    }
     let token = bounded(
         client
             .post(endpoints.token)
@@ -381,6 +398,12 @@ pub(crate) async fn access_token<V: Vault>(
     let mut authorization = header::HeaderValue::from_str(&format!("Bearer {}", &*access))
         .map_err(|_| Failure::Unavailable)?;
     authorization.set_sensitive(true);
+    if let Some(check) = check {
+        check()?;
+    }
+    if deadline.is_some_and(|end| Instant::now() >= end) {
+        return Err(Failure::Timeout);
+    }
     let identity = bounded(
         client
             .get(endpoints.userinfo)
@@ -390,6 +413,12 @@ pub(crate) async fn access_token<V: Vault>(
             .map_err(|_| Failure::Unavailable)?,
     )
     .await?;
+    if let Some(check) = check {
+        check()?;
+    }
+    if deadline.is_some_and(|end| Instant::now() >= end) {
+        return Err(Failure::Timeout);
+    }
     if identity["sub"].as_str() != Some(account.google_subject.as_str())
         || identity["email"].as_str() != Some(account.label.as_str())
         || identity["email_verified"].as_bool() != Some(true)
@@ -397,6 +426,16 @@ pub(crate) async fn access_token<V: Vault>(
         return Err(Failure::Disconnected);
     }
     Ok(access)
+}
+
+pub(crate) async fn correspondence_token<V: Vault>(
+    account: &GmailAccount,
+    vault: &V,
+    client: &Client,
+    deadline: Instant,
+    check: &(dyn Fn() -> Result<()> + Sync),
+) -> Result<Zeroizing<String>> {
+    checked_access_token(account, vault, client, &GOOGLE, Some(deadline), Some(check)).await
 }
 
 /// Verify the selected account before the session owner takes a durable claim.

@@ -11,6 +11,7 @@ pub mod discovery;
 pub mod discovery_diagnostics;
 pub mod generation;
 pub mod gmail;
+pub mod gmail_correspondence;
 pub mod greenhouse;
 pub mod job_posting;
 pub mod oauth;
