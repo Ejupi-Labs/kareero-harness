@@ -14,6 +14,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub(super) const MODEL_SEARCH_MATCH_LIMIT: usize = 8;
 pub(super) const SAVED_SEARCH_LIMIT: usize = 20;
@@ -86,56 +87,68 @@ fn fact_reference(fact: &ProfileFact) -> FactReference {
 
 pub(super) fn search(root: &Path, goal: &str, terms: &str) -> Result<Vec<Vacancy>> {
     let query = text(terms, 150, true, false)?.to_lowercase();
-    let mut found: Vec<_> = VacancyStore::new(root)
-        .list(goal)
-        .map_err(vacancy_error)?
-        .into_iter()
-        .map(|saved| Vacancy {
+    let mut retained: Vec<(i128, Vacancy)> = Vec::with_capacity(SAVED_SEARCH_LIMIT);
+    let mut consider = |vacancy: Vacancy| -> std::result::Result<(), ImportError> {
+        let title = vacancy.title.to_lowercase();
+        let employer = vacancy.employer.as_deref().map(str::to_lowercase);
+        if !query.split_whitespace().all(|term| {
+            title.contains(term) || employer.as_deref().is_some_and(|name| name.contains(term))
+        }) {
+            return Ok(());
+        }
+        let instant = OffsetDateTime::parse(&vacancy.observed_at, &Rfc3339)
+            .map_err(|_| ImportError::Unavailable)?
+            .unix_timestamp_nanos();
+        let position = retained.partition_point(|(time, saved)| {
+            *time > instant || (*time == instant && saved.id < vacancy.id)
+        });
+        if position < SAVED_SEARCH_LIMIT {
+            if retained.len() == SAVED_SEARCH_LIMIT {
+                retained.pop();
+            }
+            retained.insert(position, (instant, vacancy));
+        }
+        Ok(())
+    };
+
+    for saved in VacancyStore::new(root).list(goal).map_err(vacancy_error)? {
+        consider(Vacancy {
             id: saved.vacancy_id,
             title: saved.lead.title,
             employer: saved.lead.employer,
             provider: saved.provider,
             observed_at: saved.observed_at,
         })
-        .collect();
-    let browser = listing_inbox::Inbox::new(root)
-        .for_goal(goal)
         .map_err(|_| unavailable())?;
-    found.extend(browser.into_iter().map(|saved| Vacancy {
-        id: format!(
-            "browser:{}:{}:{}",
-            saved.commit_receipt_id, saved.operation_id, saved.payload_sha256
-        ),
-        title: saved.payload.title,
-        employer: saved.payload.employer,
-        provider: "Browser".into(),
-        observed_at: saved.payload.observed_at,
-    }));
-    let manual = ListingStore::new(root)
+    }
+    for saved in listing_inbox::Inbox::new(root)
         .for_goal(goal)
-        .map_err(|_| unavailable())?;
-    found.extend(manual.into_iter().map(|saved| Vacancy {
-        id: format!("{MANUAL_VACANCY_PREFIX}{}", saved.listing_id),
-        title: saved.title,
-        employer: saved.employer,
-        provider: "Manual".into(),
-        observed_at: saved.entered_at,
-    }));
-    found.retain(|v| {
-        query.split_whitespace().all(|term| {
-            v.title.to_lowercase().contains(term)
-                || v.employer
-                    .as_deref()
-                    .is_some_and(|s| s.to_lowercase().contains(term))
+        .map_err(|_| unavailable())?
+    {
+        consider(Vacancy {
+            id: format!(
+                "browser:{}:{}:{}",
+                saved.commit_receipt_id, saved.operation_id, saved.payload_sha256
+            ),
+            title: saved.payload.title,
+            employer: saved.payload.employer,
+            provider: "Browser".into(),
+            observed_at: saved.payload.observed_at,
         })
-    });
-    found.sort_by(|a, b| {
-        b.observed_at
-            .cmp(&a.observed_at)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    found.truncate(SAVED_SEARCH_LIMIT);
-    Ok(found)
+        .map_err(|_| unavailable())?;
+    }
+    ListingStore::new(root)
+        .visit_goal_listings(goal, |saved| {
+            consider(Vacancy {
+                id: format!("{MANUAL_VACANCY_PREFIX}{}", saved.listing_id),
+                title: saved.title,
+                employer: saved.employer,
+                provider: "Manual".into(),
+                observed_at: saved.entered_at,
+            })
+        })
+        .map_err(|_| unavailable())?;
+    Ok(retained.into_iter().map(|(_, vacancy)| vacancy).collect())
 }
 
 pub(super) fn record(root: &Path, session: &mut Session, vacancy: &str) -> Result<()> {

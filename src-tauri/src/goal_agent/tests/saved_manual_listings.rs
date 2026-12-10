@@ -35,6 +35,18 @@ fn manual_id(listing: &ManualListing) -> String {
     format!("manual:{}", listing.listing_id)
 }
 
+fn set_entry_time(f: &Fixture, listing: &ManualListing, time: &str) {
+    let db = rusqlite::Connection::open(f.root().join("manual-listings.sqlite3")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE manual_listings SET entered_at=?1 WHERE listing_id=?2",
+            rusqlite::params![time, listing.listing_id],
+        )
+        .unwrap(),
+        1,
+    );
+}
+
 fn attach_browser(f: &Fixture) -> String {
     let inbox = listing_inbox::Inbox::new(f.root());
     let payload = json!({
@@ -107,9 +119,14 @@ fn shared_search_matches_past_the_first_page_and_keeps_source_identities() {
 
     let recent = search(&f, "");
     assert_eq!(recent.vacancies.len(), tools::SAVED_SEARCH_LIMIT);
+    let instant = |time: &str| {
+        OffsetDateTime::parse(time, &Rfc3339)
+            .unwrap()
+            .unix_timestamp_nanos()
+    };
     assert!(recent.vacancies.windows(2).all(|pair| {
-        pair[0].observed_at > pair[1].observed_at
-            || (pair[0].observed_at == pair[1].observed_at && pair[0].id < pair[1].id)
+        let times = (instant(&pair[0].observed_at), instant(&pair[1].observed_at));
+        times.0 > times.1 || (times.0 == times.1 && pair[0].id < pair[1].id)
     }));
     let matching = search(&f, "COASTAL research");
     let expected = [
@@ -146,17 +163,26 @@ fn shared_search_matches_past_the_first_page_and_keeps_source_identities() {
             None
         );
     }
+    for _ in 0..6 {
+        let filler = manual(&f, Some(FIRST), "Coastal research archive", None);
+        set_entry_time(&f, &filler, "2025-01-01T13:00:00Z");
+    }
+    let matching = search(&f, "coastal research");
+    assert_eq!(matching.vacancies.len(), 10);
     let standard = serde_json::to_value(&matching.vacancies).unwrap();
-    let reply_only = [("stop", r#"{"reply":"I found four saved vacancies."}"#)];
+    let ordered_prefix = serde_json::to_value(&matching.vacancies[..8]).unwrap();
+    let sources: std::collections::BTreeSet<_> = matching.vacancies[..8]
+        .iter()
+        .map(|listing| listing.provider.as_str())
+        .collect();
+    assert_eq!(sources.len(), 4);
+    let reply_only = [("stop", r#"{"reply":"I found saved vacancies."}"#)];
     let model_led = [
         (
             "stop",
             r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"coastal research"}]}"#,
         ),
-        (
-            "stop",
-            r#"{"reply":"I found four saved vacancies.","tools":[]}"#,
-        ),
+        ("stop", r#"{"reply":"I found saved vacancies.","tools":[]}"#),
     ];
     let reviewed = SavedVacancySearch {
         terms: "coastal research".into(),
@@ -178,7 +204,7 @@ fn shared_search_matches_past_the_first_page_and_keeps_source_identities() {
             .result
             .as_ref()
             .unwrap();
-        assert_eq!(tool_result["vacancies"], standard);
+        assert_eq!(tool_result["vacancies"], ordered_prefix);
         assert!(
             !wire
                 .last()
@@ -192,6 +218,50 @@ fn shared_search_matches_past_the_first_page_and_keeps_source_identities() {
         search(&f, "mUsEuM trainee").vacancies[0].id,
         manual_id(&mixed_fields)
     );
+}
+
+#[test]
+fn shared_cap_orders_different_time_precisions_by_instant() {
+    let f = Fixture::new();
+    let browser = attach_browser(&f);
+    for _ in 0..19 {
+        let later = manual(&f, Some(FIRST), TITLE, None);
+        set_entry_time(&f, &later, "2026-11-30T12:00:01Z");
+    }
+    let subsecond = manual(&f, Some(FIRST), TITLE, None);
+    set_entry_time(&f, &subsecond, "2026-11-30T12:00:00.5Z");
+
+    let found = search(&f, "coastal");
+    assert_eq!(found.vacancies.len(), 20);
+    let last = found.vacancies.last().unwrap();
+    assert_eq!(last.id, manual_id(&subsecond));
+    assert_eq!(last.observed_at, "2026-11-30T12:00:00.5Z");
+    assert!(found.vacancies.iter().all(|vacancy| vacancy.id != browser));
+}
+
+#[test]
+fn equivalent_time_spellings_at_the_cap_tie_break_by_identity() {
+    let f = Fixture::new();
+    for _ in 0..19 {
+        let later = manual(&f, Some(FIRST), TITLE, None);
+        set_entry_time(&f, &later, "2026-11-30T12:00:01Z");
+    }
+    let one = manual(&f, Some(FIRST), TITLE, None);
+    let two = manual(&f, Some(FIRST), TITLE, None);
+    let (first, last) = if one.listing_id < two.listing_id {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    set_entry_time(&f, &first, "2026-11-30T12:00:00.000Z");
+    set_entry_time(&f, &last, "2026-11-30T12:00:00Z");
+
+    let found = search(&f, "coastal");
+    let retained = found.vacancies.last().unwrap();
+    assert_eq!(retained.id, manual_id(&first));
+    assert_eq!(retained.observed_at, "2026-11-30T12:00:00.000Z");
+    let excluded = manual_id(&last);
+    assert!(found.vacancies.iter().all(|vacancy| vacancy.id != excluded));
 }
 
 #[test]

@@ -400,6 +400,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const { mutation } = request;
     const savedSearch = mutation.command === 'update_goal_agent_session' && mutation.action.kind === 'search_saved_vacancies'
       ? mutation.action : null;
+    const replayingSavedSearch = savedSearch !== null && retryLocal === request;
     const initiating = doc.activeElement instanceof HTMLElement ? doc.activeElement.dataset.agentFocus : undefined;
     const model = mutation.command === 'run_goal_agent_turn' ||
       (mutation.command === 'control_goal_agent_turn' && mutation.action === 'resume');
@@ -415,7 +416,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (sending) submittingApplication = sending;
     if (model) startingTurn = true;
     else mutating = true;
-    retryLocal = null;
+    if (!replayingSavedSearch) retryLocal = null;
     if (savedSearch) {
       savedSearchFeedback = {
         kind: 'loading',
@@ -435,6 +436,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (sending) submittingApplication = null;
     if (model) startingTurn = false;
     else mutating = false;
+    if (replayingSavedSearch) {
+      retryLocal = null;
+      const acknowledged = result.ok
+        ? result.value.goalId === goal.id && result.value.revision >= request.expectedRevision
+        : result.code !== 'unconfirmed';
+      if (acknowledged && recovery.contains(doc.activeElement)) focusKey('search-saved');
+    }
     if (savedSearch && result.ok && snapshot && result.value.revision < snapshot.revision) {
       savedSearchFeedback = null;
       if (status.textContent === searchingSavedVacancies) setStatus(savedMatchCount(snapshot.vacancies.length));

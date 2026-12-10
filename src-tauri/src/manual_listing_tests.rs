@@ -34,6 +34,15 @@ fn link(store: &ListingStore, listing: &ManualListing, goal_id: &str) -> Result<
     })
 }
 
+fn goal_listings(store: &ListingStore, goal_id: &str) -> Result<Vec<ManualListing>> {
+    let mut rows = Vec::new();
+    store.visit_goal_listings(goal_id, |listing| {
+        rows.push(listing);
+        Ok(())
+    })?;
+    Ok(rows)
+}
+
 #[test]
 fn literal_urls_and_reviewed_unicode_text_are_validated_without_rewriting() {
     let dir = tempfile::tempdir().unwrap();
@@ -159,7 +168,7 @@ fn reads_and_failed_links_leave_missing_or_unknown_storage_untouched() {
     );
     let path = store.0.join(FILE);
     assert!(!path.exists());
-    assert!(store.for_goal(&explicit).unwrap().is_empty());
+    assert!(goal_listings(&store, &explicit).unwrap().is_empty());
     assert_eq!(
         store.get_for_goal(&explicit, &out.listing_id).unwrap(),
         None
@@ -173,7 +182,10 @@ fn reads_and_failed_links_leave_missing_or_unknown_storage_untouched() {
     assert_eq!(fs::read(orphan).unwrap(), b"existing");
     fs::write(&path, b"existing database of unknown format").unwrap();
     assert_eq!(store.get(&out.listing_id), Err(ImportError::Unavailable));
-    assert_eq!(store.for_goal(&explicit), Err(ImportError::Unavailable));
+    assert_eq!(
+        goal_listings(&store, &explicit),
+        Err(ImportError::Unavailable)
+    );
     assert_eq!(
         store.get_for_goal(&explicit, &out.listing_id),
         Err(ImportError::Unavailable)
@@ -201,8 +213,8 @@ fn scoped_read_reopens_the_exact_linked_listing_and_hides_other_records() {
     let unassigned = store.save(review()).unwrap();
 
     let reopened = ListingStore::new(dir.path());
-    assert_eq!(reopened.for_goal(&first).unwrap(), [linked.clone()]);
-    assert!(reopened.for_goal(&second).unwrap().is_empty());
+    assert_eq!(goal_listings(&reopened, &first).unwrap(), [linked.clone()]);
+    assert!(goal_listings(&reopened, &second).unwrap().is_empty());
     assert_eq!(
         reopened.get_for_goal(&first, &original.listing_id).unwrap(),
         Some(linked)

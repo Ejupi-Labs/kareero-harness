@@ -1240,10 +1240,11 @@ describe('saved manual listings in goal search', () => {
 
   it('checks and replays the original request when a saved search is unconfirmed', async () => {
     let attempts = 0;
+    const pending = deferred();
     const native = vi.fn<Call>(async name => {
       if (name === 'get_goal_agent_session') return { ...empty(), vacancies: [manualVacancy] };
-      if (++attempts === 1) throw new Error('Lost acknowledgement');
-      return { ...empty(), revision: 1, vacancies: [manualVacancy] };
+      if (++attempts <= 2) throw new Error('Lost acknowledgement');
+      return pending.promise;
     });
     const view = setup(native, offline);
     await view.open();
@@ -1256,11 +1257,25 @@ describe('saved manual listings in goal search', () => {
     edit(view.root, 'agent-saved-terms', 'new terms');
     view.button('Check session').click();
     await flush();
+    view.button('Retry the same local action').focus();
     view.button('Retry the same local action').click();
+    expect(document.activeElement).toBe(view.button('Retry the same local action'));
+    expect(view.button('Retry the same local action').getAttribute('aria-disabled')).toBe('true');
     await flush();
+    expect(document.activeElement).toBe(view.button('Retry the same local action'));
+    expect(view.button('Retry the same local action').getAttribute('aria-disabled')).toBe('true');
+    view.button('Check session').click();
+    await flush();
+    view.button('Retry the same local action').focus();
+    view.button('Retry the same local action').click();
+    expect(document.activeElement).toBe(view.button('Retry the same local action'));
+    pending.resolve({ ...empty(), revision: 1, vacancies: [manualVacancy] });
+    await flush();
+    expect(document.activeElement).toBe(view.button('Search saved vacancies'));
     const writes = native.mock.calls.filter(([name]) => name === 'update_goal_agent_session');
-    expect(writes).toHaveLength(2);
+    expect(writes).toHaveLength(3);
     expect(writes[1]).toEqual(writes[0]);
+    expect(writes[2]).toEqual(writes[0]);
     expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('new terms');
   });
 

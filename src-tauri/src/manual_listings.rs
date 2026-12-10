@@ -389,20 +389,23 @@ impl ListingStore {
         Ok(found)
     }
 
-    pub fn for_goal(&self, goal: &str) -> Result<Vec<ManualListing>> {
+    pub fn visit_goal_listings(
+        &self,
+        goal: &str,
+        mut visit: impl FnMut(ManualListing) -> Result<()>,
+    ) -> Result<()> {
         self.existing_goal(goal)?;
         let Some((db, file)) = self.open(false, false)? else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let mut stmt = db.prepare("SELECT * FROM manual_listings WHERE goal_id=?1")?;
-        let listings = stmt
-            .query_map([goal], read_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for listing in &listings {
+        for listing in stmt.query_map([goal], read_row)? {
+            let listing = listing?;
             listing.valid().map_err(|_| ImportError::Unavailable)?;
+            visit(listing)?;
         }
         file.recheck()?;
-        Ok(listings)
+        Ok(())
     }
 
     pub fn save(&self, input: ReviewedListing) -> Result<ManualListing> {
