@@ -16,7 +16,27 @@ State target operating systems separately from measured builds and normal runtim
 
 ### IV. Independent Acceptance
 
-Both implementation leads review the combined change. Independent QA verifies the acceptance criteria against an identifiable candidate and retains necessary evidence. Resolve material findings and rerun affected gates. Product release and its Plane record belong to the project owner and PM.
+Both implementation leads review the combined change. Independent QA verifies the approved
+acceptance criteria against the exact merge or release candidate and retains its verdict and
+evidence tied to the reviewed revisions and artifacts. Architecture assesses compatibility and
+recovery. Bind applicable UX, test and security evidence to the candidate. Resolve all material
+findings before advancing.
+
+At merge and again before publication, compare the current head, base, assembled revision,
+companion pin, artifact identities and other material inputs with the reviewed candidate. Hold the
+action when an input changes or its identity is uncertain. Invalidate affected verdicts and
+approvals, rerun affected checks and record the basis for any evidence carried forward.
+
+The project owner and product manager jointly approve the final candidate for product release, or
+a delegate authorized by both approves it within the recorded delegation. Before publication,
+retain the dated decision and authority, exact candidate revisions, artifact names and digests or
+equivalent immutable identities, qualified platforms, verification evidence and recovery
+disposition in a project-controlled record. Require fresh approval for a replacement candidate.
+
+After publication, the release authority confirms the outcome against the approval using an
+independent readback of the actual destination artifacts. Record the observed identities and
+outcome. Keep confirmation open on a discrepancy or unavailable evidence, and record and apply
+the recovery disposition or hold. Retain the original approval and its evidence.
 
 ### V. Name Executable Work by Purpose
 
@@ -26,4 +46,4 @@ Name executable source, workflows, tests, and verification outputs for their beh
 
 Record approved changes to these principles in this document and describe material impact on active specifications. Treat an explicit owner decision as authoritative for scope. Review safe migration and rollback as part of any future data-boundary change.
 
-**Version** 1.1.0 | **Ratified by delivery lead** 2026-11-29 | **Last amended** 2026-12-01
+**Version** 2.0.0 | **Ratified by delivery lead** 2026-11-29 | **Last amended** 2026-12-10

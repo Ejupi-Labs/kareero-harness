@@ -76,3 +76,67 @@ python -B tests/release-qualification/check.py --checkout <assembly-checkout> --
 ```
 
 A pass exits `0`, incomplete evidence exits `1`, and failed or invalid evidence exits `2`. The optional Windows row is reported separately. Use the summary with the [public verification matrix](../../docs/release-support.md) when deciding what the release can claim.
+
+## Decide and confirm the release
+
+Use a project-controlled record for the human decision and confirmation under
+[Principle IV](../../.specify/memory/constitution.md#iv-independent-acceptance).
+
+### Collect candidate evidence
+
+Record the exact head, base and assembled revision, companion pin, artifact names and digests or
+equivalent immutable identities, qualified platforms, and material inputs such as packaging and
+evidence revisions. Keep the two implementation leads’ verdicts on the combined change.
+Independent QA records a passing verdict on the approved acceptance criteria for the exact merge
+or release candidate, with evidence tied to its revisions and artifacts. Include Architecture’s
+compatibility and recovery assessment and applicable UX, test and security evidence for the same
+candidate. Link evidence that authorized reviewers can open. Hold advancement if a required
+verdict or evidence is missing, stale or uncertain, or a material finding is open.
+
+### Recheck at merge and publication
+
+Immediately before merge and again immediately before publication, compare the live candidate
+inputs with the reviewed record. Take source IDs from Git and verify artifact identities from the
+actual distributions at the applicable gate. Hold the action if an input changed or cannot be
+verified. Record what changed, invalidate affected verdicts and approvals, and reopen these checks.
+
+| Changed input | Checks to reopen |
+| --- | --- |
+| Head, base or assembled revision | Both leads review the resulting combined diff and assembly. QA checks affected criteria on the new assembly and validates evidence against its new pins. |
+| Companion pin | Both leads recheck the integration, Architecture rechecks compatibility and recovery, and QA repeats affected companion and integrated platform checks. |
+| Artifact identity or packaging input | Reconcile the rebuilt artifacts with the reviewed source and qualified platforms. QA repeats affected artifact and platform checks. Architecture rechecks altered installation or recovery paths. |
+| Other material input, such as a platform claim or evidence revision | Review the changed scope and evidence with both leads and QA. Reassess compatibility and recovery where affected and refresh applicable UX, test and security evidence. |
+
+Rerun any other affected checks and record why any evidence still applies. Resolve material
+findings before lifting the hold. A replacement candidate needs a fresh release decision.
+
+### Record the release decision
+
+The project owner and product manager approve together, or a delegate approves under recorded
+authorization from both that covers this release. Hold publication if authority or approval is
+missing or uncertain. Before publication, retain the dated decision and approver roles, the
+delegation where used, the final candidate and qualified platforms, verification evidence and the
+recovery disposition. State what to hold or recover if confirmation fails. At the publication gate,
+verify that the decision covers the live candidate and publish only the approved artifact set.
+
+### Confirm from the destination
+
+After publication, the release authority independently reads back the artifact set from the actual
+destination. Retrieve the published artifacts and compute their digests, or verify equivalent
+immutable identities there. Compare every name and identity with the retained approval. Record the
+destination reference, confirmation time, observed identities and outcome. Confirm only a complete
+match. An absent, extra or substituted artifact, or unavailable readback, leaves confirmation open.
+Record the discrepancy or unknown and apply the recorded recovery disposition or hold. Keep the
+original decision and evidence with the observation.
+
+### Walk through a synthetic decision
+
+Use a synthetic candidate with head `H1`, base `B1`, assembly `M1`, companion `C1` and
+`example-desktop.zip` with digest `D1` for Linux x86-64. Collect the reviews and evidence and check
+the merge gate. Record the approval and recovery disposition, then check the publication gate.
+Try a missing verdict, stale QA, an open finding, missing authority and a changed input. Each holds
+its gate until the required evidence or decision is restored.
+
+Read `example-desktop.zip` separately from the simulated destination. `D1` confirms the match.
+`D2` under the same name is a substitution. Unavailable readback leaves the identity unknown.
+In both cases keep confirmation open, record the hold or recovery and retain the original approval.
