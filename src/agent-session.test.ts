@@ -1189,11 +1189,29 @@ describe('saved manual listings in goal search', () => {
     expect(document.activeElement?.id).toBe('agent-instruction');
   });
 
+  it('updates deferred evidence without replacing or refocusing the detail heading', async () => {
+    const pending = deferred();
+    const view = setup(async name => name === 'get_goal_manual_listing'
+      ? pending.promise : { ...empty(), vacancies: [manualVacancy] }, offline);
+    await view.open();
+    view.button('View saved listing').click();
+    const heading = view.root.querySelector(detailFocus);
+    expect(document.activeElement).toBe(heading);
+    const refocused = vi.fn();
+    view.root.addEventListener('focusin', refocused);
+    pending.resolve(manualEvidence);
+    await flush();
+    expect(view.root.querySelector(detailFocus)).toBe(heading);
+    expect(document.activeElement).toBe(heading);
+    expect(refocused).not.toHaveBeenCalled();
+    expect(view.root.querySelector('.manual-listing-evidence')?.textContent).toContain(manualEvidence.url);
+  });
+
   it('retains the query and earlier results after a known failure and retries the failed query', async () => {
     let writes = 0;
     const native = vi.fn<Call>(async name => {
       if (name === 'get_goal_agent_session') return { ...empty(), revision: 1, vacancies: [manualVacancy] };
-      if (++writes === 1) throw { code: 'store_unavailable' };
+      if (++writes <= 2) throw { code: 'store_unavailable' };
       return { ...empty(), revision: 2, vacancies: Array.from({ length: 20 }, (_, i) => ({ ...vacancy, id: 'provider-' + i })) };
     });
     const view = setup(native, offline);
@@ -1205,8 +1223,16 @@ describe('saved manual listings in goal search', () => {
     expect(view.root.textContent).toContain('Previous search results');
     expect(view.button('View saved listing')).toBeTruthy();
     edit(view.root, 'agent-saved-terms', 'new typing');
+    view.button('Try again').focus();
+    view.button('Try again').click();
+    expect(document.activeElement).toBe(view.button('Try again'));
+    expect(view.button('Try again').getAttribute('aria-disabled')).toBe('true');
+    await flush();
+    expect(document.activeElement).toBe(view.button('Try again'));
+    expect(view.button('Try again').hasAttribute('aria-disabled')).toBe(false);
     view.button('Try again').click();
     await flush();
+    expect(document.activeElement).toBe(view.button('Search saved vacancies'));
     expect(view.root.querySelector('[role=status]')?.textContent).toBe('20 saved results shown.');
     expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('new typing');
     expect(native.mock.calls.at(-1)?.[1]?.input).toMatchObject({ goalId, action: { terms: 'old search' } });
@@ -1253,6 +1279,28 @@ describe('saved manual listings in goal search', () => {
     expect(view.button('View saved listing')).toBeTruthy();
     expect(view.root.textContent).not.toContain('No saved vacancies match this search.');
     expect(view.root.querySelector('[role=status]')?.textContent).toBe('Saved session checked.');
+  });
+
+  it('clears loading when a passive refresh supersedes a pending search reply', async () => {
+    vi.useFakeTimers();
+    const pending = deferred();
+    const turn: AgentTurn = {
+      id: requestId, goalId, modelId: model.id, instruction: 'Find a job', status: 'running',
+      contextScope: { includeSessionNote: false, includeSelectedVacancy: false },
+      modelCalls: 1, toolCalls: 0, entries: [],
+    };
+    let read: AgentSnapshot = { ...empty(), revision: 1, vacancies: [vacancy], turns: [turn] };
+    const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? read : pending.promise);
+    const view = setup(native, offline);
+    await view.open();
+    view.button('Search saved vacancies').click();
+    read = { ...empty(), revision: 3, vacancies: [manualVacancy] };
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(view.root.querySelector('[role=status]')?.textContent).toBe('Searching saved vacancies…');
+    pending.resolve({ ...empty(), revision: 2, vacancies: [] });
+    await flush();
+    expect(view.button('View saved listing')).toBeTruthy();
+    expect(view.root.querySelector('[role=status]')?.textContent).toBe('1 saved vacancy matched.');
   });
 });
 

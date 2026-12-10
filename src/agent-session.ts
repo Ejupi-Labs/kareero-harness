@@ -44,11 +44,13 @@ type Request = { requestId: string; expectedRevision: number; mutation: AgentMut
 type ListingInspection = {
   item: AgentVacancy;
   result: { state: 'loading' | 'missing' | 'unavailable' } | { state: 'ready'; listing: ManualListing };
+  content?: { heading: HTMLHeadingElement; body: HTMLElement };
 };
 
 const planState = { ready: 'Ready', pending: 'Pending', complete: 'Complete', blocked: 'Blocked' };
 const recentSavedVacancies = 'Recent saved vacancies';
 const savedSearchFailure = 'Could not read saved vacancies for this goal.';
+const searchingSavedVacancies = 'Searching saved vacancies…';
 
 function savedMatchCount(count: number) {
   if (count === 0) return 'No saved vacancies match this search.';
@@ -104,7 +106,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   let checkingChoices = false;
   let choices: AgentChoices = { models: [], accounts: [] };
   let snapshot: AgentSnapshot | null = null;
-  let savedSearchFeedback: { kind: 'loading' | 'complete' } | { kind: 'failed'; terms: string; message: string } | null = null;
+  let savedSearchFeedback: { kind: 'loading'; retryTerms?: string } | { kind: 'complete' } |
+    { kind: 'failed'; terms: string; message: string } | null = null;
   let listingInspection: ListingInspection | null = null;
   let retryLocal: Request | null = null;
   let review: ModelReview | null = null;
@@ -255,12 +258,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function preserveFocus(place: HTMLElement, draw: () => void, fallback?: HTMLElement) {
     const active = doc.activeElement;
     const key = active instanceof HTMLElement && place.contains(active) ? active.dataset.agentFocus : undefined;
+    const fallbackKey = active instanceof HTMLElement ? active.dataset.agentFallback : undefined;
     const caret = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
       ? [active.selectionStart, active.selectionEnd] : null;
     draw();
     if (!key) return;
-    const next = Array.from(place.querySelectorAll<HTMLElement>('[data-agent-focus]'))
-      .find(node => node.dataset.agentFocus === key);
+    const choices = Array.from(place.querySelectorAll<HTMLElement>('[data-agent-focus]'));
+    const next = choices.find(node => node.dataset.agentFocus === key)
+      ?? (fallbackKey ? choices.find(node => node.dataset.agentFocus === fallbackKey) : undefined);
     (next ?? fallback)?.focus();
     if (caret?.[0] != null && caret[1] !== null && (next instanceof HTMLInputElement || next instanceof HTMLTextAreaElement)) {
       next.setSelectionRange(caret[0], caret[1]);
@@ -412,11 +417,14 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     else mutating = true;
     retryLocal = null;
     if (savedSearch) {
-      savedSearchFeedback = { kind: 'loading' };
+      savedSearchFeedback = {
+        kind: 'loading',
+        retryTerms: initiating === 'retry-saved-search' ? savedSearch.terms : undefined,
+      };
       listingInspection = null;
     }
     draw();
-    setStatus(savedSearch ? 'Searching saved vacancies…' :
+    setStatus(savedSearch ? searchingSavedVacancies :
       model ? 'Waiting for the selected model…' : sending ? 'Waiting for the original send attempt…' : 'Working on this session…');
     scheduleRead();
     let result: AgentResult;
@@ -429,6 +437,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     else mutating = false;
     if (savedSearch && result.ok && snapshot && result.value.revision < snapshot.revision) {
       savedSearchFeedback = null;
+      if (status.textContent === searchingSavedVacancies) setStatus(savedMatchCount(snapshot.vacancies.length));
       draw();
       scheduleRead();
       return;
@@ -608,33 +617,48 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       inspection.result = { state: 'unavailable' };
       setStatus('Could not read the saved listing.');
     }
-    draw();
+    updateListingInspection(inspection);
   }
 
-  function drawListingInspection(inspection: ListingInspection) {
-    const detail = el('div', undefined, 'agent-record');
-    const { result } = inspection;
-    const heading = el('h3', result.state === 'ready' ? result.listing.title : inspection.item.title);
-    heading.tabIndex = -1;
-    heading.dataset.agentFocus = 'manual-listing-detail';
-    const back = button('Back to saved results', 'manual-listing-back', () => {
-      listingInspection = null;
-      draw();
-      if (!focusKey('saved-listing-' + inspection.item.id)) focusKey('saved-results');
-    });
-    detail.append(heading);
+  function updateListingInspection({ item, result, content }: ListingInspection) {
+    if (!content) return;
+    const { heading, body } = content;
+    const title = result.state === 'ready' ? result.listing.title : item.title;
+    if (heading.textContent !== title) heading.textContent = title;
     if (result.state === 'ready') {
-      detail.append(manualListingEvidence(doc, result.listing, result.listing.enteredAt, goal.title));
+      body.replaceChildren(manualListingEvidence(doc, result.listing, result.listing.enteredAt, goal.title));
     } else {
       const summary = {
         loading: 'Reading the saved listing…',
         missing: 'Listing unavailable in this goal.',
         unavailable: 'Could not read the saved listing.',
       };
-      detail.append(el('p', summary[result.state], 'supporting'));
+      body.replaceChildren(el('p', summary[result.state], 'supporting'));
     }
-    detail.append(actions(back));
+  }
+
+  function drawListingInspection(inspection: ListingInspection) {
+    const detail = el('div', undefined, 'agent-record');
+    const heading = el('h3');
+    heading.tabIndex = -1;
+    heading.dataset.agentFocus = 'manual-listing-detail';
+    const body = el('div');
+    inspection.content = { heading, body };
+    updateListingInspection(inspection);
+    const back = button('Back to saved results', 'manual-listing-back', () => {
+      listingInspection = null;
+      draw();
+      if (!focusKey('saved-listing-' + inspection.item.id)) focusKey('saved-results');
+    });
+    detail.append(heading, body, actions(back));
     return detail;
+  }
+
+  function retrySavedSearch(terms: string, disabled: boolean) {
+    const retry = button('Try again', 'retry-saved-search',
+      () => change({ kind: 'search_saved_vacancies', terms }), false, disabled);
+    retry.dataset.agentFallback = 'search-saved';
+    return actions(retry);
   }
 
   function drawSavedResults(state: AgentSnapshot) {
@@ -651,12 +675,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (retryLocal) {
         results.append(el('p', 'Check the saved session before retrying the same search.', 'supporting'));
       } else {
-        results.append(actions(button('Try again', 'retry-saved-search',
-          () => change({ kind: 'search_saved_vacancies', terms }), false, !usable())));
+        results.append(retrySavedSearch(terms, !usable()));
       }
     } else if (savedSearchFeedback?.kind === 'loading') {
-      results.append(el('p', 'Searching saved vacancies…', 'supporting'));
+      results.append(el('p', searchingSavedVacancies, 'supporting'));
       if (state.vacancies.length) results.append(el('p', 'Previous search results', 'supporting'));
+      const { retryTerms } = savedSearchFeedback;
+      if (retryTerms !== undefined) results.append(retrySavedSearch(retryTerms, true));
     } else {
       const hasSearch = savedSearchFeedback?.kind === 'complete' || state.vacancies.length > 0 ||
         state.events.some(event => event.kind === 'vacancies_searched') ||

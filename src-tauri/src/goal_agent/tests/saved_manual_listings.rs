@@ -146,6 +146,47 @@ fn shared_search_matches_past_the_first_page_and_keeps_source_identities() {
             None
         );
     }
+    let standard = serde_json::to_value(&matching.vacancies).unwrap();
+    let reply_only = [("stop", r#"{"reply":"I found four saved vacancies."}"#)];
+    let model_led = [
+        (
+            "stop",
+            r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"coastal research"}]}"#,
+        ),
+        (
+            "stop",
+            r#"{"reply":"I found four saved vacancies.","tools":[]}"#,
+        ),
+    ];
+    let reviewed = SavedVacancySearch {
+        terms: "coastal research".into(),
+    };
+    for (responses, request) in [
+        (reply_only.as_slice(), Some(reviewed)),
+        (model_led.as_slice(), None),
+    ] {
+        let (session, wire) = local_turn_response_in(&f, responses, request);
+        assert_eq!(serde_json::to_value(&session.vacancies).unwrap(), standard);
+        let tool_result = session
+            .turns
+            .last()
+            .unwrap()
+            .entries
+            .iter()
+            .find(|entry| entry.kind == "tool_result")
+            .unwrap()
+            .result
+            .as_ref()
+            .unwrap();
+        assert_eq!(tool_result["vacancies"], standard);
+        assert!(
+            !wire
+                .last()
+                .unwrap()
+                .to_string()
+                .contains("SYNTHETIC_MANUAL_EXCERPT")
+        );
+    }
     let mixed_fields = manual(&f, Some(FIRST), "Trainee", Some("Coastal Museum".into()));
     assert_eq!(
         search(&f, "mUsEuM trainee").vacancies[0].id,
