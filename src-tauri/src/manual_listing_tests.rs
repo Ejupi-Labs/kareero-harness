@@ -159,6 +159,12 @@ fn reads_and_failed_links_leave_missing_or_unknown_storage_untouched() {
     );
     let path = store.0.join(FILE);
     assert!(!path.exists());
+    assert!(store.for_goal(&explicit).unwrap().is_empty());
+    assert_eq!(
+        store.get_for_goal(&explicit, &out.listing_id).unwrap(),
+        None
+    );
+    assert!(!path.exists());
     let orphan = store.0.join(format!("{FILE}-journal"));
     fs::write(&orphan, b"existing").unwrap();
     assert_eq!(store.get(&out.listing_id), Err(ImportError::Unavailable));
@@ -167,10 +173,54 @@ fn reads_and_failed_links_leave_missing_or_unknown_storage_untouched() {
     assert_eq!(fs::read(orphan).unwrap(), b"existing");
     fs::write(&path, b"existing database of unknown format").unwrap();
     assert_eq!(store.get(&out.listing_id), Err(ImportError::Unavailable));
+    assert_eq!(store.for_goal(&explicit), Err(ImportError::Unavailable));
+    assert_eq!(
+        store.get_for_goal(&explicit, &out.listing_id),
+        Err(ImportError::Unavailable)
+    );
     assert_eq!(store.save(review()), Err(ImportError::Unavailable));
     assert_eq!(
         fs::read(path).unwrap(),
         b"existing database of unknown format"
+    );
+}
+
+#[test]
+fn scoped_read_reopens_the_exact_linked_listing_and_hides_other_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = goal(dir.path());
+    let second = goal(dir.path());
+    let store = ListingStore::new(dir.path());
+    let original = store
+        .save(ReviewedListing {
+            excerpt: None,
+            ..review()
+        })
+        .unwrap();
+    let linked = link(&store, &original, &first).unwrap();
+    let unassigned = store.save(review()).unwrap();
+
+    let reopened = ListingStore::new(dir.path());
+    assert_eq!(reopened.for_goal(&first).unwrap(), [linked.clone()]);
+    assert!(reopened.for_goal(&second).unwrap().is_empty());
+    assert_eq!(
+        reopened.get_for_goal(&first, &original.listing_id).unwrap(),
+        Some(linked)
+    );
+    for (goal, listing_id) in [
+        (&second, &original.listing_id),
+        (&first, &unassigned.listing_id),
+        (&first, &uuid()),
+    ] {
+        assert_eq!(reopened.get_for_goal(goal, listing_id).unwrap(), None);
+    }
+    assert_eq!(
+        reopened.get(&unassigned.listing_id).unwrap(),
+        Some(unassigned)
+    );
+    assert_eq!(
+        reopened.get_for_goal(&first, "invalid"),
+        Err(ImportError::InvalidInput)
     );
 }
 

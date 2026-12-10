@@ -1,10 +1,12 @@
 import './agent-session.css';
 import {
-  agentToolOutcome, type AgentAction, type AgentAdapter, type AgentApplication, type AgentChoices, type AgentContextScope,
+  agentToolOutcome, manualListingId, type AgentAction, type AgentAdapter, type AgentApplication, type AgentChoices, type AgentContextScope,
   type AgentModelChoice, type AgentMutation, type AgentResult, type AgentSnapshot, type AgentTurn,
   type AgentVacancy, type CampaignMailPacket, type ReadAgentChoices, type SavedVacancySearch,
 } from './local-agent-session';
 import type { Goal } from './local-goals';
+import type { ManualListing } from './local-manual-listings';
+import { manualListingEvidence } from './manual-listings';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 
 export type AgentView = {
@@ -39,9 +41,20 @@ type ModelReview = {
   savedVacancySearch: SavedVacancySearch | null;
 };
 type Request = { requestId: string; expectedRevision: number; mutation: AgentMutation };
+type ListingInspection = {
+  item: AgentVacancy;
+  result: { state: 'loading' | 'missing' | 'unavailable' } | { state: 'ready'; listing: ManualListing };
+};
 
 const planState = { ready: 'Ready', pending: 'Pending', complete: 'Complete', blocked: 'Blocked' };
 const recentSavedVacancies = 'Recent saved vacancies';
+const savedSearchFailure = 'Could not read saved vacancies for this goal.';
+
+function savedMatchCount(count: number) {
+  if (count === 0) return 'No saved vacancies match this search.';
+  if (count === 20) return '20 saved results shown.';
+  return count === 1 ? '1 saved vacancy matched.' : count + ' saved vacancies matched.';
+}
 const planLinks = {
   search: ['agent-opportunities', 'Go to opportunities'],
   assessment: ['agent-opportunities', 'Go to assessment'],
@@ -69,6 +82,7 @@ const failure: Record<Exclude<AgentResult, { ok: true }>['code'], string> = {
   duplicate_application: 'A matching application already exists. Check its outcome before continuing.',
   goal_not_found: 'This goal is no longer available.',
   vacancy_not_found: 'This saved vacancy is no longer available for the goal.',
+  manual_listing_read_only: 'A manually entered listing needs verified evidence before it can be selected, assessed or used to prepare materials.',
   invalid_state: 'This action is unavailable in the current state. Check the session.',
   model_unavailable: 'The model is unavailable. You can continue with the saved goal and manual tools.',
   connection_unavailable: 'The connection is unavailable. Open Connections to check it.',
@@ -90,6 +104,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   let checkingChoices = false;
   let choices: AgentChoices = { models: [], accounts: [] };
   let snapshot: AgentSnapshot | null = null;
+  let savedSearchFeedback: { kind: 'loading' | 'complete' } | { kind: 'failed'; terms: string; message: string } | null = null;
+  let listingInspection: ListingInspection | null = null;
   let retryLocal: Request | null = null;
   let review: ModelReview | null = null;
   let revokeId: string | null = null;
@@ -377,6 +393,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
   async function perform(request: Request) {
     const { mutation } = request;
+    const savedSearch = mutation.command === 'update_goal_agent_session' && mutation.action.kind === 'search_saved_vacancies'
+      ? mutation.action : null;
     const initiating = doc.activeElement instanceof HTMLElement ? doc.activeElement.dataset.agentFocus : undefined;
     const model = mutation.command === 'run_goal_agent_turn' ||
       (mutation.command === 'control_goal_agent_turn' && mutation.action === 'resume');
@@ -393,8 +411,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (model) startingTurn = true;
     else mutating = true;
     retryLocal = null;
+    if (savedSearch) {
+      savedSearchFeedback = { kind: 'loading' };
+      listingInspection = null;
+    }
     draw();
-    setStatus(model ? 'Waiting for the selected model…' : sending ? 'Waiting for the original send attempt…' : 'Working on this session…');
+    setStatus(savedSearch ? 'Searching saved vacancies…' :
+      model ? 'Waiting for the selected model…' : sending ? 'Waiting for the original send attempt…' : 'Working on this session…');
     scheduleRead();
     let result: AgentResult;
     try {
@@ -404,11 +427,20 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (sending) submittingApplication = null;
     if (model) startingTurn = false;
     else mutating = false;
+    if (savedSearch && result.ok && snapshot && result.value.revision < snapshot.revision) {
+      savedSearchFeedback = null;
+      draw();
+      scheduleRead();
+      return;
+    }
     if (result.ok && result.value.goalId === goal.id && result.value.revision >= request.expectedRevision) {
       apply(result.value);
       if (snapshot) settleFences(snapshot);
       if (model) uncertainTurn = null;
-      setStatus(sending ? 'Application outcome checked.' : 'Session updated.');
+      if (savedSearch) {
+        savedSearchFeedback = { kind: 'complete' };
+        setStatus(savedMatchCount(result.value.vacancies.length));
+      } else setStatus(sending ? 'Application outcome checked.' : 'Session updated.');
     } else {
       const code = result.ok ? 'unconfirmed' : result.code;
       if (code === 'unconfirmed' || code === 'stale_revision' || code === 'request_conflict') current = false;
@@ -423,7 +455,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (sending && ['stale_revision', 'validation', 'application_not_found'].includes(code)) {
         writeFence(sending, null);
       }
-      setStatus(failure[code]);
+      if (savedSearch) {
+        const message = code === 'unavailable' ? savedSearchFailure : failure[code];
+        savedSearchFeedback = { kind: 'failed', terms: savedSearch.terms, message };
+        setStatus(message);
+      } else setStatus(failure[code]);
     }
     const active = doc.activeElement;
     const stillOwnsFocus = initiating && active instanceof HTMLElement && active.dataset.agentFocus === initiating;
@@ -551,6 +587,110 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }, check);
   }
 
+  async function inspectListing(item: AgentVacancy, listingId: string) {
+    const inspection: ListingInspection = { item, result: { state: 'loading' } };
+    listingInspection = inspection;
+    draw();
+    focusKey('manual-listing-detail');
+    setStatus('Reading the saved listing…');
+    try {
+      const listing = await adapter.readManualListing(goal.id, listingId);
+      if (!alive || listingInspection !== inspection) return;
+      if (listing) {
+        inspection.result = { state: 'ready', listing };
+        setStatus('Saved listing loaded.');
+      } else {
+        inspection.result = { state: 'missing' };
+        setStatus('Listing unavailable in this goal.');
+      }
+    } catch {
+      if (!alive || listingInspection !== inspection) return;
+      inspection.result = { state: 'unavailable' };
+      setStatus('Could not read the saved listing.');
+    }
+    draw();
+  }
+
+  function drawListingInspection(inspection: ListingInspection) {
+    const detail = el('div', undefined, 'agent-record');
+    const { result } = inspection;
+    const heading = el('h3', result.state === 'ready' ? result.listing.title : inspection.item.title);
+    heading.tabIndex = -1;
+    heading.dataset.agentFocus = 'manual-listing-detail';
+    const back = button('Back to saved results', 'manual-listing-back', () => {
+      listingInspection = null;
+      draw();
+      if (!focusKey('saved-listing-' + inspection.item.id)) focusKey('saved-results');
+    });
+    detail.append(heading);
+    if (result.state === 'ready') {
+      detail.append(manualListingEvidence(doc, result.listing, result.listing.enteredAt, goal.title));
+    } else {
+      const summary = {
+        loading: 'Reading the saved listing…',
+        missing: 'Listing unavailable in this goal.',
+        unavailable: 'Could not read the saved listing.',
+      };
+      detail.append(el('p', summary[result.state], 'supporting'));
+    }
+    detail.append(actions(back));
+    return detail;
+  }
+
+  function drawSavedResults(state: AgentSnapshot) {
+    if (listingInspection) return drawListingInspection(listingInspection);
+    const results = el('div');
+    const heading = el('h3', 'Saved results');
+    heading.tabIndex = -1;
+    heading.dataset.agentFocus = 'saved-results';
+    results.append(heading);
+    if (savedSearchFeedback?.kind === 'failed') {
+      const { terms, message } = savedSearchFeedback;
+      results.append(el('p', message, 'supporting'));
+      if (state.vacancies.length) results.append(el('p', 'Previous search results', 'supporting'));
+      if (retryLocal) {
+        results.append(el('p', 'Check the saved session before retrying the same search.', 'supporting'));
+      } else {
+        results.append(actions(button('Try again', 'retry-saved-search',
+          () => change({ kind: 'search_saved_vacancies', terms }), false, !usable())));
+      }
+    } else if (savedSearchFeedback?.kind === 'loading') {
+      results.append(el('p', 'Searching saved vacancies…', 'supporting'));
+      if (state.vacancies.length) results.append(el('p', 'Previous search results', 'supporting'));
+    } else {
+      const hasSearch = savedSearchFeedback?.kind === 'complete' || state.vacancies.length > 0 ||
+        state.events.some(event => event.kind === 'vacancies_searched') ||
+        state.turns.some(turn => turn.entries.some(entry => entry.kind === 'tool_result' &&
+          typeof entry.result === 'object' && entry.result !== null && 'kind' in entry.result &&
+          entry.result.kind === 'search_saved_vacancies'));
+      results.append(el('p', hasSearch ? savedMatchCount(state.vacancies.length) :
+        'Search by title or employer, or leave the terms blank for recent saved vacancies.', 'supporting'));
+    }
+    const choice = selected(state);
+    const matches = choice && !state.vacancies.some(item => item.id === choice.id) ? [choice, ...state.vacancies] : state.vacancies;
+    for (const item of matches) {
+      const record = el('article', undefined, 'agent-record');
+      const listingId = manualListingId(item.id);
+      record.append(el('h4', item.title), facts([
+        ['Employer', item.employer ?? (listingId ? 'Employer not entered.' : 'Unknown')],
+        ['Source', listingId ? 'Entered manually' : item.provider],
+        [listingId ? 'Entered in Kareero' : 'Observed', item.observedAt],
+      ]));
+      if (listingId) {
+        const viewListing = button('View saved listing', 'saved-listing-' + item.id,
+          () => { void inspectListing(item, listingId); });
+        const duplicate = matches.some(other => other.id !== item.id && other.title === item.title && manualListingId(other.id));
+        viewListing.setAttribute('aria-label', 'View saved listing for ' + item.title + ', entered manually'
+          + (duplicate ? ', listing ' + listingId : ''));
+        record.append(actions(viewListing));
+      } else if (item.id === choice?.id) record.append(el('p', 'Selected for this session', 'agent-state'));
+      else record.append(actions(button('Use ' + item.title, 'vacancy-' + item.id,
+        () => change({ kind: 'record_vacancy_search', vacancyId: item.id }), false, !usable())));
+      results.append(record);
+    }
+    return results;
+  }
+
   function drawResearch(state: AgentSnapshot) {
     const research = section('Opportunities', 'agent-opportunities');
     const terms = el('input');
@@ -558,6 +698,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     terms.value = view.terms ?? '';
     terms.maxLength = 150;
     terms.addEventListener('input', () => { view.terms = terms.value; });
+    terms.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing && usable()) {
+        event.preventDefault();
+        change({ kind: 'search_saved_vacancies', terms: terms.value });
+      }
+    });
     const chooseSource = button('Choose a source', 'choose-source', () => {
       view.choosingSource = !view.choosingSource;
       draw();
@@ -580,22 +726,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         button('Open Panta search', 'search-panta', options.panta),
       ));
     }
-    research.append(sources);
+    research.append(sources, drawSavedResults(state));
     const choice = selected(state);
-    if (!state.vacancies.length) {
-      research.append(el('p', 'There are no saved matches in this session.', 'supporting'));
-    }
-    const matches = choice && !state.vacancies.some(item => item.id === choice.id) ? [choice, ...state.vacancies] : state.vacancies;
-    for (const item of matches) {
-      const record = el('article', undefined, 'agent-record');
-      record.append(el('h3', item.title), facts([
-        ['Employer', item.employer ?? 'Unknown'], ['Source', item.provider], ['Observed', item.observedAt],
-      ]));
-      if (item.id === choice?.id) record.append(el('p', 'Selected for this session', 'agent-state'));
-      else record.append(actions(button('Use ' + item.title, 'vacancy-' + item.id,
-        () => change({ kind: 'record_vacancy_search', vacancyId: item.id }), false, !usable())));
-      research.append(record);
-    }
     if (!choice) return research;
     const assessment = state.assessment?.vacancyId === choice.id ? state.assessment : null;
     research.append(actions(button('Check saved assessment', 'check-assessment',
@@ -780,7 +912,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
 
   function focusKey(key: string) {
-    Array.from(panel.querySelectorAll<HTMLElement>('[data-agent-focus]')).find(node => node.dataset.agentFocus === key)?.focus();
+    const target = Array.from(panel.querySelectorAll<HTMLElement>('[data-agent-focus]')).find(node => node.dataset.agentFocus === key);
+    target?.focus();
+    return !!target;
   }
   function draw() {
     if (!alive) return;

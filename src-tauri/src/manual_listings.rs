@@ -369,6 +369,42 @@ impl ListingStore {
         Ok(found)
     }
 
+    pub fn get_for_goal(&self, goal: &str, listing_id: &str) -> Result<Option<ManualListing>> {
+        id(listing_id)?;
+        self.existing_goal(goal)?;
+        let Some((db, file)) = self.open(false, false)? else {
+            return Ok(None);
+        };
+        let found = db
+            .query_row(
+                "SELECT * FROM manual_listings WHERE goal_id=?1 AND listing_id=?2",
+                params![goal, listing_id],
+                read_row,
+            )
+            .optional()?;
+        if let Some(listing) = &found {
+            listing.valid().map_err(|_| ImportError::Unavailable)?;
+        }
+        file.recheck()?;
+        Ok(found)
+    }
+
+    pub fn for_goal(&self, goal: &str) -> Result<Vec<ManualListing>> {
+        self.existing_goal(goal)?;
+        let Some((db, file)) = self.open(false, false)? else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = db.prepare("SELECT * FROM manual_listings WHERE goal_id=?1")?;
+        let listings = stmt
+            .query_map([goal], read_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for listing in &listings {
+            listing.valid().map_err(|_| ImportError::Unavailable)?;
+        }
+        file.recheck()?;
+        Ok(listings)
+    }
+
     pub fn save(&self, input: ReviewedListing) -> Result<ManualListing> {
         id(&input.listing_id)?;
         validate_fields(

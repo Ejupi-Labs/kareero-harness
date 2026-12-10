@@ -1,0 +1,470 @@
+use super::*;
+use crate::manual_listings::{LinkListing, ListingStore, ManualListing, ReviewedListing};
+use crate::vacancy_assessment::official_observation::OfficialObservation;
+use provider_connections::greenhouse::PostingObservation;
+use serde_json::json;
+
+const TITLE: &str = "Coastal research assistant";
+const POSTING_URL: &str =
+    "http://127.0.0.1:18669/jobs/kareero-fixture-synthetic-research-associate-1";
+const EXCERPT: &str = "SYNTHETIC_MANUAL_EXCERPT <b>Retained as written</b>";
+
+fn manual(f: &Fixture, goal: Option<&str>, title: &str, employer: Option<String>) -> ManualListing {
+    let store = ListingStore::new(f.root());
+    let listing = store
+        .save(ReviewedListing {
+            listing_id: new_id(),
+            title: title.into(),
+            url: POSTING_URL.into(),
+            employer,
+            excerpt: Some(EXCERPT.into()),
+        })
+        .unwrap();
+    match goal {
+        Some(goal_id) => store
+            .link(LinkListing {
+                listing,
+                goal_id: goal_id.into(),
+            })
+            .unwrap(),
+        None => listing,
+    }
+}
+
+fn manual_id(listing: &ManualListing) -> String {
+    format!("manual:{}", listing.listing_id)
+}
+
+fn attach_browser(f: &Fixture) -> String {
+    let inbox = listing_inbox::Inbox::new(f.root());
+    let payload = json!({
+        "schemaVersion": 1, "title": TITLE, "employer": null, "excerpt": null,
+        "observedAt": "2026-11-30T12:00:00Z",
+        "source": {"kind":"odoo-recruitment","origin":"http://127.0.0.1:18669",
+            "listingId":"1", "originalUrl": POSTING_URL}
+    });
+    let posting = serde_json::from_value::<listing_inbox::Listing>(payload.clone()).unwrap();
+    let digest = posting.digest().unwrap();
+    let operation = new_id();
+    let request = json!({
+        "kind":"SUBMIT","version":1,"exchangeId":new_id(),"operationId":operation,
+        "payloadSha256":digest,"payload":payload
+    });
+    let response = inbox.exchange(
+        "chrome-extension://abcdefghijklmnopabcdefghijklmnop/",
+        &listing_inbox::Request::decode(request.to_string().as_bytes()).unwrap(),
+    );
+    assert_eq!(response.outcome, listing_inbox::Outcome::Committed);
+    let receipt = response.commit_receipt_id.unwrap();
+    inbox.assign(&receipt, &operation, &digest, FIRST).unwrap();
+    format!("browser:{receipt}:{operation}:{digest}")
+}
+
+fn adopt_official(f: &Fixture) -> SavedVacancy {
+    let observation = OfficialObservation::from_greenhouse(
+        uuid::Uuid::new_v4(),
+        1_798_000_000,
+        &PostingObservation {
+            source_url: "https://boards.greenhouse.io/fixture/jobs/1".into(),
+            api_url: "https://boards-api.greenhouse.io/v1/boards/fixture/jobs/1".into(),
+            tenant: "fixture".into(),
+            posting_id: "1".into(),
+            title: TITLE.into(),
+            company_name: None,
+            location: None,
+            content: "<p>Synthetic requirements.</p>".into(),
+            response_sha256: "f".repeat(64),
+            contact_hints: Vec::new(),
+            reported_posting_url: None,
+        },
+    );
+    VacancyStore::new(f.root())
+        .adopt_official(FIRST, &observation)
+        .unwrap()
+}
+
+fn search(f: &Fixture, terms: &str) -> Session {
+    f.update(
+        FIRST,
+        UpdateAction::SearchSavedVacancies {
+            terms: terms.into(),
+        },
+    )
+}
+
+#[test]
+fn shared_search_matches_past_the_first_page_and_keeps_source_identities() {
+    let f = Fixture::new();
+    let linked = manual(&f, Some(FIRST), TITLE, None);
+    let foreign = manual(&f, Some(SECOND), TITLE, None);
+    let pending = manual(&f, None, TITLE, None);
+    for _ in 0..21 {
+        manual(&f, Some(FIRST), "Unrelated synthetic job", None);
+    }
+    let browser = attach_browser(&f);
+    let panta = f.vacancy(FIRST, "fixture/coastal");
+    let official = adopt_official(&f);
+
+    let recent = search(&f, "");
+    assert_eq!(recent.vacancies.len(), tools::SAVED_SEARCH_LIMIT);
+    assert!(recent.vacancies.windows(2).all(|pair| {
+        pair[0].observed_at > pair[1].observed_at
+            || (pair[0].observed_at == pair[1].observed_at && pair[0].id < pair[1].id)
+    }));
+    let matching = search(&f, "COASTAL research");
+    let expected = [
+        (manual_id(&linked), "Manual", linked.entered_at.as_str()),
+        (browser, "Browser", "2026-11-30T12:00:00Z"),
+        (
+            panta.vacancy_id,
+            panta.provider.as_str(),
+            panta.observed_at.as_str(),
+        ),
+        (
+            official.vacancy_id,
+            official.provider.as_str(),
+            official.observed_at.as_str(),
+        ),
+    ];
+    assert_eq!(matching.vacancies.len(), expected.len());
+    for (id, provider, time) in expected {
+        assert!(matching.vacancies.iter().any(|result| {
+            result.id == id
+                && result.provider == provider
+                && result.observed_at == time
+                && result.title == TITLE
+        }));
+    }
+    assert!(matching.context.selected_vacancy_id.is_none());
+    assert!(matching.assessment.is_none() && matching.packet.is_none());
+    assert_eq!(f.session(SECOND).revision, 0);
+    for listing in [&foreign, &pending] {
+        assert_eq!(
+            ListingStore::new(f.root())
+                .get_for_goal(FIRST, &listing.listing_id)
+                .unwrap(),
+            None
+        );
+    }
+    let mixed_fields = manual(&f, Some(FIRST), "Trainee", Some("Coastal Museum".into()));
+    assert_eq!(
+        search(&f, "mUsEuM trainee").vacancies[0].id,
+        manual_id(&mixed_fields)
+    );
+}
+
+#[test]
+fn manual_followup_refuses_without_changing_existing_work_or_authority() {
+    let f = Fixture::new();
+    let linked = manual(&f, Some(FIRST), TITLE, None);
+    let foreign = manual(&f, Some(SECOND), TITLE, None);
+    let id = manual_id(&linked);
+    let manual_only = snapshot(search(&f, "coastal"), f.root(), &LiveOperations::default());
+    assert_eq!(
+        manual_only
+            .plan
+            .iter()
+            .find(|step| step.id == "search")
+            .unwrap()
+            .status,
+        "complete"
+    );
+    assert!(
+        manual_only
+            .plan
+            .iter()
+            .filter(|step| matches!(step.id, "assessment" | "materials"))
+            .all(|step| step.status == "pending")
+    );
+
+    f.fact(None, "Independent synthetic research.");
+    f.review(FIRST, "fixture/prior-selection");
+    let before = f.session(FIRST);
+    let mail = FakeMail::default();
+    let actions = [
+        (
+            UpdateAction::RecordVacancySearch {
+                vacancy_id: id.clone(),
+            },
+            "manual_listing_read_only",
+        ),
+        (
+            UpdateAction::AssessVacancy {
+                vacancy_id: id.clone(),
+                criteria: None,
+            },
+            "manual_listing_read_only",
+        ),
+        (
+            UpdateAction::PrepareMaterials {
+                vacancy_id: id.clone(),
+            },
+            "manual_listing_read_only",
+        ),
+        (
+            UpdateAction::RecordVacancySearch {
+                vacancy_id: manual_id(&foreign),
+            },
+            "vacancy_not_found",
+        ),
+        (
+            UpdateAction::RecordVacancySearch {
+                vacancy_id: format!("manual:{}", new_id()),
+            },
+            "vacancy_not_found",
+        ),
+        (
+            UpdateAction::UseReviewedPacket {
+                vacancy_id: id.clone(),
+                packet_operation_id: new_id(),
+            },
+            "stale_packet",
+        ),
+    ];
+    for (action, expected) in actions {
+        let error = update(
+            f.root(),
+            &mail,
+            UpdateInput {
+                goal_id: FIRST.into(),
+                request_id: new_id(),
+                expected_revision: before.revision,
+                action,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, expected);
+    }
+    assert_eq!(
+        serde_json::to_value(f.session(FIRST)).unwrap(),
+        serde_json::to_value(&before).unwrap()
+    );
+    assert_eq!(mail.sends.load(Ordering::SeqCst), 0);
+
+    let proposal = json!({"reply":"","tools":[
+        {"kind":"assess_vacancy","vacancyId":id},{"kind":"prepare_materials","vacancyId":id}
+    ]})
+    .to_string();
+    let (after, wire) = local_turn_response_in(
+        &f,
+        &[
+            ("stop", &proposal),
+            (
+                "stop",
+                r#"{"reply":"I need verified evidence.","tools":[]}"#,
+            ),
+        ],
+        None,
+    );
+    assert_eq!(after.turns[0].tool_calls, 2);
+    assert_eq!(
+        after.turns[0]
+            .entries
+            .iter()
+            .filter(|entry| entry
+                .result
+                .as_ref()
+                .is_some_and(|result| result["code"] == "manual_listing_read_only"))
+            .count(),
+        2
+    );
+    assert!(wire[1].to_string().contains("manual_listing_read_only"));
+    let (before, after) = (
+        serde_json::to_value(before).unwrap(),
+        serde_json::to_value(after).unwrap(),
+    );
+    for field in ["context", "assessment", "packet", "applications", "batches"] {
+        assert_eq!(after[field], before[field], "{field}");
+    }
+}
+
+#[test]
+fn authorized_model_searches_keep_manual_detail_private_and_preserve_distinct_bounds() {
+    let proposals = [
+        (
+            "stop",
+            r#"{"reply":"","tools":[{"kind":"search_saved_vacancies","terms":"coastal"}]}"#,
+        ),
+        ("stop", r#"{"reply":"I found saved vacancies.","tools":[]}"#),
+    ];
+    for reviewed in [false, true] {
+        for oversized in [false, true] {
+            let f = Fixture::new();
+            let listings: Vec<_> = (0..if oversized { 21 } else { 1 })
+                .map(|_| {
+                    if oversized {
+                        manual(
+                            &f,
+                            Some(FIRST),
+                            &format!("Coastal {}", "é".repeat(188)),
+                            Some("界".repeat(198)),
+                        )
+                    } else {
+                        manual(&f, Some(FIRST), TITLE, None)
+                    }
+                })
+                .collect();
+            let reply = [("stop", r#"{"reply":"I found saved vacancies."}"#)];
+            let (session, wire) = if reviewed {
+                local_turn_response_in(
+                    &f,
+                    &reply,
+                    Some(SavedVacancySearch {
+                        terms: "coastal".into(),
+                    }),
+                )
+            } else {
+                local_turn_response_in(&f, &proposals, None)
+            };
+            let result = session.turns[0]
+                .entries
+                .iter()
+                .find(|entry| entry.kind == "tool_result")
+                .unwrap()
+                .result
+                .as_ref()
+                .unwrap();
+            let observed = wire.last().unwrap().to_string();
+            assert!(!observed.contains("kareero-fixture-synthetic-research-associate-1"));
+            assert!(!observed.contains("SYNTHETIC_MANUAL_EXCERPT"));
+            assert!(serde_json::to_vec(result).unwrap().len() <= 4096);
+            assert_eq!(session.vacancies.len(), if oversized { 20 } else { 1 });
+            if oversized && !reviewed {
+                assert_eq!(result["outcome"], "result_omitted_from_model");
+                assert!(observed.contains("result_omitted_from_model"));
+                continue;
+            }
+            let summaries = result["vacancies"].as_array().unwrap();
+            assert!(!summaries.is_empty() && summaries.len() <= 8);
+            if oversized {
+                assert!(summaries.len() < 8);
+                assert_eq!(result["matchCount"], 20);
+                assert_eq!(result["matchesMayBeLimited"], true);
+            } else {
+                assert_eq!(
+                    summaries,
+                    &[json!({"id":manual_id(&listings[0]),"title":TITLE,
+                    "employer":null,"provider":"Manual","observedAt":listings[0].entered_at})]
+                );
+            }
+            for summary in summaries {
+                assert_eq!(summary.as_object().unwrap().len(), 5);
+                assert!(observed.contains(summary["id"].as_str().unwrap()));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_new_process_reopens_the_saved_search_and_exact_manual_evidence() {
+    let f = Fixture::new();
+    let listing = manual(&f, Some(FIRST), TITLE, None);
+    let saved = search(&f, "coastal");
+    manual(&f, Some(FIRST), "Coastal vacancy saved after search", None);
+    let process = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "goal_agent::tests::saved_manual_listings::reopen_saved_search_child",
+        ])
+        .env("KAREERO_SAVED_SEARCH_TEST_PROFILE", f.root())
+        .env(
+            "KAREERO_SAVED_SEARCH_TEST_REVISION",
+            saved.revision.to_string(),
+        )
+        .env(
+            "KAREERO_SAVED_SEARCH_TEST_LISTING",
+            serde_json::to_string(&listing).unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        process.status.success() && String::from_utf8_lossy(&process.stdout).contains("1 passed"),
+        "{}",
+        String::from_utf8_lossy(&process.stdout)
+    );
+}
+
+#[test]
+#[ignore = "spawned by the saved search cold reopen test"]
+fn reopen_saved_search_child() {
+    let Some(root) = std::env::var_os("KAREERO_SAVED_SEARCH_TEST_PROFILE") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let listing: ManualListing =
+        serde_json::from_str(&std::env::var("KAREERO_SAVED_SEARCH_TEST_LISTING").unwrap()).unwrap();
+    let session = Store::new(&root).read(FIRST).unwrap();
+    assert_eq!(
+        session.revision.to_string(),
+        std::env::var("KAREERO_SAVED_SEARCH_TEST_REVISION").unwrap()
+    );
+    assert_eq!(session.vacancies.len(), 1);
+    assert_eq!(session.vacancies[0].id, manual_id(&listing));
+    assert_eq!(session.vacancies[0].observed_at, listing.entered_at);
+    assert!(session.turns.is_empty() && session.applications.is_empty());
+    assert_eq!(
+        ListingStore::new(&root)
+            .get_for_goal(FIRST, &listing.listing_id)
+            .unwrap(),
+        Some(listing)
+    );
+}
+
+#[test]
+fn unreadable_manual_storage_refuses_search_and_keeps_previous_results() {
+    let f = Fixture::new();
+    let saved = f.vacancy(FIRST, "fixture/coastal");
+    let before = search(&f, "coastal");
+    let manual_path = f.root().join("manual-listings.sqlite3");
+    std::fs::write(&manual_path, b"unreadable synthetic store").unwrap();
+    let error = update(
+        f.root(),
+        &FakeMail::default(),
+        UpdateInput {
+            goal_id: FIRST.into(),
+            request_id: new_id(),
+            expected_revision: before.revision,
+            action: UpdateAction::SearchSavedVacancies { terms: "".into() },
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "store_unavailable");
+    assert_eq!(f.session(FIRST).revision, before.revision);
+    assert_eq!(f.session(FIRST).vacancies[0].id, saved.vacancy_id);
+    assert_eq!(
+        std::fs::read(&manual_path).unwrap(),
+        b"unreadable synthetic store"
+    );
+    let model = FakeModel {
+        replies: Mutex::default(),
+        calls: Mutex::default(),
+    };
+    let reviewed = tauri::async_runtime::block_on(turns::run(
+        f.root(),
+        &LiveOperations::default(),
+        &model,
+        RunTurnInput {
+            goal_id: FIRST.into(),
+            request_id: new_id(),
+            expected_revision: before.revision,
+            model_id: "synthetic-model".into(),
+            connection_generation: "original-generation".into(),
+            instruction: "Find saved vacancies.".into(),
+            context_scope: ContextScope {
+                include_session_note: false,
+                include_selected_vacancy: false,
+            },
+            saved_vacancy_search: Some(SavedVacancySearch {
+                terms: "coastal".into(),
+            }),
+        },
+    ))
+    .unwrap();
+    assert_eq!(reviewed.turns[0].status, TurnStatus::ToolUnavailable);
+    assert_eq!(reviewed.turns[0].model_calls, 0);
+    assert_eq!(reviewed.vacancies[0].id, saved.vacancy_id);
+    assert!(model.calls.lock().unwrap().is_empty());
+    std::fs::remove_file(manual_path).unwrap();
+    assert!(search(&f, "unrelated search").vacancies.is_empty());
+}

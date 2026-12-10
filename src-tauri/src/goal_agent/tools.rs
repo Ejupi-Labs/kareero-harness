@@ -3,6 +3,7 @@ use crate::{
     application_packet::{FactWording, PacketDraft, VersionId},
     assessment_store,
     goal_store::GoalStore,
+    manual_listings::{ImportError, ListingStore},
     packet_export::{self, VersionDocuments},
     packet_store::PacketStore,
     profile_fact_store::ProfileFactStore,
@@ -16,6 +17,11 @@ use std::path::Path;
 
 pub(super) const MODEL_SEARCH_MATCH_LIMIT: usize = 8;
 pub(super) const SAVED_SEARCH_LIMIT: usize = 20;
+const MANUAL_VACANCY_PREFIX: &str = "manual:";
+
+pub(super) fn is_manual_vacancy(id: &str) -> bool {
+    id.starts_with(MANUAL_VACANCY_PREFIX)
+}
 
 pub(super) fn goal(root: &Path, id: &str) -> Result<crate::goals::Goal> {
     uuid(id)?;
@@ -48,6 +54,21 @@ fn vacancy_error(error: crate::vacancies::VacancyError) -> AgentError {
         | "invalid_selection" | "invalid_criteria" => error.code,
         _ => "store_unavailable",
     })
+}
+
+fn actionable_scope(root: &Path, goal: &str, vacancy: &str) -> Result<GetInput> {
+    let input = scope(goal, vacancy)?;
+    if let Some(listing_id) = vacancy.strip_prefix(MANUAL_VACANCY_PREFIX) {
+        return Err(AgentError::new(
+            match ListingStore::new(root).get_for_goal(goal, listing_id) {
+                Ok(Some(_)) => "manual_listing_read_only",
+                Ok(None) | Err(ImportError::NotFound) => "vacancy_not_found",
+                Err(ImportError::InvalidInput) => "validation",
+                Err(_) => "store_unavailable",
+            },
+        ));
+    }
+    Ok(input)
 }
 
 fn facts(root: &Path) -> Result<Vec<ProfileFact>> {
@@ -90,6 +111,16 @@ pub(super) fn search(root: &Path, goal: &str, terms: &str) -> Result<Vec<Vacancy
         provider: "Browser".into(),
         observed_at: saved.payload.observed_at,
     }));
+    let manual = ListingStore::new(root)
+        .for_goal(goal)
+        .map_err(|_| unavailable())?;
+    found.extend(manual.into_iter().map(|saved| Vacancy {
+        id: format!("{MANUAL_VACANCY_PREFIX}{}", saved.listing_id),
+        title: saved.title,
+        employer: saved.employer,
+        provider: "Manual".into(),
+        observed_at: saved.entered_at,
+    }));
     found.retain(|v| {
         query.split_whitespace().all(|term| {
             v.title.to_lowercase().contains(term)
@@ -108,7 +139,7 @@ pub(super) fn search(root: &Path, goal: &str, terms: &str) -> Result<Vec<Vacancy
 }
 
 pub(super) fn record(root: &Path, session: &mut Session, vacancy: &str) -> Result<()> {
-    let input = scope(&session.goal_id, vacancy)?;
+    let input = actionable_scope(root, &session.goal_id, vacancy)?;
     let choices = assessment_store::choices(root, input).map_err(vacancy_error)?;
     let source = &choices
         .first()
@@ -149,8 +180,9 @@ pub(super) fn assess(
     vacancy: &str,
     criteria: Option<&Criteria>,
 ) -> Result<()> {
-    let choices = assessment_store::choices(root, scope(&session.goal_id, vacancy)?)
-        .map_err(vacancy_error)?;
+    let choices =
+        assessment_store::choices(root, actionable_scope(root, &session.goal_id, vacancy)?)
+            .map_err(vacancy_error)?;
     let history = assessment_store::history(root, scope(&session.goal_id, vacancy)?)
         .map_err(vacancy_error)?;
     let previous = history.into_iter().find(|saved| {
@@ -192,8 +224,9 @@ pub(super) fn assess(
 }
 
 pub(super) fn prepare(root: &Path, session: &mut Session, vacancy: &str) -> Result<()> {
-    let choices = assessment_store::choices(root, scope(&session.goal_id, vacancy)?)
-        .map_err(vacancy_error)?;
+    let choices =
+        assessment_store::choices(root, actionable_scope(root, &session.goal_id, vacancy)?)
+            .map_err(vacancy_error)?;
     let source = &choices
         .first()
         .ok_or(AgentError::new("vacancy_not_found"))?

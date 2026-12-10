@@ -120,6 +120,26 @@ fn agent_renderer_receives_only_the_typed_session_and_mandate_commands() {
 }
 
 #[test]
+fn manual_listing_permission_grants_only_the_bundled_listing_commands() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-manual-listings";
+    assert!(permission_ids(&capabilities).contains(permission));
+    let granted: BTreeSet<_> = allow(&manifests, permission).collect();
+    assert_eq!(
+        granted,
+        BTreeSet::from([
+            "save_manual_listing",
+            "get_manual_listing",
+            "get_goal_manual_listing",
+            "list_unassigned_manual_listings",
+            "list_goal_manual_listings",
+            "link_manual_listing",
+        ])
+    );
+    assert!(granted.is_subset(&registered_main_commands()));
+}
+
+#[test]
 fn provider_status_permission_exposes_only_local_catalog_reads() {
     let (capabilities, manifests) = compiled_acl();
     let permission = "allow-provider-connection-status";

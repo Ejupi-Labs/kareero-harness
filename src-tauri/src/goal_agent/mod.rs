@@ -114,6 +114,15 @@ fn snapshot(mut session: Session, root: &Path, live: &LiveOperations) -> Session
     let status = application.map(|app| app.status);
     let sent = status == Some(DeliveryStatus::Sent);
     let search = session.context.selected_vacancy_id.is_some() || !session.vacancies.is_empty();
+    let actionable_vacancy = session
+        .context
+        .selected_vacancy_id
+        .as_deref()
+        .is_some_and(|id| !tools::is_manual_vacancy(id))
+        || session
+            .vacancies
+            .iter()
+            .any(|vacancy| !tools::is_manual_vacancy(&vacancy.id));
     let assessed = session
         .assessment
         .as_ref()
@@ -149,13 +158,15 @@ fn snapshot(mut session: Session, root: &Path, live: &LiveOperations) -> Session
             label: "Assess the evidence",
             status: if assessed {
                 "complete"
-            } else if search {
+            } else if actionable_vacancy {
                 "ready"
             } else {
                 "pending"
             },
             detail: if assessed {
                 "Source-bound findings are available."
+            } else if search && !actionable_vacancy {
+                "Manually entered listings need verified evidence before assessment."
             } else {
                 "Select a saved vacancy and check its evidence."
             },
@@ -165,13 +176,15 @@ fn snapshot(mut session: Session, root: &Path, live: &LiveOperations) -> Session
             label: "Review application materials",
             status: if packet {
                 "complete"
-            } else if search {
+            } else if actionable_vacancy {
                 "ready"
             } else {
                 "pending"
             },
             detail: if packet {
                 "An exact packet version is available."
+            } else if search && !actionable_vacancy {
+                "Manually entered listings need verified evidence before preparing materials."
             } else {
                 "Prepare materials grounded in confirmed facts."
             },

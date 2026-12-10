@@ -13,12 +13,19 @@ const requestId = '123e4567-e89b-42d3-a456-426614174002';
 const applicationId = '123e4567-e89b-42d3-a456-426614174003';
 const mandateId = '123e4567-e89b-42d3-a456-426614174004';
 const operationId = '123e4567-e89b-42d3-a456-426614174005';
+const manualId = '123e4567-e89b-42d3-a456-426614174006';
+const secondManualId = '123e4567-e89b-42d3-a456-426614174007';
 const at = '2026-11-29T13:40:00.123456Z';
 const earlier = { id: goalId, title: 'Environmental research placement', aim: null, createdAt: at };
 const latest = { id: laterId, title: 'Laboratory technician', aim: null, createdAt: at };
 const model = { id: 'model', generation: 'chosen-generation', label: 'Synthetic model', destination: 'https://model.example.org', local: false };
 const account = { id: 'gmail-synthetic', label: 'student@example.org', generation: 'gmail-generation' };
 const vacancy = { id: 'saved-10', title: 'Field research placement', employer: 'Example Research', provider: 'Panta', observedAt: at };
+const manualVacancy = { id: 'manual:' + manualId, title: 'Coastal research placement', employer: null, provider: 'Manual', observedAt: at };
+const manualEvidence = {
+  listingId: manualId, goalId, title: manualVacancy.title, url: 'https://work.example/jobs/fixture?original=1',
+  employer: null, excerpt: '<button>Literal manual excerpt</button>\nWorks outside', enteredAt: at,
+};
 const empty = (id = goalId): AgentSnapshot => ({
   goalId: id, revision: 0, context: { note: '', selectedVacancyId: null, selectedVacancy: null }, plan: [], events: [],
   vacancies: [], assessment: null, packet: null, applications: [], turns: [],
@@ -1031,7 +1038,7 @@ describe('agent connection and interrupted-operation contracts', () => {
     edit(view.root, 'agent-saved-terms', 'unrelated role');
     view.button('Search saved vacancies').click();
     await flush();
-    expect(view.root.textContent).toContain('There are no saved matches');
+    expect(view.root.textContent).toContain('No saved vacancies match this search.');
     expect(view.root.textContent).toContain('Selected for this session');
     expect(view.root.textContent).toContain('Selected reviewed version 1 for ' + vacancy.title);
     expect(view.button('Open application packet')).toBeTruthy();
@@ -1062,6 +1069,190 @@ describe('agent connection and interrupted-operation contracts', () => {
     expect(mutations).toHaveLength(2);
     expect(mutations[0]).toEqual(mutations[1]);
     expect(view.root.querySelector<HTMLTextAreaElement>('#agent-instruction')?.value).toBe('New typing');
+  });
+});
+
+describe('saved manual listings in goal search', () => {
+  const offline = { models: [], accounts: [] };
+  const detailFocus = '[data-agent-focus="manual-listing-detail"]';
+  const resultsFocus = '[data-agent-focus="saved-results"]';
+
+  it('finds look-alikes and inspects exact local evidence without touching selected work', async () => {
+    const prior = withApplication('review', 1);
+    const browser = { ...manualVacancy, id: 'browser:' + requestId + ':' + operationId + ':' + 'c'.repeat(64), provider: 'Browser' };
+    let persisted = prior;
+    const native = vi.fn<Call>(async (name, args) => {
+      if (name === 'get_goal_agent_session') return persisted;
+      if (name === 'update_goal_agent_session') {
+        expect(args?.input).toMatchObject({ goalId, action: { kind: 'search_saved_vacancies', terms: 'coastal' } });
+        persisted = { ...prior, revision: 2, vacancies: [manualVacancy, browser] };
+        return persisted;
+      }
+      if (name === 'get_goal_manual_listing') return manualEvidence;
+      throw new Error('Unexpected native call ' + name);
+    });
+    const openedWindow = vi.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      const view = setup(native, offline);
+      await view.open();
+      edit(view.root, 'agent-saved-terms', 'coastal');
+      const input = view.root.querySelector('#agent-saved-terms')!;
+      (input as HTMLInputElement).focus();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await flush();
+      expect(document.activeElement?.id).toBe('agent-saved-terms');
+      expect(view.root.querySelector('[role=status]')?.textContent).toBe('2 saved vacancies matched.');
+      expect(view.button('Use ' + browser.title)).toBeTruthy();
+      const viewListing = view.button('View saved listing');
+      expect(viewListing.getAttribute('aria-label')).toBe('View saved listing for ' + manualVacancy.title + ', entered manually');
+      native.mockClear();
+      viewListing.focus();
+      viewListing.click();
+      expect(document.activeElement).toBe(view.root.querySelector(detailFocus));
+      await flush();
+      const detail = view.root.querySelector('.manual-listing-evidence')!;
+      expect(detail.textContent).toContain(manualEvidence.url);
+      expect(detail.textContent).toContain(manualEvidence.excerpt);
+      expect(detail.textContent).toContain('Employer not entered.');
+      expect(detail.textContent).toContain(earlier.title);
+      expect(detail.textContent).toContain('Source unverified');
+      expect(detail.querySelector('time')?.dateTime).toBe(at);
+      expect(detail.querySelector('button,a,form')).toBeNull();
+      view.button('Back to saved results').click();
+      expect(document.activeElement).toBe(view.button('View saved listing'));
+      expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('coastal');
+      expect(view.root.textContent).toContain('Selected reviewed version 1 for ' + vacancy.title);
+      expect(native.mock.calls).toEqual([['get_goal_manual_listing', { goalId, listingId: manualId }]]);
+      expect(openedWindow).not.toHaveBeenCalled();
+      view.dispose();
+
+      native.mockClear();
+      const reopened = setup(native, offline);
+      await reopened.open();
+      reopened.button('View saved listing').click();
+      await flush();
+      expect(reopened.root.querySelector('.manual-listing-evidence')?.textContent).toContain(manualEvidence.url);
+      expect(native.mock.calls.map(([name]) => name)).toEqual(['get_goal_agent_session', 'get_goal_manual_listing']);
+    } finally { openedWindow.mockRestore(); }
+  });
+
+  it('validates detail scope and returns to a distinguishable result or the results heading', async () => {
+    const pending = deferred();
+    const other = { ...manualVacancy, id: 'manual:' + secondManualId };
+    let snapshot = { ...empty(), revision: 1, vacancies: [manualVacancy, other] };
+    let response: unknown = pending.promise;
+    const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? snapshot : response);
+    const view = setup(native, offline);
+    await view.open();
+    const buttons = Array.from(view.root.querySelectorAll('button')).filter(button => button.textContent === 'View saved listing');
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual([
+      expect.stringContaining(manualId), expect.stringContaining(secondManualId),
+    ]);
+    buttons[0].click();
+    expect(document.activeElement).toBe(view.root.querySelector(detailFocus));
+    view.button('Back to saved results').focus();
+    pending.resolve({ ...manualEvidence, goalId: laterId });
+    await flush();
+    expect(view.root.textContent).toContain('Could not read the saved listing.');
+    expect(view.root.textContent).not.toContain(manualEvidence.url);
+    expect(document.activeElement).toBe(view.button('Back to saved results'));
+    snapshot = { ...snapshot, revision: 2, vacancies: [other] };
+    view.button('Check session').click();
+    await flush();
+    native.mockClear();
+    view.button('Back to saved results').click();
+    expect(document.activeElement).toBe(view.root.querySelector(resultsFocus));
+    expect(native).not.toHaveBeenCalled();
+    response = null;
+    view.button('View saved listing').click();
+    await flush();
+    expect(view.root.textContent).toContain('Listing unavailable in this goal.');
+  });
+
+  it('discards an old detail after changing goals', async () => {
+    const pending = deferred();
+    const native = vi.fn<Call>(async (name, args) => {
+      if (name === 'get_goal_manual_listing') return pending.promise;
+      const input = args?.input as { goalId: string };
+      return input.goalId === goalId ? { ...empty(), vacancies: [manualVacancy] } : empty(laterId);
+    });
+    const view = setup(native, offline);
+    await view.open();
+    view.button('View saved listing').click();
+    view.action('today').click();
+    await view.open(laterId);
+    view.root.querySelector<HTMLElement>('#agent-instruction')!.focus();
+    pending.resolve(manualEvidence);
+    await flush();
+    expect(view.root.textContent).toContain(latest.title);
+    expect(view.root.textContent).not.toContain(manualEvidence.url);
+    expect(document.activeElement?.id).toBe('agent-instruction');
+  });
+
+  it('retains the query and earlier results after a known failure and retries the failed query', async () => {
+    let writes = 0;
+    const native = vi.fn<Call>(async name => {
+      if (name === 'get_goal_agent_session') return { ...empty(), revision: 1, vacancies: [manualVacancy] };
+      if (++writes === 1) throw { code: 'store_unavailable' };
+      return { ...empty(), revision: 2, vacancies: Array.from({ length: 20 }, (_, i) => ({ ...vacancy, id: 'provider-' + i })) };
+    });
+    const view = setup(native, offline);
+    await view.open();
+    edit(view.root, 'agent-saved-terms', 'old search');
+    view.button('Search saved vacancies').click();
+    await flush();
+    expect(view.root.textContent).toContain('Could not read saved vacancies for this goal.');
+    expect(view.root.textContent).toContain('Previous search results');
+    expect(view.button('View saved listing')).toBeTruthy();
+    edit(view.root, 'agent-saved-terms', 'new typing');
+    view.button('Try again').click();
+    await flush();
+    expect(view.root.querySelector('[role=status]')?.textContent).toBe('20 saved results shown.');
+    expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('new typing');
+    expect(native.mock.calls.at(-1)?.[1]?.input).toMatchObject({ goalId, action: { terms: 'old search' } });
+  });
+
+  it('checks and replays the original request when a saved search is unconfirmed', async () => {
+    let attempts = 0;
+    const native = vi.fn<Call>(async name => {
+      if (name === 'get_goal_agent_session') return { ...empty(), vacancies: [manualVacancy] };
+      if (++attempts === 1) throw new Error('Lost acknowledgement');
+      return { ...empty(), revision: 1, vacancies: [manualVacancy] };
+    });
+    const view = setup(native, offline);
+    await view.open();
+    edit(view.root, 'agent-saved-terms', 'original terms');
+    view.button('Search saved vacancies').click();
+    await flush();
+    expect(view.root.textContent).toContain('Previous search results');
+    const retry = view.button('Retry the same local action');
+    expect(retry.getAttribute('aria-disabled')).toBe('true');
+    edit(view.root, 'agent-saved-terms', 'new terms');
+    view.button('Check session').click();
+    await flush();
+    view.button('Retry the same local action').click();
+    await flush();
+    const writes = native.mock.calls.filter(([name]) => name === 'update_goal_agent_session');
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual(writes[0]);
+    expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('new terms');
+  });
+
+  it('keeps the newer saved results and feedback when an earlier search reply arrives', async () => {
+    const pending = deferred();
+    let read: AgentSnapshot = { ...empty(), revision: 1, vacancies: [vacancy] };
+    const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? read : pending.promise);
+    const view = setup(native, offline);
+    await view.open();
+    view.button('Search saved vacancies').click();
+    read = { ...empty(), revision: 3, vacancies: [manualVacancy] };
+    view.button('Check session').click();
+    await flush();
+    pending.resolve({ ...empty(), revision: 2, vacancies: [] });
+    await flush();
+    expect(view.button('View saved listing')).toBeTruthy();
+    expect(view.root.textContent).not.toContain('No saved vacancies match this search.');
+    expect(view.root.querySelector('[role=status]')?.textContent).toBe('Saved session checked.');
   });
 });
 
