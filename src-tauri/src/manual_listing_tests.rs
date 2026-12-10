@@ -213,7 +213,10 @@ fn scoped_read_reopens_the_exact_linked_listing_and_hides_other_records() {
     let unassigned = store.save(review()).unwrap();
 
     let reopened = ListingStore::new(dir.path());
-    assert_eq!(goal_listings(&reopened, &first).unwrap(), [linked.clone()]);
+    assert_eq!(
+        goal_listings(&reopened, &first).unwrap().as_slice(),
+        std::slice::from_ref(&linked)
+    );
     assert!(goal_listings(&reopened, &second).unwrap().is_empty());
     assert_eq!(
         reopened.get_for_goal(&first, &original.listing_id).unwrap(),
