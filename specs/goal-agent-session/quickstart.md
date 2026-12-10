@@ -1,0 +1,31 @@
+# Verify saved manual search and inspection
+
+Run these checks on the implementation candidate. Record its full source revision, the OS, test commands, and for installed testing the artifact identity and executable lifecycle. Use synthetic data and a disposable local profile. Keep test credentials and raw private evidence outside the checkout.
+
+## Automated candidate checks
+
+From the repository root, use the toolchain versions and native prerequisites in the [Checks workflow](../../.github/workflows/check.yml) and [repository README](../../README.md).
+
+```sh
+npm ci
+npm run check
+npm test -- src/manual-listings.test.ts src/agent-session.test.ts
+npm test
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml --locked -p kareero --lib goal_agent::tests::
+cargo test --manifest-path src-tauri/Cargo.toml --locked -p kareero --lib manual_listings::tests::
+cargo test --manifest-path src-tauri/Cargo.toml --locked -p kareero --lib listing_review::tests::
+```
+
+In the native suites, exercise the existing save/link and v1 Browser receipt paths, alongside Panta and adopted official campaign records. Use distinct same-title identities, foreign and unassigned manual records, and more than 20 later nonmatching manual records ahead of a match. Verify the blank query, combined cap, deterministic ties, missing and unreadable stores, and older linked records. Exercise direct search, an authorized reviewed model search and an authorized model-led tool search. Capture the controlled wire and check that manual summaries contain only the existing five fields, with the established limits. Refuse native manual selection, assessment and preparation attempts without changing existing work or recording application authority.
+
+For the renderer tests, check the exact requested goal and listing, missing, mismatched and stale detail responses, read failure followed by retry of the same search, successful empty search, retained query and prior results, and focus on View, Back and the results heading fallback. Count command invocations and assert the local journey issues no model, provider, assessment, packet, navigation or submission calls.
+
+## Installed desktop check
+
+1. Use the normal installed Harness candidate in an authorized interactive desktop. Prepare two saved goals. Save and explicitly link a synthetic manual listing to one goal, with a long URL and multiline excerpt. Save similar records for the other goal and no goal. Use a valid v1 Browser Inbox fixture and explicitly assign a same-title observation to the first goal. Prepare an existing eligible selection and packet through the supported fixture flow. Retain the receipt, source identities and times, and the original selection and packet references. A receipt-backed fixture verifies this Harness slice. Live paired browser delivery is tracked separately.
+2. With no model connected, open the first goal's agent session. Search from Opportunities using the keyboard. Observe the count or empty result, keep focus on the initiating control, and confirm the same-title rows have distinct source labels and that the manual action's accessible name identifies the correct result. Open **View saved listing**, compare the literal stored values and **Entered in Kareero** time, then choose **Back to saved results**. Verify focus reaches the detail heading on open and the same result action on return, and compare the prior selection, assessment and packet with their original state. Check the fallback to the results heading when the originating row is absent in a controlled renderer case. Verify wrapping, visible focus and action reachability at 600 × 480 with 200% text scaling in both light and dark themes. Record the observed names, status, focus and layout.
+3. Switch goals during a controlled delayed detail read. Verify that foreign evidence does not appear and the other goal's prior selection stays intact. Use a controlled store-read failure or a disposable fixture with unreadable manual storage to check the search error, retained terms, earlier-result label when applicable, and retry after the storage is restored. Check a successful search with no matches separately.
+4. End the installed process normally and reopen the same profile in a new process. Verify the original search result is present and the same read-only detail can be opened from it without rerunning the search. Compare exact identities, time and literal fields, and confirm zero external effects. Record both process identities and the before/after state. A reopened in-process test store is supporting persistence evidence.
+
+Record a per-criterion verdict against [SC-001 through SC-004](spec.md#success-criteria). The tests above verify the candidate after implementation. A candidate build or a run of a different desktop revision supplies separate evidence.

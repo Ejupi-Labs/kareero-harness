@@ -17,3 +17,31 @@ Reuse vacancy discovery, assessment evidence, the reviewed packet and confirmed 
 7. Replay a synthetic local response at the native loopback boundary, constrain the model reply with the tool schema, and verify that the native parser refuses conflicting or malformed proposals. Expose a distinct persisted response failure. Exercise a real tool round and reopen the same turn on an identifiable desktop build.
 8. Reserve the remaining final round for a reply grounded in recorded tool outcomes when the model repeats completed work or reaches its last call. Test the permitted final answer and refusal of further tool proposals, then use an independent desktop run to measure final completion and recovery.
 9. Add a reviewed saved-vacancy search to the ordinary turn command and renderer. Commit one scoped local search and its result before reply-only generation on the reviewed model. Verify known and empty matches, refusal without a model call, replay, and cold recovery. Keep free conversation and offline search available through their existing entries.
+
+## Plan for finding and inspecting manually entered listings
+
+This follow-up extends the current Tauri 2 desktop and Rust native runtime, backed by the existing local SQLite stores and TypeScript renderer. Use project lockfiles and the Node and Rust versions in [Checks](../../.github/workflows/check.yml). The installed Harness run needs a supported interactive desktop and a disposable profile. The existing browser receipt can be used as input without changing the Extension.
+
+### Constitution check
+
+| Principle | Application |
+| --- | --- |
+| One verified behavior | Add discovery and read-only inspection to the current goal workspace. Map the slice to observable scenarios and ordered tasks. |
+| Local ownership and explicit authority | Native code enforces the goal link. Inspection is offline, has no external effect, and does not change application authority. |
+| Evidence-bound platform claims | Record the source revision, installed artifact identity and measured platform. Keep renderer, native, installed and paired-browser evidence attributable to the tests that produced it. |
+| Independent acceptance | Review the exact spec before implementation. Apply combined-change review and independent QA to the identifiable delivery candidate. Product Design verifies the installed interaction. |
+| Purposeful naming | Use names that identify the manual listing, scoped read, result action and observable behavior. Keep tracking IDs in specification and issue prose. |
+
+### Design and sequence
+
+1. Extend the existing shared search in `src-tauri/src/goal_agent/tools.rs`. Read the goal's linked records through `src-tauri/src/manual_listings.rs`, with the existing file checks and read-only storage access. Merge manual summaries with provider and Browser Inbox summaries before applying the existing predicate, ordering and bound. Use the same path for the native desktop action and both agent searches. Preserve old records, summary fields and v1 Browser receipts without migration. This work covers FR-001, FR-002 and the search branches of FR-004 and FR-006.
+2. Register the scoped native manual detail read and permission beside existing manual commands. Keep the bare-ID read for intake recovery. Separate plan discovery from readiness for assessment and materials. Use the existing native function boundaries to refuse manual selection, assessment or preparation and keep packet and delivery checks in force. This work covers FR-004, FR-005 and FR-006.
+3. Use the existing agent session result list and manual evidence presentation. Preserve result identity, query, selected vacancy and packet. Keep the manual result separate from the selected eligible vacancy, and keep the result count independent of any selected vacancy displayed outside the current matches. Scope detail responses to the active goal and requested row. Add the user-visible focus and recovery states before candidate verification. This work covers FR-003, FR-005, FR-007 and FR-008.
+4. Run the linked [candidate verification](quickstart.md) and check every success criterion. Use the existing goal-agent, manual-listing and listing-review native suites and the ordinary mounted renderer. Observe real process restart and the installed interaction with accessibility features enabled. A clean build or an old desktop replay does not substitute for the installed candidate run. This work covers SC-001 through SC-004.
+
+### Design artifacts
+
+- [Resolved design decisions](research.md)
+- [Data model and ownership](data-model.md)
+- [Native command and model contract](contracts/native-session.md#manually-entered-listings)
+- [Candidate verification](quickstart.md)
