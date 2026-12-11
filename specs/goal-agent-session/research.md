@@ -1,0 +1,8 @@
+# Design decisions for finding manually entered listings
+
+| Decision | Rationale | Alternative considered |
+| --- | --- | --- |
+| Include the manual store in the shared native saved search. | The desktop and both model flows share the native result. Matching before the combined cap preserves older matches. The durable goal link remains the source of membership. | Merging in the renderer would split desktop and agent behavior. Filtering the first manual page would omit eligible records. |
+| Reuse the summary shape with a reserved manual identity and the saved entry time. | The source-qualified identity keeps look-alikes distinct without changing persisted provider or Browser Inbox references. The existing time slot and model bounds remain compatible. | Deduplication by title or URL would collapse separate observations. Sending full evidence in summaries would expand the reviewed model disclosure. |
+| Add a separate, goal-scoped detail read and reuse the manual evidence presentation. | A known listing ID alone is insufficient to disclose goal-scoped evidence. The existing bare-ID read remains useful for import recovery. Inspection leaves session work and authorization intact. | Using the existing selection command would change session work and imply support for assessment and materials. |
+| Report an unreadable source as unavailable. | A complete empty result and an incomplete read mean different things. A retry preserves the prior query and results remain distinguishable from the failed read. | Treating a damaged store as an empty source would report an incomplete result as complete. |

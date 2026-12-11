@@ -33,6 +33,15 @@ pub async fn get_manual_listing(
 }
 
 #[tauri::command]
+pub async fn get_goal_manual_listing(
+    app: tauri::AppHandle,
+    goal_id: String,
+    listing_id: String,
+) -> Result<Option<ManualListing>, ImportError> {
+    access(app, move |store| store.get_for_goal(&goal_id, &listing_id)).await
+}
+
+#[tauri::command]
 pub async fn list_unassigned_manual_listings(
     app: tauri::AppHandle,
     after_listing_id: Option<String>,

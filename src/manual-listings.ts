@@ -22,14 +22,14 @@ function button(doc: Document, label: string, fn: () => void, primary = false) {
   return element;
 }
 
-function evidence(doc: Document, item: ListingFields, time?: string) {
+function evidence(doc: Document, item: ListingFields, time?: string, goalTitle?: string) {
   const article = node(doc, 'article');
   article.className = 'detail-body manual-listing-evidence';
-  article.append(node(doc, 'h3', item.title));
+  if (goalTitle === undefined) article.append(node(doc, 'h3', item.title));
   const values = node(doc, 'dl');
   values.className = 'vacancy-facts';
   values.append(node(doc, 'dt', 'Original posting'), node(doc, 'dd', item.url),
-    node(doc, 'dt', 'Employer'), node(doc, 'dd', item.employer ?? 'Unknown'),
+    node(doc, 'dt', 'Employer'), node(doc, 'dd', item.employer ?? (goalTitle === undefined ? 'Unknown' : 'Employer not entered.')),
     node(doc, 'dt', 'Excerpt'), node(doc, 'dd', item.excerpt ?? 'No excerpt entered.'));
   if (time) {
     const stamp = node(doc, 'time', displayTime.format(new Date(time)) + ' UTC');
@@ -39,9 +39,13 @@ function evidence(doc: Document, item: ListingFields, time?: string) {
     values.prepend(node(doc, 'dt', 'Entry method'), node(doc, 'dd', 'Entered manually'),
       node(doc, 'dt', 'Entered in Kareero'), detail);
   }
+  if (goalTitle !== undefined) values.prepend(node(doc, 'dt', 'Goal'), node(doc, 'dd', goalTitle),
+    node(doc, 'dt', 'Source status'), node(doc, 'dd', 'Source unverified'));
   article.append(values);
   return article;
 }
+
+export { evidence as manualListingEvidence };
 
 export function mountManualListings(
   host: HTMLElement, api: ManualListings, goals: Pick<GoalAdapter, 'listSavedGoals'>,

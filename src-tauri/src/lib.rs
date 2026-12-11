@@ -432,6 +432,7 @@ pub fn run() {
             listing_review::get_goal_browser_listings,
             manual_listing_commands::save_manual_listing,
             manual_listing_commands::get_manual_listing,
+            manual_listing_commands::get_goal_manual_listing,
             manual_listing_commands::list_unassigned_manual_listings,
             manual_listing_commands::list_goal_manual_listings,
             manual_listing_commands::link_manual_listing

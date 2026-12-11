@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { PacketOperation } from './campaign-document-packet';
 import type { Finding } from './local-assessments';
 import { isGoalId, waitForNativeResponse, type Invoke } from './local-goals';
+import { isManualListing } from './local-manual-listings';
 
 export type AgentVacancy = { id: string; title: string; employer: string | null; provider: string; observedAt: string };
 export type AgentPacket = { vacancyId: string; operationId: string | null; version: number | null; facts: { id: string; revision: string }[] };
@@ -62,7 +63,7 @@ export type AgentMutation =
 type MutationIdentity = { goalId: string; requestId: string; expectedRevision: number };
 const refusals = [
   'stale_revision', 'request_conflict', 'validation', 'application_not_found', 'duplicate_application',
-  'goal_not_found', 'vacancy_not_found', 'invalid_state', 'model_unavailable', 'connection_unavailable',
+  'goal_not_found', 'vacancy_not_found', 'manual_listing_read_only', 'invalid_state', 'model_unavailable', 'connection_unavailable',
   'application_email_unverified', 'unsupported_mail_attachments',
 ] as const;
 export type AgentResult = { ok: true; value: AgentSnapshot } | { ok: false; code: typeof refusals[number] | 'unavailable' | 'unconfirmed' };
@@ -89,7 +90,16 @@ function event(v: unknown): v is AgentSnapshot['events'][number] {
   return object(v) && key(v.id) && key(v.kind) && text(v.detail) && timestamp(v.createdAt);
 }
 function vacancy(v: unknown): v is AgentVacancy {
-  return object(v) && key(v.id) && key(v.title) && nullable(v.employer, text) && key(v.provider) && timestamp(v.observedAt);
+  if (!object(v) || !key(v.id) || !key(v.title) || !nullable(v.employer, text) ||
+      !key(v.provider) || !timestamp(v.observedAt)) return false;
+  return v.id.startsWith('manual:') || v.provider === 'Manual'
+    ? v.provider === 'Manual' && manualListingId(v.id) !== null
+    : true;
+}
+
+export function manualListingId(id: string): string | null {
+  const rawId = id.slice('manual:'.length);
+  return id.startsWith('manual:') && isGoalId(rawId) ? rawId : null;
 }
 function finding(v: unknown): v is Finding {
   return object(v) && text(v.criterion) && text(v.expected) && nullable(v.observed, text) && text(v.origin)
@@ -157,7 +167,7 @@ function snapshot(v: unknown, goalId: string): v is AgentSnapshot {
 }
 
 export function createAgentAdapter(call: Invoke = invoke) {
-  async function run(command: string, input: { goalId: string }, writing: boolean): Promise<AgentResult> {
+  async function run(command: string, input: { goalId: string }, writing: boolean, searching = false): Promise<AgentResult> {
     try {
       const timeout = command === 'run_goal_agent_turn' ? 45_000 : 10_000;
       const response = await waitForNativeResponse(call(command, { input }), timeout);
@@ -166,6 +176,9 @@ export function createAgentAdapter(call: Invoke = invoke) {
       if (object(error)) {
         const { code } = error;
         if (oneOf(code, refusals)) return { ok: false, code };
+        if (code === 'store_unavailable' && searching) {
+          return { ok: false, code: 'unavailable' };
+        }
         if (oneOf(code, ['model_changed', 'account_changed', 'account_unavailable'])) {
           return { ok: false, code: 'connection_unavailable' };
         }
@@ -184,9 +197,19 @@ export function createAgentAdapter(call: Invoke = invoke) {
 
   return {
     read(goalId: string) { return run('get_goal_agent_session', { goalId }, false); },
+    async readManualListing(goalId: string, listingId: string) {
+      if (!isGoalId(goalId) || !isGoalId(listingId)) throw new Error('Invalid saved listing request');
+      const value = await waitForNativeResponse(call('get_goal_manual_listing', { goalId, listingId }), 10_000);
+      if (value === null) return null;
+      if (!isManualListing(value) || value.goalId !== goalId || value.listingId !== listingId) {
+        throw new Error('Unconfirmed saved listing');
+      }
+      return value;
+    },
     mutate(identity: MutationIdentity, mutation: AgentMutation) {
       const { command, ...fields } = mutation;
-      return run(command, { ...identity, ...fields }, true);
+      const searching = command === 'update_goal_agent_session' && mutation.action.kind === 'search_saved_vacancies';
+      return run(command, { ...identity, ...fields }, true, searching);
     },
   };
 }
@@ -223,6 +246,9 @@ export function agentToolOutcome(entry: AgentTurn['entries'][number]): string | 
   const value = entry.result;
   if (!object(value)) return null;
   if (entry.kind === 'tool_refused') {
+    if (value.code === 'manual_listing_read_only') {
+      return 'A manually entered listing needs verified evidence before it can be selected, assessed or used to prepare materials.';
+    }
     return value.code === 'tool_not_allowed' ? 'The proposed action was outside this turn’s permissions.' : null;
   }
   if (entry.kind !== 'tool_result') return null;

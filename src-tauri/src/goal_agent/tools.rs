@@ -3,6 +3,7 @@ use crate::{
     application_packet::{FactWording, PacketDraft, VersionId},
     assessment_store,
     goal_store::GoalStore,
+    manual_listings::{ImportError, ListingStore},
     packet_export::{self, VersionDocuments},
     packet_store::PacketStore,
     profile_fact_store::ProfileFactStore,
@@ -13,9 +14,15 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub(super) const MODEL_SEARCH_MATCH_LIMIT: usize = 8;
 pub(super) const SAVED_SEARCH_LIMIT: usize = 20;
+const MANUAL_VACANCY_PREFIX: &str = "manual:";
+
+pub(super) fn is_manual_vacancy(id: &str) -> bool {
+    id.starts_with(MANUAL_VACANCY_PREFIX)
+}
 
 pub(super) fn goal(root: &Path, id: &str) -> Result<crate::goals::Goal> {
     uuid(id)?;
@@ -50,6 +57,21 @@ fn vacancy_error(error: crate::vacancies::VacancyError) -> AgentError {
     })
 }
 
+fn actionable_scope(root: &Path, goal: &str, vacancy: &str) -> Result<GetInput> {
+    let input = scope(goal, vacancy)?;
+    if let Some(listing_id) = vacancy.strip_prefix(MANUAL_VACANCY_PREFIX) {
+        return Err(AgentError::new(
+            match ListingStore::new(root).get_for_goal(goal, listing_id) {
+                Ok(Some(_)) => "manual_listing_read_only",
+                Ok(None) | Err(ImportError::NotFound) => "vacancy_not_found",
+                Err(ImportError::InvalidInput) => "validation",
+                Err(_) => "store_unavailable",
+            },
+        ));
+    }
+    Ok(input)
+}
+
 fn facts(root: &Path) -> Result<Vec<ProfileFact>> {
     ProfileFactStore::new(root)
         .list()
@@ -65,50 +87,72 @@ fn fact_reference(fact: &ProfileFact) -> FactReference {
 
 pub(super) fn search(root: &Path, goal: &str, terms: &str) -> Result<Vec<Vacancy>> {
     let query = text(terms, 150, true, false)?.to_lowercase();
-    let mut found: Vec<_> = VacancyStore::new(root)
-        .list(goal)
-        .map_err(vacancy_error)?
-        .into_iter()
-        .map(|saved| Vacancy {
+    let mut retained: Vec<(i128, Vacancy)> = Vec::with_capacity(SAVED_SEARCH_LIMIT);
+    let mut consider = |vacancy: Vacancy| -> std::result::Result<(), ImportError> {
+        let title = vacancy.title.to_lowercase();
+        let employer = vacancy.employer.as_deref().map(str::to_lowercase);
+        if !query.split_whitespace().all(|term| {
+            title.contains(term) || employer.as_deref().is_some_and(|name| name.contains(term))
+        }) {
+            return Ok(());
+        }
+        let instant = OffsetDateTime::parse(&vacancy.observed_at, &Rfc3339)
+            .map_err(|_| ImportError::Unavailable)?
+            .unix_timestamp_nanos();
+        let position = retained.partition_point(|(time, saved)| {
+            *time > instant || (*time == instant && saved.id < vacancy.id)
+        });
+        if position < SAVED_SEARCH_LIMIT {
+            if retained.len() == SAVED_SEARCH_LIMIT {
+                retained.pop();
+            }
+            retained.insert(position, (instant, vacancy));
+        }
+        Ok(())
+    };
+
+    for saved in VacancyStore::new(root).list(goal).map_err(vacancy_error)? {
+        consider(Vacancy {
             id: saved.vacancy_id,
             title: saved.lead.title,
             employer: saved.lead.employer,
             provider: saved.provider,
             observed_at: saved.observed_at,
         })
-        .collect();
-    let browser = listing_inbox::Inbox::new(root)
-        .for_goal(goal)
         .map_err(|_| unavailable())?;
-    found.extend(browser.into_iter().map(|saved| Vacancy {
-        id: format!(
-            "browser:{}:{}:{}",
-            saved.commit_receipt_id, saved.operation_id, saved.payload_sha256
-        ),
-        title: saved.payload.title,
-        employer: saved.payload.employer,
-        provider: "Browser".into(),
-        observed_at: saved.payload.observed_at,
-    }));
-    found.retain(|v| {
-        query.split_whitespace().all(|term| {
-            v.title.to_lowercase().contains(term)
-                || v.employer
-                    .as_deref()
-                    .is_some_and(|s| s.to_lowercase().contains(term))
+    }
+    for saved in listing_inbox::Inbox::new(root)
+        .for_goal(goal)
+        .map_err(|_| unavailable())?
+    {
+        consider(Vacancy {
+            id: format!(
+                "browser:{}:{}:{}",
+                saved.commit_receipt_id, saved.operation_id, saved.payload_sha256
+            ),
+            title: saved.payload.title,
+            employer: saved.payload.employer,
+            provider: "Browser".into(),
+            observed_at: saved.payload.observed_at,
         })
-    });
-    found.sort_by(|a, b| {
-        b.observed_at
-            .cmp(&a.observed_at)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    found.truncate(SAVED_SEARCH_LIMIT);
-    Ok(found)
+        .map_err(|_| unavailable())?;
+    }
+    ListingStore::new(root)
+        .visit_goal_listings(goal, |saved| {
+            consider(Vacancy {
+                id: format!("{MANUAL_VACANCY_PREFIX}{}", saved.listing_id),
+                title: saved.title,
+                employer: saved.employer,
+                provider: "Manual".into(),
+                observed_at: saved.entered_at,
+            })
+        })
+        .map_err(|_| unavailable())?;
+    Ok(retained.into_iter().map(|(_, vacancy)| vacancy).collect())
 }
 
 pub(super) fn record(root: &Path, session: &mut Session, vacancy: &str) -> Result<()> {
-    let input = scope(&session.goal_id, vacancy)?;
+    let input = actionable_scope(root, &session.goal_id, vacancy)?;
     let choices = assessment_store::choices(root, input).map_err(vacancy_error)?;
     let source = &choices
         .first()
@@ -149,8 +193,9 @@ pub(super) fn assess(
     vacancy: &str,
     criteria: Option<&Criteria>,
 ) -> Result<()> {
-    let choices = assessment_store::choices(root, scope(&session.goal_id, vacancy)?)
-        .map_err(vacancy_error)?;
+    let choices =
+        assessment_store::choices(root, actionable_scope(root, &session.goal_id, vacancy)?)
+            .map_err(vacancy_error)?;
     let history = assessment_store::history(root, scope(&session.goal_id, vacancy)?)
         .map_err(vacancy_error)?;
     let previous = history.into_iter().find(|saved| {
@@ -192,8 +237,9 @@ pub(super) fn assess(
 }
 
 pub(super) fn prepare(root: &Path, session: &mut Session, vacancy: &str) -> Result<()> {
-    let choices = assessment_store::choices(root, scope(&session.goal_id, vacancy)?)
-        .map_err(vacancy_error)?;
+    let choices =
+        assessment_store::choices(root, actionable_scope(root, &session.goal_id, vacancy)?)
+            .map_err(vacancy_error)?;
     let source = &choices
         .first()
         .ok_or(AgentError::new("vacancy_not_found"))?

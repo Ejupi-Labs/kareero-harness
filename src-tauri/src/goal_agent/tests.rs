@@ -2,6 +2,7 @@ use super::delivery::{Account, Envelope, Lookup, MailResult};
 use super::*;
 #[path = "network_mail_journey.rs"]
 mod network_mail_journey;
+mod saved_manual_listings;
 use crate::{
     application_packet::PacketReviews,
     goal_store::GoalStore,

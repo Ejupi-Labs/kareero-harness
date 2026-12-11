@@ -369,6 +369,45 @@ impl ListingStore {
         Ok(found)
     }
 
+    pub fn get_for_goal(&self, goal: &str, listing_id: &str) -> Result<Option<ManualListing>> {
+        id(listing_id)?;
+        self.existing_goal(goal)?;
+        let Some((db, file)) = self.open(false, false)? else {
+            return Ok(None);
+        };
+        let found = db
+            .query_row(
+                "SELECT * FROM manual_listings WHERE goal_id=?1 AND listing_id=?2",
+                params![goal, listing_id],
+                read_row,
+            )
+            .optional()?;
+        if let Some(listing) = &found {
+            listing.valid().map_err(|_| ImportError::Unavailable)?;
+        }
+        file.recheck()?;
+        Ok(found)
+    }
+
+    pub fn visit_goal_listings(
+        &self,
+        goal: &str,
+        mut visit: impl FnMut(ManualListing) -> Result<()>,
+    ) -> Result<()> {
+        self.existing_goal(goal)?;
+        let Some((db, file)) = self.open(false, false)? else {
+            return Ok(());
+        };
+        let mut stmt = db.prepare("SELECT * FROM manual_listings WHERE goal_id=?1")?;
+        for listing in stmt.query_map([goal], read_row)? {
+            let listing = listing?;
+            listing.valid().map_err(|_| ImportError::Unavailable)?;
+            visit(listing)?;
+        }
+        file.recheck()?;
+        Ok(())
+    }
+
     pub fn save(&self, input: ReviewedListing) -> Result<ManualListing> {
         id(&input.listing_id)?;
         validate_fields(
