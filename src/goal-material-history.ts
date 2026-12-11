@@ -65,6 +65,12 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     `${row.operation.operationId}:${row.operation.reviewDigest}:${row.contentDigest}`;
   if (activeElement()) heading.focus();
 
+  function claimRecoveryIntent() {
+    reviewRead++;
+    requestedLookup = undefined;
+    reviewMessage.textContent = '';
+  }
+
   async function loadPage(before: string | null) {
     const current = ++catalogRead;
     more.setAttribute('aria-disabled', 'true');
@@ -165,6 +171,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     let binding: DraftBinding | undefined;
     const active = (expected: number) => currentHost() && current === displayedReview && expected === generation;
     const recover = button('Recover CV save', () => {
+      if (!active(generation) || !recover.isConnected) return;
       generation++;
       paging = false;
       cursor = null;
@@ -188,9 +195,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       let recorded = save, checking = false;
       const check = button('Check this save', () => {
         if (checking || !active(expected)) return;
-        reviewRead++;
-        requestedLookup = undefined;
-        reviewMessage.textContent = '';
+        claimRecoveryIntent();
         checking = true; check.setAttribute('aria-disabled', 'true');
         checkMessage.textContent = 'Checking the retained save…';
         void drafts.check({ binding: save.request.binding, requestId: save.request.requestId, history: anchor }).then(reply => {
@@ -214,8 +219,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     }
 
     async function readRecovery(before: string | null, trigger: HTMLButtonElement) {
-      if (paging || before !== cursor) return;
       const expected = generation;
+      if (!active(expected) || !trigger.isConnected || paging || before !== cursor) return;
+      claimRecoveryIntent();
       paging = true;
       if (before) trigger.setAttribute('aria-disabled', 'true');
       message.textContent = 'Reading retained CV saves…';

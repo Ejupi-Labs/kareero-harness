@@ -345,3 +345,81 @@ it.each(['retained Check first', 'earlier Open first'] as const)(
     ]);
   }
 );
+
+it.each((['Recover CV save', 'More CV saves'] as const).flatMap(action => [
+  ...(['catalog row', 'Review ID', 'Find review'] as const).flatMap(lookup =>
+    [true, false].map(recoveryFirst => ({ action, lookup, recoveryFirst, intent: 'recovery wins' as const })),
+  ),
+  ...(['mere focus', 'later Open'] as const).map(intent =>
+    ({ action, lookup: 'catalog row' as const, recoveryFirst: false, intent })),
+]))('$action and $lookup respect $intent with recovery first = $recoveryFirst', async ({ action, lookup, recoveryFirst, intent }) => {
+  const view = draftFixture();
+  const other = draftFixture(draftContext, draftIdentity, 2).review;
+  other.draft.source.listingTitle = 'Other reviewed role';
+  other.draft.paragraphs[0].text = other.draft.source.listingTitle;
+  const root = document.body.appendChild(document.createElement('main'));
+  const earlier = deferred<Page>();
+  const retained = deferred<{ saves: OrderSave[]; nextBefore: string | null }>();
+  const save = (id: number): OrderSave => ({ request: { binding: view.binding, requestId: fixtureId(id),
+    parent: view.root, order: view.head.order, intent: { kind: 'reorder' } }, payloadDigest: 'd'.repeat(64), outcome: { state: 'pending' } });
+  const first = Array.from({ length: 12 }, (_, i) => save(380 - i));
+  const cursor = first.at(-1)!.request.requestId;
+  const found = save(367);
+  const native = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    const input = args?.input as Record<string, unknown>;
+    if (command === 'list_campaign_materials') {
+      if (input.operationId === other.operation.operationId) return earlier.response;
+      return { reviews: input.operationId ? [view.review] : [view.review, other], nextBefore: null };
+    }
+    if (command === 'read_campaign_cv_save_recovery') {
+      return action === 'More CV saves' && !input.before ? { saves: first, nextBefore: cursor } : retained.response;
+    }
+    throw Error('unexpected command ' + command);
+  });
+  const button = (label: string) => Array.from(root.querySelectorAll('button')).find(node => node.textContent === label)!;
+  const activate = (control: HTMLButtonElement) => { control.focus(); control.click(); };
+  mountGoalMaterialHistory(root, draftContext.selection.goalId, vi.fn(), native);
+  await flush();
+  const [original, otherRow] = root.querySelectorAll<HTMLButtonElement>('ul li button');
+  activate(original); await flush();
+  const heading = root.querySelector('h2');
+  if (action === 'More CV saves') {
+    activate(button('Recover CV save')); await flush();
+  }
+  if (intent === 'later Open') {
+    activate(button(action));
+    activate(otherRow);
+  } else if (lookup === 'catalog row') activate(otherRow);
+  else {
+    const field = root.querySelector('input')!;
+    field.value = other.operation.operationId;
+    field.dispatchEvent(new Event('input'));
+    if (lookup === 'Find review') activate(button('Find review'));
+    else { field.focus(); field.form!.requestSubmit(); }
+  }
+  if (intent === 'recovery wins') activate(button(action));
+  else if (intent === 'mere focus') button(action).focus();
+  const finishRecovery = () => retained.complete({ saves: [found], nextBefore: null });
+  const finishEarlier = () => earlier.complete({ reviews: [other], nextBefore: null });
+  (recoveryFirst ? finishRecovery : finishEarlier)(); await flush();
+  (recoveryFirst ? finishEarlier : finishRecovery)(); await flush();
+  const result = root.querySelector(`[aria-label="Check this save ${found.request.requestId}"]`);
+  if (intent !== 'recovery wins') {
+    expect(root.querySelector('h2')?.textContent).toBe(other.draft.source.listingTitle);
+    expect(document.activeElement).toBe(root.querySelector('h2'));
+    expect(result).toBeNull();
+    expect(native.mock.calls.filter(([name]) => name === 'read_campaign_cv_save_recovery')).toHaveLength(
+      Number(intent === 'later Open') + Number(action === 'More CV saves'),
+    );
+    return;
+  }
+  expect(root.querySelector('h2')).toBe(heading);
+  expect(result).not.toBeNull();
+  expect(document.activeElement).toBe(action === 'More CV saves' ? result : root.querySelector('h3'));
+  expect(root.querySelectorAll('[aria-label^="Check this save"]').length).toBe(action === 'More CV saves' ? 13 : 1);
+  expect(root.textContent).not.toContain('Reading the recorded review…');
+  const recoveryInputs = (action === 'More CV saves' ? [null, cursor] : [null]).map(before =>
+    ['read_campaign_cv_save_recovery', { input: { goalId: draftContext.selection.goalId, review: view.root, before } }]);
+  expect(native.mock.calls.filter(([name]) => name === 'read_campaign_cv_save_recovery')).toEqual(recoveryInputs);
+  expect(native.mock.calls.every(([name]) => ['list_campaign_materials', 'read_campaign_cv_save_recovery'].includes(name))).toBe(true);
+});

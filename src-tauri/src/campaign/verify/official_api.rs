@@ -91,7 +91,7 @@ pub(super) fn producer_source<'a>(
     attempt: Reference,
     revision: i64,
     approval: &str,
-) -> Option<&'a str> {
+) -> Option<(&'a str, Reference)> {
     let parents = evidence["postings"].as_array()?;
     let leads = evidence["leads"].as_array()?;
     parents.iter().find_map(|parent| {
@@ -114,7 +114,7 @@ pub(super) fn producer_source<'a>(
         };
         let (_, expected) =
             producer_binding(reference, revision, source, parent["approval"].as_str()?).ok()?;
-        (expected == approval).then_some(source)
+        (expected == approval).then_some((source, reference))
     })
 }
 
@@ -302,6 +302,14 @@ where
         let id = Uuid::new_v4();
         evidence.postings.push(Receipt {
             id,
+            producer: Some(PublicationProducer::new(
+                reference.campaign_id,
+                reference.operation_id,
+                id,
+                &review.target.source_url,
+                &review.digest,
+                ProducerRoute::OfficialApi,
+            )?),
             approval: review.digest,
             source_url: review.target.source_url.clone(),
             state: State::Pending,
@@ -510,6 +518,85 @@ mod tests {
             response_sha256: "d".repeat(64),
             apply_url,
         }
+    }
+
+    #[test]
+    fn a_retained_html_parent_approval_cannot_exclude_its_official_api_child_from_draft_protection()
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        tauri::async_runtime::block_on(async {
+            async fn publish(root: &Path) -> (Reference, Uuid) {
+                let reference = seed(root, SOURCE).await;
+                let review = call(
+                    root,
+                    "review-official-source",
+                    review_body(reference),
+                    offline,
+                )
+                .await
+                .unwrap();
+                let saved = read_official(
+                    root,
+                    ReadInput {
+                        version: 1,
+                        reference,
+                        review_digest: review["reviewDigest"].as_str().unwrap().into(),
+                    },
+                    || 11,
+                    |route| {
+                        let RouteRequest::OfficialApi(target) = route else {
+                            unreachable!()
+                        };
+                        ready(RouteOutcome::OfficialApi(Outcome::Verified(Box::new(
+                            response(target),
+                        ))))
+                    },
+                )
+                .await
+                .unwrap();
+                assert_eq!(saved["status"], "verified");
+                let child = serde_json::from_value(saved["verificationId"].clone()).unwrap();
+                assert_ne!(reference.verification_id, child);
+                (reference, child)
+            }
+
+            let (original, verification_id) = publish(root).await;
+            let (competing, substitute) = publish(root).await;
+            let binding = AssessmentBinding {
+                campaign_id: original.campaign_id,
+                revision: 1,
+                goal_id: original.goal_id,
+                operation_id: original.operation_id,
+                verification_id,
+            };
+            let mut db = open(root, false).unwrap().unwrap();
+            let before = {
+                let tx = db.transaction().unwrap();
+                load_for_draft(&tx, &binding).unwrap().unwrap()
+            };
+            assert_eq!(before.verification_id, verification_id);
+            assert_eq!(
+                db.execute(
+                    "UPDATE attempts SET evidence=json_set(evidence,'$.postings[1].approval',
+                  json_extract(evidence,'$.postings[0].approval'))
+                 WHERE id=?1 AND json_extract(evidence,'$.postings[0].id')=?2
+                   AND json_extract(evidence,'$.postings[1].id')=?3",
+                    params![
+                        competing.operation_id.to_string(),
+                        competing.verification_id.to_string(),
+                        substitute.to_string()
+                    ],
+                )
+                .unwrap(),
+                1
+            );
+            let tx = db.transaction().unwrap();
+            assert!(matches!(
+                load_for_draft(&tx, &binding),
+                Err(Error::StoreUnavailable)
+            ));
+        });
     }
 
     #[test]

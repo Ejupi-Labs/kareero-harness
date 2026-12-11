@@ -103,6 +103,7 @@ export function createCampaignReviewedMaterial(options: Options) {
   let savedDraft: DraftView | null = null;
   let reviewMembership: 'member' | 'nonmember' | 'unavailable' = 'nonmember';
   let draftEditor: ReturnType<typeof mountCampaignCvDraft> | null = null;
+  let draftPointerObservation: AbortController | undefined;
   let draftReadUnavailable = false, draftBusy = false, draftTicket = 0, viewIntent = 0;
   const draftReviewIsValid = (value: MaterialReview) => validReview(value, context, null);
   const draftOwnsReview = (item: MaterialReview) => !!savedDraft &&
@@ -241,14 +242,28 @@ export function createCampaignReviewedMaterial(options: Options) {
     };
     const initialFocus = doc.activeElement;
     const initialRange = selectedRange();
+    const pointerObservation = new AbortController();
+    const pointerOptions = { capture: true, signal: pointerObservation.signal };
+    const pointers = new Set<number>();
+    root.addEventListener('pointerdown', event => {
+      if (event.button === 0) pointers.add(event.pointerId);
+    }, pointerOptions);
+    const releasePointer = (event: PointerEvent) => { pointers.delete(event.pointerId); };
+    doc.addEventListener('pointerup', releasePointer, pointerOptions);
+    doc.addEventListener('pointercancel', releasePointer, pointerOptions);
+    draftPointerObservation = pointerObservation;
     draftBusy = true; draftEntry(root);
-    const result = selectedReview ? await drafts.takeover(context, selectedReview.operation)
-      : await drafts.read(context, existing?.binding.draftId);
+    const reading = selectedReview ? drafts.takeover(context, selectedReview.operation)
+      : drafts.read(context, existing?.binding.draftId);
+    const result = await reading.finally(() => {
+      pointerObservation.abort();
+      if (draftPointerObservation === pointerObservation) draftPointerObservation = undefined;
+    });
     if (disposed || ticket !== draftTicket || host !== root || !root.isConnected) return;
     draftBusy = false;
     const currentRange = selectedRange();
     const laterSelection = currentRange?.some((part, index) => part !== initialRange?.[index]);
-    const ownsView = doc.hasFocus() && doc.activeElement === initialFocus && !laterSelection &&
+    const ownsView = doc.hasFocus() && doc.activeElement === initialFocus && !laterSelection && pointers.size === 0 &&
       requestedView === viewIntent &&
       (!selectedReview || review !== null && exactOperation(review.operation, selectedReview.operation));
     if (!result.ok || !result.value || !validDraftView(result.value, context, draftReviewIsValid, existing?.binding) ||
@@ -430,7 +445,7 @@ export function createCampaignReviewedMaterial(options: Options) {
   async function check() { if (!pending || busy || checking) return; const item = pending, ticket = ++epoch; checking = true; render(); let r: Awaited<ReturnType<MaterialService['check']>>; try { r = await bounded(service.check(item.operation), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch || pending !== item) return; checking = false; if (r.outcome === 'saved' && sameOperation(r.operation, item.operation) && validDocument(r.document, item)) { pending = null; review = { ...item, state: 'saved', document: structuredClone(r.document) }; say('Document saved on this device. Nothing was sent.'); render('review-heading'); } else { say('The save is not confirmed. Check again before starting another.'); render('check'); } }
   return {
     mount(target: HTMLElement) { if (disposed) return; host = target; render('heading', true); if (!pending && !busy && !checking) void load(); void probeDraft(); },
-    unmount() { draftTicket++; draftBusy = false; draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null; },
-    dispose() { disposed = true; epoch++; draftTicket++; draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null; },
+    unmount() { draftTicket++; draftBusy = false; draftPointerObservation?.abort(); draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null; },
+    dispose() { disposed = true; epoch++; draftTicket++; draftPointerObservation?.abort(); draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null; },
   };
 }

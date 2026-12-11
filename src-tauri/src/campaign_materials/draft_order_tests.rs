@@ -1369,6 +1369,74 @@ fn replace_with_conflicting_projected_text(observation: &mut serde_json::Value) 
 }
 
 #[test]
+fn campaign_draft_rejects_missing_unknown_or_other_lead_approval_on_the_same_native_candidate() {
+    tauri::async_runtime::block_on(async {
+        for case in [
+            "missing approval",
+            "unknown approval",
+            "real approval for the other lead",
+            "copied foreign producer stamp",
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal_id = goal(root);
+            let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+            let reviews = Reviews::default();
+            let initial = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let historical = export(&initial);
+            present_file(&reviews, root, historical.clone()).unwrap();
+            save_file(&reviews, root, historical.clone()).unwrap();
+            let original_file = encode(&check_file(root, historical.clone()).unwrap()).unwrap();
+
+            let advance = stage(
+                root,
+                request(&initial, initial.head.order.iter().rev().cloned().collect()),
+            )
+            .unwrap();
+            settle(root, &advance).unwrap();
+            let current = reopen(root, &initial);
+            let pending = [
+                stage(root, request(&current, current.head.order.clone())).unwrap(),
+                stage(
+                    root,
+                    request(&current, current.head.order.iter().rev().cloned().collect()),
+                )
+                .unwrap(),
+            ];
+            let output = export(&current);
+            present_file(&reviews, root, output.clone()).unwrap();
+            draft_order_fixture::retain_campaign_competitor_pair(
+                root,
+                goal_id,
+                current.binding.scope.publication.observed_at,
+                |same, foreign| match case {
+                    "missing approval" => {
+                        same.as_object_mut().unwrap().remove("approval");
+                    }
+                    "unknown approval" => same["approval"] = "9".repeat(64).into(),
+                    "real approval for the other lead" => {
+                        same["approval"] = foreign["approval"].clone()
+                    }
+                    "copied foreign producer stamp" => {
+                        same["approval"] = foreign["approval"].clone();
+                        same["producer"] = foreign["producer"].clone();
+                    }
+                    _ => unreachable!(),
+                },
+            )
+            .await;
+            eprintln!("checking exact candidate admission with {case}");
+            assert!(check_file(root, output.clone()).unwrap().document.is_none());
+            assert_unavailable_competitor_at_every_write(root, &reviews, &pending, output);
+            assert_eq!(
+                encode(&check_file(root, historical).unwrap()).unwrap(),
+                original_file
+            );
+        }
+    });
+}
+
+#[test]
 fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_draft_writes() {
     tauri::async_runtime::block_on(async {
         for case in [

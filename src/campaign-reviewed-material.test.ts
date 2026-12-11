@@ -492,6 +492,33 @@ describe('delayed CV entry keeps later local interaction', () => {
     } finally { hasFocus.mockRestore(); app.view.dispose(); }
   });
 
+  it.each(['open', 'takeover'] as const)('keeps the active text anchor before a range forms during %s', async entry => {
+    const { app, draft, read, complete, initiator } = await prepare(entry);
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const selection = document.getSelection()!;
+    try {
+      initiator.focus(); initiator.click();
+      const paragraph = [...app.root.querySelectorAll('p')].find(p => p.textContent?.includes('Check the wording and sources'))!;
+      paragraph.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, buttons: 1 }));
+      const anchor = document.createRange();
+      anchor.selectNodeContents(paragraph); anchor.collapse(true);
+      selection.removeAllRanges(); selection.addRange(anchor);
+      expect(selection.isCollapsed).toBe(true);
+      expect(document.activeElement).toBe(initiator);
+      complete(); await flush();
+      expect(paragraph.isConnected).toBe(true);
+      expect(selection.anchorNode).toBe(paragraph);
+      anchor.selectNodeContents(paragraph);
+      selection.removeAllRanges(); selection.addRange(anchor);
+      paragraph.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+      expect(selection.toString()).toContain('Check the wording');
+      const open = app.control<HTMLButtonElement>('open-cv-draft');
+      open.focus(); open.click(); await flush();
+      expect(document.activeElement).toBe(app.root.querySelector('[data-cv-focus="heading"]'));
+      expect(read).toHaveBeenLastCalledWith(draftContext, draft.binding.draftId);
+    } finally { selection.removeAllRanges(); hasFocus.mockRestore(); app.view.dispose(); }
+  });
+
   it.each(['open', 'takeover'] as const)('keeps the existing panel when a shell control gains focus during %s', async entry => {
     const { app, draft, read, complete, initiator } = await prepare(entry);
     const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);

@@ -53,8 +53,20 @@ pub(crate) fn retain_newer_observation(root: &Path, campaign: Uuid, malformed: b
         .unwrap()
         + 1;
     let id = Uuid::new_v4();
+    let operation = Uuid::new_v4();
     let posting = &mut evidence["postings"][0];
     posting["id"] = json!(id);
+    posting["producer"] = json!(
+        verify::PublicationProducer::new(
+            campaign,
+            operation,
+            id,
+            posting["sourceUrl"].as_str().unwrap(),
+            posting["approval"].as_str().unwrap(),
+            verify::ProducerRoute::Greenhouse,
+        )
+        .unwrap()
+    );
     posting["posting"]["observedAt"] = json!(newer);
     posting["observation"]["verificationId"] = json!(id);
     posting["observation"]["observedAt"] = json!(newer);
@@ -64,7 +76,7 @@ pub(crate) fn retain_newer_observation(root: &Path, campaign: Uuid, malformed: b
     db.execute(
         "INSERT INTO attempts VALUES(?,?,?,?,?,'completed',?)",
         params![
-            Uuid::new_v4().to_string(),
+            operation.to_string(),
             campaign.to_string(),
             revision,
             due + 1,
@@ -118,13 +130,36 @@ pub(crate) fn alias_newest_campaign_publication(root: &Path, campaign: Uuid) {
     let host = "job-boards.greenhouse.io";
     let source = "https://job-boards.greenhouse.io/synthetic/jobs/42";
     let approval = digest(&(source, [host, "boards-api.greenhouse.io"])).unwrap();
+    let (operation, verification): (String, String) = db
+        .query_row(
+            "SELECT id, json_extract(evidence,'$.postings[0].id') FROM attempts
+         WHERE campaign=? ORDER BY due DESC LIMIT 1",
+            [campaign.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let producer = verify::PublicationProducer::new(
+        campaign,
+        Uuid::parse_str(&operation).unwrap(),
+        Uuid::parse_str(&verification).unwrap(),
+        source,
+        &approval,
+        verify::ProducerRoute::Greenhouse,
+    )
+    .unwrap();
     assert_eq!(
         db.execute(
             "UPDATE attempts SET evidence=json_set(evidence,
               '$.leads[0].sourceUrl', ?1, '$.postings[0].sourceUrl', ?1,
-              '$.postings[0].observation.sourceUrl', ?1, '$.postings[0].approval', ?2)
+              '$.postings[0].observation.sourceUrl', ?1, '$.postings[0].approval', ?2,
+              '$.postings[0].producer', json(?4))
              WHERE id=(SELECT id FROM attempts WHERE campaign=?3 ORDER BY due DESC LIMIT 1)",
-            params![source, approval, campaign.to_string()],
+            params![
+                source,
+                approval,
+                campaign.to_string(),
+                wire(&producer).unwrap()
+            ],
         )
         .unwrap(),
         1
@@ -183,6 +218,7 @@ async fn discover_campaign(
     goal: Uuid,
     posting_id: &str,
     current: bool,
+    other_posting: Option<&str>,
 ) -> CampaignDiscovery {
     let at = now();
     let campaign_id = Uuid::new_v4();
@@ -235,10 +271,13 @@ async fn discover_campaign(
         |_| async {
             use provider_connections::discovery_diagnostics as diagnostics;
             DiscoveryResult::Completed {
-                leads: vec![Lead {
-                    source_url: url.clone(),
-                    title: title.into(),
-                }],
+                leads: std::iter::once(url.clone())
+                    .chain(other_posting.map(|id| format!("https://{host}/synthetic/jobs/{id}")))
+                    .map(|source_url| Lead {
+                        source_url,
+                        title: title.into(),
+                    })
+                    .collect(),
                 model: "synthetic-model".into(),
                 usage: Some(provider_connections::discovery::ObservedUsage {
                     input_tokens: 7,
@@ -281,7 +320,7 @@ where
 }
 
 pub(crate) async fn leave_campaign_verification_pending(root: &Path, goal: Uuid, posting_id: &str) {
-    let discovery = discover_campaign(root, goal, posting_id, true).await;
+    let discovery = discover_campaign(root, goal, posting_id, true, None).await;
     let input = serde_json::from_value(json!({
         "version":1,"campaignId":discovery.campaign_id,"operationId":discovery.operation,
         "sourceUrl":discovery.url,"allowedHosts":[GREENHOUSE_HOST,"boards-api.greenhouse.io"]
@@ -301,28 +340,29 @@ pub(crate) async fn leave_campaign_verification_pending(root: &Path, goal: Uuid,
     .await;
 }
 
-async fn campaign_adoption(root: &Path, goal: Uuid, posting_id: &str, current: bool) -> Adoption {
+async fn verify_campaign_posting(
+    root: &Path,
+    discovery: &CampaignDiscovery,
+    posting_id: &str,
+    url: &str,
+    current: bool,
+    observed_at: i64,
+) -> Value {
     use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};
-    let CampaignDiscovery {
-        campaign_id,
-        operation,
-        at,
-        url,
-    } = discover_campaign(root, goal, posting_id, current).await;
     let host = GREENHOUSE_HOST;
     let title = "Synthetic warehouse role";
     let verified = verify::execute(
         root,
         serde_json::from_value(json!({
-            "version":1,"campaignId":campaign_id,"operationId":operation,"sourceUrl":url,
+            "version":1,"campaignId":discovery.campaign_id,"operationId":discovery.operation,"sourceUrl":url,
             "allowedHosts":[host,"boards-api.greenhouse.io"]
         }))
         .unwrap(),
-        || at - 59,
+        || observed_at,
         |_| async {
             verify::RouteOutcome::Greenhouse(VerifyOutcome::Verified(Box::new(
                 PostingObservation {
-                    source_url: url.clone(),
+                    source_url: url.into(),
                     api_url: format!(
                         "https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/{posting_id}"
                     ),
@@ -346,6 +386,68 @@ async fn campaign_adoption(root: &Path, goal: Uuid, posting_id: &str, current: b
     .await
     .unwrap();
     assert_eq!(verified["status"], "verified");
+    verified
+}
+
+pub(crate) async fn retain_campaign_competitor_pair(
+    root: &Path,
+    goal: Uuid,
+    observed_at: i64,
+    edit: impl FnOnce(&mut Value, &Value),
+) {
+    let discovery = discover_campaign(root, goal, "42", true, Some("43")).await;
+    let same =
+        verify_campaign_posting(root, &discovery, "42", &discovery.url, true, observed_at).await;
+    let foreign_url = format!("https://{GREENHOUSE_HOST}/synthetic/jobs/43");
+    let foreign =
+        verify_campaign_posting(root, &discovery, "43", &foreign_url, true, observed_at).await;
+    assert_ne!(same["verificationId"], foreign["verificationId"]);
+    let db = open(root, false).unwrap().unwrap();
+    let attempt = discovery.operation.as_str().unwrap();
+    let raw: String = db
+        .query_row(
+            "SELECT evidence FROM attempts WHERE id=?1",
+            [attempt],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut evidence: Value = stored(&raw).unwrap();
+    let receipts = evidence["postings"].as_array_mut().unwrap();
+    assert_eq!(receipts.len(), 2);
+    let [same_row, foreign_row] = receipts.as_mut_slice() else {
+        unreachable!()
+    };
+    assert_eq!(same_row["id"], same["verificationId"]);
+    assert_eq!(foreign_row["id"], foreign["verificationId"]);
+    edit(same_row, foreign_row);
+    assert_eq!(
+        db.execute(
+            "UPDATE attempts SET evidence=?1 WHERE id=?2",
+            params![evidence.to_string(), attempt]
+        )
+        .unwrap(),
+        1
+    );
+}
+
+async fn campaign_adoption(root: &Path, goal: Uuid, posting_id: &str, current: bool) -> Adoption {
+    let discovery = discover_campaign(root, goal, posting_id, current, None).await;
+    let verified = verify_campaign_posting(
+        root,
+        &discovery,
+        posting_id,
+        &discovery.url,
+        current,
+        discovery.at - 59,
+    )
+    .await;
+    let CampaignDiscovery {
+        campaign_id,
+        operation,
+        at,
+        ..
+    } = discovery;
+    let title = "Synthetic warehouse role";
     if current {
         let assessment = Uuid::new_v4();
         let evaluated = local(
