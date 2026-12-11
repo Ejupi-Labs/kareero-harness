@@ -331,17 +331,38 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       return fileProblem(error) ?? errors.stale_packet;
     }
   }
+  async function checkOriginalEligibility(choice: OriginalChoice, current: () => boolean) {
+    // Read fresh eligibility without replacing the picker pages or their recovery cursor.
+    const visited = new Set<string | null>();
+    let before: string | null = null;
+    try {
+      do {
+        visited.add(before);
+        const page = await getDocuments(before);
+        if (!current() || (page.nextBefore !== null && visited.has(page.nextBefore))) return false;
+        if (page.versions.has(choice.fileVersionId)) return page.choices.some(item => matchesOriginal(choice, item));
+        before = page.nextBefore;
+      } while (before !== null);
+    } catch {
+      return false;
+    }
+    return false;
+  }
   async function verifySelection(choice: OriginalChoice, explicitRetry = false) {
     const review = staged;
     const version = ++selectionRevision;
     const scope = setupScope?.();
+    const current = () => !disposed && version === selectionRevision && review === staged && scope === setupScope?.();
     const previousHold = originalHold;
     setOriginalHold(previousHold ?? errors.stale_packet);
     notice('Verifying the selected original…');
-    const reason = await checkOriginal(choice, review?.review);
+    const [reason, eligible] = await Promise.all([
+      checkOriginal(choice, review?.review), explicitRetry ? checkOriginalEligibility(choice, current) : true,
+    ]);
+    const eligibilityProblem = eligible ? null : 'Kareero could not verify the exact retained original as an eligible Gmail attachment.';
     return () => {
-      if (disposed || version !== selectionRevision || review !== staged || scope !== setupScope?.()) return false;
-      setOriginalHold(reason ?? (explicitRetry ? null : previousHold));
+      if (!current()) return;
+      setOriginalHold(reason ?? eligibilityProblem ?? (explicitRetry ? null : previousHold));
       if (originalHold) return false;
       keepVerifiedChoice(choice);
       return true;
@@ -731,9 +752,10 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       const choice = selectedOriginal;
       if (!choice || !originalHold || staged || !setupAvailable) return;
       const reconcile = await verifySelection(choice, true);
-      if (disposed) return;
-      if (reconcile()) notice('The selected original was verified. Review the approval again.');
-      else if (originalHold) announceHold();
+      const verified = reconcile();
+      if (verified === undefined) return;
+      if (verified) notice('The selected original was verified. Review the approval again.');
+      else announceHold();
       focusAfter = () => recoveryTarget?.().focus();
     }, undefined, hasDocumentFocus));
     const listStatus = el('p', undefined, 'supporting');
