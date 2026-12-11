@@ -4,19 +4,28 @@ function Confirm-OwnedWindowClose($Process, [IntPtr]$Hwnd, [scriptblock]$HasOwne
         if ($Hwnd -eq [IntPtr]::Zero -or (& $Observation.remaining) -le 0 -or
             (& $HasOwner $Hwnd $Process.Id) -ne $true) { return $result }
         try { $result.requested = & $Observation.request } catch { return $result }
+        if ($Observation['checkpoint']) { & $Observation['checkpoint'] $result }
         if ($result.requested -ne $true) { return $result }
         while ((& $Observation.remaining) -gt 20) {
-            try {
-                if ($null -eq $result.normalExit) { $result.normalExit = & $Observation.exit }
-                if ($result.normalExit -eq $false) { break }
-                if ($result.normalExit -eq $true) {
-                    if ($result.released -ne $true -and (& $Observation.remaining) -gt 20) {
+            if ($null -eq $result.normalExit) {
+                try {
+                    $result.normalExit = & $Observation.exit
+                    if ($null -ne $result.normalExit -and $Observation['checkpoint']) { & $Observation['checkpoint'] $result }
+                } catch { }
+            }
+            if ($result.normalExit -eq $false) { break }
+            if ($result.normalExit -eq $true) {
+                if ($result.released -ne $true -and (& $Observation.remaining) -gt 20) {
+                    try {
                         $result.released = & $Observation.release
-                    }
-                    if ((& $Observation.remaining) -gt 20) { $result.resourcesReleased = & $Observation.resources }
-                    if ($result.released -eq $true -and $result.resourcesReleased -eq $true) { break }
+                        if ($null -ne $result.released -and $Observation['checkpoint']) { & $Observation['checkpoint'] $result }
+                    } catch { }
                 }
-            } catch { break }
+                if ($Observation['resources'] -and (& $Observation.remaining) -gt 20) {
+                    try { $result.resourcesReleased = & $Observation['resources'] } catch { }
+                }
+                if ($result.released -eq $true -and (!$Observation['resources'] -or $result.resourcesReleased -eq $true)) { break }
+            }
             $left = & $Observation.remaining
             if ($left -le 20) { break }
             Start-Sleep -Milliseconds ([Math]::Min(75, $left - 15))

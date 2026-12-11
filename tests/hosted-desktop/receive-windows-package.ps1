@@ -3,8 +3,9 @@ param([hashtable]$OrdinaryLaunch)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-function Expand-WindowsPackageArtifact([string]$File, [string]$Package, [switch]$TypedRefusal) {
-    $outer = [IO.Compression.ZipFile]::OpenRead($File)
+function Expand-WindowsPackageArtifact([string]$File, [string]$Package, [switch]$TypedRefusal, [IO.Stream]$Verified, $Files) {
+    $outer = if ($Verified) { [IO.Compression.ZipArchive]::new($Verified, 'Read', $true) }
+             else { [IO.Compression.ZipFile]::OpenRead($File) }
     try {
         $archive = @($outer.Entries | Where-Object FullName -cmatch '^Kareero-[0-9]+\.[0-9]+\.[0-9]+-windows-arm64-[a-f0-9]{12}\.zip\z')
         if ($archive.Count -ne 1) {
@@ -17,8 +18,9 @@ function Expand-WindowsPackageArtifact([string]$File, [string]$Package, [switch]
             if ($TypedRefusal) { throw [IO.InvalidDataException]::new('Unexpected outer artifact contents.') }
             throw 'Unexpected outer artifact contents.'
         }
+        if ($Verified) { & $Files.expand $outer $Package $Files }
     } finally { $outer.Dispose() }
-    [IO.Compression.ZipFile]::ExtractToDirectory($File, $Package)
+    if (!$Verified) { [IO.Compression.ZipFile]::ExtractToDirectory($File, $Package) }
     Join-Path $Package $names[0]
 }
 
@@ -30,6 +32,7 @@ if ($OrdinaryLaunch) {
     $checkpoint = $OrdinaryLaunch.checkpoint
     $endpoint = 'repos/Ejupi-Labs/kareero-harness/actions'
     $result = @{}
+    $outerBytes = $innerBytes = $null
     try {
         $run = "$endpoint/runs/$($pins.runId)"
         $artifact = "$endpoint/artifacts/$($pins.artifactId)"
@@ -66,18 +69,25 @@ if ($OrdinaryLaunch) {
         $result.artifactFound = $true
         $file = Join-Path $OrdinaryLaunch.staging 'artifact.zip'
         $directory = Join-Path $OrdinaryLaunch.staging 'package'
-        if (!(& $query "$artifact/zip" $file) -or (Get-Item -LiteralPath $file).Length -gt 500MB) { return }
-        $result.outerSha256 = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+        if (!(& $query "$artifact/zip" $file)) { return }
+        $files = $OrdinaryLaunch.files
+        $outerBytes = & $files.openFile $file $files
+        if ($outerBytes.Length -lt 1 -or $outerBytes.Length -gt 500MB) { return }
+        $result.outerSha256 = Get-OrdinaryStreamDigest $outerBytes $files.deadline
         & $checkpoint $result
         if (& $decision $result $pins outer) { return }
-        try { $inner = Expand-WindowsPackageArtifact $file $directory -TypedRefusal }
+        Assert-OrdinaryTime $files.deadline
+        try { $inner = Expand-WindowsPackageArtifact $file $directory -TypedRefusal -Verified $outerBytes -Files $files }
         catch [IO.InvalidDataException] { $result.outerContents = $false; return }
         $result.outerContents = $true
-        $result.zipSha256 = (Get-FileHash -LiteralPath $inner -Algorithm SHA256).Hash.ToLowerInvariant()
+        $innerBytes = & $files.openFile $inner $files
+        $result.zipSha256 = Get-OrdinaryStreamDigest $innerBytes $files.deadline
         & $checkpoint $result
     } finally {
-        # The private observation is consumed by the orchestrator and never written to Actions outputs.
+        if ($outerBytes) { $outerBytes.Dispose() }
+        if ($innerBytes) { $innerBytes.Dispose() }
         & $checkpoint $result
+        # The private observation is consumed by the orchestrator and never written to Actions outputs.
         $result
     }
     return
