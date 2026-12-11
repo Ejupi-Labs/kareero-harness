@@ -14,9 +14,9 @@
 
 - [x] The two existing entry routes reach one exact draft scope.
 - [x] Native ordering, authority, custody, recovery, isolation and compatibility each have testable behavior.
-- [x] Known failure, absence and unconfirmed results have separate expected observations.
-- [x] Concurrent and repeated requests have explicit identity and outcomes.
-- [x] Historical records and supported recovery have verifiable preservation criteria.
+- [x] Known failure, absence and temporary unavailability have separate expected observations and passive recovery.
+- [x] Concurrent and repeated requests, unchanged settlement and both file claim races have explicit identities and outcomes.
+- [x] Historical projections and offline recovery have verifiable preservation criteria and an explicit hold when unproven.
 - [x] Assumptions and separate qualification scopes are listed.
 
 ## Feature Readiness

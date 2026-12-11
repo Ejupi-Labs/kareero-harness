@@ -11,11 +11,11 @@
 
 ## Native Consistency and Recovery
 
-- [ ] CHK004 Are the transaction boundary, parent comparison, ordered payload, exact replay and distinct conflict outcomes specified consistently across the plan, contract and tasks? [Consistency, FR-003, SC-002]
-- [ ] CHK005 Is the submitted request recoverable after process exit, with passive Check, unresolved-state preservation, explicit continuation and late-response isolation measurable? [Recovery, FR-004, SC-002]
-- [ ] CHK006 Are order Save and explicit file custody distinguished, including the two order/file race outcomes and verification of the exact retained DOCX? [Clarity, FR-005, SC-003]
-- [ ] CHK007 Are source changes, different goals, same-title vacancies and typed context mismatch covered together with readable historical records? [Coverage, FR-001, FR-004, FR-006, FR-007]
-- [ ] CHK008 Are passive legacy read, upgrade atomicity, interrupted-storage recovery, prior-binary refusal and compatible recovery measurable without losing historical bytes? [Recovery, FR-006, SC-004]
+- [ ] CHK004 Are the adopted-source fence, connection and lock order, parent-before-unchanged precedence, exact receipt replay and two-process unavailable versus stale outcomes specified consistently and measurable? [Consistency, FR-003, FR-005, SC-002, SC-003]
+- [ ] CHK005 Can both editor routes recover a lost stage reply with zero-write Check, keyboard **Continue this save** only for an eligible observed pending request, original identity, retained order and late-response focus protection? Can cold goal history reach the exact pending request or receipt after eligibility changes? [Recovery, FR-004, SC-002]
+- [ ] CHK006 Are order Save and explicit file custody distinguished, including scoped presentation and receipt, both reorder and takeover race orders, marker-time selection validation and fresh restore origin with equal bytes? [Clarity, FR-005, SC-003]
+- [ ] CHK007 Do the legacy goal list, exact material replay and file Check preserve immutable historical projections, while exact retained scope gates all draft state and order operations? Do the opposite scope and same-title controls prove that separation? [Coverage, FR-001, FR-004, FR-007, SC-003]
+- [ ] CHK008 Are passive legacy reads, clean upgrade, committed data verification on a positively quiescent offline copy and a specific hold for unproven interrupted recovery measurable without changing the original database or sidecar? [Recovery, FR-006, SC-004]
 
 ## Evidence
 
