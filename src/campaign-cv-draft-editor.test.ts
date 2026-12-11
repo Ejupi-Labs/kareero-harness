@@ -303,6 +303,43 @@ describe('shared campaign CV order editor', () => {
     expect(fixture.service.save).not.toHaveBeenCalled();
   });
 
+  it.each(['removed Check', 'surviving Back'])('keeps focus local after Save when focus is on %s', async target => {
+    const root = panel(), fixture = nativeFixture();
+    fixture.mount(root);
+    let releaseSave!: () => void, releaseHead!: () => void;
+    const saveGate = new Promise<void>(resolve => { releaseSave = resolve; });
+    const headGate = new Promise<void>(resolve => { releaseHead = resolve; });
+    const save = vi.mocked(fixture.service.save);
+    const read = vi.mocked(fixture.service.read);
+    const commit = save.getMockImplementation()!;
+    const readHead = read.getMockImplementation()!;
+    save.mockImplementationOnce(async input => { await saveGate; return commit(input); });
+    read.mockImplementationOnce(async (...input) => { await headGate; return readHead(...input); });
+
+    activate(root, `down-${fixtureId(220)}`);
+    activate(root, 'order-save');
+    await wait();
+    const check = control(root, 'order-check');
+    expect(check.getAttribute('aria-disabled')).toBe('true');
+    check.focus();
+    expect(focus()).toBe('order-check');
+    releaseSave();
+    await wait();
+    expect(read).toHaveBeenCalledTimes(1);
+    if (target === 'surviving Back') control(root, 'back').focus();
+    releaseHead();
+    await wait();
+
+    expect(control(root, 'order-check')).toBeNull();
+    expect(fixture.announce).toHaveBeenLastCalledWith('Saved revision 2.');
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(fixture.service.check).not.toHaveBeenCalled();
+    expect(fixture.service.saveFile).not.toHaveBeenCalled();
+    expect(focus()).toBe(target === 'removed Check' ? 'result' : 'back');
+    expect(control(root, 'result').compareDocumentPosition(control(root, 'order-save')))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
   it('keeps a confirmed terminal receipt when its older row is selected after a failed head refresh', async () => {
     const root = panel(), fixture = nativeFixture(), view = draftFixture();
     const pending: OrderSave = { request: { binding: view.binding, requestId: fixtureId(289), parent: view.root,

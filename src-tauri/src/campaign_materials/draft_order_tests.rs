@@ -1336,6 +1336,7 @@ fn assert_unavailable_competitor_at_every_write(
     ];
     let snapshot = || files.map(|name| fs::read(root.join(name)).unwrap());
     let before = snapshot();
+    let counts = material_counts(root);
     let custody = fs::read(root.join("career-documents.sqlite3")).ok();
     for row in pending {
         let read = observe(root, row, None);
@@ -1351,6 +1352,7 @@ fn assert_unavailable_competitor_at_every_write(
         Err(Error::StoreUnavailable)
     ));
     assert_eq!(snapshot(), before);
+    assert_eq!(material_counts(root), counts);
     assert_eq!(
         fs::read(root.join("career-documents.sqlite3")).ok(),
         custody
@@ -1362,6 +1364,10 @@ fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_dra
     tauri::async_runtime::block_on(async {
         for case in [
             "missing-id",
+            "missing-status",
+            "pending-status-with-completed-observation",
+            "equal-time-missing-id",
+            "equal-time-conflicting-posting",
             "missing-mirror-time",
             "wrong-mirror-time-type",
             "same-time-missing-mirror-digest",
@@ -1401,9 +1407,20 @@ fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_dra
                 });
             } else {
                 draft_order_fixture::edit_newest_campaign_publication(root, campaign, |row| {
+                    if case.starts_with("equal-time-") {
+                        let time = view.binding.scope.publication.observed_at;
+                        row["posting"]["observedAt"] = time.into();
+                        row["observation"]["observedAt"] = time.into();
+                    }
                     match case {
-                        "missing-id" => {
+                        "missing-id" | "equal-time-missing-id" => {
                             row.as_object_mut().unwrap().remove("id");
+                        }
+                        "missing-status" => {
+                            row.as_object_mut().unwrap().remove("state");
+                        }
+                        "pending-status-with-completed-observation" => {
+                            row["state"] = "pending".into()
                         }
                         "missing-mirror-time" => {
                             row["posting"].as_object_mut().unwrap().remove("observedAt");
@@ -1419,7 +1436,9 @@ fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_dra
                                 .unwrap()
                                 .remove("responseSha256");
                         }
-                        "changed-mirror-posting" => row["posting"]["postingId"] = "43".into(),
+                        "changed-mirror-posting" | "equal-time-conflicting-posting" => {
+                            row["posting"]["postingId"] = "43".into()
+                        }
                         "changed-embedded-posting" => {
                             row["observation"]["identity"]["postingId"] = "43".into()
                         }
@@ -1445,6 +1464,10 @@ fn matching_panta_candidates_require_consistent_posting_recency_and_frozen_intak
     tauri::async_runtime::block_on(async {
         for case in [
             "mirrored-posting",
+            "missing-status",
+            "pending-status-with-completed-observation",
+            "equal-time-conflicting-posting",
+            "equal-time-missing-intake-operation",
             "scope-missing",
             "context-missing",
             "context-invalid",
@@ -1475,47 +1498,152 @@ fn matching_panta_candidates_require_consistent_posting_recency_and_frozen_intak
             let input = export(&view);
             present_file(&reviews, root, input.clone()).unwrap();
             let next = draft_order_fixture::prepare_panta_verification(root, goal, context).await;
-            let read =
-                draft_order_fixture::persist_panta_verification(root, &next, &"b".repeat(64))
-                    .await
-                    .unwrap();
+            let digest = if case.starts_with("equal-time-") {
+                view.binding.scope.publication.response_sha256.clone()
+            } else {
+                "b".repeat(64)
+            };
+            let read = draft_order_fixture::persist_panta_verification(root, &next, &digest)
+                .await
+                .unwrap();
             assert_eq!(read["status"], "verified");
             let id = if case.starts_with("scope-") || case.starts_with("context-") {
                 &next["operationId"]
             } else {
                 &next["requestId"]
             };
-            draft_order_fixture::edit_panta_request(root, id, |row| match case {
-                "mirrored-posting" => row["postingId"] = "not-the-embedded-posting".into(),
-                "scope-missing" => {
-                    row.as_object_mut().unwrap().remove("scope");
+            draft_order_fixture::edit_panta_request(root, id, |row| {
+                if case.starts_with("equal-time-") {
+                    row["observation"]["observedAt"] =
+                        view.binding.scope.publication.observed_at.into();
                 }
-                "context-missing" => {
-                    row["scope"].as_object_mut().unwrap().remove("contextId");
+                match case {
+                    "mirrored-posting" | "equal-time-conflicting-posting" => {
+                        row["postingId"] = "not-the-embedded-posting".into()
+                    }
+                    "missing-status" => {
+                        row.as_object_mut().unwrap().remove("status");
+                    }
+                    "pending-status-with-completed-observation" => row["status"] = "pending".into(),
+                    "equal-time-missing-intake-operation" => {
+                        row.as_object_mut().unwrap().remove("operationId");
+                    }
+                    "scope-missing" => {
+                        row.as_object_mut().unwrap().remove("scope");
+                    }
+                    "context-missing" => {
+                        row["scope"].as_object_mut().unwrap().remove("contextId");
+                    }
+                    "context-invalid" => row["scope"]["contextId"] = 42.into(),
+                    "context-mirrored-foreign" => {
+                        row["scope"]["contextId"] = Uuid::new_v4().to_string().into()
+                    }
+                    "bad-official-operation" => row["operationId"] = 42.into(),
+                    "missing-time" => {
+                        row["observation"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("observedAt");
+                    }
+                    "missing-digest" => {
+                        row["observation"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("responseSha256");
+                    }
+                    _ => unreachable!(),
                 }
-                "context-invalid" => row["scope"]["contextId"] = 42.into(),
-                "context-mirrored-foreign" => {
-                    row["scope"]["contextId"] = Uuid::new_v4().to_string().into()
-                }
-                "bad-official-operation" => row["operationId"] = 42.into(),
-                "missing-time" => {
-                    row["observation"]
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("observedAt");
-                }
-                "missing-digest" => {
-                    row["observation"]
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("responseSha256");
-                }
-                _ => unreachable!(),
             });
             eprintln!("checking Panta publication variant {case}");
             assert_unavailable_competitor_at_every_write(root, &reviews, &pending, input);
             assert_eq!(observe(root, &closed, None).save.unwrap(), settled);
             assert_eq!(settle(root, &closed).unwrap(), settled);
+        }
+    });
+}
+
+#[test]
+fn equivalent_verified_and_unfinished_publications_leave_draft_current() {
+    tauri::async_runtime::block_on(async {
+        for panta in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal = goal(root);
+            let adoption = if panta {
+                draft_order_fixture::retained_panta(root, goal).await
+            } else {
+                draft_order_fixture::current_campaign(root, goal, "42").await
+            };
+            let reviews = Reviews::default();
+            let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let unchanged = stage(root, request(&view, view.head.order.clone())).unwrap();
+            let changed = stage(
+                root,
+                request(&view, view.head.order.iter().rev().cloned().collect()),
+            )
+            .unwrap();
+            let input = export(&view);
+            present_file(&reviews, root, input.clone()).unwrap();
+
+            let publication = &view.binding.scope.publication;
+            match adoption.scope {
+                Scope::Campaign(campaign) => {
+                    draft_order_fixture::retain_newer_observation(root, campaign, false);
+                    draft_order_fixture::edit_newest_campaign_publication(root, campaign, |row| {
+                        row["posting"]["observedAt"] = publication.observed_at.into();
+                        row["observation"]["observedAt"] = publication.observed_at.into();
+                    });
+                    draft_order_fixture::retain_newer_observation(root, campaign, false);
+                    draft_order_fixture::edit_newest_campaign_publication(root, campaign, |row| {
+                        row["state"] = "pending".into();
+                        row["observation"] = serde_json::Value::Null;
+                        row["posting"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("responseSha256");
+                    });
+                }
+                Scope::Panta { context, .. } => {
+                    for equivalence in [true, false] {
+                        let next =
+                            draft_order_fixture::prepare_panta_verification(root, goal, context)
+                                .await;
+                        let saved = draft_order_fixture::persist_panta_verification(
+                            root,
+                            &next,
+                            &publication.response_sha256,
+                        )
+                        .await
+                        .unwrap();
+                        assert_eq!(saved["status"], "verified");
+                        draft_order_fixture::edit_panta_request(root, &next["requestId"], |row| {
+                            if equivalence {
+                                row["observation"]["observedAt"] = publication.observed_at.into();
+                            } else {
+                                row["status"] = "pending".into();
+                                row["observation"] = serde_json::Value::Null;
+                            }
+                        });
+                    }
+                }
+            }
+            for pending in [&unchanged, &changed] {
+                let checked = observe(root, pending, None);
+                assert!(matches!(
+                    checked.advisory.unwrap().evidence,
+                    SourceEligibility::Current
+                ));
+                assert_eq!(checked.save.unwrap(), *pending);
+            }
+            assert!(matches!(
+                settle(root, &unchanged).unwrap().outcome,
+                SaveOutcome::Unchanged { .. }
+            ));
+            save_file(&reviews, root, input).unwrap();
+            assert!(matches!(
+                settle(root, &changed).unwrap().outcome,
+                SaveOutcome::Committed { .. }
+            ));
         }
     });
 }

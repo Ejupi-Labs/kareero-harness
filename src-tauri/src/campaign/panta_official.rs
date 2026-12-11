@@ -214,33 +214,26 @@ pub(super) fn require_current_for_draft(
     context_id: Uuid,
     current: &OfficialObservation,
 ) -> Result<()> {
-    // Retain a row with either matching identity. The persisted intake and its
-    // frozen review establish foreign scope, rather than a mutable SQL field.
+    // Retain completed observation evidence despite a damaged outer status.
+    // Only the typed receipt and frozen intake can establish age or foreign scope.
     let mut statement = tx.prepare(
-        "WITH candidates AS (
-            SELECT official.id AS verification, json_extract(official.receipt,'$.operationId') AS operation,
-                   json_extract(official.receipt,'$.observation.observedAt') AS observed_time,
-                   json_extract(official.receipt,'$.observation.responseSha256') AS observed_digest
-            FROM requests AS official LEFT JOIN requests AS intake
-              ON intake.id=json_extract(official.receipt,'$.operationId')
-            LEFT JOIN requests AS reviewed ON reviewed.id=json_extract(intake.receipt,'$.reviewId')
-            WHERE official.id IS NOT ?1 AND json_extract(official.receipt,'$.kind')=?2
-              AND json_extract(official.receipt,'$.status')='verified'
-              AND (json_extract(official.receipt,'$.goalId')=?3
-                OR json_extract(intake.receipt,'$.goalId')=?3
-                OR json_extract(reviewed.receipt,'$.input.goalId')=?3)
-              AND ((json_extract(official.receipt,'$.authority')=?4
-                    AND json_extract(official.receipt,'$.tenant')=?5
-                    AND json_extract(official.receipt,'$.postingId')=?6)
-                OR (json_extract(official.receipt,'$.observation.identity.authority')=?4
-                    AND json_extract(official.receipt,'$.observation.identity.tenant')=?5
-                    AND json_extract(official.receipt,'$.observation.identity.postingId')=?6))
-        )
-        SELECT verification, operation FROM candidates
-         WHERE typeof(observed_time)<>'integer' OR observed_time>?7
-            OR typeof(observed_digest)<>'text' OR length(observed_digest)<>64
-            OR observed_digest GLOB '*[^0-9a-f]*'
-            OR (observed_time=?7 AND observed_digest IS NOT ?8)"
+        "SELECT official.id, json_extract(official.receipt,'$.operationId')
+         FROM requests AS official LEFT JOIN requests AS intake
+           ON intake.id=json_extract(official.receipt,'$.operationId')
+         LEFT JOIN requests AS reviewed ON reviewed.id=json_extract(intake.receipt,'$.reviewId')
+         WHERE official.id IS NOT ?1 AND json_extract(official.receipt,'$.kind')=?2
+           AND (json_extract(official.receipt,'$.status')='verified'
+             OR (length(json_extract(official.receipt,'$.observation.responseSha256'))=64
+               AND json_extract(official.receipt,'$.observation.responseSha256') NOT GLOB '*[^0-9a-f]*'))
+           AND (json_extract(official.receipt,'$.goalId')=?3
+             OR json_extract(intake.receipt,'$.goalId')=?3
+             OR json_extract(reviewed.receipt,'$.input.goalId')=?3)
+           AND ((json_extract(official.receipt,'$.authority')=?4
+                 AND json_extract(official.receipt,'$.tenant')=?5
+                 AND json_extract(official.receipt,'$.postingId')=?6)
+             OR (json_extract(official.receipt,'$.observation.identity.authority')=?4
+                 AND json_extract(official.receipt,'$.observation.identity.tenant')=?5
+                 AND json_extract(official.receipt,'$.observation.identity.postingId')=?6))"
     ).map_err(database_error)?;
     let mut candidates = statement
         .query(params![
@@ -250,8 +243,6 @@ pub(super) fn require_current_for_draft(
             current.identity.authority,
             current.identity.tenant,
             current.identity.posting_id,
-            current.observed_at,
-            current.response_sha256,
         ])
         .map_err(database_error)?;
     let parse = |value: &str| {
@@ -273,14 +264,15 @@ pub(super) fn require_current_for_draft(
             continue;
         }
         let changed = observation(&receipt).ok_or(Error::StoreUnavailable)?;
-        if changed.identity != current.identity
-            || changed.observed_at < current.observed_at
-            || (changed.observed_at == current.observed_at
-                && changed.response_sha256 == current.response_sha256)
-        {
+        if changed.identity != current.identity {
             return Err(Error::StoreUnavailable);
         }
-        superseded = true;
+        if changed.observed_at > current.observed_at
+            || (changed.observed_at == current.observed_at
+                && changed.response_sha256 != current.response_sha256)
+        {
+            superseded = true;
+        }
     }
     if superseded {
         return Err(Error::StaleRevision);

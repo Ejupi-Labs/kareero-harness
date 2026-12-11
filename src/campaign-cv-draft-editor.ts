@@ -237,9 +237,10 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (focus) {
       const targets = Array.from(section.querySelectorAll<HTMLElement>('[data-cv-focus]'));
       const byKey = (key: string) => targets.find(node => node.dataset.cvFocus === key);
-      const fallback = focus.startsWith('select-') && savesOpen
+      const retainedFallback = focus.startsWith('select-') && savesOpen
         ? byKey('more-saves') ?? byKey('saves-heading') ?? byKey('order-check') ?? byKey('result') : undefined;
-      (byKey(focus) ?? fallback)?.focus();
+      const checkFallback = focus === 'order-check' ? byKey('result') : undefined;
+      (byKey(focus) ?? retainedFallback ?? checkFallback)?.focus();
     }
   }
 

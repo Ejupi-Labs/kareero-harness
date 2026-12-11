@@ -408,44 +408,32 @@ fn load_matching_observation(
             Ok(Some(observation.clone()))
         };
     }
-    // A row can identify the publication in either projection. Keep malformed
-    // competition in the draft-only read until native validation can rule it out.
+    // Either identity projection can attribute a publication. Keep observation
+    // evidence even when its outer status is damaged. Only validated evidence
+    // can be treated as an older or equivalent publication.
     let mut statement = tx.prepare(
-        "WITH candidates AS (
-            SELECT attempts.campaign, attempts.id AS attempt, attempts.revision, attempts.evidence,
-              json_extract(receipts.value, '$.id') AS receipt,
-              json_extract(receipts.value, '$.posting.observedAt') AS mirror_time,
-              json_extract(receipts.value, '$.observation.observedAt') AS observed_time,
-              json_extract(receipts.value, '$.posting.responseSha256') AS mirror_digest,
-              json_extract(receipts.value, '$.observation.responseSha256') AS observed_digest
-            FROM attempts, json_each(attempts.evidence, '$.postings') AS receipts
-            WHERE attempts.status='completed' AND json_extract(receipts.value, '$.state')='verified'
-              AND ((COALESCE(json_extract(receipts.value, '$.officialApi.authority'), 'greenhouse')=?6
-                    AND json_extract(receipts.value, '$.posting.tenant')=?2
-                    AND json_extract(receipts.value, '$.posting.postingId')=?3)
-                OR (json_extract(receipts.value, '$.observation.identity.authority')=?6
-                    AND json_extract(receipts.value, '$.observation.identity.tenant')=?2
-                    AND json_extract(receipts.value, '$.observation.identity.postingId')=?3))
-        )
-        SELECT campaign, attempt, revision, receipt, evidence FROM candidates
-         WHERE (attempt IS NOT ?7 OR receipt IS NOT ?1)
-           AND (typeof(mirror_time)<>'integer' OR typeof(observed_time)<>'integer'
-             OR receipt=?1 OR mirror_time>?4 OR observed_time>?4 OR mirror_time IS NOT observed_time
-             OR typeof(mirror_digest)<>'text' OR typeof(observed_digest)<>'text'
-             OR length(mirror_digest)<>64 OR length(observed_digest)<>64
-             OR mirror_digest GLOB '*[^0-9a-f]*' OR observed_digest GLOB '*[^0-9a-f]*'
-             OR mirror_digest IS NOT observed_digest
-             OR (observed_time=?4 AND observed_digest IS NOT ?5))"
+        "SELECT attempts.campaign, attempts.id, attempts.revision,
+                json_extract(receipts.value, '$.id'), attempts.evidence
+         FROM attempts, json_each(attempts.evidence, '$.postings') AS receipts
+         WHERE attempts.status='completed'
+           AND (attempts.id IS NOT ?1 OR json_extract(receipts.value, '$.id') IS NOT ?2)
+           AND (json_extract(receipts.value, '$.state')='verified'
+             OR (length(json_extract(receipts.value, '$.observation.responseSha256'))=64
+               AND json_extract(receipts.value, '$.observation.responseSha256') NOT GLOB '*[^0-9a-f]*'))
+           AND ((COALESCE(json_extract(receipts.value, '$.officialApi.authority'), 'greenhouse')=?3
+                 AND json_extract(receipts.value, '$.posting.tenant')=?4
+                 AND json_extract(receipts.value, '$.posting.postingId')=?5)
+             OR (json_extract(receipts.value, '$.observation.identity.authority')=?3
+                 AND json_extract(receipts.value, '$.observation.identity.tenant')=?4
+                 AND json_extract(receipts.value, '$.observation.identity.postingId')=?5))"
     ).map_err(database_error)?;
     let mut candidates = statement
         .query(params![
+            binding.operation_id.to_string(),
             binding.verification_id.to_string(),
+            authority,
             posting.tenant,
             posting.posting_id,
-            posting.observed_at,
-            posting.response_sha256,
-            authority,
-            binding.operation_id.to_string(),
         ])
         .map_err(database_error)?;
     let mut superseded = false;
@@ -488,13 +476,15 @@ fn load_matching_observation(
             .ok_or(Error::StoreUnavailable)?;
         if !changed_posting.agrees_with(changed, competing, authority)
             || changed.identity != observation.identity
-            || changed.observed_at < observation.observed_at
-            || (changed.observed_at == observation.observed_at
-                && changed.response_sha256 == observation.response_sha256)
         {
             return Err(Error::StoreUnavailable);
         }
-        superseded = true;
+        if changed.observed_at > observation.observed_at
+            || (changed.observed_at == observation.observed_at
+                && changed.response_sha256 != observation.response_sha256)
+        {
+            superseded = true;
+        }
     }
     if superseded {
         return Err(Error::StaleRevision);
