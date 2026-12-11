@@ -57,11 +57,14 @@ export function createNativeCampaignPacket(options: Options) {
       if (!host || disposed || material || preparing) return;
       if (options.checkPrepareMaterial) {
         const origin = mounted;
+        const document = host.ownerDocument;
+        const initialFocus = document.activeElement;
         const entry = host.querySelector('[data-packet-focus="prepare-material"]');
         preparing = true;
         const current = await options.checkPrepareMaterial().catch(() => false);
         preparing = false;
-        if (!host || disposed || mounted !== origin || !entry?.isConnected) return;
+        if (!host || disposed || mounted !== origin || !entry?.isConnected ||
+            !document.hasFocus() || document.activeElement !== initialFocus) return;
         if (!current) {
           refuse('This saved Panta vacancy has changed or cannot be checked. Return to the shortlist or open Document review history.');
           return;

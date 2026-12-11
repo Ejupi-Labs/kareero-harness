@@ -165,7 +165,8 @@ it('offers preparation only for the scoped eligible occurrence row and restores 
 });
 
 it.each(['exact retained revision', 'stale selection lookup', 'stale selection readback',
-  'other official receipt', 'changed before Materials', 'different draft publication', 'held historical row'] as const)(
+  'other official receipt', 'changed before Materials', 'different draft publication', 'later packet focus',
+  'held historical row'] as const)(
   'keeps the normal goal shortlist Panta choice scoped to the %s', async fixture => {
     const contextId = id(20), assessmentId = id(21);
     const selection = { goalId: goal.id, vacancyId: '4'.repeat(64), revision: 'b'.repeat(64), postingIndex: 2 };
@@ -186,6 +187,7 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
     const readShortlist = vi.fn(async () => currentShortlist);
     const picks: string[] = [];
     const draftReads: Array<string | undefined> = [];
+    let releaseLookup: (() => void) | undefined;
     const call: Invoke = async (name, args) => {
       if (name === 'list_campaign_materials') return { reviews: [], nextBefore: null };
       if (name === 'list_career_documents') return { documents: [], nextBefore: null };
@@ -204,6 +206,9 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
       if (input.action === 'get_panta') {
         expect(input).toEqual({ ...target, action: 'get_panta' });
         if (picks.length > 1 && fixture === 'changed before Materials') throw new Error('Current publication changed');
+        if (picks.length === 3 && fixture === 'later packet focus') {
+          await new Promise<void>(resolve => { releaseLookup = resolve; });
+        }
         return { ...expected, status: 'candidate',
           selection: fixture === 'stale selection lookup' ? { ...selection, postingIndex: 1 } : selection };
       }
@@ -231,14 +236,27 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
         expect(controls(el, 'Review documents for this vacancy')).toHaveLength(0);
       } else {
         button(el, 'Review documents for this vacancy').click(); await wait();
-        if (fixture === 'exact retained revision' || fixture === 'changed before Materials' || fixture === 'different draft publication') {
+        if (fixture === 'exact retained revision' || fixture === 'changed before Materials' ||
+            fixture === 'different draft publication' || fixture === 'later packet focus') {
           expect(el.querySelector('[data-packet-focus="heading"]')?.textContent).toBe('Prepare documents');
-          el.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await wait();
+          const prepare = el.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!;
+          prepare.focus(); prepare.click();
+          if (fixture === 'later packet focus') {
+            const back = el.querySelector<HTMLButtonElement>('[data-packet-focus="back"]')!;
+            back.focus();
+            expect(releaseLookup).toBeDefined();
+            releaseLookup!();
+            await wait();
+            expect(document.activeElement).toBe(back);
+            expect(el.querySelector('[data-material-focus="heading"]')).toBeNull();
+            prepare.focus(); prepare.click();
+          }
+          await wait();
           if (fixture === 'changed before Materials') {
             expect(el.textContent).toContain('This saved Panta vacancy has changed or cannot be checked');
             expect(el.querySelector('[data-material-focus="heading"]')).toBeNull();
           } else {
-            if (fixture === 'exact retained revision') {
+            if (fixture === 'exact retained revision' || fixture === 'later packet focus') {
               const openDraft = button(el, 'Open saved CV draft');
               openDraft.focus(); openDraft.click(); await wait();
               expect(el.textContent).toContain('Revision 2 · Local editor');
@@ -257,12 +275,13 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
           expect(document.activeElement).toBe(button(el, 'Check selected assessment'));
         }
       }
-      if (fixture !== 'exact retained revision') readShortlist.mockResolvedValueOnce({
+      const opened = fixture === 'exact retained revision' || fixture === 'later packet focus';
+      if (!opened) readShortlist.mockResolvedValueOnce({
         ...currentShortlist, retainedPanta: { unavailable: false, rows: currentShortlist.retainedPanta!.rows.map(row => ({ ...row, eligible: false })) },
       });
       button(el, 'Back to candidates').click(); await wait();
       const restored = el.querySelector<HTMLButtonElement>('button[aria-label*="Panta Works"]');
-      if (fixture === 'exact retained revision') {
+      if (opened) {
         expect(restored).toBeTruthy();
         expect(document.activeElement).toBe(restored);
       } else {
@@ -270,10 +289,13 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
         expect(document.activeElement).toBe(el.querySelector('.campaign-shortlist h2'));
       }
     }
-    if (fixture !== 'exact retained revision') expect(draftReads).toEqual(fixture === 'different draft publication' ? [undefined] : []);
+    if (fixture !== 'exact retained revision' && fixture !== 'later packet focus') {
+      expect(draftReads).toEqual(fixture === 'different draft publication' ? [undefined] : []);
+    }
     const expectedPicks = eligible ? ['get_panta'] : [];
     if (eligible && fixture !== 'stale selection lookup') expectedPicks.push('adopt_panta');
     if (['exact retained revision', 'changed before Materials', 'different draft publication'].includes(fixture)) expectedPicks.push('get_panta');
+    if (fixture === 'later packet focus') expectedPicks.push('get_panta', 'get_panta');
     expect(picks).toEqual(expectedPicks);
     app.dispose();
 });
