@@ -447,6 +447,54 @@ describe('shared campaign CV order editor', () => {
     expect(fixture.service.saveFile).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['no later input', 'later focus', 'later scroll'] as const)(
+    'settles a delayed confirmed file Check with %s and no second Save',
+    async input => {
+      const root = panel(), fixture = nativeFixture(), view = draftFixture();
+      const document = { fileVersionId: fixtureId(287), filename: 'CV variant.docx', format: 'docx' as const,
+        interpretation: 'document' as const, contentDigest: view.review.contentDigest, byteLength: 15, parentVersionId: null };
+      const receipt: ExportReceipt = { binding: view.binding, revision: view.head.operation,
+        document, origin: { kind: 'generated', review: view.head.operation } };
+      const editor = fixture.mount(root, view);
+      vi.mocked(fixture.service.presentFile).mockResolvedValueOnce(ready({ binding: view.binding, revision: view.head.operation, review: view.review }));
+      vi.mocked(fixture.service.saveFile).mockResolvedValueOnce(unknown());
+      activate(root, 'present-file'); await wait();
+      activate(root, 'save-file'); await wait();
+
+      let confirm!: (result: Result<ExportReceipt>) => void;
+      vi.mocked(fixture.service.checkFile).mockReturnValueOnce(new Promise(resolve => { confirm = resolve; }));
+      activate(root, 'file-check');
+      expect(control(root, 'file-check').getAttribute('aria-disabled')).toBe('true');
+      const doc = root.ownerDocument, scroll = doc.scrollingElement ?? doc.documentElement;
+      const startingTop = scroll.scrollTop;
+      if (input === 'later focus') control(root, 'back').focus();
+      if (input === 'later scroll') scroll.scrollTop = 95;
+
+      const focusResult = vi.spyOn(HTMLElement.prototype, 'focus');
+      const replaceChildren = root.replaceChildren.bind(root);
+      const rerender = vi.spyOn(root, 'replaceChildren').mockImplementationOnce((...nodes) => {
+        replaceChildren(...nodes);
+        if (input === 'later scroll') scroll.scrollTop = 0;
+      });
+      try {
+        confirm(ready(receipt));
+        await wait();
+        const target = input === 'later focus' ? 'back' : 'result';
+        expect(doc.activeElement).toBe(control(root, target));
+        expect(focusResult.mock.calls.at(-1)).toEqual(input === 'no later input' ? [] : [{ preventScroll: true }]);
+        expect(scroll.scrollTop).toBe(input === 'later scroll' ? 95 : startingTop);
+        expect(editor.confirmedFileReceipt()).toEqual(receipt);
+        expect(root.textContent).toContain('CV file saved on this device.');
+        expect(fixture.service.saveFile).toHaveBeenCalledTimes(1);
+        expect(fixture.service.checkFile).toHaveBeenCalledExactlyOnceWith({ binding: view.binding, revision: view.head.operation });
+      } finally {
+        rerender.mockRestore();
+        focusResult.mockRestore();
+        scroll.scrollTop = startingTop;
+      }
+    },
+  );
+
   it('keeps a confirmed receipt and a usable warning until the active head refreshes', async () => {
     const root = panel(), fixture = nativeFixture(), view = draftFixture();
     vi.mocked(fixture.service.read).mockResolvedValueOnce(unknown()).mockResolvedValueOnce(ready(view));

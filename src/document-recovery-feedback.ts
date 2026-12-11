@@ -7,13 +7,26 @@ export function documentRecoveryFeedback(status: HTMLElement, action: HTMLButton
   return group;
 }
 
+export function captureDocumentScroll(document: Document | undefined) {
+  const scroll = document?.scrollingElement ?? document?.documentElement;
+  const left = scroll?.scrollLeft ?? 0, top = scroll?.scrollTop ?? 0;
+  return {
+    unchanged: () => !scroll || scroll.scrollLeft === left && scroll.scrollTop === top,
+    restore() {
+      if (!scroll) return;
+      if (scroll.scrollLeft !== left) scroll.scrollLeft = left;
+      if (scroll.scrollTop !== top) scroll.scrollTop = top;
+    },
+  };
+}
+
 export function watchDocumentRecoveryFocus(host: HTMLElement | null, selector: string) {
   const document = host?.ownerDocument;
   const origin = document?.activeElement;
-  const scroll = document?.scrollingElement ?? document?.documentElement;
-  const left = scroll?.scrollLeft, top = scroll?.scrollTop;
-  return () => !!origin?.matches(selector) && !!document?.hasFocus() && document.activeElement === origin &&
-    !!host?.contains(origin) && scroll?.scrollLeft === left && scroll?.scrollTop === top;
+  const scroll = captureDocumentScroll(document);
+  const stillFocused = () => !!origin?.matches(selector) && !!document?.hasFocus() &&
+    document.activeElement === origin && !!host?.contains(origin);
+  return { stillFocused, unchanged: () => stillFocused() && scroll.unchanged() };
 }
 
 export function focusDocumentRecovery(control: HTMLElement, reveal: boolean) {

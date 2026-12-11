@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { PacketContext, PacketReceipt } from './campaign-document-packet';
 import { isGoalId, type Invoke } from './local-goals';
 import { createNativeCampaignPacket } from './native-campaign-document-packet';
+import { captureDocumentScroll } from './document-recovery-feedback';
 import { observeReviewText } from './review-text-interaction';
 
 import { approveAdoption, object, reviewAdoption, sameIdentity, samePublication, sameRow, sameSelection,
@@ -255,6 +256,7 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
     const laterTextInteraction = textInteraction.checkpoint();
     busy = true;
     draw('Checking the selected assessment…');
+    const scroll = captureDocumentScroll(doc);
     let selected: PacketContext | null = null;
     let activePanta: PantaPacketRow | undefined;
     try {
@@ -271,15 +273,18 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
     } catch { /* No correlated selection was received. */ }
     if (disposed) return;
     busy = false;
-    const ownsView = !panta || (doc.hasFocus() && doc.activeElement === initialFocus && !laterTextInteraction());
+    const ownsView = !panta || (doc.hasFocus() && doc.activeElement === initialFocus && scroll.unchanged() && !laterTextInteraction());
+    const laterScroll = ownsView ? undefined : captureDocumentScroll(doc);
     if (!selected) {
       if (options.target && ownsView) list.replaceChildren();
       draw('Could not confirm this assessment. Check its current eligibility before choosing again.');
       if (ownsView) (options.target ? refresh : control).focus();
+      laterScroll?.restore();
       return;
     }
     if (!ownsView) {
       draw('Current saved Panta vacancy. Choose it again to review its documents.');
+      laterScroll?.restore();
       return;
     }
     const currentPanta = activePanta;

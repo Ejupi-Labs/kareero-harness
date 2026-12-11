@@ -76,6 +76,7 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .field-error { color: var(--action); font-weight: 600; margin-top: .4rem; }
 .feedback { margin-top: 1.25rem; padding: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: .55rem; }
 .feedback .button { margin-top: .8rem; }
+.document-recovery-feedback { scroll-margin-block: 2px; }
 .document-recovery-feedback p { margin: 0; overflow-wrap: anywhere; }
 .feedback-success { color: var(--success); font-weight: 600; }
 .form-actions { margin-top: 1.5rem; }

@@ -370,25 +370,55 @@ describe('reviewed campaign material', () => {
     expect(app.service.present).not.toHaveBeenCalled(); expect(app.service.save).not.toHaveBeenCalled();
     app.view.dispose();
   });
-  it('keeps later keyboard focus when a pending material receipt check settles', async () => {
+  it.each([
+    ['unconfirmed', 'focus'],
+    ['confirmed', 'focus'],
+    ['confirmed', 'scroll'],
+    ['confirmed', 'no later input'],
+  ] as const)('settles a delayed %s review Check with %s', async (settlement, intent) => {
     const app = setup(); await flush(); setLanguage(app); app.control<HTMLInputElement>(`fact-${fact.id}`).click();
-    vi.mocked(app.service.review).mockResolvedValueOnce({ outcome: 'unavailable' });
+    let recorded!: MaterialReview;
+    vi.mocked(app.service.review).mockImplementationOnce(async input => {
+      recorded = value(input);
+      return { outcome: 'unavailable' };
+    });
     const review = app.control<HTMLButtonElement>('review');
     review.focus(); review.click(); await flush();
     let settle: () => void = () => { throw new Error('Pending check did not start'); };
     vi.mocked(app.service.list).mockImplementationOnce(async () => {
       await new Promise<void>(resolve => { settle = resolve; });
-      return { outcome: 'available', value: { reviews: [], nextBefore: null } };
+      return { outcome: 'available', value: { reviews: settlement === 'confirmed' ? [recorded] : [], nextBefore: null } };
     });
     const check = app.control<HTMLButtonElement>('check-review');
-    check.click();
-    app.control<HTMLSelectElement>('kind').focus();
-    settle(); await flush();
-    expect(document.activeElement).toBe(app.control<HTMLSelectElement>('kind'));
-    expect(app.control<HTMLButtonElement>('check-review').parentElement?.textContent).toContain('has not been confirmed');
-    expect(app.service.review).toHaveBeenCalledTimes(1);
-    expect(app.service.save).not.toHaveBeenCalled();
-    app.view.dispose();
+    check.focus(); check.click();
+    expect(app.control<HTMLButtonElement>('check-review').getAttribute('aria-disabled')).toBe('true');
+    const scroll = document.scrollingElement ?? document.documentElement;
+    const previousTop = scroll.scrollTop;
+    if (intent === 'focus') app.control<HTMLSelectElement>('kind').focus();
+    if (intent === 'scroll') scroll.scrollTop = 90;
+    const focusResult = vi.spyOn(HTMLElement.prototype, 'focus');
+    try {
+      settle(); await flush();
+      const target = intent === 'focus' ? 'kind' : 'review-heading';
+      expect(document.activeElement).toBe(app.control<HTMLElement>(target));
+      expect(focusResult.mock.calls.at(-1)).toEqual(intent === 'no later input' ? [] : [{ preventScroll: true }]);
+      expect(scroll.scrollTop).toBe(intent === 'scroll' ? 90 : previousTop);
+      if (settlement === 'confirmed') {
+        expect(app.root.textContent).toContain('Recovered the recorded review');
+        expect(app.root.textContent).toContain(fact.contribution);
+        expect(app.root.querySelector('[data-material-focus="check-review"]')).toBeNull();
+      } else {
+        expect(app.control<HTMLButtonElement>('check-review').parentElement?.textContent).toContain('has not been confirmed');
+      }
+      expect(vi.mocked(app.service.list).mock.calls.filter(([, , id]) => id === recorded.operation.operationId)).toHaveLength(1);
+      expect(app.service.review).toHaveBeenCalledTimes(1);
+      expect(app.service.present).not.toHaveBeenCalled();
+      expect(app.service.save).not.toHaveBeenCalled();
+    } finally {
+      focusResult.mockRestore();
+      scroll.scrollTop = previousTop;
+      app.view.dispose();
+    }
   });
   it('reopens a cold pending save as check-only and never issues a second save', async () => {
     const app = setup(); const input: MaterialRequest = { ...context, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null };

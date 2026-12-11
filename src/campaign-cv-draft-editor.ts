@@ -1,6 +1,6 @@
 import type { MaterialReview } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
-import { documentRecoveryFeedback, focusDocumentRecovery, watchDocumentRecoveryFocus } from './document-recovery-feedback';
+import { captureDocumentScroll, documentRecoveryFeedback, focusDocumentRecovery, watchDocumentRecoveryFocus } from './document-recovery-feedback';
 import {
   exactOperation, sameValue, sameOrder, sameGroups, validDraftView, validOrderCheck, validOrderPage, validOrderSave,
   type DraftView, type CvDraftService, type ExportReceipt, type ExportReference, type FactReference, type OrderAdvisory,
@@ -89,6 +89,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
 
   function render(target?: string, onlyFrom?: string, initialFocus = false, recoveryFocus?: 'preserve' | 'reveal') {
     if (disposed || (mountedSection && mountedSection.parentElement !== host)) return;
+    const scroll = recoveryFocus === 'preserve' ? captureDocumentScroll(doc) : undefined;
     const active = host.isConnected && doc.hasFocus();
     const old = active ? focused() : undefined;
     const focus = active && (initialFocus || old && (onlyFrom === undefined || old === onlyFrom)) ? target ?? old : old;
@@ -254,6 +255,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       if (control && recoveryFocus) focusDocumentRecovery(control, recoveryFocus === 'reveal' && focus === 'file-check');
       else control?.focus();
     }
+    scroll?.restore();
   }
 
   function summary(references: FactReference[]) {
@@ -507,10 +509,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (result.ok && exactExport(result.value, input) && result.value.origin?.kind === 'generated' &&
         exactOperation(result.value.origin.review, input.revision) && options.documentIsValid(result.value.document, view.review)) {
       confirmedFile = structuredClone(result.value);
-      savedFile = confirmedFile.document; filePending = null; say('CV file saved on this device.'); render('result', 'file-check');
+      savedFile = confirmedFile.document; filePending = null; say('CV file saved on this device.');
+      render('result', 'file-check', false, ownsRecoveryFocus.unchanged() ? undefined : 'preserve');
     } else {
       say('This file save is unconfirmed. Check this file save for its receipt.');
-      render(undefined, undefined, false, ownsRecoveryFocus() ? 'reveal' : 'preserve');
+      render(undefined, undefined, false, ownsRecoveryFocus.unchanged() ? 'reveal' : 'preserve');
     }
   }
 
@@ -524,10 +527,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (result.ok && exactExport(result.value, input) && result.value.origin?.kind === 'generated' &&
         exactOperation(result.value.origin.review, input.revision) && result.value.document && options.documentIsValid(result.value.document, view.review)) {
       confirmedFile = structuredClone({ ...result.value, document: result.value.document, origin: result.value.origin });
-      savedFile = confirmedFile.document; filePending = null; say('CV file saved on this device.'); render('result', 'file-check');
+      savedFile = confirmedFile.document; filePending = null; say('CV file saved on this device.');
+      render('result', 'file-check', false, ownsRecoveryFocus.unchanged() ? undefined : 'preserve');
     } else {
       say('This file save is unconfirmed. You can check it again.');
-      render(undefined, undefined, false, ownsRecoveryFocus() ? 'reveal' : 'preserve');
+      render(undefined, undefined, false, ownsRecoveryFocus.unchanged() ? 'reveal' : 'preserve');
     }
   }
 

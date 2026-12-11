@@ -4,7 +4,7 @@ import type { SavedDocument } from './career-documents';
 import { parseFact, type Fact } from './local-profile-facts';
 import { bindingForReview, exactOperation, validDraftView, type CvDraftService, type DraftView } from './campaign-cv-draft';
 import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
-import { documentRecoveryFeedback, focusDocumentRecovery, watchDocumentRecoveryFocus } from './document-recovery-feedback';
+import { captureDocumentScroll, documentRecoveryFeedback, focusDocumentRecovery, watchDocumentRecoveryFocus } from './document-recovery-feedback';
 import { observeReviewText } from './review-text-interaction';
 import { samePublication, type PacketPublication } from './campaign-packet-row';
 
@@ -154,13 +154,14 @@ export function createCampaignReviewedMaterial(options: Options) {
 
   function render(focus?: string, force = false, recoveryFocus?: 'preserve' | 'reveal') {
     if (!host || disposed || draftEditor) return; const root = host, doc = root.ownerDocument;
+    const scroll = recoveryFocus === 'preserve' ? captureDocumentScroll(doc) : undefined;
     const activeDocument = root.isConnected && doc.hasFocus();
     const active = activeDocument && doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null;
     const old = active?.dataset.materialFocus;
     const caret = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement && active.type === 'text' ? { start: active.selectionStart, end: active.selectionEnd } : null;
     const button = (label: string, key: string, action: () => void, disabled = false) =>
       materialButton(doc, label, key, action, disabled);
-    root.replaceChildren(); const section = doc.createElement('section'); section.className = 'profile';
+    const section = doc.createElement('section'); section.className = 'profile';
     const heading = doc.createElement('h1'); heading.textContent = 'Prepare a document'; heading.tabIndex = -1; heading.dataset.materialFocus = 'heading'; section.append(heading);
     const intro = doc.createElement('p'); intro.textContent = 'Kareero assembles this starting draft on this device from the facts and narrative you choose. It does not use a model or send a document. The draft can be incomplete.'; section.append(intro);
     section.append(button('Back to packet', 'back', options.onBack, busy || checking || !!pending));
@@ -222,7 +223,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     for (const item of reviews) { const row = doc.createElement('p'); const label = item.document ? `${item.document.filename} · ${item.draft.request.kind === 'letter' ? 'Cover letter' : 'CV'} · Version ${item.document.fileVersionId}` : `${item.draft.request.kind === 'letter' ? 'Cover letter' : 'CV variant'} · Review`; row.append(doc.createTextNode(`${label} `), button('Open', `open-${item.operation.operationId}`, () => void open(item), busy || checking || !!pending)); history.append(row); }
     if (reviewCursor) history.append(button('Load more saved drafts', 'more-reviews', () => void moreReviews(), busy || checking || !!pending || loading));
     history.append(button('Refresh saved drafts', 'refresh', () => void load(), busy || checking || !!pending || loading));
-    section.append(history); root.append(section); draftEntry(root);
+    section.append(history); root.replaceChildren(section); draftEntry(root);
     const target = activeDocument && (old || force) ? focus ?? old : undefined;
     if (target) {
       const node = Array.from(root.querySelectorAll<HTMLElement>('[data-material-focus]')).find(el => el.dataset.materialFocus === target);
@@ -230,6 +231,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       else node?.focus();
       if ((node instanceof HTMLTextAreaElement || node instanceof HTMLInputElement && node.type === 'text') && caret && target === old) node.setSelectionRange(caret.start, caret.end);
     }
+    scroll?.restore();
   }
   async function probeDraft(explicit = false) {
     const drafts = options.cvDrafts;
@@ -356,7 +358,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       busy = false;
       awaitingReview = input;
       say(`The draft is not confirmed. Check review ${input.operationId} to look for its receipt.`);
-      const reveal = ownsRecoveryFocus();
+      const reveal = ownsRecoveryFocus.unchanged();
       render(reveal ? 'check-review' : undefined, false, reveal ? 'reveal' : 'preserve');
     }
   }
@@ -380,10 +382,11 @@ export function createCampaignReviewedMaterial(options: Options) {
       passiveReview = true;
       awaitingReview = null;
       say('Recovered the recorded review. Its text and sources are shown below.');
-      render('review-heading');
+      render(ownsRecoveryFocus.stillFocused() ? 'review-heading' : undefined, false,
+        ownsRecoveryFocus.unchanged() ? undefined : 'preserve');
     } else {
       say('This exact review has not been confirmed. You can check it again.');
-      const reveal = ownsRecoveryFocus();
+      const reveal = ownsRecoveryFocus.unchanged();
       render(reveal ? 'check-review' : undefined, false, reveal ? 'reveal' : 'preserve');
     }
   }

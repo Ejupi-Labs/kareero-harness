@@ -21,21 +21,22 @@ it('reveals the entire recovery group only while the original action owns focus 
   check.focus();
   const ownsRecoveryFocus = watchDocumentRecoveryFocus(host, '[data-cv-focus="file-check"]');
 
-  expect(ownsRecoveryFocus()).toBe(true);
-  focusDocumentRecovery(check, ownsRecoveryFocus());
+  expect(ownsRecoveryFocus.unchanged()).toBe(true);
+  focusDocumentRecovery(check, ownsRecoveryFocus.unchanged());
   expect(scrollIntoView).toHaveBeenCalledOnce();
   expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
   expect(group.querySelector(`#${check.getAttribute('aria-describedby')}`)).toBe(status);
 
   const scroll = document.scrollingElement ?? document.documentElement;
   scroll.scrollTop = 80;
-  expect(ownsRecoveryFocus()).toBe(false);
-  focusDocumentRecovery(check, ownsRecoveryFocus());
+  expect(ownsRecoveryFocus.stillFocused()).toBe(true);
+  expect(ownsRecoveryFocus.unchanged()).toBe(false);
+  focusDocumentRecovery(check, ownsRecoveryFocus.unchanged());
   expect(scrollIntoView).toHaveBeenCalledOnce();
   expect(scroll.scrollTop).toBe(80);
 
   scroll.scrollTop = 0;
   back.focus();
-  expect(ownsRecoveryFocus()).toBe(false);
+  expect(ownsRecoveryFocus.stillFocused()).toBe(false);
   expect(document.activeElement).toBe(back);
 });

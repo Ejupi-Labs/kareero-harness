@@ -360,8 +360,8 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
     app.dispose();
 });
 
-it.each(['ordinary success', 'later focus', 'later selection', 'refusal after later focus',
-  'refusal after later selection', 'Prepare after supersession', 'Open after supersession'] as const)(
+it.each(['ordinary success', 'later focus', 'later selection', 'later scroll', 'refusal after later focus',
+  'refusal after later selection', 'refusal after later scroll', 'Prepare after supersession', 'Open after supersession'] as const)(
   'keeps the Agent Panta choice scoped through %s', async decision => {
     const goalId = goal.id, contextId = id(20), assessmentId = id(21);
     const selection = { goalId, vacancyId: '4'.repeat(64), revision: 'b'.repeat(64), postingIndex: 2 };
@@ -376,6 +376,7 @@ it.each(['ordinary success', 'later focus', 'later selection', 'refusal after la
     let superseded = false;
     const laterFocus = decision.endsWith('later focus');
     const laterSelection = decision.endsWith('later selection');
+    const laterScroll = decision.endsWith('later scroll');
     const refusal = decision.startsWith('refusal');
     let settleAdoption: () => void = () => { throw new Error('Panta adoption was not started'); };
     const call: Invoke = async (command, args) => {
@@ -405,7 +406,11 @@ it.each(['ordinary success', 'later focus', 'later selection', 'refusal after la
       return { ...binding, status: 'adopted' };
     };
     const el = host();
-    const picker = mountCampaignPacketPicker(el, { goalId, onBack: vi.fn(), announce: vi.fn(), call });
+    const scroll = document.scrollingElement ?? document.documentElement;
+    const announce = (message: string) => {
+      if (laterScroll && message.startsWith('Could not confirm')) scroll.scrollTop += 24;
+    };
+    const picker = mountCampaignPacketPicker(el, { goalId, onBack: vi.fn(), announce, call });
     await wait();
     const choose = button(el, 'Inspector · Panta Works · Publication greenhouse / sample / 42');
     const back = button(el, 'Back to agent session');
@@ -418,6 +423,7 @@ it.each(['ordinary success', 'later focus', 'later selection', 'refusal after la
     button(el, 'Refresh assessments').click();
     expect(picks).toEqual(['list', 'adopt_panta']);
     if (laterFocus) back.focus();
+    if (laterScroll) scroll.scrollTop = 90;
     if (laterSelection) {
       const range = document.createRange();
       range.selectNodeContents(choose.firstChild!);
@@ -428,10 +434,14 @@ it.each(['ordinary success', 'later focus', 'later selection', 'refusal after la
     }
     settleAdoption();
     await wait();
-    if (laterFocus || laterSelection) {
+    if (laterFocus || laterSelection || laterScroll) {
       expect(el.querySelector('[data-packet-focus="heading"]')).toBeNull();
       expect(choose.getAttribute('aria-disabled')).toBeNull();
-      expect(document.activeElement).toBe(laterSelection ? choose : back);
+      expect(document.activeElement).toBe(laterFocus ? back : choose);
+      if (laterScroll) {
+        expect(scroll.scrollTop).toBe(90);
+        scroll.scrollTop = 0;
+      }
       if (laterSelection) {
         expect(document.getSelection()!.toString()).toBe(choose.textContent);
         document.getSelection()!.removeAllRanges();
