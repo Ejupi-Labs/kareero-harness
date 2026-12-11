@@ -331,6 +331,32 @@ class ConversionBoundaryTests(unittest.TestCase):
         self.assertNotIn("review", finished["completed"])
         self.assertEqual(finished["lastCompletedStage"], "ready" if stage == "conversion" else "tools")
 
+    def test_unresolved_caller_reader_close_keeps_the_prelaunch_session_marker(self):
+        for effect, released in (("refusal", False), ("before", None), ("after", None)):
+            with self.subTest(effect=effect), tempfile.TemporaryDirectory() as temporary:
+                job = CallerCloseJob(effect)
+                root = Path(temporary)
+                journal = cv.Journal(root / "attempt", {"binding": self.binding})
+                session = cv.SessionConversion(root, {"syntheticLogon": 1})
+                journal.complete("source")
+                journal.complete("tools")
+
+                def launch(_path, _profile, _out, deadline):
+                    return job.run_job([Path(sys.executable)], root, deadline, lambda row: row, is_writer=False)
+
+                with (patch.object(cv, "Thread", return_value=SimpleNamespace(start=lambda: None)),
+                      self.assertRaises(cv.NoConversionLaunch)):
+                    cv.stage_output(journal, "conversion-failed", self.opened, self.source, self.binding,
+                                    launch, self.stale, guard=portable_guard, session=session)
+
+                self.assertEqual((journal.session_blocked, session.marker.exists()), (True, True))
+                events = cv.read_numbered_journal(journal.root, [entry for entry, _ in journal.records])
+                refusal = cv.single_observation(events, "conversion-not-launched", restricted=True)
+                self.assertIs(refusal["facts"]["processCreationReached"], False)
+                self.assertEqual(refusal["restricted"]["readerRelease"], {"handle": 13, "released": released})
+                self.assertFalse(cv.event_facts(events, "conversion-session-release-observed"))
+                self.assertFalse(cv.event_facts(events, "stale-output-rechecked"))
+
     def test_occupied_expected_leaf_refuses_without_launch(self):
         with self.assertRaisesRegex(cv.Hold, "^output_occupied$"):
             self.stage("output-occupied", lambda *_: self.fail("launched with occupied output"))
@@ -402,6 +428,34 @@ class ConversionBoundaryTests(unittest.TestCase):
                 changed = raw | {"termination": termination | {field: value}}
                 with self.assertRaisesRegex(cv.Hold, "^timeout_return_unproved$"):
                     cv.verify_timeout_lifecycle(public, changed, deadline, "timeout_return_unproved")
+
+    def check_held_watchdog_return(self, *, code=124, before_wall=0, before_monotonic=0):
+        deadline = 1
+        launch, cutoff, returned = 10**9, 2 * 10**9, 2 * 10**9 + 1
+        proof = {"active": 1, "total": 1, "terminationAccepted": True,
+                 "secondsAfterCutoff": 0.0, "terminationCode": code}
+        public = {"timeout": True, "cleanup": False, "launched": True, "terminatedOwnedTree": True,
+                  "issue": None, "deadlineSeconds": deadline, "deadlineProof": proof}
+        raw = {"launchNs": launch, "launchMonotonicNs": launch, "zeroActiveMonotonicNs": None,
+               "observedNs": returned - before_wall, "observedMonotonicNs": returned - before_monotonic,
+               "termination": proof | {"origin": "watchdog", "armedMonotonicNs": launch,
+                   "liveObservedNs": cutoff, "liveObservedMonotonicNs": cutoff,
+                   "requestedNs": cutoff, "requestedMonotonicNs": cutoff,
+                   "returnedNs": returned, "returnedMonotonicNs": returned,
+                   "acceptedNs": returned, "acceptedMonotonicNs": returned}}
+        return cv.conversion_disposition(public, raw, "conversion-timeout", deadline, ({}, {}, {}))
+
+    def test_held_timeout_accepts_exact_watchdog_without_cleanup_credit(self):
+        self.assertIsNone(self.check_held_watchdog_return())
+
+    def test_held_timeout_refuses_native_return_after_final_observation(self):
+        for walls in ((1, 1), (1, 0), (0, 1)):
+            with self.subTest(walls=walls), self.assertRaises(cv.Hold):
+                self.check_held_watchdog_return(before_wall=walls[0], before_monotonic=walls[1])
+
+    def test_held_timeout_refuses_a_coherent_but_different_native_termination_code(self):
+        with self.assertRaises(cv.Hold):
+            self.check_held_watchdog_return(code=23)
 
     def test_conversion_intake_refuses_a_coherently_delayed_timeout_witness(self):
         def delayed(*args):
@@ -1045,6 +1099,7 @@ class SimulatedWindowsJob(cv.Windows):
 
     def close(self, handle):
         self.log.append(("close", handle))
+        return True
 
     def inspect(self, pid, handle, _parent):
         return {"pid": pid, "started": self.started if handle == 21 else self.started + 4}
@@ -1117,17 +1172,73 @@ class ControlledWindowsJob(SimulatedWindowsJob):
         return invoke
 
     def close(self, handle):
-        super().close(handle)
+        closed = super().close(handle)
         if handle in (11, 13):
             self.job_handles.remove(handle)
             self.effects.append(("close", handle))
             if not self.job_handles:
                 self.effects.append(("last-job-close", handle))
             (self.primary_closed if handle == 11 else self.reader_closed).set()
+        return closed
 
     def inspect(self, pid, handle, parent):
         return super().inspect(pid, handle, parent) | {
             "binary": {"bytes": 15, "sha256": "c" * 64, "machine": "ARM64", "versions": {}}}
+
+
+class CallerCloseJob(SimulatedWindowsJob):
+    """Record acquired identities, raw close returns, and native side effects."""
+
+    def __init__(self, effect):
+        super().__init__(prelaunch_refusal="conversion_job_launch_attributes_unavailable")
+        self.effect = effect
+        self.acquired = []
+        self.remaining = {}
+        self.released = []
+        self.close_calls = []
+        self.raw_returns = []
+
+    def acquire(self, handle, identity):
+        assert handle not in self.remaining
+        self.acquired.append(identity)
+        self.remaining[handle] = identity
+
+    def call(self, name, *_signature):
+        invoke = super().call(name, *_signature)
+
+        def observed(*args):
+            if name == "CreateProcessW":
+                try:
+                    return invoke(*args)
+                finally:
+                    info = args[-1]._obj
+                    if info.process:
+                        self.acquire(info.process, "process")
+                        self.acquire(info.thread, "thread")
+            result = invoke(*args)
+            if name == "CreateJobObjectW":
+                self.acquire(result, "primary")
+            elif name == "CreateIoCompletionPort":
+                self.acquire(result, "port")
+            elif name == "DuplicateHandle":
+                self.acquire(args[3]._obj.value, "reader")
+            return result
+        return observed
+
+    def close(self, handle):
+        self.close_calls.append(handle)
+        if self.remaining[handle] == "reader":
+            if self.effect == "before":
+                raise KeyboardInterrupt
+            if self.effect == "refusal":
+                self.raw_returns.append((handle, 0))
+                return 0
+        self.released.append(self.remaining.pop(handle))
+        self.raw_returns.append((handle, 1))
+        if handle == 13 and self.effect == "after":
+            self.acquire(handle, "reused")
+            raise KeyboardInterrupt
+        return 1
 
 
 class OwnedJobTests(unittest.TestCase):
@@ -1283,6 +1394,89 @@ class OwnedJobTests(unittest.TestCase):
         self.assertNotIn("CreateProcessW", job.log)
         self.assertNotIn("QueryInformationJobObject", job.log)
         self.assertNotIn("TerminateJobObject", job.log)
+
+    def check_caller_reader_close(self, effect, expected_release, *, startup_stop=False):
+        job = CallerCloseJob(effect)
+        readers, queued = [], []
+        reader_type = cv.JobAccountingReader
+
+        def reader(*args):
+            observed = reader_type(*args)
+            readers.append(observed)
+            return observed
+
+        def start_reader(target, daemon):
+            if startup_stop:
+                return SimpleNamespace(start=Mock(side_effect=KeyboardInterrupt))
+            return SimpleNamespace(start=lambda: queued.append(target))
+
+        with (patch.object(cv, "Thread", start_reader),
+              patch.object(cv, "JobAccountingReader", side_effect=reader),
+              self.assertRaises(cv.NoConversionLaunch) as raised):
+            job.run_job([Path(sys.executable)], Path.cwd(), .1, lambda row: row, is_writer=False)
+        self.assertEqual(len(queued), int(not startup_stop))
+        for enter in queued:
+            enter()
+        (reader,) = readers
+        stopped = startup_stop or effect in ("before", "after")
+        self.assertEqual(raised.exception.reason, "conversion_interrupted" if stopped else
+                         "conversion_job_launch_attributes_unavailable")
+        self.assertNotIn("CreateProcessW", job.log)
+        self.assertNotIn("QueryInformationJobObject", job.log)
+        self.assertFalse(reader.worker_owns_handle)
+        self.assertEqual(job.acquired, ["primary", "port", "reader"] + (["reused"] if effect == "after" else []))
+        self.assertCountEqual(job.released, ["primary", "port"] + (["reader"] if effect in ("success", "after") else []))
+        self.assertEqual(dict(job.raw_returns), {11: 1, 12: 1} |
+                         ({} if effect == "before" else {13: int(effect != "refusal")}))
+        self.assertEqual(job.remaining, {13: "reader"} if effect in ("refusal", "before") else
+                         {13: "reused"} if effect == "after" else {})
+        self.assertCountEqual(job.close_calls, [11, 12, 13])
+        facts = {"handle": 13, "released": expected_release}
+        self.assertEqual(getattr(reader, "caller_release", None), facts,
+                         (job.acquired, job.released, job.remaining, job.raw_returns, reader.handle.value))
+        self.assertEqual(getattr(raised.exception, "reader_release", None), facts)
+        self.assertEqual(reader.handle.value, None if expected_release else 13)
+        reader.close()
+        self.assertCountEqual(job.close_calls, [11, 12, 13])
+
+    def test_caller_reader_close_records_raw_success_before_forgetting_duplicate(self):
+        self.check_caller_reader_close("success", True)
+
+    def test_caller_reader_close_refusal_retains_unresolved_duplicate(self):
+        self.check_caller_reader_close("refusal", False)
+
+    def test_caller_reader_close_interrupted_before_native_effect_retains_unresolved_duplicate(self):
+        self.check_caller_reader_close("before", None)
+
+    def test_caller_reader_close_interrupted_after_effect_keeps_reused_handle_outside_cleanup(self):
+        self.check_caller_reader_close("after", None)
+
+    def test_caller_reader_cleanup_after_startup_stop_retains_identity_when_close_is_interrupted(self):
+        self.check_caller_reader_close("before", None, startup_stop=True)
+
+    def test_unclaimed_reader_after_process_creation_keeps_unresolved_close_evidence(self):
+        job = CallerCloseJob("refusal")
+        job.prelaunch_refusal = None
+        job.interrupt_creation = True
+        queued = []
+
+        def start_reader_or_terminator(target, daemon):
+            if not queued:
+                return SimpleNamespace(start=lambda: queued.append(target))
+            return threading.Thread(target=target, daemon=daemon)
+
+        with patch.object(cv, "Thread", start_reader_or_terminator):
+            result = job.run_job([Path(sys.executable)], Path.cwd(), .1, lambda row: row, is_writer=False)
+        (enter,) = queued
+        enter()
+        self.assertTrue(result["launched"] and result["interrupted"])
+        self.assertFalse(result["cleanup"])
+        self.assertEqual(job.remaining, {13: "reader"})
+        self.assertCountEqual(job.acquired, ["primary", "port", "reader", "process", "thread"])
+        self.assertCountEqual(job.released, ["primary", "port", "process", "thread"])
+        self.assertEqual(job.close_calls.count(13), 1)
+        self.assertIn((13, 0), job.raw_returns)
+        self.assertEqual(result.get("readerRelease"), {"handle": 13, "released": False})
 
     def test_reader_start_interruption_before_thread_creation_closes_duplicate_from_caller(self):
         job = SimulatedWindowsJob()
@@ -1703,6 +1897,59 @@ class InstalledVersionTests(unittest.TestCase):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_score_result_recovers_before_opening_the_exclusive_pending_leaf(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            score = Path(temporary) / "score"
+            journal = cv.Journal(score, {"phase": "score"})
+            target = score / "result.json"
+            pending = score / ".pending-result.json"
+            initialize = cv.ScoreLeaf.__init__
+            cuts = []
+
+            def interrupted_initialize(leaf, path, *args):
+                if path == pending and not cuts:
+                    cuts.append((len(list(score.glob("*-score-closed.json"))), target.exists(), pending.exists()))
+                    raise KeyboardInterrupt
+                initialize(leaf, path, *args)
+
+            with patch.object(cv.ScoreLeaf, "__init__", interrupted_initialize):
+                try:
+                    result = journal.finish("incomplete", "operator_stop")
+                except cv.Hold as error:
+                    self.fail((error.reason, cuts, target.exists(), pending.exists()))
+            self.assertEqual(cuts, [(1, False, False)])
+            self.assertEqual(cv.read_json(target), result)
+            self.assertEqual(len(cv.event_facts(cv.check_journal(score, result), "score-closed")), 1)
+            self.assertFalse(pending.exists())
+
+    def test_score_result_recovers_the_same_verified_publication_after_interruption(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            score = Path(temporary) / "score"
+            journal = cv.Journal(score, {"phase": "score"})
+            target = score / "result.json"
+            pending = score / ".pending-result.json"
+            verify = cv.ScoreLeaf.confirm_publication
+            cuts = []
+
+            def interrupt_confirmed_publication(leaf, path):
+                verify(leaf, path)
+                if path == target and not cuts and pending.exists():
+                    saved = cv.read_json(target)
+                    terminals = cv.event_facts(cv.check_journal(score, saved), "score-closed")
+                    cuts.append((target.stat().st_ino, target.read_bytes(), len(terminals)))
+                    raise KeyboardInterrupt
+
+            with patch.object(cv.ScoreLeaf, "confirm_publication", interrupt_confirmed_publication):
+                try:
+                    result = journal.finish("incomplete", "operator_stop")
+                except cv.Hold as error:
+                    self.fail((error.reason, cv.read_json(target)["reason"], cuts[0][2], pending.exists()))
+            self.assertEqual(cuts, [(target.stat().st_ino, target.read_bytes(), 1)])
+            self.assertEqual(cv.read_json(target), result)
+            self.assertEqual(len(cv.event_facts(cv.check_journal(score, result), "score-closed")), 1)
+            self.assertFalse(pending.exists())
+
+
     def test_same_name_bytes_refused_under_original_identity(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root).resolve() / cv.FILENAME
