@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCampaignReviewedMaterial, type MaterialRequest, type MaterialReview, type MaterialService } from './campaign-reviewed-material';
-import type { CvDraftService } from './campaign-cv-draft';
+import type { CvDraftService, DraftView, Result } from './campaign-cv-draft';
 import { draftContext, draftFixture } from './campaign-cv-draft.test-fixture';
 import type { PacketContext } from './campaign-document-packet';
 import type { Fact } from './local-profile-facts';
@@ -514,9 +514,9 @@ describe('document review history from the goal detail', () => {
 describe('delayed CV entry keeps later local interaction', () => {
   async function prepare(entry: 'open' | 'takeover') {
     const draft = draftFixture();
-    let complete!: () => void;
-    const pending = new Promise<{ ok: true; value: typeof draft }>(resolve => {
-      complete = () => resolve({ ok: true, value: draft });
+    let complete!: (result?: Result<DraftView>) => void;
+    const pending = new Promise<Result<DraftView>>(resolve => {
+      complete = (result = { ok: true, value: draft }) => resolve(result);
     });
     const read = vi.fn<CvDraftService['read']>().mockImplementation((_scope, draftId) =>
       draftId ? pending : Promise.resolve({ ok: true, value: entry === 'open' ? draft : null }));
@@ -529,6 +529,53 @@ describe('delayed CV entry keeps later local interaction', () => {
     app.control<HTMLButtonElement>(`open-${draft.root.operationId}`).click(); await flush();
     return { app, draft, read, takeover, complete, initiator: app.control<HTMLButtonElement>(entry === 'open' ? 'open-cv-draft' : 'take-over-cv') };
   }
+
+  it.each([
+    ['open', 'available', 'still owned'], ['takeover', 'available', 'still owned'],
+    ['open', 'unavailable', 'still owned'], ['takeover', 'unavailable', 'still owned'],
+    ['open', 'available', 'later scroll'], ['takeover', 'available', 'later scroll'],
+    ['open', 'unavailable', 'later scroll'], ['takeover', 'unavailable', 'later scroll'],
+  ] as const)('settles delayed CV %s when %s and %s', async (entry, outcome, intent) => {
+    const { app, draft, read, takeover, complete, initiator } = await prepare(entry);
+    const doc = app.root.ownerDocument, scroll = doc.scrollingElement ?? doc.documentElement;
+    const initialTop = scroll.scrollTop;
+    try {
+      initiator.focus(); initiator.click();
+      expect(initiator.getAttribute('aria-disabled')).toBe('true');
+      if (intent === 'later scroll') scroll.scrollTop = initialTop + 211;
+      if (outcome === 'unavailable') complete({ ok: false, reason: 'unavailable' });
+      else complete();
+      await flush();
+
+      const heading = app.root.querySelector('h1');
+      if (intent === 'later scroll') {
+        expect(heading?.textContent).toBe('Prepare a document');
+        expect(doc.activeElement).toBe(initiator);
+        expect(scroll.scrollTop).toBe(initialTop + 211);
+        if (outcome === 'available') {
+          read.mockResolvedValueOnce({ ok: true, value: draft });
+          const reopen = app.control<HTMLButtonElement>('open-cv-draft');
+          expect(reopen.getAttribute('aria-disabled')).not.toBe('true');
+          reopen.focus(); reopen.click(); await flush();
+          expect(doc.activeElement).toBe(app.root.querySelector('[data-cv-focus="heading"]'));
+          expect(read).toHaveBeenLastCalledWith(draftContext, draft.binding.draftId);
+        } else {
+          expect(initiator.getAttribute('aria-disabled')).not.toBe('true');
+        }
+      } else if (outcome === 'available') {
+        expect(heading?.textContent).toBe('Campaign CV draft');
+        expect(doc.activeElement).toBe(heading);
+      } else {
+        expect(heading?.textContent).toBe('Prepare a document');
+        expect(app.root.textContent).toContain('The CV draft could not be opened.');
+      }
+      if (entry === 'takeover') expect(takeover).toHaveBeenCalledExactlyOnceWith(draftContext, draft.root);
+      expect(app.service.save).not.toHaveBeenCalled();
+    } finally {
+      scroll.scrollTop = initialTop;
+      app.view.dispose();
+    }
+  });
 
   it.each(['open', 'takeover'] as const)('keeps a later text range when the delayed %s settles', async entry => {
     const { app, draft, read, complete, initiator } = await prepare(entry);

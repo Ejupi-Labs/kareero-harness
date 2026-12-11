@@ -260,6 +260,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     const initialFocus = doc.activeElement;
     const laterTextInteraction = textInteraction?.checkpoint();
     draftBusy = true; draftEntry(root);
+    const scroll = captureDocumentScroll(doc);
     const result = selectedReview ? await drafts.takeover(context, selectedReview.operation)
       : await drafts.read(context, existing?.binding.draftId);
     if (disposed || ticket !== draftTicket || host !== root || !root.isConnected) return;
@@ -267,27 +268,26 @@ export function createCampaignReviewedMaterial(options: Options) {
       await options.checkDraftEntry().catch(() => false);
     if (disposed || ticket !== draftTicket || host !== root || !root.isConnected) return;
     draftBusy = false;
-    const ownsView = doc.hasFocus() && doc.activeElement === initialFocus && !laterTextInteraction?.() &&
+    const ownsView = doc.hasFocus() && doc.activeElement === initialFocus && scroll.unchanged() && !laterTextInteraction?.() &&
       requestedView === viewIntent &&
       (!selectedReview || review !== null && exactOperation(review.operation, selectedReview.operation));
-    if (!current) {
-      if (ownsView) {
-        say('This saved Panta vacancy has changed or cannot be checked. Return to the shortlist or open Document review history.');
-        render();
-      } else draftEntry(root);
-      return;
-    }
-    if (!result.ok || !result.value || !validDraftView(result.value, context, draftReviewIsValid, existing?.binding) ||
+    const laterScroll = ownsView ? undefined : captureDocumentScroll(doc);
+    if (!current || !result.ok || !result.value || !validDraftView(result.value, context, draftReviewIsValid, existing?.binding) ||
         (selectedReview && !exactOperation(result.value.root, selectedReview.operation))) {
       if (ownsView) {
-        say('The CV draft could not be opened. Check the saved draft or review its current sources.');
+        say(current ? 'The CV draft could not be opened. Check the saved draft or review its current sources.'
+          : 'This saved Panta vacancy has changed or cannot be checked. Return to the shortlist or open Document review history.');
         render();
-      } else draftEntry(root);
+      } else {
+        draftEntry(root);
+        laterScroll?.restore();
+      }
       return;
     }
     if (!ownsView) {
       savedDraft ??= result.value;
       draftEntry(root);
+      laterScroll?.restore();
       return;
     }
     const ownsFocus = initialFocus instanceof HTMLElement && root.contains(initialFocus) &&
