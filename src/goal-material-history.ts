@@ -53,20 +53,22 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       // This submit owns the next validation and focus even if an earlier read is waiting.
       reviewRead++;
       reviewMessage.textContent = 'Enter a valid review ID.';
-      idField.focus();
+      if (doc.hasFocus() && section.parentElement === host && doc.activeElement === trigger) idField.focus();
     }
   };
   const section = doc.createElement('section');
   section.append(heading, exit, lookup, catalogMessage, list, more, refresh, reviewMessage, detail);
   host.replaceChildren(section);
-  heading.focus();
+  const currentHost = () => !disposed && host.isConnected && section.parentElement === host;
+  const activeElement = () => currentHost() && doc.hasFocus() ? doc.activeElement : null;
+  if (activeElement()) heading.focus();
 
   async function loadPage(before: string | null) {
     const current = ++catalogRead;
     more.setAttribute('aria-disabled', 'true');
     catalogMessage.textContent = 'Reading document reviews…';
     const result = await readMaterialPage(call, goalId, before);
-    if (disposed || current !== catalogRead) return;
+    if (!currentHost() || current !== catalogRead) return;
     more.removeAttribute('aria-disabled');
     if (result.outcome === 'available') {
       const { reviews, nextBefore } = result.value;
@@ -75,8 +77,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           && reviews.every(row => validHistoricalMaterial(row, goalId))
           && (!before || ids.every(id => !rows.has(id)))
           && (nextBefore === null || (isGoalId(nextBefore) && reviews.length === 20 && ids.at(-1) === nextBefore))) {
-        const focusedReview = before === null && doc.activeElement instanceof HTMLElement && list.contains(doc.activeElement)
-          ? doc.activeElement.dataset.reviewId : undefined;
+        const focused = activeElement();
+        const focusedReview = before === null && focused instanceof HTMLElement && list.contains(focused)
+          ? focused.dataset.reviewId : undefined;
         if (before === null) { rows.clear(); list.replaceChildren(); }
         for (const row of reviews) {
           rows.set(row.operation.operationId, row);
@@ -88,7 +91,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           control.dataset.reviewId = id;
           item.append(control); list.append(item);
         }
-        const moreHadFocus = doc.activeElement === more;
+        const moreHadFocus = focused === more;
         cursor = nextBefore;
         more.hidden = cursor === null;
         catalogMessage.textContent = rows.size ? `${rows.size} document reviews shown.` : 'No document reviews have been recorded for this goal.';
@@ -109,7 +112,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     requestedLookup = lookup;
     reviewMessage.textContent = 'Reading the recorded review…';
     const result = await readMaterialPage(call, goalId, null, id);
-    if (disposed || current !== reviewRead || (lookup !== undefined && (lookup !== lookupVersion || idField.value.trim() !== id))) return;
+    if (!currentHost() || current !== reviewRead || (lookup !== undefined && (lookup !== lookupVersion || idField.value.trim() !== id))) return;
     requestedLookup = undefined;
     const page = result.outcome === 'available' ? result.value : null;
     const found = page?.nextBefore === null && page.reviews.length === 1 ? page.reviews[0] : null;
@@ -118,7 +121,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       reviewMessage.textContent = 'This recorded review could not be confirmed.';
       return;
     }
-    const focus = doc.activeElement;
+    const focus = activeElement();
     const ownsFocus = focus === trigger || (!!trigger.dataset.reviewId && focus instanceof HTMLElement
       && list.contains(focus) && focus.dataset.reviewId === trigger.dataset.reviewId);
     if (displayed && sameValue(displayed.review, found)) {
@@ -156,7 +159,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     let generation = 0, paging = false;
     let cursor: string | null = null;
     let binding: DraftBinding | undefined;
-    const active = (expected: number) => !disposed && current === displayedReview && expected === generation;
+    const active = (expected: number) => currentHost() && current === displayedReview && expected === generation;
     const recover = button('Recover CV save', () => {
       generation++;
       paging = false;
@@ -219,7 +222,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           : 'Retained CV saves could not be read. Try Recover CV save again.';
         return;
       }
-      const ownsFocus = doc.activeElement === trigger;
+      const ownsFocus = activeElement() === trigger;
       if (before) trigger.remove();
       else panel.append(heading);
       let first: HTMLButtonElement | undefined;

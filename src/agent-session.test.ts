@@ -108,7 +108,8 @@ function edit(root: HTMLElement, id: string, value: string) {
 }
 
 describe('goal agent session through the normal desktop shell', () => {
-  it('opens a campaign packet only from the correlated adoption for the current goal', async () => {
+  it.each(['active re-entry', 'blur before reply', 'reply queued before blur', 'take over while inactive'] as const)(
+    'opens the correlated Agent packet and scoped CV draft with %s', async sequence => {
     const candidate = { campaignId: requestId, assessmentId: applicationId, candidateDigest: 'a'.repeat(64),
       title: 'Bread production', organization: 'Example bakery',
       officialIdentity: { authority: 'greenhouse', tenant: 'example-bakery', postingId: '42' } };
@@ -119,6 +120,8 @@ describe('goal agent session through the normal desktop shell', () => {
     const draftScope = { campaignId: candidate.campaignId, assessmentId: candidate.assessmentId, selection };
     const rootDraft = draftFixture(draftScope, candidate.officialIdentity);
     const retained = draftFixture(draftScope, candidate.officialIdentity, 2, [...rootDraft.head.order].reverse(), rootDraft.head);
+    const takeOver = sequence === 'take over while inactive';
+    let finishDraft!: (value: typeof retained) => void;
     const file = { fileVersionId: operationId, filename: 'original.pdf', format: 'pdf', interpretation: 'document',
       byteLength: 18, contentDigest: 'c'.repeat(64), parentVersionId: null };
     let responseGoal = laterId;
@@ -126,10 +129,18 @@ describe('goal agent session through the normal desktop shell', () => {
     const call = vi.fn<Call>(async (name, args) => {
       if (name === 'list_career_documents') return { documents: [file], nextBefore: null };
       if (name === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
-      if (name === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (name === 'list_campaign_materials') return { reviews: takeOver ? [rootDraft.review] : [], nextBefore: null };
+      if (name === 'present_campaign_material') return rootDraft.review;
+      if (name === 'take_over_campaign_cv_draft') {
+        expect(args).toEqual({ input: { context: draftScope, review: rootDraft.root } });
+        return new Promise(resolve => { finishDraft = resolve; });
+      }
       if (name === 'list_profile_facts') return { facts: retained.review.draft.facts };
       if (name === 'read_campaign_cv_draft') {
-        expect((args?.input as { context: unknown }).context).toEqual(draftScope); return retained;
+        const input = args?.input as { context: unknown; draftId?: string };
+        expect(input.context).toEqual(draftScope);
+        if (input.draftId) return new Promise(resolve => { finishDraft = resolve; });
+        return takeOver ? null : retained;
       }
       if (name === 'review_campaign_document_packet') return null;
       if (name !== 'manage_goal_packet_candidate') throw new Error('Unexpected native call');
@@ -166,10 +177,23 @@ describe('goal agent session through the normal desktop shell', () => {
     await flush();
     expect(document.activeElement?.textContent).toBe('Prepare documents');
     view.root.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await flush();
-    view.button('Open saved CV draft').click(); await flush();
+    if (takeOver) { view.button('Open').click(); await flush(); }
+    const entry = view.button(takeOver ? 'Take over editing' : 'Open saved CV draft');
+    entry.focus(); entry.click();
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    const active = vi.spyOn(document, 'hasFocus');
+    if (sequence !== 'active re-entry' && sequence !== 'reply queued before blur') active.mockReturnValue(false);
+    finishDraft(retained);
+    if (sequence === 'reply queued before blur') active.mockReturnValue(false);
+    await flush();
+    if (sequence === 'active re-entry') expect(document.activeElement).toBe(view.root.querySelector('[data-cv-focus="heading"]'));
+    else expect(focus).not.toHaveBeenCalled();
+    active.mockRestore(); focus.mockRestore();
     expect(view.root.textContent).toContain('Revision 2 · Local editor');
     expect(view.root.querySelector('.campaign-cv-sections li')?.textContent).toContain('Loaded the van.');
-    expect(call).toHaveBeenLastCalledWith('read_campaign_cv_draft', { input: { context: draftScope, draftId: retained.binding.draftId } });
+    if (!takeOver) expect(call).toHaveBeenLastCalledWith('read_campaign_cv_draft', {
+      input: { context: draftScope, draftId: retained.binding.draftId },
+    });
     view.button('Back to document preparation').click(); await flush();
     view.button('Back to packet').click(); await flush();
     view.root.querySelector<HTMLInputElement>('[data-packet-focus^="doc-"]')!.click();

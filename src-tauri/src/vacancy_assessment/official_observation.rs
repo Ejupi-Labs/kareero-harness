@@ -405,7 +405,11 @@ impl OfficialObservation {
                 || self.organization != other.organization
                 || self.location != other.location
                 || self.transport != other.transport
-                || self.application_email != other.application_email)
+                || match (&self.application_email, &other.application_email) {
+                    (Some(left), Some(right)) => !left.same_instruction(right),
+                    (None, None) => false,
+                    _ => true,
+                })
     }
 
     pub(crate) fn application_email_digest(&self) -> Option<String> {

@@ -117,6 +117,52 @@ describe('reviewed campaign material', () => {
     app.view.dispose();
   });
 
+  it.each([
+    ['open', 'blur before reply'], ['open', 'reply queued before blur'], ['open', 'active re-entry'],
+    ['takeover', 'blur before reply'], ['takeover', 'reply queued before blur'], ['takeover', 'active re-entry'],
+  ] as const)('settles exact CV %s with %s and only active action focus', async (entry, sequence) => {
+    const draft = draftFixture();
+    let resolve!: (result: Awaited<ReturnType<CvDraftService['read']>>) => void;
+    const pending = new Promise<Awaited<ReturnType<CvDraftService['read']>>>(complete => { resolve = complete; });
+    const read = vi.fn<CvDraftService['read']>().mockResolvedValue({ ok: true, value: entry === 'open' ? draft : null });
+    if (entry === 'open') read.mockImplementation((_scope, draftId) =>
+      draftId ? pending : Promise.resolve({ ok: true, value: draft }));
+    const takeover = vi.fn<CvDraftService['takeover']>().mockImplementation(async () => {
+      const result = await pending;
+      if (!result.ok || !result.value) return { ok: false, reason: 'unavailable' };
+      return { ok: true, value: result.value };
+    });
+    const app = setup(draftContext, { cvDrafts: { ...draftService(read), takeover } });
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: draft.review.draft.facts });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [draft.review], nextBefore: null } });
+    vi.mocked(app.service.present).mockResolvedValue({ outcome: 'available', value: draft.review });
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    if (entry === 'takeover') {
+      app.control<HTMLButtonElement>(`open-${draft.root.operationId}`).click();
+      await flush();
+    }
+    const key = entry === 'open' ? 'open-cv-draft' : 'take-over-cv';
+    const action = app.control<HTMLButtonElement>(key);
+    action.focus(); action.click();
+    const focused = vi.spyOn(HTMLElement.prototype, 'focus');
+    const active = vi.spyOn(document, 'hasFocus');
+    if (sequence === 'blur before reply') active.mockReturnValue(false);
+    if (sequence === 'active re-entry') {
+      active.mockReturnValue(false);
+      active.mockRestore();
+    }
+    resolve({ ok: true, value: draft });
+    if (sequence === 'reply queued before blur') active.mockReturnValue(false);
+    await flush();
+    const heading = app.root.querySelector('h1');
+    expect(heading?.textContent).toBe('Campaign CV draft');
+    if (sequence === 'active re-entry') expect(document.activeElement).toBe(heading);
+    else expect(focused).not.toHaveBeenCalled();
+    if (entry === 'takeover') expect(takeover).toHaveBeenCalledExactlyOnceWith(draftContext, draft.root);
+    expect(app.service.save).not.toHaveBeenCalled();
+    active.mockRestore(); focused.mockRestore(); app.view.dispose();
+  });
+
   it.each([false, true])('retains the parent letter receipt across CV entry (letter first = %s)', async letterFirst => {
     vi.useFakeTimers();
     const draft = draftFixture(), announce = vi.fn();

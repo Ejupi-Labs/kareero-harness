@@ -110,7 +110,8 @@ export function createCampaignReviewedMaterial(options: Options) {
   const ready = () => sourcesAvailable && !loading && !busy && !checking && !pending && !awaitingReview && validLanguage(language) && (selected.size > 0 || !!narrative) && (!narrative || (text(narrative.excerpt, 2400) && narrativePage.includes(narrative.excerpt))) && [...selected].every(([id, choice]) => { const fact = facts.find(f => f.id === id); return !!fact && fact.revision === choice.revision && choice.wording === fact.contribution && text(choice.wording, 2000); });
   function render(focus?: string, force = false) {
     if (!host || disposed || draftEditor) return; const root = host, doc = root.ownerDocument;
-    const active = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null;
+    const activeDocument = root.isConnected && doc.hasFocus();
+    const active = activeDocument && doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null;
     const old = active?.dataset.materialFocus;
     const caret = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement && active.type === 'text' ? { start: active.selectionStart, end: active.selectionEnd } : null;
     const button = (label: string, key: string, action: () => void, disabled = false) => { const node = doc.createElement('button'); node.type = 'button'; node.className = 'button button-secondary'; node.textContent = label; node.dataset.materialFocus = key; if (disabled) node.setAttribute('aria-disabled', 'true'); node.onclick = () => { if (!disabled) action(); }; return node; };
@@ -166,7 +167,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (reviewCursor) history.append(button('Load more saved drafts', 'more-reviews', () => void moreReviews(), busy || checking || !!pending || loading));
     history.append(button('Refresh saved drafts', 'refresh', () => void load(), busy || checking || !!pending || loading));
     section.append(history); root.append(section);
-    const target = old || force ? focus ?? old : undefined; if (target) { const node = Array.from(root.querySelectorAll<HTMLElement>('[data-material-focus]')).find(el => el.dataset.materialFocus === target); node?.focus(); if ((node instanceof HTMLTextAreaElement || node instanceof HTMLInputElement && node.type === 'text') && caret && target === old) node.setSelectionRange(caret.start, caret.end); }
+    const target = activeDocument && (old || force) ? focus ?? old : undefined; if (target) { const node = Array.from(root.querySelectorAll<HTMLElement>('[data-material-focus]')).find(el => el.dataset.materialFocus === target); node?.focus(); if ((node instanceof HTMLTextAreaElement || node instanceof HTMLInputElement && node.type === 'text') && caret && target === old) node.setSelectionRange(caret.start, caret.end); }
   }
   async function probeDraft(explicit = false) {
     const drafts = options.cvDrafts;
@@ -182,7 +183,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (explicit) say(draftReadUnavailable ? 'The saved CV draft is unavailable. Try checking again.'
       : savedDraft ? 'The saved CV draft is available.' : 'There is no saved CV draft for this selection.');
     const origin = host?.ownerDocument.activeElement as HTMLElement | null;
-    const focused = explicit && origin?.dataset.materialFocus === 'read-cv-draft' && host?.contains(origin);
+    const focused = explicit && host?.ownerDocument.hasFocus() && origin?.dataset.materialFocus === 'read-cv-draft' && host.contains(origin);
     render(focused && !draftReadUnavailable ? savedDraft ? 'open-cv-draft' : 'heading' : undefined);
   }
 
@@ -190,6 +191,11 @@ export function createCampaignReviewedMaterial(options: Options) {
     const drafts = options.cvDrafts, root = host;
     if (!drafts || !root || disposed || draftEditor || draftBusy || busy || checking) return;
     const ticket = ++draftTicket, existing = savedDraft;
+    const doc = root.ownerDocument;
+    const action = selectedReview ? 'take-over-cv' : 'open-cv-draft';
+    const ownsAction = () => doc.hasFocus() && doc.activeElement instanceof HTMLElement &&
+      root.contains(doc.activeElement) && doc.activeElement.dataset.materialFocus === action;
+    const startedWithFocus = ownsAction();
     draftBusy = true; render();
     const result = selectedReview ? await drafts.takeover(context, selectedReview.operation)
       : await drafts.read(context, existing?.binding.draftId);
@@ -200,8 +206,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       say('The CV draft could not be opened. Check the saved draft or review its current sources.');
       render(); return;
     }
-    const active = root.ownerDocument.activeElement;
-    const ownsFocus = !active || active === root.ownerDocument.body || root.contains(active);
+    const ownsFocus = startedWithFocus && ownsAction();
     savedDraft = result.value;
     draftEditor = mountCampaignCvDraft(root, {
       initial: savedDraft, focusOnMount: ownsFocus, service: drafts, makeId: options.makeId ?? newGoalId,

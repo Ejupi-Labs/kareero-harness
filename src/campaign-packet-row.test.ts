@@ -29,13 +29,16 @@ const button = (el: HTMLElement, label: string) => { const b = controls(el, labe
 const wait = () => new Promise(resolve => setTimeout(resolve, 0));
 afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
 
-it('opens the selected one of two equal titles from the saved goal and rechecks its current packet after reopening', async () => {
+it.each(['active re-entry', 'blur before reply', 'reply queued before blur', 'take over while inactive'] as const)(
+  'opens the selected shortlist draft with %s and rechecks the same current packet', async sequence => {
   const candidateActions: unknown[] = [];
   let lookup: unknown = { ...selected, goalId: id(7) };
   const selection = { goalId: row.goalId, vacancyId: '4'.repeat(64), revision: 'b'.repeat(64), postingIndex: null };
   const draftScope = { campaignId: row.campaignId, assessmentId: row.assessmentId, selection };
   const rootDraft = draftFixture(draftScope, publication);
   const retained = draftFixture(draftScope, publication, 2, [...rootDraft.head.order].reverse(), rootDraft.head);
+  const takeOver = sequence === 'take over while inactive';
+  let finishDraft!: (value: typeof retained) => void;
   const readDraftIds: (string | undefined)[] = [];
   const operation = { packetVersionId: id(12), reviewDigest: 'f'.repeat(64) };
   const observation = { verificationId: id(9), responseSha256: 'c'.repeat(64), contentSha256: 'd'.repeat(64), textSha256: 'e'.repeat(64) };
@@ -50,11 +53,18 @@ it('opens the selected one of two equal titles from the saved goal and rechecks 
     if (name === 'list_campaign_document_packets') return { packets: [saved], nextBefore: null };
     if (name === 'present_campaign_document_packet') { expect(args).toEqual({ input: { operation } }); return saved; }
     if (name === 'list_career_documents') return { documents: [], nextBefore: null };
-    if (name === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+    if (name === 'list_campaign_materials') return { reviews: takeOver ? [rootDraft.review] : [], nextBefore: null };
+    if (name === 'present_campaign_material') return rootDraft.review;
+    if (name === 'take_over_campaign_cv_draft') {
+      expect(args).toEqual({ input: { context: draftScope, review: rootDraft.root } });
+      return new Promise(resolve => { finishDraft = resolve; });
+    }
     if (name === 'list_profile_facts') return { facts: retained.review.draft.facts };
     if (name === 'read_campaign_cv_draft') {
       const input = args?.input as { context: typeof draftScope; draftId?: string };
-      expect(input.context).toEqual(draftScope); readDraftIds.push(input.draftId); return retained;
+      expect(input.context).toEqual(draftScope); readDraftIds.push(input.draftId);
+      if (input.draftId) return new Promise(resolve => { finishDraft = resolve; });
+      return takeOver ? null : retained;
     }
     expect(name).toBe('manage_goal_packet_candidate');
     const input = args?.input as Record<string, unknown>;
@@ -91,7 +101,18 @@ it('opens the selected one of two equal titles from the saved goal and rechecks 
     button(el, 'Review documents for this vacancy').click(); await wait();
     expect(el.querySelector('[data-packet-focus="heading"]')?.textContent).toBe('Prepare documents');
     el.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await wait();
-    button(el, 'Open saved CV draft').click(); await wait();
+    if (takeOver) { button(el, 'Open').click(); await wait(); }
+    const entry = button(el, takeOver ? 'Take over editing' : 'Open saved CV draft');
+    entry.focus(); entry.click();
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    const active = vi.spyOn(document, 'hasFocus');
+    if (sequence !== 'active re-entry' && sequence !== 'reply queued before blur') active.mockReturnValue(false);
+    finishDraft(retained);
+    if (sequence === 'reply queued before blur') active.mockReturnValue(false);
+    await wait();
+    if (sequence === 'active re-entry') expect(document.activeElement).toBe(el.querySelector('[data-cv-focus="heading"]'));
+    else expect(focus).not.toHaveBeenCalled();
+    active.mockRestore(); focus.mockRestore();
     expect(el.textContent).toContain('Revision 2 · Local editor');
     expect(el.querySelector('.campaign-cv-sections li')?.textContent).toContain('Loaded the van.');
     button(el, 'Back to document preparation').click(); await wait();
@@ -109,7 +130,7 @@ it('opens the selected one of two equal titles from the saved goal and rechecks 
     app.dispose();
   }
   expect(candidateActions).toEqual(['get', 'get', 'adopt', 'get', 'adopt']);
-  expect(readDraftIds.filter(Boolean)).toEqual([retained.binding.draftId, retained.binding.draftId]);
+  expect(readDraftIds.filter(Boolean)).toEqual(takeOver ? [] : [retained.binding.draftId, retained.binding.draftId]);
 });
 
 it('offers preparation only for the scoped eligible occurrence row and restores its focus', async () => {

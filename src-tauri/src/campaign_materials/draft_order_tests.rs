@@ -1387,6 +1387,12 @@ fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_dra
             "same-time-missing-mirror-digest",
             "changed-mirror-posting",
             "changed-embedded-posting",
+            "both-posting-projections-missing",
+            "pending-with-scalar-observation",
+            "missing-status-with-array-posting",
+            "mirrored-url-targets-different-posting",
+            "completed-observation-in-claimed-attempt",
+            "completed-observation-in-unavailable-attempt",
             "same-id-from-another-attempt",
             "mixed-valid-and-malformed",
         ] {
@@ -1398,7 +1404,18 @@ fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_dra
                 unreachable!()
             };
             let reviews = Reviews::default();
-            let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let initial = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let historical = export(&initial);
+            present_file(&reviews, root, historical.clone()).unwrap();
+            save_file(&reviews, root, historical.clone()).unwrap();
+            let original_file = encode(&check_file(root, historical.clone()).unwrap()).unwrap();
+            let advance = stage(
+                root,
+                request(&initial, initial.head.order.iter().rev().cloned().collect()),
+            )
+            .unwrap();
+            settle(root, &advance).unwrap();
+            let view = reopen(root, &initial);
             let closed = stage(root, request(&view, view.head.order.clone())).unwrap();
             let settled = settle(root, &closed).unwrap();
             let pending = [
@@ -1412,7 +1429,15 @@ fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_dra
             let input = export(&view);
             present_file(&reviews, root, input.clone()).unwrap();
             draft_order_fixture::retain_newer_observation(root, campaign, false);
-            if case == "mixed-valid-and-malformed" {
+            if case == "completed-observation-in-claimed-attempt" {
+                draft_order_fixture::set_newest_campaign_attempt_status(root, campaign, "claimed");
+            } else if case == "completed-observation-in-unavailable-attempt" {
+                draft_order_fixture::set_newest_campaign_attempt_status(
+                    root,
+                    campaign,
+                    "unavailable",
+                );
+            } else if case == "mixed-valid-and-malformed" {
                 draft_order_fixture::retain_newer_observation(root, campaign, false);
                 draft_order_fixture::edit_newest_campaign_publication(root, campaign, |row| {
                     let time = row["observation"]["observedAt"].as_i64().unwrap() - 3;
@@ -1479,6 +1504,26 @@ fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_dra
                         "changed-embedded-posting" => {
                             row["observation"]["identity"]["postingId"] = "43".into()
                         }
+                        "both-posting-projections-missing" => {
+                            row.as_object_mut().unwrap().remove("posting");
+                            row.as_object_mut().unwrap().remove("observation");
+                        }
+                        "pending-with-scalar-observation" => {
+                            row["state"] = "pending".into();
+                            row["posting"] = serde_json::Value::Null;
+                            row["observation"] = 42.into();
+                        }
+                        "missing-status-with-array-posting" => {
+                            row.as_object_mut().unwrap().remove("state");
+                            row["posting"] = serde_json::json!([]);
+                            row["observation"] = serde_json::Value::Null;
+                        }
+                        "mirrored-url-targets-different-posting" => {
+                            let wrong =
+                                "https://boards-api.greenhouse.io/v1/boards/synthetic/jobs/43";
+                            row["posting"]["apiUrl"] = wrong.into();
+                            row["observation"]["apiUrl"] = wrong.into();
+                        }
                         "same-id-from-another-attempt" => {
                             let id = view.binding.scope.publication.verification_id.to_string();
                             row["id"] = id.clone().into();
@@ -1489,7 +1534,15 @@ fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_dra
                 });
             }
             eprintln!("checking campaign publication variant {case}");
+            assert_eq!(
+                encode(&check_file(root, input.clone()).unwrap().document).unwrap(),
+                "null"
+            );
             assert_unavailable_competitor_at_every_write(root, &reviews, &pending, input);
+            assert_eq!(
+                encode(&check_file(root, historical).unwrap()).unwrap(),
+                original_file
+            );
             assert_eq!(observe(root, &closed, None).save.unwrap(), settled);
             assert_eq!(settle(root, &closed).unwrap(), settled);
         }
@@ -1501,6 +1554,10 @@ fn matching_panta_candidates_require_consistent_posting_recency_and_frozen_intak
     tauri::async_runtime::block_on(async {
         for case in [
             "missing-kind-with-frozen-intake",
+            "missing-kind-and-receipt-identities",
+            "both-posting-projections-missing",
+            "pending-with-scalar-observation",
+            "missing-status-with-array-observation",
             "equal-time-conflicting-content",
             "equal-time-conflicting-projected-text",
             "status-and-digest-missing",
@@ -1526,7 +1583,18 @@ fn matching_panta_candidates_require_consistent_posting_recency_and_frozen_intak
                 unreachable!()
             };
             let reviews = Reviews::default();
-            let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let initial = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let historical = export(&initial);
+            present_file(&reviews, root, historical.clone()).unwrap();
+            save_file(&reviews, root, historical.clone()).unwrap();
+            let original_file = encode(&check_file(root, historical.clone()).unwrap()).unwrap();
+            let advance = stage(
+                root,
+                request(&initial, initial.head.order.iter().rev().cloned().collect()),
+            )
+            .unwrap();
+            settle(root, &advance).unwrap();
+            let view = reopen(root, &initial);
             let closed = stage(root, request(&view, view.head.order.clone())).unwrap();
             let settled = settle(root, &closed).unwrap();
             let pending = [
@@ -1562,6 +1630,31 @@ fn matching_panta_candidates_require_consistent_posting_recency_and_frozen_intak
                 match case {
                     "missing-kind-with-frozen-intake" => {
                         row.as_object_mut().unwrap().remove("kind");
+                    }
+                    "missing-kind-and-receipt-identities" => {
+                        row.as_object_mut().unwrap().remove("kind");
+                        row.as_object_mut().unwrap().remove("verificationId");
+                        row["observation"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("verificationId");
+                    }
+                    "both-posting-projections-missing" => {
+                        for key in ["authority", "tenant", "postingId"] {
+                            row.as_object_mut().unwrap().remove(key);
+                        }
+                        row["observation"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("identity");
+                    }
+                    "pending-with-scalar-observation" => {
+                        row["status"] = "pending".into();
+                        row["observation"] = 42.into();
+                    }
+                    "missing-status-with-array-observation" => {
+                        row.as_object_mut().unwrap().remove("status");
+                        row["observation"] = serde_json::json!([]);
                     }
                     "equal-time-conflicting-content" => {
                         row["observation"]["contentSha256"] = "e".repeat(64).into();
@@ -1617,7 +1710,15 @@ fn matching_panta_candidates_require_consistent_posting_recency_and_frozen_intak
                 }
             });
             eprintln!("checking Panta publication variant {case}");
+            assert_eq!(
+                encode(&check_file(root, input.clone()).unwrap().document).unwrap(),
+                "null"
+            );
             assert_unavailable_competitor_at_every_write(root, &reviews, &pending, input);
+            assert_eq!(
+                encode(&check_file(root, historical).unwrap()).unwrap(),
+                original_file
+            );
             assert_eq!(observe(root, &closed, None).save.unwrap(), settled);
             assert_eq!(settle(root, &closed).unwrap(), settled);
         }
@@ -1631,8 +1732,9 @@ fn equivalent_verified_and_unfinished_publications_leave_draft_current() {
             let directory = tempfile::tempdir().unwrap();
             let root = directory.path();
             let goal = goal(root);
+            let content = "<h2>Requirements</h2><p>No requirements.</p><h2>How to apply</h2><p>To apply, send your CV to hiring@example.invalid.</p>";
             let adoption = if panta {
-                draft_order_fixture::retained_panta(root, goal).await
+                draft_order_fixture::retained_panta_with_content(root, goal, content).await
             } else {
                 draft_order_fixture::current_campaign(root, goal, "42").await
             };
@@ -1654,7 +1756,11 @@ fn equivalent_verified_and_unfinished_publications_leave_draft_current() {
                     draft_order_fixture::edit_newest_campaign_publication(root, campaign, |row| {
                         row["posting"]["observedAt"] = publication.observed_at.into();
                         row["observation"]["observedAt"] = publication.observed_at.into();
+                        let layout = &mut row["observation"]["applicationEmail"]["cvLayout"];
+                        assert_eq!(layout["kind"], "active_plain");
+                        layout["kind"] = "plain".into();
                     });
+                    draft_order_fixture::alias_newest_campaign_publication(root, campaign);
                     draft_order_fixture::retain_newer_observation(root, campaign, false);
                     draft_order_fixture::edit_newest_campaign_publication(root, campaign, |row| {
                         row["state"] = "pending".into();
@@ -1667,10 +1773,11 @@ fn equivalent_verified_and_unfinished_publications_leave_draft_current() {
                         let next =
                             draft_order_fixture::prepare_panta_verification(root, goal, context)
                                 .await;
-                        let saved = draft_order_fixture::persist_panta_verification(
+                        let saved = draft_order_fixture::persist_panta_verification_with_content(
                             root,
                             &next,
                             &publication.response_sha256,
+                            content,
                         )
                         .await
                         .unwrap();
@@ -1678,6 +1785,10 @@ fn equivalent_verified_and_unfinished_publications_leave_draft_current() {
                         draft_order_fixture::edit_panta_request(root, &next["requestId"], |row| {
                             if equivalence {
                                 row["observation"]["observedAt"] = publication.observed_at.into();
+                                let layout =
+                                    &mut row["observation"]["applicationEmail"]["cvLayout"];
+                                assert_eq!(layout["kind"], "active_plain");
+                                layout["kind"] = "plain".into();
                             } else {
                                 row["status"] = "pending".into();
                                 row["observation"] = serde_json::Value::Null;

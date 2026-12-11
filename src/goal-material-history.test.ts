@@ -99,6 +99,28 @@ it.each(['exact ID', 'keyboard row'] as const)('preserves later focus while open
   expect(history.button('Recover CV save')).toBeDefined();
 });
 
+it.each([
+  ['exact ID', 'blur before reply'], ['exact ID', 'reply queued before blur'],
+  ['keyboard row', 'blur before reply'], ['keyboard row', 'reply queued before blur'],
+] as const)('settles the exact History %s entry while inactive with %s', async (entry, sequence) => {
+  const history = openCatalog(); await flush();
+  if (entry === 'exact ID') {
+    const field = history.root.querySelector('input')!;
+    field.value = history.view.review.operation.operationId;
+    field.focus(); field.form!.requestSubmit();
+  } else history.open();
+  const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+  const active = vi.spyOn(document, 'hasFocus');
+  if (sequence === 'blur before reply') active.mockReturnValue(false);
+  history.finishDetail();
+  if (sequence === 'reply queued before blur') active.mockReturnValue(false);
+  await flush();
+  expect(history.button('Recover CV save')).toBeDefined();
+  expect(focus).not.toHaveBeenCalled();
+  expect(history.native.mock.calls.filter(([name]) => name !== 'list_campaign_materials')).toEqual([]);
+  active.mockRestore(); focus.mockRestore();
+});
+
 it('distinguishes absence, read failure and the original pending intent in retained History', async () => {
   const history = openCatalog(); await flush();
   history.open(); history.finishDetail(); await flush();
@@ -165,7 +187,8 @@ it.each(['unobserved', 'unavailable'].flatMap(observation =>
   expect(Array.from(root.querySelectorAll('button')).some(node => node.textContent === 'Continue this save')).toBe(false);
 });
 
-it('places focus in the replacement review when its previous focused Check is removed', async () => {
+it.each(['active re-entry', 'blur before reply', 'reply queued before blur'] as const)(
+  'replaces a typed History row with %s and retains only active detail ownership', async sequence => {
   const root = document.body.appendChild(document.createElement('main')), view = draftFixture();
   const other = draftFixture(draftContext, draftIdentity, 2).review;
   const response = deferred<Page>();
@@ -190,7 +213,15 @@ it('places focus in the replacement review when its previous focused Check is re
   second.focus(); second.click();
   oldCheck.focus();
   expect(document.activeElement).toBe(oldCheck);
-  response.complete({ reviews:[other], nextBefore:null }); await flush();
+  const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+  const active = vi.spyOn(document, 'hasFocus');
+  if (sequence === 'blur before reply') active.mockReturnValue(false);
+  response.complete({ reviews: [other], nextBefore: null });
+  if (sequence === 'reply queued before blur') active.mockReturnValue(false);
+  await flush();
   expect(root.contains(oldCheck)).toBe(false);
-  expect(document.activeElement).toBe(root.querySelector('h2'));
+  if (sequence === 'active re-entry') expect(document.activeElement).toBe(root.querySelector('h2'));
+  else expect(focus).not.toHaveBeenCalled();
+  expect(native.mock.calls.filter(([name]) => name === 'list_campaign_materials')).toHaveLength(3);
+  active.mockRestore(); focus.mockRestore();
 });

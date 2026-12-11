@@ -88,8 +88,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
 
   function render(target?: string, onlyFrom?: string, initialFocus = false) {
     if (disposed || (mountedSection && mountedSection.parentElement !== host)) return;
-    const old = doc.hasFocus() ? focused() : undefined;
-    const focus = initialFocus || old && (onlyFrom === undefined || old === onlyFrom) ? target ?? old : old;
+    const active = host.isConnected && doc.hasFocus();
+    const old = active ? focused() : undefined;
+    const focus = active && (initialFocus || old && (onlyFrom === undefined || old === onlyFrom)) ? target ?? old : old;
     const section = doc.createElement('section');
     section.className = 'profile campaign-cv-draft';
     const text = (tag: 'p' | 'small', value: string) => {

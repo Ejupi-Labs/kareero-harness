@@ -100,6 +100,37 @@ pub(crate) fn edit_newest_campaign_publication(
     );
 }
 
+pub(crate) fn set_newest_campaign_attempt_status(root: &Path, campaign: Uuid, status: &str) {
+    let db = open(root, false).unwrap().unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE attempts SET status=? WHERE id=(SELECT id FROM attempts
+             WHERE campaign=? ORDER BY due DESC LIMIT 1)",
+            params![status, campaign.to_string()],
+        )
+        .unwrap(),
+        1
+    );
+}
+
+pub(crate) fn alias_newest_campaign_publication(root: &Path, campaign: Uuid) {
+    let db = open(root, false).unwrap().unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE attempts SET evidence=json_set(evidence,
+              '$.leads[0].sourceUrl', ?1, '$.postings[0].sourceUrl', ?1,
+              '$.postings[0].observation.sourceUrl', ?1)
+             WHERE id=(SELECT id FROM attempts WHERE campaign=?2 ORDER BY due DESC LIMIT 1)",
+            params![
+                "https://job-boards.greenhouse.io/synthetic/jobs/42",
+                campaign.to_string()
+            ],
+        )
+        .unwrap(),
+        1
+    );
+}
+
 pub(crate) fn edit_panta_request(root: &Path, id: &Value, edit: impl FnOnce(&mut Value)) {
     let db = open(root, false).unwrap().unwrap();
     let id = id.as_str().unwrap();
@@ -379,13 +410,23 @@ pub(crate) async fn new_panta_context(root: &Path, goal: Uuid, expires: i64) -> 
     context
 }
 
+const PANTA_CONTENT: &str = "<h2>Requirements</h2><p>No requirements.</p>";
+
 pub(crate) async fn retained_panta(root: &Path, goal: Uuid) -> Adoption {
+    retained_panta_with_content(root, goal, PANTA_CONTENT).await
+}
+
+pub(crate) async fn retained_panta_with_content(
+    root: &Path,
+    goal: Uuid,
+    content: &str,
+) -> Adoption {
     let expires = now() + 600;
     let context = new_panta_context(root, goal, expires).await;
     let read = prepare_panta_verification(root, goal, context).await;
     let operation = read["operationId"].clone();
     let verification = read["requestId"].clone();
-    let verified = persist_panta_verification(root, &read, &"a".repeat(64))
+    let verified = persist_panta_verification_with_content(root, &read, &"a".repeat(64), content)
         .await
         .unwrap();
     assert_eq!(verified["status"], "verified");
@@ -471,6 +512,15 @@ pub(crate) async fn persist_panta_verification(
     read: &Value,
     response_sha256: &str,
 ) -> Result<Value> {
+    persist_panta_verification_with_content(root, read, response_sha256, PANTA_CONTENT).await
+}
+
+pub(crate) async fn persist_panta_verification_with_content(
+    root: &Path,
+    read: &Value,
+    response_sha256: &str,
+    content: &str,
+) -> Result<Value> {
     execute_with_reader(
         root,
         Command::ReadPantaOfficial,
@@ -490,7 +540,7 @@ pub(crate) async fn persist_panta_verification(
                     title: "Synthetic warehouse role".into(),
                     organization: None,
                     location: None,
-                    content: "<h2>Requirements</h2><p>No requirements.</p>".into(),
+                    content: content.into(),
                     response_sha256: response_sha256.to_string(),
                     apply_url: None,
                 }),

@@ -106,6 +106,26 @@ impl Posting {
     }
 }
 
+fn greenhouse_target_matches(posting: &Posting, source: &str) -> bool {
+    provider_connections::greenhouse::publication_identity(source).is_some_and(|(tenant, id)| {
+        posting.tenant == tenant
+            && posting.posting_id == id
+            && posting.api_url == format!("https://{API_HOST}/v1/boards/{tenant}/jobs/{id}")
+    })
+}
+
+fn source_names_publication(source: &str, authority: &str, posting: &Posting) -> bool {
+    if authority == "greenhouse" {
+        return provider_connections::greenhouse::publication_identity(source)
+            .is_some_and(|(tenant, id)| tenant == posting.tenant && id == posting.posting_id);
+    }
+    provider_connections::ats_posting::target(source).is_some_and(|target| {
+        target.authority == authority
+            && target.tenant == posting.tenant
+            && target.posting_id == posting.posting_id
+    })
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Receipt {
@@ -408,25 +428,34 @@ fn load_matching_observation(
             Ok(Some(observation.clone()))
         };
     }
-    // Either identity projection can attribute a publication. A posting or
-    // observation output marks an attempted completion even if its status and
-    // digests are damaged. A pending verifier has neither output.
+    if authority == "greenhouse" && !greenhouse_target_matches(posting, &receipt.source_url) {
+        return Err(Error::StoreUnavailable);
+    }
+    // Read attempted completions before validating mutable status, posting and
+    // observation. The enclosing attempt and its exact retained lead can
+    // still identify the target when both receipt projections are missing.
     let mut statement = tx
         .prepare(
-            "SELECT attempts.campaign, attempts.id, attempts.revision,
-                json_extract(receipts.value, '$.id'), attempts.evidence
-         FROM attempts, json_each(attempts.evidence, '$.postings') AS receipts
-         WHERE attempts.status='completed'
-           AND (attempts.id IS NOT ?1 OR json_extract(receipts.value, '$.id') IS NOT ?2)
-           AND (json_extract(receipts.value, '$.state')='verified'
-             OR json_type(receipts.value, '$.posting')='object'
-             OR json_type(receipts.value, '$.observation')='object')
-           AND ((COALESCE(json_extract(receipts.value, '$.officialApi.authority'), 'greenhouse')=?3
+            "SELECT attempts.campaign, attempts.id, attempts.revision, attempts.status,
+                CASE WHEN json_type(receipts.value, '$.id')='text'
+                     THEN json_extract(receipts.value, '$.id') END,
+                attempts.evidence,
+                CASE WHEN json_type(receipts.value, '$.sourceUrl')='text'
+                     THEN json_extract(receipts.value, '$.sourceUrl') END,
+                COALESCE(((COALESCE(json_extract(receipts.value, '$.officialApi.authority'), 'greenhouse')=?3
                  AND json_extract(receipts.value, '$.posting.tenant')=?4
                  AND json_extract(receipts.value, '$.posting.postingId')=?5)
-             OR (json_extract(receipts.value, '$.observation.identity.authority')=?3
+               OR (json_extract(receipts.value, '$.observation.identity.authority')=?3
                  AND json_extract(receipts.value, '$.observation.identity.tenant')=?4
-                 AND json_extract(receipts.value, '$.observation.identity.postingId')=?5))",
+                 AND json_extract(receipts.value, '$.observation.identity.postingId')=?5)),0),
+                EXISTS(SELECT 1 FROM json_each(attempts.evidence,'$.leads') AS leads
+                       WHERE json_extract(leads.value,'$.sourceUrl')=
+                             json_extract(receipts.value,'$.sourceUrl'))
+         FROM attempts, json_each(attempts.evidence, '$.postings') AS receipts
+         WHERE (attempts.id IS NOT ?1 OR json_extract(receipts.value, '$.id') IS NOT ?2)
+           AND (json_extract(receipts.value, '$.state')='verified'
+             OR json_type(receipts.value, '$.posting')<>'null'
+             OR json_type(receipts.value, '$.observation')<>'null')",
         )
         .map_err(database_error)?;
     let mut candidates = statement
@@ -443,10 +472,25 @@ fn load_matching_observation(
         let campaign: String = row.get(0).map_err(database_error)?;
         let operation: String = row.get(1).map_err(database_error)?;
         let revision = row.get(2).map_err(database_error)?;
-        let receipt_id: String = row.get(3).map_err(database_error)?;
-        let raw: String = row.get(4).map_err(database_error)?;
+        let attempt_state: String = row.get(3).map_err(database_error)?;
+        let receipt_id: Option<String> = row.get(4).map_err(database_error)?;
+        let raw: String = row.get(5).map_err(database_error)?;
+        let source: Option<String> = row.get(6).map_err(database_error)?;
+        let mirrored: bool = row.get(7).map_err(database_error)?;
+        let has_lead: bool = row.get(8).map_err(database_error)?;
+        let frozen_target = has_lead
+            && source
+                .as_deref()
+                .is_some_and(|source| source_names_publication(source, authority, posting));
+        if !mirrored && !frozen_target {
+            continue;
+        }
+        if attempt_state != "completed" {
+            return Err(Error::StoreUnavailable);
+        }
         let evidence: Evidence = stored(&raw)?;
-        let id = Uuid::parse_str(&receipt_id).map_err(|_| Error::StoreUnavailable)?;
+        let id = Uuid::parse_str(receipt_id.as_deref().ok_or(Error::StoreUnavailable)?)
+            .map_err(|_| Error::StoreUnavailable)?;
         let mut rows = evidence.postings.iter().filter(|row| row.id == id);
         let competing = rows.next().ok_or(Error::StoreUnavailable)?;
         if id == binding.verification_id
@@ -459,6 +503,20 @@ fn load_matching_observation(
                 .any(|lead| lead.source_url == competing.source_url)
         {
             return Err(Error::StoreUnavailable);
+        }
+        if let Some(summary) = &competing.generic_posting {
+            let proof = competing
+                .observation
+                .as_ref()
+                .ok_or(Error::StoreUnavailable)?;
+            if mirrored
+                || competing.posting.is_some()
+                || competing.official_api.is_some()
+                || !summary.matches_observation(&competing.source_url, id, proof)
+            {
+                return Err(Error::StoreUnavailable);
+            }
+            continue;
         }
         if competing.official_api.is_some() {
             official_api::validate_saved(
@@ -477,6 +535,8 @@ fn load_matching_observation(
             .as_ref()
             .ok_or(Error::StoreUnavailable)?;
         if !changed_posting.agrees_with(changed, competing, authority)
+            || (authority == "greenhouse"
+                && !greenhouse_target_matches(changed_posting, &competing.source_url))
             || changed.identity != observation.identity
             || changed.conflicts_for_same_response(observation)
         {

@@ -144,6 +144,21 @@ pub(super) fn load(
     load_from_intake(tx, &occurrence, verification_id)
 }
 
+fn read_binding(
+    occurrence: &panta_intake::Occurrence,
+    verification_id: Uuid,
+) -> Result<(Target, ReadInput)> {
+    let target = target(occurrence)?;
+    let input = ReadInput {
+        version: 1,
+        request_id: verification_id,
+        goal_id: occurrence.goal_id,
+        operation_id: occurrence.operation_id,
+        review_digest: review_digest(occurrence, &target)?,
+    };
+    Ok((target, input))
+}
+
 fn load_from_intake(
     tx: &Transaction<'_>,
     occurrence: &panta_intake::Occurrence,
@@ -151,15 +166,7 @@ fn load_from_intake(
 ) -> Result<Receipt> {
     let goal_id = occurrence.goal_id;
     let operation_id = occurrence.operation_id;
-    let target = target(occurrence)?;
-    let digest = review_digest(occurrence, &target)?;
-    let request = ReadInput {
-        version: 1,
-        request_id: verification_id,
-        goal_id,
-        operation_id,
-        review_digest: digest.clone(),
-    };
+    let (target, request) = read_binding(occurrence, verification_id)?;
     let value = replay(tx, verification_id, &digest_for_read(&request)?)?
         .ok_or(Error::ReviewUnavailable)?;
     let receipt: Receipt =
@@ -169,7 +176,7 @@ fn load_from_intake(
         || receipt.goal_id != goal_id
         || receipt.operation_id != operation_id
         || receipt.verification_id != verification_id
-        || receipt.review_digest != digest
+        || receipt.review_digest != request.review_digest
         || receipt.source_url != target.source_url
         || receipt.api_url != target.api_url
         || receipt.authority != target.authority
@@ -214,31 +221,34 @@ pub(super) fn require_current_for_draft(
     context_id: Uuid,
     current: &OfficialObservation,
 ) -> Result<()> {
-    // A linked intake and a verification ID matching this request also
-    // attribute official custody if the outer kind is damaged. An assessment
-    // can reference that verification but has its own request ID.
+    // A non-null output or verified status marks an attempt, including malformed output.
+    // The intake/review and request digest can attribute the exact verification before
+    // trusting the two mutable receipt identity projections.
     let mut statement = tx
         .prepare(
-            "SELECT official.id, json_extract(official.receipt,'$.operationId')
+            "SELECT official.id, official.digest,
+                CASE WHEN json_type(official.receipt,'$.operationId')='text'
+                     THEN json_extract(official.receipt,'$.operationId') END,
+                (json_extract(official.receipt,'$.kind') IS ?2
+                  OR json_extract(official.receipt,'$.verificationId') IS official.id
+                  OR json_extract(official.receipt,'$.observation.verificationId') IS official.id),
+                COALESCE(((json_extract(official.receipt,'$.authority')=?4
+                 AND json_extract(official.receipt,'$.tenant')=?5
+                 AND json_extract(official.receipt,'$.postingId')=?6)
+               OR (json_extract(official.receipt,'$.observation.identity.authority')=?4
+                 AND json_extract(official.receipt,'$.observation.identity.tenant')=?5
+                 AND json_extract(official.receipt,'$.observation.identity.postingId')=?6)),0)
          FROM requests AS official LEFT JOIN requests AS intake
            ON intake.id=json_extract(official.receipt,'$.operationId')
          LEFT JOIN requests AS reviewed ON reviewed.id=json_extract(intake.receipt,'$.reviewId')
          WHERE official.id IS NOT ?1
-           AND (json_extract(official.receipt,'$.kind')=?2
-             OR (json_extract(intake.receipt,'$.kind')=?7
-               AND (json_extract(official.receipt,'$.verificationId') IS official.id
-                 OR json_extract(official.receipt,'$.observation.verificationId') IS official.id)))
+           AND (json_extract(official.receipt,'$.kind') IS ?2
+             OR json_extract(intake.receipt,'$.kind') IS ?7)
            AND (json_extract(official.receipt,'$.status')='verified'
-             OR json_type(official.receipt,'$.observation')='object')
+             OR json_type(official.receipt,'$.observation')<>'null')
            AND (json_extract(official.receipt,'$.goalId')=?3
              OR json_extract(intake.receipt,'$.goalId')=?3
-             OR json_extract(reviewed.receipt,'$.input.goalId')=?3)
-           AND ((json_extract(official.receipt,'$.authority')=?4
-                 AND json_extract(official.receipt,'$.tenant')=?5
-                 AND json_extract(official.receipt,'$.postingId')=?6)
-             OR (json_extract(official.receipt,'$.observation.identity.authority')=?4
-                 AND json_extract(official.receipt,'$.observation.identity.tenant')=?5
-                 AND json_extract(official.receipt,'$.observation.identity.postingId')=?6))",
+             OR json_extract(reviewed.receipt,'$.input.goalId')=?3)",
         )
         .map_err(database_error)?;
     let mut candidates = statement
@@ -261,13 +271,42 @@ pub(super) fn require_current_for_draft(
     let mut superseded = false;
     while let Some(row) = candidates.next().map_err(database_error)? {
         let verification: String = row.get(0).map_err(database_error)?;
-        let operation: String = row.get(1).map_err(database_error)?;
-        let intake = panta_intake::load(tx, goal_id, parse(&operation)?)
-            .map_err(|_| Error::StoreUnavailable)?;
-        let receipt = load_from_intake(tx, &intake, parse(&verification)?)
-            .map_err(|_| Error::StoreUnavailable)?;
-        if !matches!(intake.scope, panta_intake::Scope::Local { context_id: id, .. } if id == context_id)
-        {
+        let stored_digest: String = row.get(1).map_err(database_error)?;
+        let operation: Option<String> = row.get(2).map_err(database_error)?;
+        let identifies_read: bool = row.get(3).map_err(database_error)?;
+        let names_posting: bool = row.get(4).map_err(database_error)?;
+        let verification = parse(&verification)?;
+        let custody = operation
+            .as_deref()
+            .ok_or(Error::StoreUnavailable)
+            .and_then(parse)
+            .and_then(|operation| panta_intake::load(tx, goal_id, operation))
+            .and_then(|intake| {
+                let (target, read) = read_binding(&intake, verification)?;
+                let matches_request = digest_for_read(&read)? == stored_digest;
+                Ok((intake, target, matches_request))
+            });
+        let (intake, target, matches_request) = match custody {
+            Ok(custody) => custody,
+            Err(_) if identifies_read && names_posting => return Err(Error::StoreUnavailable),
+            Err(_) => continue,
+        };
+        // An assessment may share the intake and reference the verified posting.
+        // Its own request has a different identity and typed request digest.
+        if !matches_request && !identifies_read {
+            continue;
+        }
+        let same_posting = target.authority == current.identity.authority
+            && target.tenant == current.identity.tenant
+            && target.posting_id == current.identity.posting_id;
+        let same_context = matches!(intake.scope,
+            panta_intake::Scope::Local { context_id: id, .. } if id == context_id);
+        if !same_posting && !names_posting {
+            continue;
+        }
+        let receipt =
+            load_from_intake(tx, &intake, verification).map_err(|_| Error::StoreUnavailable)?;
+        if !same_context {
             continue;
         }
         let changed = observation(&receipt).ok_or(Error::StoreUnavailable)?;
