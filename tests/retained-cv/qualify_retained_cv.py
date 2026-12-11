@@ -1,0 +1,2461 @@
+"""Measure retained synthetic CV rendering on an ordinary Windows ARM64 session."""
+
+import argparse
+from collections import Counter
+import ctypes as C
+from ctypes import wintypes as W
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import io
+import json
+import math
+import os
+from pathlib import Path
+import re
+import stat
+import struct
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+import uuid
+import xml.etree.ElementTree as ET
+import zipfile
+import zlib
+
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+SPECIFICATION = "38e62fb0cd179f3e83aabd4d2c87f437fa3b0f98"
+WRITER_MSI = "8ee2ef81ca4103d3eeb06ca9f4ef0b5cbb83357d21d14a449f767bfb29183158"
+PDFIUM_WHEEL = "a20398367f188eb817be156bfd00077dcb5f8ad06c093849f3fa70b8087b4a87"
+WRITER_VERSION = (26, 8, 3)
+DECODER_VERSION = "5.15.2"
+SPECIMENS = ("short", "flowing", "replacement")
+FILENAME = "CV variant.docx"
+PDF_NAME = "CV variant.pdf"
+WRITER_TEST = "campaign::tests::generated_letter_uses_confirmed_sources_and_joins_the_original_cv_for_two_occupations"
+READER_TEST = "campaign::tests::reopen_synthetic_retained_cv_by_saved_version"
+PAGE_SIZE = (595.30, 841.90)
+FRAME_INSET = 72.0
+SCALE = 2
+DEADLINE = 60
+MAX_PDF = 16 * 1024 * 1024
+STAGES = (
+    "candidate", "desktop", "source", "tools", "ready", "conversion", "fresh_pdf",
+    "decoded", "page_checks", "fonts", "repeat", "review",
+)
+PAGE_CONTROLS = {
+    "clip": ("short", 1, "accent"),
+    "blank": ("flowing", 2, "page-two-start"),
+    "extra": ("flowing", 3, "unexpected-page"),
+    "missing-tail": ("flowing", 2, "final"),
+    "reordered-tail": ("flowing", 2, "preceding"),
+}
+STAGE_CONTROLS = {
+    "writer-unavailable": ("tools", "writer_unavailable"),
+    "output-occupied": ("ready", "output_occupied"),
+    "conversion-failed": ("conversion", "conversion_nonzero"),
+    "conversion-timeout": ("conversion", "conversion_timeout"),
+    "wrong-version": ("source", "requested_version_mismatch"),
+}
+
+
+class Hold(Exception):
+    def __init__(self, reason, outcome="incomplete"):
+        super().__init__(reason)
+        self.reason = reason
+        self.outcome = outcome
+
+
+def require(condition, reason, outcome="incomplete"):
+    if not condition:
+        raise Hold(reason, outcome)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def json_bytes(data):
+    return (json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
+
+
+def key(data):
+    return sha(json_bytes(data))
+
+
+def write_new(path, data):
+    with path.open("xb") as file:
+        file.write(data)
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def save_json(path, data):
+    write_new(path, json_bytes(data))
+
+
+def strict_json(data):
+    def pairs(items):
+        result = dict(items)
+        require(len(result) == len(items), "duplicate_json_field")
+        return result
+
+    def invalid(_value):
+        raise Hold("invalid_json_number")
+
+    return json.loads(data, object_pairs_hook=pairs, parse_constant=invalid)
+
+
+def hex_digest(value, length=64):
+    require(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{%d}" % length, value), "invalid_digest")
+    return value
+
+
+def normalized(data):
+    return " ".join(unicodedata.normalize("NFC", data).split())
+
+
+def boundary_lines(data):
+    lines = [normalized(line) for line in data.splitlines() if normalized(line)]
+    return [lines[0], lines[-1]] if lines else []
+
+
+def regular_path(path):
+    path = Path(path)
+    require(path.is_absolute() and ".." not in path.parts, "absolute_local_path_required")
+    require(os.name != "nt" or (len(path.drive) == 2 and path.drive[1] == ":" and
+                               all(":" not in part for part in path.parts[1:])), "local_volume_required")
+    for item in reversed((path, *path.parents)):
+        info = item.lstat()
+        require(not stat.S_ISLNK(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400,
+                "reparse_or_symlink")
+        require(item == path or stat.S_ISDIR(info.st_mode), "non_directory_parent")
+    return path
+
+
+def file_identity(file):
+    info = os.fstat(file.fileno())
+    require(stat.S_ISREG(info.st_mode), "non_regular_file")
+    if os.name == "nt":
+        import msvcrt
+
+        class FileId(C.Structure):
+            _fields_ = [("volume", C.c_uint64), ("id", C.c_ubyte * 16)]
+
+        identity = FileId()
+        kernel = C.WinDLL("kernel32", use_last_error=True)
+        api(kernel, "GetFileInformationByHandleEx", W.BOOL, W.HANDLE, C.c_int, C.c_void_p, W.DWORD)(
+            msvcrt.get_osfhandle(file.fileno()), 18, C.byref(identity), C.sizeof(identity)
+        ) or win_error()
+        return [identity.volume, bytes(identity.id).hex()]
+    return [info.st_dev, info.st_ino]
+
+
+def win_error():
+    raise C.WinError(C.get_last_error())
+
+
+def api(dll, name, result, *arguments):
+    function = getattr(dll, name)
+    function.restype = result
+    function.argtypes = arguments
+    return function
+
+
+@dataclass
+class Snapshot:
+    data: bytes | None
+    facts: dict
+
+    @property
+    def public(self):
+        return {name: self.facts[name] for name in ("bytes", "sha256")}
+
+
+def snapshot(path, limit, retain=True):
+    path = regular_path(path)
+    with path.open("rb") as file:
+        if os.name == "nt":
+            import msvcrt
+
+            kernel = C.WinDLL("kernel32", use_last_error=True)
+            final = C.create_unicode_buffer(32768)
+            count = api(kernel, "GetFinalPathNameByHandleW", W.DWORD, W.HANDLE, W.LPWSTR, W.DWORD, W.DWORD)(
+                msvcrt.get_osfhandle(file.fileno()), final, len(final), 0)
+            require(0 < count < len(final) and Path(final.value.removeprefix("\\\\?\\")) == path,
+                    "opened_file_path_mismatch", "failed")
+        identity = file_identity(file)
+        before = os.fstat(file.fileno())
+        require(0 < before.st_size <= limit, "file_size_out_of_bounds")
+        digest = hashlib.sha256()
+        buffer = bytearray() if retain else None
+        remaining = before.st_size
+        while remaining:
+            chunk = file.read(min(remaining, 1024 * 1024))
+            require(chunk, "file_short_read", "failed")
+            digest.update(chunk)
+            if buffer is not None:
+                buffer.extend(chunk)
+            remaining -= len(chunk)
+        after = os.fstat(file.fileno())
+        require(not file.read(1) and before.st_mtime_ns == after.st_mtime_ns and
+                before.st_size == after.st_size, "file_changed_while_reading", "failed")
+        regular_path(path)
+        with path.open("rb") as reopened:
+            require(file_identity(reopened) == identity, "file_identity_changed", "failed")
+    return Snapshot(bytes(buffer) if buffer is not None else None, {
+        "identity": identity, "bytes": before.st_size, "sha256": digest.hexdigest(),
+        "createdNs": getattr(before, "st_birthtime_ns", before.st_ctime_ns),
+        "modifiedNs": before.st_mtime_ns,
+    })
+
+
+def read_json(path):
+    return strict_json(snapshot(path, 8 * 1024 * 1024).data)
+
+
+def artifact(root, path):
+    return {"path": path.relative_to(root).as_posix(), **snapshot(path, 1024**3, False).public}
+
+
+def artifact_read(root, entry, limit=MAX_PDF):
+    name = entry["path"]
+    require(isinstance(name, str) and not name.startswith("/") and "\\" not in name
+            and all(part not in ("", ".", "..") and ":" not in part for part in name.split("/")),
+            "unsafe_artifact_reference")
+    found = snapshot(root / name, limit)
+    require(found.public == {"bytes": entry["bytes"], "sha256": entry["sha256"]},
+            "artifact_digest_mismatch", "failed")
+    return found.data
+
+
+class Journal:
+    def __init__(self, root, binding):
+        self.root = root
+        root.mkdir()
+        (root / "restricted").mkdir()
+        self.stages = []
+        self.count = 0
+        self.stage = None
+        self.events = []
+        self.record("opened", binding)
+
+    def record(self, name, data=None, restricted=None):
+        self.count += 1
+        leaf = f"{self.count:03}-{name}.json"
+        private = None
+        if restricted is not None:
+            save_json(self.root / "restricted" / leaf, restricted)
+            private = artifact(self.root, self.root / "restricted" / leaf)
+        path = self.root / leaf
+        save_json(path, {"event": name, "facts": data or {}})
+        entry = artifact(self.root, path)
+        if private:
+            entry["restrictedSha256"] = private["sha256"]
+        self.events.append(entry)
+
+    def begin(self, name):
+        self.stage = name
+        self.record("began", {"stage": name})
+
+    def complete(self, name, data=None, restricted=None):
+        self.stage = name
+        self.record("completed", {"stage": name, "observation": data or {}}, restricted)
+        self.stages.append(name)
+
+    def finish(self, outcome, reason, **facts):
+        report = {"outcome": outcome, "reason": reason, "stoppedStage": self.stage,
+                  "lastCompletedStage": self.stages[-1] if self.stages else None,
+                  "completed": self.stages, "unobserved": [s for s in STAGES if s not in self.stages],
+                  "journal": self.events,
+                  "unqualifiedScope": [] if outcome == "qualified" else
+                  ["Windows ARM64 retained CV rendering"], **facts}
+        save_json(self.root / "result.json", report)
+        return report
+
+
+def docx_source(data):
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        require(set(archive.namelist()) == {
+            "[Content_Types].xml", "_rels/.rels", "word/document.xml",
+            "word/styles.xml", "word/_rels/document.xml.rels",
+        } and len(archive.infolist()) == 5, "unexpected_docx_members", "failed")
+        require(all(item.file_size <= 512 * 1024 for item in archive.infolist()),
+                "unexpected_docx_member_size", "failed")
+        body = ET.fromstring(archive.read("word/document.xml")).find(ns + "body")
+        require(body is not None and all(item.tag in (ns + "p", ns + "sectPr") for item in body),
+                "unexpected_docx_structure", "failed")
+        paragraphs = ["".join(node.text or "" for node in p.iter(ns + "t"))
+                      for p in body.findall(ns + "p")]
+        require(not any(node.tag in {ns + name for name in ("drawing", "object", "br", "pageBreakBefore")}
+                        for node in body.iter()), "unsupported_docx_content", "failed")
+        section = body.find(ns + "sectPr")
+        size = section.find(ns + "pgSz")
+        margin = section.find(ns + "pgMar")
+        require(tuple(int(size.attrib[ns + a]) / 20 for a in ("w", "h")) == PAGE_SIZE and
+                all(int(margin.attrib[ns + a]) / 20 == FRAME_INSET for a in ("top", "left", "bottom", "right")),
+                "docx_frame_mismatch", "failed")
+    return paragraphs
+
+
+def witness_binding(row, name, fixture, expected, goal):
+    require(set(row) == {"specimen", "goal", "operation", "fileVersionId", "filename", "format",
+                         "byteCount", "sha256", "paragraphs"}, "invalid_native_receipt")
+    require(row["specimen"] == name and row["goal"] == goal and row["filename"] == FILENAME and
+            row["format"] == "docx" and type(row["byteCount"]) is int and
+            0 < row["byteCount"] <= 512 * 1024 and row["paragraphs"] == expected,
+            "native_receipt_mismatch", "failed")
+    for value in (goal, row["fileVersionId"], row["operation"]["operationId"]):
+        require(str(uuid.UUID(value)) == value and uuid.UUID(value).version == 4, "invalid_native_identity")
+    require(set(row["operation"]) == {"operationId", "reviewDigest"}, "invalid_native_operation")
+    hex_digest(row["sha256"])
+    hex_digest(row["operation"]["reviewDigest"])
+    return {**row, "fixture": fixture}
+
+
+class NativeStore:
+    def __init__(self, root, executable, fixture, expectations):
+        self.root = root
+        self.executable = executable
+        self.fixture = fixture
+        self.expectations = expectations
+        self.bindings = None
+        self.saved_path = root / "save.json"
+        self.env = {name: value for name, value in os.environ.items()
+                    if not name.startswith(("KAREERO_MATERIALS_", "KAREERO_RETAINED_CV_",
+                                            "KAREERO_SYNTHETIC_MATERIALS_"))}
+
+    def run_fixture(self, test, log, **settings):
+        require(snapshot(self.executable, 1024**3, False).public == self.fixture["executable"],
+                "fixture_executable_changed", "failed")
+        temp = log.parent / "temporary"
+        temp.mkdir()
+        with log.open("xb") as output:
+            result = subprocess.run([self.executable, "--exact", test, "--nocapture"],
+                                    env=self.env | {k: str(v) for k, v in settings.items()} |
+                                    {name: str(temp) for name in ("TMP", "TEMP", "TMPDIR")},
+                                    cwd=self.root, stdout=output, stderr=subprocess.STDOUT, timeout=60)
+        require(result.returncode == 0 and b"1 passed" in snapshot(log, 1024**2).data,
+                "native_fixture_failed", "failed")
+
+    def initialize(self, initialize_new):
+        if initialize_new:
+            self.root.mkdir()
+            (self.root / "store").mkdir()
+            goal = str(uuid.uuid4())
+            self.run_fixture(WRITER_TEST, self.root / "writer.log", KAREERO_MATERIALS_PREP_ROOT=self.root / "store",
+                             KAREERO_MATERIALS_PREP_GOAL=goal, KAREERO_RETAINED_CV_SAVE_WITNESS=self.saved_path)
+            save_json(self.root / "fixture.json", {"identity": self.fixture, "goal": goal,
+                                                   "nativeSave": snapshot(self.saved_path, 65536).public})
+        custody = read_json(self.root / "fixture.json")
+        saved = snapshot(self.saved_path, 65536)
+        require(custody["identity"] == self.fixture and custody["nativeSave"] == saved.public,
+                "native_store_identity_mismatch", "failed")
+        self.save_identity = saved.facts
+        rows = strict_json(saved.data)
+        require([row["specimen"] for row in rows] == list(SPECIMENS), "native_specimens_missing")
+        self.bindings = {name: witness_binding(row, name, self.fixture, self.expectations[name]["ledger"],
+                                               custody["goal"])
+                         for name, row in zip(SPECIMENS, rows, strict=True)}
+        require(len({b["fileVersionId"] for b in self.bindings.values()}) == 3 and
+                len({b["sha256"] for b in self.bindings.values()}) == 3, "native_versions_conflict", "failed")
+
+    def reopen(self, name, root):
+        require(snapshot(self.saved_path, 65536).facts == self.save_identity, "native_save_changed", "failed")
+        root.mkdir()
+        binding = self.bindings[name]
+        self.run_fixture(READER_TEST, root / "reader.log", KAREERO_RETAINED_CV_READ_ROOT=self.root / "store",
+                         KAREERO_MATERIALS_PREP_GOAL=binding["goal"], KAREERO_RETAINED_CV_SAVE_WITNESS=self.saved_path,
+                         KAREERO_RETAINED_CV_READ_OUTPUT=root, KAREERO_RETAINED_CV_READ_SPECIMEN=name)
+        cold = witness_binding(read_json(root / "cold-read.json"), name, self.fixture,
+                               self.expectations[name]["ledger"], binding["goal"])
+        require(cold == binding, "cold_receipt_mismatch", "failed")
+        path = root / FILENAME
+        read = snapshot(path, 512 * 1024)
+        verify_source(read, binding)
+        require(docx_source(read.data) == binding["paragraphs"], "docx_review_mismatch", "failed")
+        return path, read
+
+
+def verify_source(opened, intended):
+    require(opened.public == {"bytes": intended["byteCount"], "sha256": intended["sha256"]},
+            "requested_version_mismatch", "failed")
+
+
+def bounded_inflate(content, maximum=MAX_PDF):
+    decoder = zlib.decompressobj()
+    decoded = decoder.decompress(content, maximum + 1)
+    require(decoder.eof and not decoder.unused_data and len(decoded) <= maximum, "unsupported_pdf_stream")
+    return decoded
+
+
+class ClassicPdf:
+    """Bounded structural edits for the plain, classic-xref Writer specimens."""
+
+    def __init__(self, data):
+        require(data.startswith(b"%PDF-"), "pdf_header_missing", "failed")
+        end = re.search(rb"startxref\s+(\d+)\s+%%EOF\s*$", data)
+        require(end, "pdf_cross_reference_missing", "failed")
+        self.data = data
+        self.start = int(end[1])
+        self.offsets = {}
+        self.trailer = None
+        seen = set()
+        offset = self.start
+        while offset is not None:
+            require(0 < offset < len(data) and offset not in seen and len(seen) < 8,
+                    "invalid_pdf_cross_reference", "failed")
+            seen.add(offset)
+            listing = io.BytesIO(data[offset:])
+            require(listing.readline().strip() == b"xref", "unsupported_pdf_cross_reference")
+            line = listing.readline().strip()
+            while line != b"trailer":
+                if line.startswith(b"trailer"):
+                    listing = io.BytesIO(line[len(b"trailer"):] + b"\n" + listing.read())
+                    break
+                subsection = re.fullmatch(rb"(\d+)\s+(\d+)", line)
+                require(subsection, "invalid_pdf_cross_reference", "failed")
+                first, count = map(int, subsection.groups())
+                require(count <= 20000, "pdf_object_limit")
+                for number in range(first, first + count):
+                    row = re.fullmatch(rb"(\d{10})\s+(\d{5})\s+([nf])", listing.readline().strip())
+                    require(row, "invalid_pdf_cross_reference", "failed")
+                    self.offsets.setdefault(number, int(row[1]) if row[3] == b"n" and row[2] == b"00000" else None)
+                line = listing.readline().strip()
+            trailer = re.match(rb"\s*<<(.*?)>>", listing.read(8192), re.S)
+            require(trailer, "unsupported_pdf_trailer")
+            require(not re.search(rb"/(?:Encrypt|XRefStm)\b", trailer[1]), "unsupported_pdf_trailer")
+            if self.trailer is None:
+                self.trailer = trailer[1]
+            previous = re.search(rb"/Prev\s+(\d+)", trailer[1])
+            offset = int(previous[1]) if previous else None
+
+        self.catalog = self.ref(self.trailer, b"Root")
+        self.tree = self.ref(self.object(self.catalog), b"Pages")
+        self.pages = []
+        self.parents = {}
+        self.walk(self.tree, None, set())
+        require(0 < len(self.pages) <= 8, "pdf_page_limit", "failed")
+
+    @staticmethod
+    def ref(body, name):
+        match = re.search(rb"/" + name + rb"\s+(\d+)\s+0\s+R\b", body)
+        require(match, "unsupported_pdf_reference")
+        return int(match[1])
+
+    def object(self, number, ancestors=()):
+        require(number not in ancestors and len(ancestors) < 4, "cyclic_pdf_object")
+        offset = self.offsets.get(number)
+        require(offset is not None and 0 < offset < len(self.data), "missing_pdf_object")
+        head = re.match(rb"%d\s+0\s+obj\s*" % number, self.data[offset:])
+        require(head, "pdf_object_identity_mismatch", "failed")
+        body = self.data[offset + head.end():]
+        # Stream data can contain PDF keywords. Separate by the declared length.
+        token = re.search(rb"\b(?:endobj|stream\r?\n)", body)
+        require(token, "missing_pdf_object_end")
+        if token[0] == b"endobj":
+            return body[:token.start()].strip()
+        length = re.search(rb"/Length\s+(\d+)(?:\s+0\s+R\b)?", body[:token.start()])
+        require(length, "unsupported_pdf_stream_length")
+        count = int(length[1])
+        if length[0].endswith(b"R"):
+            count = int(self.object(count, (*ancestors, number)))
+        end = token.end() + count
+        require(0 <= count <= MAX_PDF and re.match(rb"\s*endstream\s*endobj\b", body[end:]),
+                "invalid_pdf_stream_length")
+        return body[:end]
+
+    def walk(self, number, parent, seen):
+        require(number not in seen and len(seen) < 24, "invalid_pdf_page_tree")
+        seen.add(number)
+        body = self.object(number)
+        self.parents[number] = parent
+        if re.search(rb"/Type\s*/Page\b", body):
+            self.pages.append(number)
+            return
+        array = re.search(rb"/Kids\s*\[([^\]]*)\]", body)
+        require(array and re.fullmatch(rb"(?:\s*\d+\s+0\s+R)*\s*", array[1]), "unsupported_pdf_page_tree")
+        for child in re.findall(rb"(\d+)\s+0\s+R", array[1]):
+            self.walk(int(child), number, seen)
+
+    def user_unit(self, page):
+        # UserUnit is a page entry. Reject inherited or ambiguous variants as well.
+        units = []
+        while page is not None:
+            body = self.object(page)
+            if re.search(rb"/UserUnit\b", body):
+                matches = re.findall(rb"/UserUnit\s+([0-9.]+)(?=\s*(?:/|>>))", body)
+                require(len(matches) == 1, "unresolved_pdf_user_unit")
+                units.append(float(matches[0]))
+            page = self.parents[page]
+        require(len(units) <= 1, "ambiguous_pdf_user_unit")
+        return units[0] if units else 1.0
+
+    def media_box(self, page):
+        while page is not None:
+            body = self.object(page)
+            box = re.search(rb"/MediaBox\s*\[([^\]]+)\]", body)
+            if box:
+                coordinates = list(map(float, box[1].split()))
+                require(len(coordinates) == 4, "invalid_pdf_media_box", "failed")
+                return coordinates
+            require(not re.search(rb"/MediaBox\b", body), "unresolved_pdf_media_box")
+            page = self.parents[page]
+        raise Hold("pdf_media_box_missing", "failed")
+
+    def stream(self, number):
+        body = self.object(number)
+        head = re.search(rb"\bstream\r?\n", body)
+        require(head, "pdf_page_stream_missing")
+        header, content = body[:head.start()], body[head.end():]
+        if re.search(rb"/Filter\s*/FlateDecode\b", header) and b"/DecodeParms" not in header:
+            return bounded_inflate(content)
+        require(b"/Filter" not in header, "unsupported_pdf_stream_filter")
+        return content
+
+    def update(self, objects):
+        size = max((*self.offsets, *objects)) + 1
+        data = bytearray(self.data + b"\n")
+        offsets = {}
+        for number, body in sorted(objects.items()):
+            offsets[number] = len(data)
+            data.extend(b"%d 0 obj\n" % number + body + b"\nendobj\n")
+        start = len(data)
+        data.extend(b"xref\n")
+        for number, offset in offsets.items():
+            data.extend(b"%d 1\n%010d 00000 n \n" % (number, offset))
+        data.extend(b"trailer\n<< /Size %d /Root %d 0 R /Prev %d >>\nstartxref\n%d\n%%%%EOF\n"
+                    % (size, self.catalog, self.start, start))
+        return bytes(data)
+
+
+def pdf_stream(content):
+    return b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream"
+
+
+def tail_block(content, box, geometry):
+    left, top, right, bottom = box
+    origin_x, _, _, top_y = geometry["media"]
+    matches = []
+    for block in re.finditer(rb"(?<!\S)BT\s.*?(?<!\S)ET(?!\S)", content, re.S):
+        positions = re.findall(rb"([-\d.]+)\s+([-\d.]+)\s+(?:Td|Tm)\b", block[0])
+        if len(positions) == 1:
+            x, y = map(float, positions[0])
+            if left - 1 <= x - origin_x <= right and top <= top_y - y <= bottom + 1:
+                matches.append((block, y))
+    require(len(matches) == 1, "unresolved_tail_text_block")
+    return matches[0]
+
+
+def derivative(clean, case, geometry, regions):
+    pdf = ClassicPdf(clean)
+    new = max(pdf.offsets) + 1
+    page = pdf.pages[0 if case == "clip" else 1]
+    page_body = pdf.object(page)
+    if case == "extra":
+        require(pdf.parents[page] == pdf.tree and len(pdf.pages) == 2, "unsupported_extra_page_tree")
+        tree = pdf.object(pdf.tree)
+        tree, kids = re.subn(rb"(/Kids\s*\[[^\]]*)(\])", rb"\g<1> %d 0 R \2" % new, tree)
+        tree, count = re.subn(rb"/Count\s+2\b", b"/Count 3", tree)
+        require(kids == count == 1, "unsupported_extra_page_tree")
+        return pdf.update({pdf.tree: tree, new: page_body})
+
+    content_id = pdf.ref(page_body, b"Contents")
+    content = pdf.stream(content_id)
+    if case == "blank":
+        replacement = b""
+    elif case == "clip":
+        left, top, right, bottom = regions["clip-interior"]["rect"]
+        x0, y0, x1, y1 = geometry["media"]
+        # Subtract the small interior rectangle from the visible page using even-odd clipping.
+        replacement = (b"q\n%.6f %.6f %.6f %.6f re\n%.6f %.6f %.6f %.6f re\nW* n\n" %
+                       (x0, y0, x1 - x0, y1 - y0, x0 + left, y1 - bottom, right - left, bottom - top)
+                       + content + b"\nQ")
+    else:
+        final, final_y = tail_block(content, regions["final"]["rect"], geometry)
+        if case == "missing-tail":
+            replacement = content[:final.start()] + content[final.end():]
+        else:
+            preceding, preceding_y = tail_block(content, regions["preceding"]["rect"], geometry)
+            require(preceding.end() < final.start() and preceding_y > final_y, "unresolved_tail_order")
+
+            def translated(block, delta):
+                return b"q\n1 0 0 1 0 %.6f cm\n" % delta + block[0] + b"\nQ"
+
+            replacement = (content[:preceding.start()] + translated(final, preceding_y - final_y) +
+                           content[preceding.end():final.start()] + translated(preceding, final_y - preceding_y) +
+                           content[final.end():])
+    # Other pages may share a stream. Allocate a new one and replace only this page's reference.
+    page_body, replaced = re.subn(rb"(/Contents\s+)\d+\s+0\s+R\b", rb"\g<1>%d 0 R" % new, page_body)
+    require(replaced == 1, "unsupported_page_contents")
+    return pdf.update({page: page_body, new: pdf_stream(replacement)})
+
+
+@dataclass
+class Page:
+    geometry: dict
+    text: str
+    rgb: bytes
+    fonts: list
+
+    @property
+    def extent(self):
+        return tuple(self.geometry["raster"])
+
+    @property
+    def pixel_digest(self):
+        return sha(self.rgb)
+
+
+def page_geometry(media, crop, rotate, unit):
+    x0, y0, x1, y1 = media
+    width, height = x1 - x0, y1 - y0
+    require(all(math.isfinite(a) for a in (*media, *crop, unit)) and 0 < width <= 900 and 0 < height <= 1100,
+            "unusable_page_geometry", "failed")
+    return {"media": list(media), "crop": list(crop), "rotation": rotate, "userUnit": unit,
+            "points": [width, height], "raster": [math.ceil(width * SCALE), math.ceil(height * SCALE)],
+            "dpi": 72 * SCALE, "background": "ffffff", "rasterOptions": ["no-native-text"],
+            "transform": [SCALE, 0, 0, -SCALE, -x0 * SCALE, y1 * SCALE],
+            "frame": [FRAME_INSET, FRAME_INSET, width - FRAME_INSET, height - FRAME_INSET]}
+
+
+def geometry_matches(geometry):
+    width, height = geometry["points"]
+    return (geometry["rotation"] == 0 and geometry["userUnit"] == 1 and width < height
+            and all(abs(got - target) <= 1 for got, target in zip((width, height), PAGE_SIZE))
+            and all(abs(a - b) <= 0.5 for a, b in zip(geometry["media"], geometry["crop"])))
+
+
+def png(rgb, width, height):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    stride = width * 3
+    rows = b"".join(b"\0" + rgb[offset:offset + stride] for offset in range(0, len(rgb), stride))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def read_png(data, width, height):
+    require(data.startswith(b"\x89PNG\r\n\x1a\n"), "invalid_reference_png")
+    chunks = []
+    pos = 8
+    for expected in (b"IHDR", b"IDAT", b"IEND"):
+        require(pos + 12 <= len(data), "invalid_reference_png")
+        size = struct.unpack_from(">I", data, pos)[0]
+        chunk = data[pos + 4:pos + 8 + size]
+        pos += size + 8
+        require(pos + 4 <= len(data) and chunk[:4] == expected and
+                zlib.crc32(chunk) == struct.unpack_from(">I", data, pos)[0], "invalid_reference_png")
+        chunks.append(chunk[4:])
+        pos += 4
+    require(pos == len(data) and not chunks[2] and
+            chunks[0] == struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0), "invalid_reference_png")
+    stride = width * 3 + 1
+    pixels = bounded_inflate(chunks[1], stride * height)
+    require(len(pixels) == stride * height and not any(pixels[::stride]), "invalid_reference_pixels")
+    return b"".join(pixels[i + 1:i + stride] for i in range(0, len(pixels), stride))
+
+
+def ink_mask(page):
+    width, height = page.extent
+    require(len(page.rgb) == width * height * 3, "invalid_raster_size", "failed")
+    # Most of the page is white. Check the white span cheaply before the fixed luminance rule.
+    mask = bytearray(width * height)
+    for match in re.finditer(rb"(?:[^\xff]..|\xff[^\xff].|\xff\xff[^\xff])|(?:\xff\xff\xff)+", page.rgb, re.S):
+        if match[0][0:3] != b"\xff\xff\xff":
+            r, g, b = match[0]
+            mask[match.start() // 3] = 2126 * r + 7152 * g + 722 * b < 2240000
+    return bytes(mask)
+
+
+def centers(rect, width, height):
+    left, top, right, bottom = rect
+    x0, x1 = (max(0, min(width, math.ceil(edge * SCALE - 0.5))) for edge in (left, right))
+    y0, y1 = (max(0, min(height, math.ceil(edge * SCALE - 0.5))) for edge in (top, bottom))
+    return x0, y0, x1, y1
+
+
+def mask_stats(mask, width, height, rect=None):
+    if rect is None:
+        rect = (0, 0, width / SCALE, height / SCALE)
+    x0, y0, x1, y1 = centers(rect, width, height)
+    bounds = [width, height, -1, -1]
+    count = 0
+    rows = []
+    for y in range(y0, y1):
+        row = mask[y * width + x0:y * width + x1]
+        rows.append(row)
+        nonzero = row.count(1)
+        if nonzero:
+            bounds[0] = min(bounds[0], x0 + row.index(1))
+            bounds[1] = min(bounds[1], y)
+            bounds[2] = max(bounds[2], x0 + row.rindex(1))
+            bounds[3] = y
+            count += nonzero
+    return {"pixels": count, "inkCenters": [(p + .5) / SCALE for p in bounds] if count else None,
+            "rasterCrop": [x0, y0, x1, y1]}, b"".join(rows)
+
+
+def frame_stats(mask, page):
+    width, height = page.extent
+    left, top, right, bottom = page.geometry["frame"]
+    w, h = (n / SCALE for n in page.extent)
+    outer = {"left": (0, 0, left, h), "top": (0, 0, w, top),
+             "right": (right, 0, w, h), "bottom": (0, bottom, w, h)}
+    ink, _ = mask_stats(mask, width, height)
+    bands = {}
+    for i, (name, rect) in enumerate(outer.items()):
+        stats, _ = mask_stats(mask, width, height, rect)
+        extent = stats["inkCenters"]
+        stats["intrusion"] = 0 if extent is None else abs(page.geometry["frame"][i] - extent[i])
+        bands[name] = stats
+    strips = {"left-edge": (left - 12, 0, left + 12, h), "top-edge": (0, top - 12, w, top + 12),
+              "right-edge": (right - 12, 0, right + 12, h), "bottom-edge": (0, bottom - 12, w, bottom + 12)}
+    return {"ink": ink, "outerBands": bands, "matches": all(v["intrusion"] <= .50 for v in bands.values())}, strips
+
+
+def compare_pages(pages, expected, regions, references=None):
+    evidence, failures = [], []
+    if len(pages) < len(expected):
+        failures.append({"page": len(pages) + 1, "check": "missing-page"})
+    for index, page in enumerate(pages):
+        width, height = page.extent
+        number = index + 1
+        mask = ink_mask(page)
+        frame, strips = frame_stats(mask, page)
+        text, lines = normalized(page.text), boundary_lines(page.text)
+        row = {"page": number, "geometry": page.geometry, "frame": frame, "text": text,
+               "boundaryLines": lines, "pixelSha256": page.pixel_digest, "regions": {}}
+
+        def check(ok, name, **details):
+            if not ok:
+                failures.append({"page": number, "check": name, **details})
+
+        check(geometry_matches(page.geometry), "geometry")
+        check(frame["matches"], "frame")
+        check(bool(frame["ink"]["pixels"] and text), "blank-page", ink=frame["ink"]["pixels"], text=text)
+        if index < len(expected):
+            target = expected[index]
+            check(text == target["text"], "ordered-text", expected=target["text"], observed=text)
+            check(lines == target["lines"], "boundary-lines", expected=target["lines"], observed=lines)
+        else:
+            check(False, "unexpected-page")
+
+        reference = references[index] if references is not None and index < len(references) else None
+        ref_mask = ink_mask(reference) if reference else None
+        if reference:
+            check(reference.geometry == page.geometry, "reference-geometry")
+        for name, rect in (strips | {n: v["rect"] for n, v in regions.get(number, {}).items()}).items():
+            stats, bits = mask_stats(mask, width, height, rect)
+            row["regions"][name] = {"rect": list(rect), "observed": stats}
+            if name not in strips:
+                check(stats["pixels"] > 0, "empty-landmark", landmark=name, rect=list(rect))
+            if reference:
+                ref_stats, ref_bits = mask_stats(ref_mask, *reference.extent, rect)
+                changed = (sum(a != b for a, b in zip(bits, ref_bits, strict=True))
+                           if stats["rasterCrop"] == ref_stats["rasterCrop"] else None)
+                row["regions"][name].update(expected=ref_stats, changedPixels=changed)
+                check(changed == 0, "region-mask", landmark=name, rect=list(rect), changedPixels=changed)
+        evidence.append(row)
+    return {"pages": evidence, "wholeText": "\f".join(row["text"] for row in evidence),
+            "failures": failures}
+
+
+def compare_repeat(first, second):
+    fields = ("geometry", "text", "boundaryLines", "frame", "regions", "pixelSha256")
+    changes = []
+    for index, (left, right) in enumerate(zip(first["pages"], second["pages"]), 1):
+        changes.extend({"page": index, "check": field} for field in fields if left[field] != right[field])
+    if len(first["pages"]) != len(second["pages"]):
+        changes.append({"check": "page-count"})
+    return {"matches": not changes, "differences": changes}
+
+
+def sfnt_faces(data):
+    if data.startswith(b"ttcf"):
+        count = struct.unpack_from(">I", data, 8)[0]
+        require(0 < count <= 64, "unsupported_font_collection")
+        positions = struct.unpack_from(f">{count}I", data, 12)
+    else:
+        positions = (0,)
+    for index, position in enumerate(positions):
+        yield FontFace(data, index, position)
+
+
+class FontFace:
+    """Compare embedded TrueType subsets with installed outlines and horizontal metrics."""
+
+    def __init__(self, data, index, position):
+        self.index = index
+        require(data[position:position + 4] in (b"\x00\x01\x00\x00", b"true", b"OTTO"),
+                "unsupported_font_format")
+        count = struct.unpack_from(">H", data, position + 4)[0]
+        require(0 < count <= 128, "invalid_font_table_count")
+        self.tables = {}
+        for i in range(count):
+            tag, _, offset, size = struct.unpack_from(">4sIII", data, position + 12 + i * 16)
+            require(offset + size <= len(data) and tag not in self.tables, "invalid_font_table")
+            self.tables[tag] = data[offset:offset + size]
+
+    def names(self):
+        names = {}
+        table = self.tables[b"name"]
+        _, count, offset = struct.unpack_from(">HHH", table)
+        for i in range(count):
+            platform, _, lang, name, size, pos = struct.unpack_from(">6H", table, 6 + i * 12)
+            if platform == 3 and lang == 0x409 and name in (1, 2, 5, 6):
+                names[name] = table[offset + pos:offset + pos + size].decode("utf-16-be")
+        require(set(names) == {1, 2, 5, 6}, "font_names_unavailable")
+        return {"family": names[1], "style": names[2], "version": names[5], "postscript": names[6],
+                "faceIndex": self.index}
+
+    def signatures(self):
+        t = self.tables
+        require(all(name in t for name in (b"head", b"hhea", b"maxp", b"glyf", b"loca", b"hmtx")),
+                "font_outline_tables_unavailable")
+        unit = struct.unpack_from(">H", t[b"head"], 18)[0]
+        loc_format = struct.unpack_from(">h", t[b"head"], 50)[0]
+        glyphs = struct.unpack_from(">H", t[b"maxp"], 4)[0]
+        metrics = struct.unpack_from(">H", t[b"hhea"], 34)[0]
+        require(loc_format in (0, 1) and 0 < metrics <= glyphs, "invalid_font_metrics")
+        offsets = struct.unpack_from(f">{glyphs + 1}{'I' if loc_format else 'H'}", t[b"loca"])
+        if not loc_format:
+            offsets = tuple(pos * 2 for pos in offsets)
+        require(tuple(sorted(offsets)) == offsets and offsets[-1] <= len(t[b"glyf"]), "invalid_font_offsets")
+        advance = [struct.unpack_from(">Hh", t[b"hmtx"], i * 4) for i in range(metrics)]
+        advance.extend((advance[-1][0], struct.unpack_from(">h", t[b"hmtx"], metrics * 4 + i * 2)[0])
+                       for i in range(glyphs - metrics))
+        cache = {}
+
+        def outline(i, chain):
+            require(i < glyphs and i not in chain and len(chain) < 16, "invalid_composite_glyph")
+            if i in cache:
+                return cache[i]
+            raw = t[b"glyf"][offsets[i]:offsets[i + 1]]
+            if not raw:
+                return b""
+            contours = struct.unpack_from(">h", raw)[0]
+            if contours >= 0:
+                end_points = 10 + 2 * contours
+                hint_len = struct.unpack_from(">H", raw, end_points)[0]
+                pos = end_points + 2 + hint_len
+                points = struct.unpack_from(">H", raw, end_points - 2)[0] + 1 if contours else 0
+                flags = []
+                while len(flags) < points:
+                    flag = raw[pos]
+                    pos += 1
+                    repeat = raw[pos] if flag & 8 else 0
+                    pos += bool(flag & 8)
+                    flags.extend([flag] * (1 + repeat))
+                require(len(flags) == points, "invalid_glyph_flags")
+                axes = []
+                for short, same in ((2, 16), (4, 32)):
+                    axis = []
+                    for flag in flags:
+                        if flag & short:
+                            delta = raw[pos] * (1 if flag & same else -1)
+                            pos += 1
+                        elif flag & same:
+                            delta = 0
+                        else:
+                            delta = struct.unpack_from(">h", raw, pos)[0]
+                            pos += 2
+                        axis.append(delta)
+                    axes.append(axis)
+                fingerprint = raw[:end_points] + bytes(flag & 1 for flag in flags)
+                for axis in axes:
+                    fingerprint += struct.pack(f">{points}h", *axis)
+            else:
+                require(contours == -1, "invalid_composite_glyph")
+                fingerprint = raw[:10]
+                pos = 10
+                while True:
+                    flags, child = struct.unpack_from(">HH", raw, pos)
+                    pos += 4
+                    size = (4 if flags & 1 else 2) + (2 if flags & 8 else 4 if flags & 64 else 8 if flags & 128 else 0)
+                    require(pos + size <= len(raw), "invalid_composite_glyph")
+                    fingerprint += struct.pack(">H", flags & ~256) + raw[pos:pos + size]
+                    fingerprint += hashlib.sha256(outline(child, (*chain, i))).digest()
+                    pos += size
+                    if not flags & 32:
+                        break
+            cache[i] = hashlib.sha256(fingerprint).digest()
+            return cache[i]
+
+        signatures = Counter((outline(i, ()), advance[i]) for i in range(1, glyphs) if offsets[i] != offsets[i + 1])
+        return unit, signatures
+
+
+def reconcile_fonts(pages, inventory, declared):
+    require(set(declared) >= {"regular", "bold"}, "font_roles_missing")
+    require(len({role["sha256"] for role in declared.values()}) == len(declared), "ambiguous_font_roles")
+    measured, runs = {}, []
+    for page_index, page in enumerate(pages, 1):
+        for run in page.fonts:
+            embedded = run["embedded"]
+            require(embedded, "rendered_run_has_no_embedded_font")
+            digest = sha(embedded)
+            if digest not in measured:
+                (face,) = sfnt_faces(embedded)
+                unit, outlines = face.signatures()
+                require(outlines, "embedded_glyph_outlines_unavailable")
+                matches = [item for item in inventory if item["unit"] == unit and outlines <= item["outlines"]]
+                require(len(matches) == 1, "effective_font_attribution_unresolved")
+                file = matches[0]["public"]
+                roles = [role for role, details in declared.items()
+                         if all(file[field] == details[field] for field in ("sha256", "faceIndex", "postscript"))]
+                require(len(roles) == 1, "effective_font_configuration_mismatch", "failed")
+                measured[digest] = roles[0], file, len(outlines)
+            role, file, outline_count = measured[digest]
+            runs.append({k: v for k, v in run.items() if k != "embedded"} |
+                        {"page": page_index, "role": role, "file": file["sha256"],
+                         "embeddedSha256": digest, "matchedOutlines": outline_count})
+    require({run["role"] for run in runs} >= {"regular", "bold"}, "configured_font_roles_unobserved")
+    require(runs and runs[0]["role"] == "bold" and
+            all(r["role"] != "bold" or (r["page"] == 1 and r["rect"][3] <= runs[0]["rect"][3] + 1)
+                for r in runs), "title_font_role_mismatch", "failed")
+    return {role: file for role, file, _ in measured.values()}, runs
+
+
+class Pdfium:
+    def __init__(self, raw):
+        self.raw = raw
+
+    def validate(self, data):
+        document = self.raw.FPDF_LoadMemDocument64(data, len(data), None)
+        require(document, "pdfium_parse_failed", "failed")
+        try:
+            require(self.raw.FPDF_GetPageCount(document) > 0, "pdfium_document_has_no_pages", "failed")
+        finally:
+            self.raw.FPDF_CloseDocument(document)
+
+    def pages(self, data):
+        raw = self.raw
+        structure = ClassicPdf(data)
+        document = raw.FPDF_LoadMemDocument64(data, len(data), None)
+        require(document, "pdfium_parse_failed", "failed")
+        try:
+            count = raw.FPDF_GetPageCount(document)
+            require(count == len(structure.pages) and count > 0, "pdfium_page_count_mismatch", "failed")
+            for index in range(count):
+                handle = raw.FPDF_LoadPage(document, index)
+                require(handle, "pdfium_page_load_failed", "failed")
+                try:
+                    media = [C.c_float(v).value for v in structure.media_box(structure.pages[index])]
+                    bounds = raw.FS_RECTF()
+                    require(raw.FPDF_GetPageBoundingBox(handle, C.byref(bounds)), "pdfium_effective_crop_unavailable")
+                    crop = [bounds.left, bounds.bottom, bounds.right, bounds.top]
+                    rotation = raw.FPDFPage_GetRotation(handle)
+                    geometry = page_geometry(media, crop, rotation * 90, structure.user_unit(structure.pages[index]))
+                    text, fonts = self.read_text(handle, geometry)
+                    if rotation:
+                        raw.FPDFPage_SetRotation(handle, 0)
+                    raw.FPDFPage_SetCropBox(handle, *media)
+                    require(abs(raw.FPDF_GetPageWidthF(handle) - geometry["points"][0]) < .02 and
+                            abs(raw.FPDF_GetPageHeightF(handle) - geometry["points"][1]) < .02,
+                            "pdfium_full_media_unconfirmed")
+                    yield Page(geometry, text, self.raster(handle, geometry), fonts)
+                finally:
+                    raw.FPDF_ClosePage(handle)
+        finally:
+            raw.FPDF_CloseDocument(document)
+
+    def raster(self, handle, geometry):
+        raw = self.raw
+        width, height = geometry["raster"]
+        bitmap = raw.FPDFBitmap_CreateEx(width, height, 2, None, 0)  # 24-bit BGR.
+        require(bitmap, "pdfium_bitmap_failed")
+        try:
+            require(raw.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xffffffff), "pdfium_bitmap_fill_failed")
+            # PDFium already translates the unrotated MediaBox and flips Y for display.
+            matrix = raw.FS_MATRIX(SCALE, 0, 0, SCALE, 0, 0)
+            clip = raw.FS_RECTF(0, 0, width, height)
+            raw.FPDF_RenderPageBitmapWithMatrix(bitmap, handle, C.byref(matrix), C.byref(clip), raw.FPDF_NO_NATIVETEXT)
+            stride = raw.FPDFBitmap_GetStride(bitmap)
+            require(stride >= width * 3 and stride <= width * 3 + 4, "pdfium_stride_invalid")
+            buffer = C.string_at(raw.FPDFBitmap_GetBuffer(bitmap), stride * height)
+            bgr = b"".join(buffer[y * stride:y * stride + width * 3] for y in range(height))
+            rgb = bytearray(len(bgr))
+            rgb[0::3], rgb[1::3], rgb[2::3] = bgr[2::3], bgr[1::3], bgr[0::3]
+            return bytes(rgb)
+        finally:
+            raw.FPDFBitmap_Destroy(bitmap)
+
+    def read_text(self, handle, geometry):
+        raw = self.raw
+        text = raw.FPDFText_LoadPage(handle)
+        require(text, "pdfium_text_page_failed", "failed")
+        try:
+            count = raw.FPDFText_CountChars(text)
+            require(0 <= count <= 16000, "pdfium_text_length")
+            buffer = (C.c_ushort * (count + 1))()
+            length = raw.FPDFText_GetText(text, 0, count, buffer) if count else 0
+            require(0 <= length <= count + 1, "pdfium_text_length")
+            exact = bytes(buffer)[:2 * max(length - 1, 0)].decode("utf-16-le")
+            # PDFium can wrap the same native handle in a new ctypes pointer on each call.
+            # Use addresses only in these page-local maps and pass the live pointers to PDFium.
+            fonts, groups = {}, {}
+            for i in range(count):
+                code = raw.FPDFText_GetUnicode(text, i)
+                if code and chr(code).isspace() and raw.FPDFText_IsGenerated(text, i) == 1:
+                    continue
+                require(code and raw.FPDFText_HasUnicodeMapError(text, i) == 0, "unresolved_pdf_character")
+                obj = raw.FPDFText_GetTextObject(text, i)
+                require(obj, "text_object_unobserved")
+                obj_address = C.cast(obj, C.c_void_p).value
+                if obj_address not in groups:
+                    font = raw.FPDFTextObj_GetFont(obj)
+                    require(font, "font_object_unobserved")
+                    font_address = C.cast(font, C.c_void_p).value
+                    if font_address not in fonts:
+                        size = C.c_size_t()
+                        if raw.FPDFFont_GetIsEmbedded(font) == 1:
+                            require(raw.FPDFFont_GetFontData(font, None, 0, C.byref(size)) and
+                                    0 < size.value <= MAX_PDF, "embedded_font_unavailable")
+                            content = (C.c_ubyte * size.value)()
+                            require(raw.FPDFFont_GetFontData(font, content, len(content), C.byref(size)) and
+                                    len(content) == size.value, "embedded_font_unavailable")
+                            fonts[font_address] = bytes(content)
+                        else:
+                            fonts[font_address] = None
+                    bounds = [C.c_float() for _ in range(4)]
+                    require(raw.FPDFPageObj_GetBounds(obj, *(C.byref(v) for v in bounds)), "text_bounds_unavailable")
+                    left, bottom, right, top = [v.value for v in bounds]
+                    x0, _, _, y1 = geometry["media"]
+                    groups[obj_address] = {"firstCharacter": i, "text": "", "embedded": fonts[font_address],
+                                           "rect": [left - x0, y1 - top, right - x0, y1 - bottom]}
+                groups[obj_address]["text"] += chr(code)
+            return exact, list(groups.values())
+        finally:
+            raw.FPDFText_ClosePage(text)
+
+
+def pe_machine(data):
+    require(data[:2] == b"MZ" and len(data) >= 64, "invalid_pe_header")
+    offset = struct.unpack_from("<I", data, 60)[0]
+    require(data[offset:offset + 4] == b"PE\0\0" and offset + 26 <= len(data), "invalid_pe_header")
+    machine = struct.unpack_from("<H", data, offset + 4)[0]
+    require(machine == 0xAA64 and struct.unpack_from("<H", data, offset + 24)[0] == 0x20B,
+            "non_native_arm64_image")
+    return "ARM64"
+
+
+def binary(path, with_version=True):
+    observed = snapshot(path, 1024**3, False)
+    with path.open("rb") as file:
+        require(file_identity(file) == observed.facts["identity"], "binary_identity_changed", "failed")
+        machine = pe_machine(file.read(1024 * 1024))
+    versions = file_versions(path) if with_version else None
+    require(snapshot(path, 1024**3, False).facts == observed.facts, "binary_identity_changed", "failed")
+    return {**observed.facts, "machine": machine, "versions": versions, "path": str(path)}
+
+
+def public_binary(row):
+    return {k: row[k] for k in ("bytes", "sha256", "machine", "versions")}
+
+
+def file_versions(path):
+    dll = C.WinDLL("version", use_last_error=True)
+    unused = W.DWORD()
+    args = (W.LPCWSTR, W.DWORD, W.DWORD, C.c_void_p)
+    count = api(dll, "GetFileVersionInfoSizeW", W.DWORD, W.LPCWSTR, C.POINTER(W.DWORD))(str(path), C.byref(unused))
+    if not count and C.get_last_error() in (1812, 1813, 1814, 1815):
+        return None
+    require(0 < count <= 1024 * 1024, "binary_version_missing")
+    data = C.create_string_buffer(count)
+    api(dll, "GetFileVersionInfoW", W.BOOL, *args)(str(path), 0, count, data) or win_error()
+    value, size = C.c_void_p(), W.UINT()
+    api(dll, "VerQueryValueW", W.BOOL, C.c_void_p, W.LPCWSTR, C.POINTER(C.c_void_p), C.POINTER(W.UINT))(
+        data, "\\", C.byref(value), C.byref(size)) or win_error()
+    require(size.value >= 52, "binary_version_missing")
+    signature, _, file_ms, file_ls, product_ms, product_ls = struct.unpack("<6I", C.string_at(value, 24))
+    require(signature == 0xFEEF04BD, "binary_version_missing")
+    return [list((ms >> 16, ms & 65535, ls >> 16, ls & 65535))
+            for ms, ls in ((file_ms, file_ls), (product_ms, product_ls))]
+
+
+class ProcessEntry(C.Structure):
+    _fields_ = [("size", W.DWORD), ("usage", W.DWORD), ("pid", W.DWORD), ("heap", C.c_size_t),
+                ("module", W.DWORD), ("threads", W.DWORD), ("parent", W.DWORD), ("priority", W.LONG),
+                ("flags", W.DWORD), ("image", W.WCHAR * 260)]
+
+
+class TokenGroup(C.Structure):
+    _fields_ = [("sid", C.c_void_p), ("attributes", W.DWORD)]
+
+
+class TokenGroups(C.Structure):
+    _fields_ = [("count", W.DWORD), ("first", TokenGroup)]
+
+
+class JobBasicLimits(C.Structure):
+    _fields_ = [("processTime", C.c_int64), ("jobTime", C.c_int64), ("flags", W.DWORD),
+                ("minWorking", C.c_size_t), ("maxWorking", C.c_size_t), ("activeLimit", W.DWORD),
+                ("affinity", C.c_size_t), ("priority", W.DWORD), ("scheduling", W.DWORD)]
+
+
+class JobLimits(C.Structure):
+    _fields_ = [("basic", JobBasicLimits), ("io", C.c_uint64 * 6), ("processMemory", C.c_size_t),
+                ("jobMemory", C.c_size_t), ("peakProcess", C.c_size_t), ("peakJob", C.c_size_t)]
+
+
+class JobAccounting(C.Structure):
+    _fields_ = [("times", C.c_int64 * 4), ("faults", W.DWORD), ("total", W.DWORD),
+                ("active", W.DWORD), ("terminated", W.DWORD)]
+
+
+class JobPort(C.Structure):
+    _fields_ = [("key", C.c_void_p), ("port", W.HANDLE)]
+
+
+class StartupInfo(C.Structure):
+    _fields_ = [
+        ("size", W.DWORD), ("reserved", W.LPWSTR), ("desktop", W.LPWSTR), ("title", W.LPWSTR),
+        ("coordinates", W.DWORD * 8), ("show", W.WORD), ("reservedLength", W.WORD),
+        ("reservedData", C.c_void_p), ("input", W.HANDLE), ("output", W.HANDLE), ("error", W.HANDLE),
+    ]
+
+
+class ProcessInfo(C.Structure):
+    _fields_ = [("process", W.HANDLE), ("thread", W.HANDLE), ("pid", W.DWORD), ("tid", W.DWORD)]
+
+
+class Windows:
+    def __init__(self):
+        require(os.name == "nt" and sys.version_info >= (3, 11), "windows_arm64_python_required")
+        self.kernel = C.WinDLL("kernel32", use_last_error=True)
+        self.advapi = C.WinDLL("advapi32", use_last_error=True)
+        self.user = C.WinDLL("user32", use_last_error=True)
+        self.close = api(self.kernel, "CloseHandle", W.BOOL, W.HANDLE)
+        self.open = api(self.kernel, "OpenProcess", W.HANDLE, W.DWORD, W.BOOL, W.DWORD)
+
+    def call(self, name, result, *arguments):
+        return api(self.kernel, name, result, *arguments)
+
+    def processes(self):
+        handle = self.call("CreateToolhelp32Snapshot", W.HANDLE, W.DWORD, W.DWORD)(2, 0)
+        require(handle not in (None, C.c_void_p(-1).value), "process_inventory_unavailable")
+        entry = ProcessEntry()
+        entry.size = C.sizeof(entry)
+        first = self.call("Process32FirstW", W.BOOL, W.HANDLE, C.POINTER(ProcessEntry))
+        next_entry = self.call("Process32NextW", W.BOOL, W.HANDLE, C.POINTER(ProcessEntry))
+        try:
+            first(handle, C.byref(entry)) or win_error()
+            rows = {}
+            while True:
+                rows[entry.pid] = {"parent": entry.parent, "image": entry.image}
+                if not next_entry(handle, C.byref(entry)):
+                    require(C.get_last_error() == 18, "process_inventory_unavailable")
+                    return rows
+        finally:
+            self.close(handle)
+
+    def tokens(self, process):
+        token = W.HANDLE()
+        api(self.advapi, "OpenProcessToken", W.BOOL, W.HANDLE, W.DWORD, C.POINTER(W.HANDLE))(
+            process, 8, C.byref(token)) or win_error()
+
+        def read(number):
+            get = api(self.advapi, "GetTokenInformation", W.BOOL, W.HANDLE, C.c_int, C.c_void_p, W.DWORD,
+                      C.POINTER(W.DWORD))
+            size = W.DWORD()
+            get(token, number, None, 0, C.byref(size))
+            require(0 < size.value < 65536, "token_information_unavailable")
+            data = C.create_string_buffer(size.value)
+            get(token, number, data, size, C.byref(size)) or win_error()
+            return data
+
+        def sid_string(sid):
+            output = W.LPWSTR()
+            api(self.advapi, "ConvertSidToStringSidW", W.BOOL, C.c_void_p, C.POINTER(W.LPWSTR))(
+                sid, C.byref(output)) or win_error()
+            try:
+                return output.value
+            finally:
+                self.call("LocalFree", W.HANDLE, W.HANDLE)(C.cast(output, C.c_void_p))
+
+        try:
+            owner = read(1)
+            integrity = read(25)
+            groups = read(2)
+            count = TokenGroups.from_buffer(groups).count
+            require(TokenGroups.first.offset + C.sizeof(TokenGroup) * count <= len(groups),
+                    "invalid_token_groups")
+            values = (TokenGroup * count).from_buffer(groups, TokenGroups.first.offset)
+            admin = any(g.attributes & 4 and not g.attributes & 16 and sid_string(g.sid) == "S-1-5-32-544"
+                        for g in values)
+            return {"sid": sid_string(TokenGroup.from_buffer(owner).sid),
+                    "integrity": int(sid_string(TokenGroup.from_buffer(integrity).sid).split("-")[-1]),
+                    "elevated": bool(W.DWORD.from_buffer(read(20)).value), "activeAdmin": admin,
+                    "session": W.DWORD.from_buffer(read(12)).value}
+        finally:
+            self.close(token)
+
+    def inspect(self, pid, handle, parent):
+        process_machine, native_machine = W.USHORT(), W.USHORT()
+        self.call("IsWow64Process2", W.BOOL, W.HANDLE, C.POINTER(W.USHORT), C.POINTER(W.USHORT))(
+            handle, C.byref(process_machine), C.byref(native_machine)) or win_error()
+        require(process_machine.value == 0 and native_machine.value == 0xAA64, "process_not_native_arm64")
+        image, size = C.create_unicode_buffer(32768), W.DWORD(32768)
+        self.call("QueryFullProcessImageNameW", W.BOOL, W.HANDLE, W.DWORD, W.LPWSTR, C.POINTER(W.DWORD))(
+            handle, 0, image, C.byref(size)) or win_error()
+        times = [W.FILETIME() for _ in range(4)]
+        self.call("GetProcessTimes", W.BOOL, W.HANDLE, *([C.POINTER(W.FILETIME)] * 4))(
+            handle, *(C.byref(t) for t in times)) or win_error()
+        start = (times[0].dwHighDateTime << 32) + times[0].dwLowDateTime
+        return {"pid": pid, "parent": parent, "started": start, "image": image.value, **self.tokens(handle)}
+
+    def observe(self, pid):
+        process = self.open(0x101000, False, pid)
+        require(process, "live_process_unavailable")
+        try:
+            inventory = self.processes()
+            require(pid in inventory, "live_process_unavailable")
+            data = self.inspect(pid, process, inventory[pid]["parent"])
+            require(self.call("WaitForSingleObject", W.DWORD, W.HANDLE, W.DWORD)(process, 0) == 258,
+                    "live_process_exited")
+            return data
+        finally:
+            self.close(process)
+
+    def ordinary(self, row, expected):
+        require(row["sid"] == expected["sid"] and row["session"] == expected["session"] and
+                row["session"] > 0 and row["integrity"] == 8192 and not row["elevated"] and not row["activeAdmin"],
+                "ordinary_process_identity_mismatch")
+
+    def window_owned(self, pid):
+        callback_type = C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
+        visible = api(self.user, "IsWindowVisible", W.BOOL, W.HWND)
+        minimized = api(self.user, "IsIconic", W.BOOL, W.HWND)
+        owner = api(self.user, "GetWindowThreadProcessId", W.DWORD, W.HWND, C.POINTER(W.DWORD))
+        matches = []
+
+        @callback_type
+        def enumerate_window(window, _):
+            process = W.DWORD()
+            owner(window, C.byref(process))
+            if process.value == pid and visible(window) and not minimized(window):
+                matches.append(window)
+            return True
+
+        api(self.user, "EnumWindows", W.BOOL, callback_type, W.LPARAM)(enumerate_window, 0) or win_error()
+        return bool(matches)
+
+    def module_path(self, address):
+        module = W.HMODULE()
+        self.call("GetModuleHandleExW", W.BOOL, W.DWORD, C.c_void_p, C.POINTER(W.HMODULE))(
+            6, address, C.byref(module)) or win_error()
+        path = C.create_unicode_buffer(32768)
+        length = self.call("GetModuleFileNameW", W.DWORD, W.HMODULE, W.LPWSTR, W.DWORD)(
+            module, path, len(path))
+        require(0 < length < len(path), "loaded_module_path_missing")
+        return Path(path.value)
+
+    def run_job(self, arguments, cwd, deadline, observe, is_writer):
+        executable = arguments[0]
+        if is_writer:
+            self.no_existing_writer()
+        job = self.call("CreateJobObjectW", W.HANDLE, C.c_void_p, W.LPCWSTR)(None, None)
+        require(job, "conversion_job_unavailable")
+        port = None
+        info = ProcessInfo()
+        handles, rows = {}, {}
+        timed_out = False
+        issue = None
+        clean = False
+        launched = False
+        forced = False
+        exits = {}
+        stopped = threading.Event()
+        expired = threading.Event()
+        watchdog_error = threading.Event()
+        watchdog = None
+        query = self.call("QueryInformationJobObject", W.BOOL, W.HANDLE, C.c_int, C.c_void_p, W.DWORD, C.c_void_p)
+        configure = self.call("SetInformationJobObject", W.BOOL, W.HANDLE, C.c_int, C.c_void_p, W.DWORD)
+        wait = self.call("WaitForSingleObject", W.DWORD, W.HANDLE, W.DWORD)
+
+        def accounting():
+            state = JobAccounting()
+            query(job, 1, C.byref(state), C.sizeof(state), None) or win_error()
+            return state
+
+        def bind(pid, handle, parent):
+            tree_member = W.BOOL()
+            self.call("IsProcessInJob", W.BOOL, W.HANDLE, W.HANDLE, C.POINTER(W.BOOL))(
+                handle, job, C.byref(tree_member)) or win_error()
+            require(tree_member.value, "unknown_conversion_process")
+            handles[pid] = handle
+            rows[pid] = observe(self.inspect(pid, handle, parent))
+
+        def terminate_at_deadline(cutoff):
+            if not stopped.wait(max(0, cutoff - time.monotonic())):
+                try:
+                    if accounting().active:
+                        expired.set()
+                        self.call("TerminateJobObject", W.BOOL, W.HANDLE, W.UINT)(job, 124) or win_error()
+                except (Hold, OSError):
+                    watchdog_error.set()
+
+        launch_wall = None
+        try:
+            limits = JobLimits()
+            limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE. No breakaway.
+            configure(job, 9, C.byref(limits), C.sizeof(limits)) or win_error()
+            port = self.call("CreateIoCompletionPort", W.HANDLE, W.HANDLE, W.HANDLE, C.c_size_t, W.DWORD)(
+                C.c_void_p(-1), None, 0, 1)
+            require(port, "conversion_job_port_unavailable")
+            association = JobPort(1, port)
+            configure(job, 7, C.byref(association), C.sizeof(association)) or win_error()
+            startup = StartupInfo()
+            startup.size = C.sizeof(startup)
+            command = C.create_unicode_buffer(subprocess.list2cmdline([str(arg) for arg in arguments]))
+            launch_wall = time.time_ns()
+            cutoff = time.monotonic() + deadline
+            self.call("CreateProcessW", W.BOOL, W.LPCWSTR, W.LPWSTR, C.c_void_p, C.c_void_p, W.BOOL,
+                      W.DWORD, C.c_void_p, W.LPCWSTR, C.POINTER(StartupInfo), C.POINTER(ProcessInfo))(
+                str(executable), command, None, None, False, 4 | 0x08000000, None, str(cwd),
+                C.byref(startup), C.byref(info)) or win_error()
+            if not self.call("AssignProcessToJobObject", W.BOOL, W.HANDLE, W.HANDLE)(job, info.process):
+                self.call("TerminateProcess", W.BOOL, W.HANDLE, W.UINT)(info.process, 1)
+                require(wait(info.process, 3000) == 0, "conversion_cleanup_unconfirmed")
+                raise Hold("conversion_job_assignment_failed")
+            launched = True
+            watchdog = threading.Thread(target=terminate_at_deadline, args=(cutoff,), daemon=True)
+            watchdog.start()
+            bind(info.pid, info.process, os.getpid())
+            require(time.monotonic() < cutoff, "conversion_observation_budget_exhausted")
+            require(self.call("ResumeThread", W.DWORD, W.HANDLE)(info.thread) == 1, "conversion_resume_failed")
+            event = self.call("GetQueuedCompletionStatus", W.BOOL, W.HANDLE, C.POINTER(W.DWORD),
+                              C.POINTER(C.c_size_t), C.POINTER(C.c_void_p), W.DWORD)
+
+            while True:
+                remaining = cutoff - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+                if accounting().active == 0:
+                    break
+                code, completion, value = W.DWORD(), C.c_size_t(), C.c_void_p()
+                delivered = event(port, C.byref(code), C.byref(completion), C.byref(value),
+                                  max(1, min(25, int(remaining * 1000))))
+                if not delivered:
+                    require(C.get_last_error() == 258, "conversion_job_observation_unavailable")
+                    continue
+                pid = value.value
+                if code.value != 6 or pid in handles:
+                    continue
+                inventory = self.processes()
+                require(pid in inventory and inventory[pid]["parent"] in handles, "conversion_parentage_unobserved")
+                process = self.open(0x101000, False, pid)
+                require(process, "conversion_child_observation_missing")
+                try:
+                    bind(pid, process, inventory[pid]["parent"])
+                finally:
+                    if pid not in handles:
+                        self.close(process)
+            state = accounting()
+            require(state.total == len(rows), "conversion_tree_observation_incomplete")
+        except (Hold, OSError, KeyboardInterrupt) as error:
+            issue = error if isinstance(error, Hold) else Hold(
+                "conversion_interrupted" if isinstance(error, KeyboardInterrupt) else "conversion_observation_unavailable")
+        finally:
+            try:
+                stopped.set()
+                if watchdog:
+                    watchdog.join()
+                timed_out |= expired.is_set()
+                forced |= expired.is_set()
+                if launched:
+                    if accounting().active:
+                        forced = True
+                        self.call("TerminateJobObject", W.BOOL, W.HANDLE, W.UINT)(job, 124) or win_error()
+                    end = time.monotonic() + 4
+                    while accounting().active and time.monotonic() < end:
+                        time.sleep(.01)
+                    clean = accounting().active == 0 and all(wait(h, 0) == 0 for h in handles.values())
+                    for pid, handle in handles.items():
+                        exit_code = W.DWORD()
+                        self.call("GetExitCodeProcess", W.BOOL, W.HANDLE, C.POINTER(W.DWORD))(
+                            handle, C.byref(exit_code)) or win_error()
+                        exits[pid] = exit_code.value
+                else:
+                    clean = not info.process or wait(info.process, 0) == 0
+                clean = clean and not watchdog_error.is_set()
+            except (Hold, OSError, KeyboardInterrupt):
+                clean = False
+            finally:
+                for pid, handle in handles.items():
+                    if pid != info.pid:
+                        self.close(handle)
+                if info.thread:
+                    self.close(info.thread)
+                if info.process:
+                    self.close(info.process)
+                self.close(job)
+                if port:
+                    self.close(port)
+        return {"launched": launched, "timeout": timed_out, "cleanup": clean, "terminatedOwnedTree": forced,
+                "issue": issue, "exit": exits.get(info.pid), "processes": list(rows.values()),
+                "treeExitCodes": list(exits.values()), "launchNs": launch_wall, "exitNs": time.time_ns(),
+                "deadlineSeconds": deadline}
+
+    def no_existing_writer(self):
+        require(not any(row["image"].casefold() in {"soffice.exe", "soffice.com", "soffice.bin"}
+                        for row in self.processes().values()), "existing_writer_process")
+
+
+def decision(value, role, subject, required_checks=(), after_ns=0):
+    require(isinstance(value, dict) and {"role", "subject", "outcome", "witness", "at", "findings",
+                                        "checks", "evidenceSha256"} <= value.keys(),
+            "independent_review_missing")
+    require(value["role"] == role and value["subject"] == subject and
+            value["outcome"] in ("met", "failed", "unobserved"), "review_binding_mismatch")
+    require(isinstance(value["witness"], str) and 0 < len(value["witness"]) <= 200 and
+            re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value["at"]) and
+            isinstance(value["findings"], list) and isinstance(value["checks"], dict), "review_attribution_missing")
+    hex_digest(value["evidenceSha256"])
+    timestamp = datetime.fromisoformat(value["at"].replace("Z", "+00:00"))
+    require(after_ns // 10**9 <= int(timestamp.timestamp()) <= int(datetime.now(timezone.utc).timestamp()),
+            "review_timestamp_outside_evidence_interval")
+    require(set(value["checks"]) == set(required_checks) and
+            all(check in ("met", "failed", "unobserved") for check in value["checks"].values()),
+            "review_check_coverage_missing")
+    if value["outcome"] == "failed" or "failed" in value["checks"].values():
+        require(value["findings"], "review_disposition_missing")
+        raise Hold("independent_review_failed", "failed")
+    if value["outcome"] == "unobserved" or "unobserved" in value["checks"].values():
+        require(value["findings"], "review_disposition_missing")
+        raise Hold("independent_review_unobserved")
+    require(not value["findings"] and set(value["checks"].values()) <= {"met"},
+            "unresolved_review_finding")
+    return {"role": role, "sha256": key(value), "evidenceSha256": value["evidenceSha256"]}
+
+
+def independent(values, distinct_from=()):
+    require(all(isinstance(value, dict) and isinstance(value.get("witness"), str) for value in values),
+            "reviewer_attribution_missing")
+    names = [value["witness"].strip().casefold() for value in values]
+    require(all(names) and len(set(names)) == len(names) and not set(names) & set(distinct_from),
+            "reviewer_independence_unresolved")
+
+
+def zip_entry(archive, name, limit):
+    entry = archive.getinfo(name)
+    require(0 < entry.file_size <= limit, "archive_member_size_unexpected")
+    return archive.read(entry)
+
+
+def verify_checkout(candidate):
+    def git(*args):
+        return subprocess.check_output(["git", "--no-optional-locks", "-C", str(REPO), *args],
+                                       timeout=15, stderr=subprocess.DEVNULL).decode().splitlines()
+
+    require(git("rev-parse", "HEAD", "HEAD^{tree}") == [candidate["revision"], candidate["tree"]] and
+            not git("status", "--porcelain", "--untracked-files=all"), "candidate_checkout_mismatch")
+
+
+def observe_candidate(candidate, fixture_path, windows, journal):
+    journal.begin("candidate")
+    for field in ("revision", "tree"):
+        hex_digest(candidate[field], 40)
+    require(candidate["specification"] == SPECIFICATION, "specification_revision_mismatch")
+    verify_checkout(candidate)
+    archive = snapshot(Path(candidate["package"]), 512 * 1024**2)
+    manifest = snapshot(Path(candidate["manifest"]), 65536)
+    receipt = read_json(Path(candidate["packageReceipt"]))
+    require(receipt["schema"] == "hosted-windows-package-v1" and receipt["sourceRevision"] == candidate["revision"]
+            and receipt["sha256"] == archive.facts["sha256"] and receipt["manifestSha256"] == manifest.facts["sha256"],
+            "candidate_package_receipt_mismatch")
+    release = strict_json(manifest.data)
+    version = release["productVersion"]
+    require(re.fullmatch(r"\d+\.\d+\.\d+", version) and release["format"] == 1 and
+            release["revision"] == candidate["revision"] and release["platform"] == "windows-arm64",
+            "candidate_package_manifest_mismatch")
+    with zipfile.ZipFile(io.BytesIO(archive.data)) as package:
+        require(len(package.namelist()) == len(set(package.namelist())) and
+                zip_entry(package, "release.json", 65536) == manifest.data, "candidate_package_manifest_mismatch")
+        for path, pin in (("Kareero Setup.exe", receipt["setup"]), ("payload/kareero.exe", release["desktop"])):
+            member = zip_entry(package, path, 512 * 1024**2)
+            pe_machine(member)
+            require(pin["sha256"] == sha(member) and pin["bytes"] == len(member), "candidate_package_member_mismatch")
+
+    fixture = binary(fixture_path, False)
+    fixture_identity = {"source": candidate["revision"], "tree": candidate["tree"],
+                        "executable": {"sha256": fixture["sha256"], "bytes": fixture["bytes"]}}
+    facts = {"specification": SPECIFICATION, "revision": candidate["revision"], "tree": candidate["tree"],
+             "package": archive.public, "manifest": manifest.public, "productVersion": version,
+             "fixture": fixture_identity}
+    approval_subject = key(facts)
+    reviewers = candidate["decisions"]
+    author = candidate["implementationAuthor"].strip().casefold()
+    require(author, "implementation_author_missing")
+    spec = decision(reviewers["specification"], "independent-qa", SPECIFICATION)
+    independent([reviewers[role] for role in ("lead-one", "lead-two", "architecture")], (author,))
+    approvals = [decision(reviewers[role], role, approval_subject) for role in ("lead-one", "lead-two", "architecture")]
+
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as reg:
+        build = int(winreg.QueryValueEx(reg, "CurrentBuildNumber")[0])
+        ubr = winreg.QueryValueEx(reg, "UBR")[0]
+    image = candidate["image"]
+    current = sys.getwindowsversion()
+    require(build == current.build and build >= 22000 and ubr == image["ubr"] and image["build"] == build and
+            image["label"] == "windows-11-arm" and re.fullmatch(r"[0-9][0-9.]+", image["version"]),
+            "windows_image_mismatch")
+    require(not os.environ.get("ImageVersion") or os.environ["ImageVersion"] == image["version"],
+            "windows_image_version_mismatch")
+    seat = windows.observe(os.getpid())
+    windows.ordinary(seat, candidate["ordinary"])
+    runner_subject = key({"candidate": approval_subject, "image": image, "ordinary": candidate["ordinary"]})
+    observed_runner = decision(reviewers["runner"], "runner-observer", runner_subject)
+    image = {field: image[field] for field in ("label", "version", "build", "ubr")}
+    journal.complete("candidate", facts | {"image": image, "architecture": "ARM64", "specApproval": spec,
+                                           "decisions": approvals, "runnerWitness": observed_runner},
+                     {"driver": seat, "fixture": fixture})
+    journal.begin("desktop")
+    install = Path(candidate["installedRoot"])
+    launcher = binary(install / "Kareero.exe", False)
+    desktop = binary(install / "releases" / candidate["revision"] / "kareero.exe")
+    require(launcher["sha256"] == receipt["setup"]["sha256"] and launcher["bytes"] == receipt["setup"]["bytes"]
+            and desktop["sha256"] == release["desktop"]["sha256"] and desktop["bytes"] == release["desktop"]["bytes"],
+            "installed_binary_mismatch")
+    pid = candidate["desktop"]["pid"]
+    process = windows.observe(pid)
+    windows.ordinary(process, seat)
+    require(type(pid) is int and pid > 0 and process["started"] == candidate["desktop"]["started"] and
+            windows.window_owned(pid) and binary(Path(process["image"])) == desktop | {"path": process["image"]},
+            "live_installed_desktop_mismatch")
+    launch_subject = key({"candidate": approval_subject, "desktop": candidate["desktop"], "launcher": launcher["sha256"],
+                          "payload": desktop["sha256"], "ordinary": candidate["ordinary"]})
+    launch = decision(reviewers["desktop"], "desktop-observer", launch_subject)
+    desktop_facts = {"launcher": public_binary(launcher) | {"packageVersion": version},
+                     "payload": public_binary(desktop) | {"packageVersion": version},
+                     "nativeSameUserSession": True, "nonElevatedMedium": True, "visibleOwnedWindow": True}
+    journal.complete("desktop", desktop_facts | {"normalLaunchWitness": launch}, process)
+    identity = facts | {"image": image, "desktop": desktop_facts, "architecture": "ARM64"}
+    return identity, seat, [author, *(reviewers[role]["witness"].strip().casefold() for role in
+                                    ("lead-one", "lead-two", "architecture"))]
+
+
+def font_inventory():
+    import winreg
+    import functools
+
+    @functools.lru_cache(maxsize=1)
+    def fonts_directory():
+        value = C.create_unicode_buffer(32768)
+        size = api(C.WinDLL("kernel32"), "GetWindowsDirectoryW", W.UINT, W.LPWSTR, W.UINT)(value, len(value))
+        require(0 < size < len(value), "windows_font_directory_missing")
+        return Path(value.value) / "Fonts"
+
+    values = set()
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            reg = winreg.OpenKey(hive, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts")
+        except FileNotFoundError:
+            require(hive == winreg.HKEY_CURRENT_USER, "windows_fonts_registry_unavailable")
+            continue
+        with reg:
+            for index in range(winreg.QueryInfoKey(reg)[1]):
+                _, data, kind = winreg.EnumValue(reg, index)
+                if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+                    continue
+                path = Path(os.path.expandvars(data))
+                if not path.is_absolute():
+                    path = fonts_directory() / path
+                if path.suffix.casefold() in (".ttf", ".ttc", ".otf", ".otc"):
+                    values.add(path)
+    inventory, restricted = [], []
+    seen = set()
+    for path in sorted(values):
+        try:
+            entry = snapshot(path, 64 * 1024**2)
+            identity = tuple(entry.facts["identity"])
+            if identity in seen:
+                continue
+            seen.add(identity)
+            for face in sfnt_faces(entry.data):
+                if b"glyf" not in face.tables:
+                    continue
+                unit, outlines = face.signatures()
+                try:
+                    names = face.names()
+                except (Hold, KeyError, UnicodeError):
+                    # An unnamed match must still prevent a false unique attribution.
+                    names = {"faceIndex": face.index, "namesUnavailable": True}
+                inventory.append({"unit": unit, "outlines": outlines, "public": entry.public | names})
+            restricted.append({"path": str(path), **entry.facts})
+        except (OSError, Hold, IndexError, struct.error, KeyError) as error:
+            if isinstance(error, FileNotFoundError):
+                continue  # Registration points to no existing file in this account.
+            raise Hold("enabled_font_inventory_unresolved") from error
+    require(inventory, "enabled_font_inventory_missing")
+    return inventory, restricted
+
+
+def enabled_font_styles(family):
+    class LogFont(C.Structure):
+        _fields_ = [("numbers", W.LONG * 5), ("options", W.BYTE * 8), ("family", W.WCHAR * 32)]
+
+    class EnumeratedFont(C.Structure):
+        _fields_ = [("logfont", LogFont), ("fullName", W.WCHAR * 64), ("style", W.WCHAR * 32),
+                    ("script", W.WCHAR * 32)]
+
+    require(len(family) < 32, "font_family_not_enumerable")
+    request = LogFont()
+    request.options[3] = 1  # DEFAULT_CHARSET
+    request.family = family
+    styles = set()
+    callback = C.WINFUNCTYPE(C.c_int, C.POINTER(EnumeratedFont), C.c_void_p, W.DWORD, W.LPARAM)
+
+    @callback
+    def collect(font, _metrics, kind, _data):
+        if kind & 4 and font.contents.logfont.family.casefold() == family.casefold():
+            styles.add(font.contents.style.casefold())
+        return 1
+
+    user, gdi = C.WinDLL("user32", use_last_error=True), C.WinDLL("gdi32", use_last_error=True)
+    screen = api(user, "GetDC", W.HDC, W.HWND)(None)
+    require(screen, "font_device_unavailable")
+    try:
+        api(gdi, "EnumFontFamiliesExW", C.c_int, W.HDC, C.POINTER(LogFont), callback, W.LPARAM, W.DWORD)(
+            screen, C.byref(request), collect, 0, 0)
+    finally:
+        api(user, "ReleaseDC", C.c_int, W.HWND, W.HDC)(None, screen)
+    return styles
+
+
+class Tools:
+    def __init__(self, record, candidate, seat, windows, journal):
+        self.windows = windows
+        self.seat = seat
+        self.candidate = candidate
+        journal.begin("tools")
+        windows.no_existing_writer()
+        self.writer = writer_path(Path(record["soffice"]))
+        msi = snapshot(Path(record["msi"]), 1024**3, False)
+        require(msi.facts["sha256"] == WRITER_MSI, "writer_msi_digest_mismatch")
+        self.allowed = {}
+        for file in [self.writer, *map(Path, record["renderers"])]:
+            observed = binary(file)
+            require(observed["versions"] and all(tuple(version[:3]) == WRITER_VERSION for version in observed["versions"]),
+                    "writer_binary_version_mismatch")
+            require(file == self.writer or (file.parent == self.writer.parent and
+                                             file.name.casefold() in {"soffice.bin", "soffice.exe"}),
+                    "writer_installation_path_mismatch")
+            require(file.name.casefold() not in self.allowed, "ambiguous_writer_image")
+            self.allowed[file.name.casefold()] = observed
+        writer_facts = {name: public_binary(row) for name, row in self.allowed.items()}
+        prepared_images = {"msi": msi.public, "images": writer_facts}
+        journal.record("writer-identities-measured", prepared_images, self.allowed)
+        preparation = decision(record.get("preparation"), "writer-preparer", key(prepared_images))
+        self.decoder, decoder_facts, raw_decoder = self.load_decoder(record)
+        self.declared = record["fontRoles"]
+        self.inventory, raw_fonts = font_inventory()
+        resolved = {}
+        for role, pin in self.declared.items():
+            require(role in ("regular", "bold") or re.fullmatch(r"fallback-[a-z][a-z0-9-]{0,30}", role),
+                    "invalid_font_role")
+            found = [i["public"] for i in self.inventory if all(i["public"].get(k) == pin[k] for k in
+                                                                ("sha256", "faceIndex", "postscript"))]
+            require(len(found) == 1 and not found[0].get("namesUnavailable") and
+                    found[0]["style"].casefold() in enabled_font_styles(found[0]["family"]),
+                    "configured_enabled_font_missing")
+            resolved[role] = found[0]
+        require(set(resolved) >= {"regular", "bold"}, "font_roles_missing")
+        normal = (resolved["regular"]["family"], resolved["regular"]["style"],
+                  resolved["bold"]["family"], resolved["bold"]["style"]) == (
+                      "Times New Roman", "Regular", "Times New Roman", "Bold") and len(resolved) == 2
+        config = "times-new-roman" if normal else "substitution"
+        if not normal:
+            substitution = {"candidate": key(candidate), "enabledFonts": resolved, "fontConfiguration": config}
+            journal.record("font-substitution-measured", substitution)
+            decision(record.get("substitution"), "independent-qa", key(substitution))
+        self.preflight = {"candidate": key(candidate), "msi": msi.public, "writer": writer_facts,
+                          "decoder": decoder_facts, "fontConfiguration": config, "enabledFonts": resolved}
+        journal.complete("tools", self.preflight | {"preparationWitness": preparation},
+                         {"writer": self.allowed, "decoder": raw_decoder, "fontInventory": raw_fonts})
+
+    def load_decoder(self, record):
+        import importlib
+        python_path = Path(sys.executable)
+        python = binary(python_path)
+        observed = self.windows.observe(os.getpid())
+        self.windows.ordinary(observed, self.seat)
+        require(binary(Path(observed["image"])) == python | {"path": observed["image"]}, "native_python_image_mismatch")
+        wheel = snapshot(Path(record["wheel"]), 64 * 1024**2)
+        require(wheel.facts["sha256"] == PDFIUM_WHEEL, "pdfium_wheel_digest_mismatch")
+        root = Path(record["decoderRoot"])
+        packages = ("pypdfium2", "pypdfium2_raw")
+        require(not any(name in sys.modules for name in packages), "decoder_preloaded")
+        with zipfile.ZipFile(io.BytesIO(wheel.data)) as archive:
+            require(len(archive.namelist()) == len(set(archive.namelist())), "decoder_wheel_members_ambiguous")
+            members = {n for n in archive.namelist() if n.split("/")[0] in packages and not n.endswith("/")}
+            member = "pypdfium2_raw/pdfium.dll"
+            require(member in members, "native_pdfium_wheel_member_missing")
+            for package in packages:
+                regular_path(root / package)
+                present = {p.relative_to(root).as_posix() for p in (root / package).rglob("*") if not p.is_dir()}
+                require(present == {n for n in members if n.startswith(package + "/")}, "decoder_stage_members_mismatch")
+            for name in members:
+                require(snapshot(root / name, 64 * 1024**2).data == zip_entry(archive, name, 64 * 1024**2),
+                        "decoder_stage_wheel_mismatch")
+            expected_dll = sha(zip_entry(archive, member, 64 * 1024**2))
+        sys.path.insert(0, str(root))
+        try:
+            pdfium = importlib.import_module("pypdfium2")
+            raw = pdfium.raw
+        finally:
+            sys.path.pop(0)
+        wrapper = pdfium.PYPDFIUM_INFO
+        require(wrapper.tag == DECODER_VERSION and not wrapper.n_commits and not wrapper.dirty,
+                "pdfium_wrapper_version_mismatch")
+        self.module_symbol = C.cast(raw.FPDF_LoadMemDocument64, C.c_void_p)
+        self.dll_path = self.windows.module_path(self.module_symbol)
+        self.dll = binary(self.dll_path, False)
+        require(self.dll["sha256"] == expected_dll and
+                snapshot(root / member, 64 * 1024**2, False).facts["identity"] == self.dll["identity"],
+                "loaded_pdfium_dll_mismatch")
+        build = pdfium.PDFIUM_INFO.tag
+        require(re.fullmatch(r"\d+\.\d+\.\d+\.\d+", build),
+                "pdfium_build_identity_missing")
+        return Pdfium(raw), {"python": public_binary(python), "version": sys.version.split()[0],
+                            "wrapper": DECODER_VERSION, "wheel": wheel.public, "wheelMember": member,
+                            "dll": public_binary(self.dll), "pdfiumBuild": build}, {"python": observed, "dll": self.dll}
+
+    def verify_decoder(self):
+        require(binary(self.windows.module_path(self.module_symbol), False) == self.dll,
+                "loaded_pdfium_dll_changed", "failed")
+
+    def render(self, path, profile, output, timeout):
+        def observe(process):
+            self.windows.ordinary(process, self.seat)
+            image = Path(process["image"])
+            expected = self.allowed.get(image.name.casefold())
+            require(expected and binary(image) == expected | {"path": str(image)}, "live_writer_image_mismatch")
+            return process | {"binary": expected}
+
+        args = [self.writer, "-env:UserInstallation=" + profile.as_uri(), "--headless", "--convert-to",
+                "pdf:writer_pdf_Export", "--outdir", output, path]
+        result = self.windows.run_job(args, profile.parent, timeout, observe, is_writer=True)
+        if result["launched"] and not result["timeout"] and not result["issue"] and result["exit"] == 0:
+            images = {Path(p["image"]).name.casefold() for p in result["processes"]}
+            if images != set(self.allowed):
+                result["issue"] = Hold("writer_rendering_process_unobserved")
+        return result
+
+    def effective(self, pages):
+        effective, runs = reconcile_fonts(pages, self.inventory, self.declared)
+        return key(self.preflight | {"selectedFonts": effective}), runs
+
+
+def load_expectations():
+    document = (HERE / "expectations.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"^<!-- (short|flowing|replacement) page (\d+) -->\n```text\n(.*?)\n```", document, re.M | re.S)
+    model = {name: {"ledger": [], "pages": []} for name in SPECIMENS}
+    for name, number, block in blocks:
+        pages = model[name]["pages"]
+        require(int(number) == len(pages) + 1 and block == block.strip(), "invalid_expectation_pagination")
+        model[name]["ledger"].extend(block.splitlines())
+        pages.append({"text": normalized(block), "lines": boundary_lines(block)})
+    require([len(model[name]["pages"]) for name in SPECIMENS] == [1, 2, 1], "reviewed_expectations_missing")
+    return model
+
+
+def writer_path(path):
+    require(path.name.casefold() == "soffice.com" and path.is_file(), "writer_unavailable")
+    return regular_path(path)
+
+
+def landmarks(name, ledger):
+    if name == "flowing":
+        return {1: {"title": ledger[0], "label": ledger[1], "label-content": ledger[2],
+                    "page-one-end": "I logged the last batch for the morning shift."},
+                2: {"page-two-start": "I checked the first crate for the afternoon shift.",
+                    "preceding": "I marked the crates ready for the next shift.", "final": ledger[-1]}}
+    regions = {"title": ledger[0], "label": ledger[1], "accent": ledger[2], "final": ledger[-1]}
+    if name == "short":
+        regions["clip-interior"] = "café"
+    return {1: regions}
+
+
+def validate_regions(name, expected, regions, pages):
+    required = landmarks(name, expected["ledger"])
+    require(set(regions) == {str(number) for number in required}, "reference_page_regions_missing")
+    accepted = {}
+    for number, locators in required.items():
+        page = pages[number - 1]
+        width, height = page.geometry["points"]
+        items = regions[str(number)]
+        require(set(items) == set(locators), "reference_landmarks_missing")
+        for label, text in locators.items():
+            rect = items[label]["rect"]
+            require(set(items[label]) == {"text", "rect"} and items[label]["text"] == text and
+                    len(rect) == 4 and all(type(v) in (float, int) and math.isfinite(v) for v in rect) and
+                    0 <= rect[0] < rect[2] <= width and 0 <= rect[1] < rect[3] <= height,
+                    "invalid_reference_landmark")
+        if "clip-interior" in items:
+            left, top, right, bottom = items["accent"]["rect"]
+            x0, y0, x1, y1 = items["clip-interior"]["rect"]
+            require(left < x0 < x1 < right and top < y0 < y1 < bottom and x1 - x0 <= 8 and y1 - y0 <= 10,
+                    "clip_is_not_localized")
+        accepted[number] = items
+    return accepted
+
+
+def inspect_pages(decoder, pdf, root):
+    root.mkdir()
+    pages, artifacts = [], []
+    for number, page in enumerate(decoder.pages(pdf), 1):
+        files = {name: root / f"page-{number}.{extension}" for name, extension in
+                 (("image", "png"), ("text", "txt"), ("geometry", "json"), ("runs", "runs.json"))}
+        write_new(files["image"], png(page.rgb, *page.extent))
+        write_new(files["text"], page.text.encode())
+        save_json(files["geometry"], page.geometry)
+        save_json(files["runs"], [{k: v for k, v in run.items() if k != "embedded"} |
+                                 {"embeddedSha256": sha(run["embedded"]) if run["embedded"] else None}
+                                 for run in page.fonts])
+        if page.geometry["crop"] != page.geometry["media"]:
+            # Supplement the untouched full raster with a full-size crop outline.
+            outline = bytearray(page.rgb)
+            x0, _, _, y1 = page.geometry["media"]
+            left, bottom, right, top = page.geometry["crop"]
+            w, h = page.extent
+            a, b, c, d = centers((left - x0, y1 - top, right - x0, y1 - bottom), w, h)
+            for x in range(a, c):
+                for y in (b, d - 1):
+                    offset = (y * w + x) * 3
+                    outline[offset:offset + 3] = b"\xe0\0\0"
+            for y in range(b, d):
+                for x in (a, c - 1):
+                    offset = (y * w + x) * 3
+                    outline[offset:offset + 3] = b"\xe0\0\0"
+            files["cropOutline"] = root / f"page-{number}.crop.png"
+            write_new(files["cropOutline"], png(outline, w, h))
+        artifacts.append({name: artifact(root.parent.parent, path) for name, path in files.items()})
+        pages.append(page)
+    return pages, artifacts
+
+
+def read_pages(root, records, observations):
+    require(len(records) == len(observations) and records, "reference_pages_missing")
+    pages = []
+    for index, (files, facts) in enumerate(zip(records, observations, strict=True), 1):
+        geometry = strict_json(artifact_read(root, files["geometry"]))
+        raw_text = artifact_read(root, files["text"]).decode()
+        image = artifact_read(root, files["image"])
+        page = Page(geometry, raw_text, read_png(image, *geometry["raster"]), [])
+        require(facts["page"] == index and facts["pixelSha256"] == page.pixel_digest and
+                facts["geometry"] == geometry and facts["text"] == normalized(raw_text) and
+                facts["boundaryLines"] == boundary_lines(raw_text), "reference_page_identity_mismatch", "failed")
+        for label in files.keys() - {"geometry", "text", "image"}:
+            artifact_read(root, files[label])
+        pages.append(page)
+    return pages
+
+
+def portable_fault_arguments(case):
+    return [Path(sys.executable), "-I", "-B", "-c",
+            "raise SystemExit(19)" if case == "conversion-failed" else "import time; time.sleep(1200)"]
+
+
+def stage_output(journal, case, source, source_path, binding, launch, stale=None, deadline=DEADLINE,
+                 reopen=None, parse=None):
+    journal.begin("ready")
+    out = journal.root / "restricted" / "output"
+    profile = journal.root / "restricted" / "profile"
+    stage = journal.root / "restricted" / "staged"
+    for directory in (out, profile, stage):
+        directory.mkdir()
+        regular_path(directory)
+    staged = stage / FILENAME
+    write_new(staged, source.data)
+    staged.chmod(stat.S_IREAD if os.name == "nt" else 0o400)
+    staged_identity = snapshot(staged, 512 * 1024)
+    verify_source(staged_identity, binding)
+    proof = profile / "write-check"
+    write_new(proof, b"writable\n")
+    proof.unlink()
+    old = out / PDF_NAME
+    try:
+        if case == "output-occupied":
+            write_new(old, stale)
+        if list(out.iterdir()):
+            recorded = snapshot(old, MAX_PDF)
+            journal.record("occupied-output", {"stale": recorded.public, "launch": False})
+            raise Hold("output_occupied", "failed")
+        journal.complete("ready", {"profileFreshWritable": True, "outputEmpty": True, "staged": staged_identity.public},
+                         {"staged": staged_identity.facts})
+        journal.begin("conversion")
+        if case in ("conversion-failed", "conversion-timeout"):
+            write_new(old, stale)
+            journal.record("stale-injected", {"stale": snapshot(old, MAX_PDF).public, "afterEmptyCheck": True})
+        result = launch(staged, profile, out, deadline)
+        old_match = None
+        if case in ("conversion-failed", "conversion-timeout") and old.exists():
+            old_match = snapshot(old, MAX_PDF).facts["sha256"] == sha(stale)
+        public = {k: result[k] for k in ("launched", "timeout", "cleanup", "terminatedOwnedTree", "exit",
+                                         "treeExitCodes", "deadlineSeconds")}
+        public["staleRetained"] = old_match
+        public["processes"] = [public_binary(p["binary"]) | {"nativeSameUserSession": True, "nonElevatedMedium": True}
+                               for p in result["processes"]]
+        journal.record("conversion-observed", public, {k: result[k] for k in ("launchNs", "exitNs", "processes")})
+        if not result["cleanup"]:
+            journal.session_blocked = True
+        require(result["cleanup"], "conversion_cleanup_unconfirmed")
+        if result["issue"]:
+            raise result["issue"]
+        if result["timeout"]:
+            require(case != "conversion-timeout" or old_match, "stale_control_identity_changed", "failed")
+            raise Hold("conversion_timeout", "failed")
+        if not result["launched"] or result["exit"] is None:
+            raise Hold("conversion_launch_unconfirmed")
+        if result["exit"] or any(result["treeExitCodes"]):
+            require(case != "conversion-failed" or (old_match and result["exit"] == 19),
+                    "stale_control_unexpected_exit", "failed")
+            raise Hold("conversion_nonzero", "failed")
+        journal.complete("conversion", public)
+        journal.begin("fresh_pdf")
+        require([entry.name for entry in out.iterdir()] == [PDF_NAME], "fresh_pdf_missing_or_extra_output", "failed")
+        converted = snapshot(old, MAX_PDF)
+        require(result["launchNs"] <= converted.facts["createdNs"] <= result["exitNs"],
+                "pdf_creation_outside_owned_conversion", "failed")
+        stable = journal.root / "inspection.pdf"
+        write_new(stable, converted.data)
+        frozen = snapshot(stable, MAX_PDF)
+        require(snapshot(old, MAX_PDF).facts == converted.facts and frozen.public == converted.public,
+                "pdf_snapshot_mismatch", "failed")
+        journal.record("pdf-snapshot-opened", frozen.public, {"output": converted.facts, "snapshot": frozen.facts})
+        if parse:
+            parse(frozen.data)
+        journal.complete("fresh_pdf", frozen.public, {"output": converted.facts, "snapshot": frozen.facts})
+        return stable, frozen
+    finally:
+        after_source = snapshot(source_path, 512 * 1024)
+        after_staged = snapshot(staged, 512 * 1024)
+        require(after_source.facts == source.facts and after_staged.facts == staged_identity.facts,
+                "source_changed_after_attempt", "failed")
+        if reopen:
+            fresh_path, verified = reopen()
+            require(verified.public == after_source.public, "native_source_changed_after_attempt", "failed")
+            journal.record("source-reopened-after", verified.public, {"readback": str(fresh_path)})
+        journal.record("source-rechecked", after_source.public, {"retained": after_source.facts,
+                                                                "staged": after_staged.facts})
+
+
+def control_detected(case, evaluation, expected, clean_evaluation):
+    _, number, target = PAGE_CONTROLS[case]
+    rows = evaluation["pages"]
+    failures = evaluation["failures"]
+    row = rows[number - 1] if len(rows) >= number else None
+    if row is None:
+        return False
+    for i, (actual, original) in enumerate(zip(rows, clean_evaluation["pages"]), 1):
+        if i != number and any(actual[field] != original[field] for field in
+                              ("geometry", "text", "boundaryLines", "pixelSha256")):
+            return False
+    if case == "extra":
+        return (len(rows) == 3 and row["text"] and row["frame"]["ink"]["pixels"] and
+                all(a["text"] == b["text"] for a, b in zip(rows[:2], clean_evaluation["pages"], strict=True)) and
+                failures == [{"page": 3, "check": target}])
+    if len(rows) != len(expected) or not failures or any(f["page"] != number for f in failures):
+        return False
+    if row["geometry"] != clean_evaluation["pages"][number - 1]["geometry"]:
+        return False
+    if case == "clip":
+        return (evaluation["wholeText"] == clean_evaluation["wholeText"] and
+                row["boundaryLines"] == expected[0]["lines"] and
+                {f.get("landmark") for f in failures} <= {"accent", "clip-interior"} and
+                any(f.get("landmark") == target and f["check"] == "region-mask" and f["changedPixels"] > 0
+                    for f in failures) and
+                0 <= row["regions"]["clip-interior"]["observed"]["pixels"] <
+                row["regions"]["clip-interior"]["expected"]["pixels"])
+    if case == "blank":
+        return (not row["text"] and not row["frame"]["ink"]["pixels"] and
+                any(f["check"] == "blank-page" for f in failures))
+    expected_text = expected[number - 1]["text"]
+    preceding = row["regions"]["preceding"]
+    final = row["regions"]["final"]
+    if case == "missing-tail":
+        tail = expected[number - 1]["lines"][-1]
+        return (row["text"] == expected_text.removesuffix(tail).rstrip() and row["frame"]["ink"]["pixels"] > 0
+                and final["changedPixels"] and not final["observed"]["pixels"])
+    a = "I marked the crates ready for the next shift."
+    b = "I reconciled the final stock count with the handover notes."
+    return (expected_text.endswith(a + " " + b) and
+            row["text"] == expected_text.removesuffix(a + " " + b) + b + " " + a and
+            preceding["changedPixels"] > 0 and final["changedPixels"] > 0)
+
+
+def make_fault_launcher(tools, case):
+    def launch(_path, profile, _out, deadline):
+        def observe(process):
+            tools.windows.ordinary(process, tools.seat)
+            found = binary(Path(process["image"]))
+            require(public_binary(found) == tools.preflight["decoder"]["python"], "control_python_changed")
+            return process | {"binary": found}
+
+        return tools.windows.run_job(portable_fault_arguments(case), profile.parent, deadline, observe, is_writer=False)
+    return launch
+
+
+def attempt(run, label, name, store, tools, expectations, reference=None, control=None, clean=None):
+    intended = store.bindings[name]
+    observed_name = "replacement" if control == "wrong-version" else name
+    root = run.root / label
+    link = {"run": run.run_id, "attempt": label, "case": control or name, "specimen": intended,
+            "configurationPreflight": key(tools.preflight), "candidate": tools.preflight["candidate"],
+            "reference": reference["key"] if reference else None, "cleanParent": clean["pdf"] if clean else None}
+    journal = Journal(root, link)
+    journal.session_blocked = False
+    for check in ("candidate", "desktop"):
+        journal.complete(check, {"run": run.run_id, "candidate": tools.preflight["candidate"]})
+    stale = clean["data"] if clean else None
+    pdf_file = None
+    report_fields = {"attempt": link, "expectedControl": control, "controlDetected": False,
+                     "inspection": "unobserved"}
+    if control in PAGE_CONTROLS:
+        _, page, landmark = PAGE_CONTROLS[control]
+        report_fields["controlExpectation"] = {"page": page, "landmark": landmark}
+    elif control in STAGE_CONTROLS:
+        stage, reason = STAGE_CONTROLS[control]
+        report_fields["controlExpectation"] = {"stage": stage, "reason": reason}
+    try:
+        journal.begin("source")
+        path, native = store.reopen(observed_name, journal.root / "restricted" / "before")
+        journal.record("requested-and-opened", {"requested": intended, "opened": store.bindings[observed_name],
+                                                "bytes": native.public}, {"file": native.facts})
+        verify_source(native, intended)
+        journal.complete("source", native.public)
+        journal.begin("tools")
+        if control == "writer-unavailable":
+            writer_path(journal.root / "absent-writer" / "soffice.com")
+        tools.verify_decoder()
+        journal.complete("tools", {"configurationPreflight": key(tools.preflight)})
+        if control in PAGE_CONTROLS:
+            require(sha(stale) == clean["pdf"]["sha256"], "control_parent_mismatch", "failed")
+            data = derivative(stale, control, clean["pages"][PAGE_CONTROLS[control][1] - 1 if control != "extra" else 1].geometry,
+                              reference["regions"].get(PAGE_CONTROLS[control][1], {}))
+            pdf_file = journal.root / "inspection.pdf"
+            write_new(pdf_file, data)
+            require(snapshot(path, 512 * 1024).facts == native.facts, "control_source_changed", "failed")
+            _, confirmed = store.reopen(name, journal.root / "restricted" / "after")
+            require(confirmed.public == native.public, "control_native_source_changed", "failed")
+            journal.record("controlled-derivative", {"parent": clean["pdf"], "derivative": sha(data),
+                                                     "retained": confirmed.public})
+        else:
+            launch = make_fault_launcher(tools, control) if control in ("conversion-failed", "conversion-timeout") else tools.render
+            pdf_file, frozen = stage_output(journal, control, native, path, intended, launch, stale,
+                                            reopen=lambda: store.reopen(name, journal.root / "restricted" / "after"),
+                                            parse=tools.decoder.validate)
+            data = frozen.data
+        pdf = artifact(run.root, pdf_file)
+        report_fields["pdf"] = pdf
+        journal.begin("decoded")
+        pages, images = inspect_pages(tools.decoder, data, journal.root / "pages")
+        require(snapshot(pdf_file, MAX_PDF).public == {"sha256": sha(data), "bytes": len(data)},
+                "pdf_snapshot_changed", "failed")
+        tools.verify_decoder()
+        report_fields["pageArtifacts"] = images
+        journal.complete("decoded", {"pdf": pdf, "pages": images})
+        journal.begin("page_checks")
+        expected = expectations[name]["pages"]
+        evaluation = compare_pages(pages, expected, reference["regions"] if reference else {},
+                                   reference["pages"] if reference else None)
+        report_fields["evaluation"] = evaluation
+        journal.complete("page_checks", evaluation)
+        if control in PAGE_CONTROLS:
+            detected = bool(control_detected(control, evaluation, expected, clean["evaluation"]))
+            report_fields.update(controlDetected=detected, inspection="failed" if evaluation["failures"] else "observed")
+            if detected:
+                result = journal.finish("control-detected", "expected_page_defect", **report_fields)
+                return result, None
+            raise Hold("page_control_did_not_demonstrate_expected_defect", "failed")
+        if evaluation["failures"]:
+            report_fields["inspection"] = "failed"
+            raise Hold("positive_page_comparison_failed", "failed")
+        journal.begin("fonts")
+        configuration, runs = tools.effective(pages)
+        report_fields.update(configuration=configuration, inspection="automated-checks-met")
+        journal.complete("fonts", {"configuration": configuration, "runs": runs})
+        if reference:
+            require(configuration == reference["configuration"], "scored_configuration_changed", "failed")
+        result = journal.finish("automated-checks-met", "independent_review_pending", **report_fields)
+        return result, {"data": data, "pdf": pdf, "pages": pages, "evaluation": evaluation}
+    except (Hold, OSError, KeyError, ValueError, TypeError, IndexError, struct.error,
+            ET.ParseError, zipfile.BadZipFile, zlib.error, subprocess.SubprocessError, KeyboardInterrupt) as error:
+        issue = log_issue(journal, error)
+        detected = control in STAGE_CONTROLS and STAGE_CONTROLS[control] == (journal.stage, issue.reason)
+        if detected:
+            report_fields.update(controlDetected=True, inspection="withheld")
+        return journal.finish("control-detected" if detected else issue.outcome, issue.reason,
+                              sessionBlocked=journal.session_blocked, **report_fields), None
+
+
+def log_issue(journal, error):
+    if isinstance(error, Hold):
+        return error
+    journal.record("restricted-error", {"category": type(error).__name__}, {"detail": str(error)[:2000]})
+    return Hold("interrupted" if isinstance(error, KeyboardInterrupt) else "evidence_unavailable")
+
+
+def reviewed_input(root, leaf, digest):
+    data = snapshot(root / leaf, MAX_PDF)
+    require(data.facts["sha256"] == hex_digest(digest), "previous_manifest_digest_mismatch", "failed")
+    result = strict_json(data.data)
+    check_journal(root, result)
+    return result, data.public
+
+
+def check_journal(root, result):
+    require(result["journal"], "previous_journal_missing")
+    for event in result["journal"]:
+        artifact_read(root, event)
+        if "restrictedSha256" in event:
+            local = snapshot(root / "restricted" / Path(event["path"]).name, MAX_PDF)
+            require(local.facts["sha256"] == event["restrictedSha256"], "restricted_journal_changed", "failed")
+
+
+def read_attempt(run_root, entry):
+    result = strict_json(artifact_read(run_root, entry))
+    check_journal(run_root / Path(entry["path"]).parent, result)
+    if "pdf" in result:
+        artifact_read(run_root, result["pdf"])
+    for page in result.get("pageArtifacts", []):
+        for file in page.values():
+            artifact_read(run_root, file)
+    return result
+
+
+REFERENCE_QA = ("native-custody", "tool-configuration", "ordered-text-and-breaks", "landmark-rectangles")
+REFERENCE_DESIGN = ("page-fit", "native-raster", "accents-and-punctuation", "no-clip-overlap-or-overflow",
+                    "title-and-label-adjacency", "page-break-continuity", "readable-text-alternative")
+FINAL_QA = ("candidate-and-authority", "native-custody", "ordinary-processes-and-tools", "effective-fonts",
+            "fresh-conversion", "page-geometry-and-frame", "ordered-text-and-landmarks", "repeats-and-version-isolation",
+            "evidence-closure", "applicable-ux-test-and-security-evidence")
+
+
+def reference_proposal(journal, cases, expectations):
+    run_root = Path(cases["referenceRun"])
+    seed, _ = reviewed_input(run_root, "result.json", cases["referenceRunSha256"])
+    require(seed["outcome"] == "reference-captured" and seed["procedure"] == procedure_identity(),
+            "reference_run_not_eligible")
+    require(set(seed["attempts"]) == set(SPECIMENS) and set(cases["regions"]) == set(SPECIMENS),
+            "reference_version_set_incomplete")
+    proposals = {}
+    for name in SPECIMENS:
+        result = read_attempt(run_root, seed["attempts"][name])
+        require(result["outcome"] == "automated-checks-met" and result["attempt"]["candidate"] == key(seed["candidate"]),
+                "reference_attempt_not_eligible")
+        pages = read_pages(run_root, result["pageArtifacts"], result["evaluation"]["pages"])
+        regions = validate_regions(name, expectations[name], cases["regions"][name], pages)
+        compared = compare_pages(pages, expectations[name]["pages"], regions)
+        require(not compared["failures"], "reference_landmark_or_page_invalid", "failed")
+        proposals[name] = {"specimen": result["attempt"]["specimen"], "attempt": result["attempt"],
+                           "attemptResult": seed["attempts"][name], "expected": expectations[name],
+                           "regions": cases["regions"][name], "pdf": result["pdf"], "pages": result["pageArtifacts"],
+                           "measurements": compared["pages"], "configuration": result["configuration"]}
+    journal.finish("reference-proposed", "reference_reviews_pending", candidate=seed["candidate"], createdAtNs=time.time_ns(),
+                   procedure=seed["procedure"], sourceRunSha256=cases["referenceRunSha256"], references=proposals,
+                   requiredQa=list(REFERENCE_QA), requiredProductDesign=list(REFERENCE_DESIGN))
+
+
+def freeze_reference(journal, cases):
+    proposal_root = Path(cases["proposal"])
+    proposal, _ = reviewed_input(proposal_root, "result.json", cases["proposalSha256"])
+    require(proposal["outcome"] == "reference-proposed" and proposal["procedure"] == procedure_identity(),
+            "reference_proposal_not_eligible")
+    original_root = Path(cases["referenceRun"])
+    source, _ = reviewed_input(original_root, "result.json", proposal["sourceRunSha256"])
+    require(source["candidate"] == proposal["candidate"] and source["outcome"] == "reference-captured",
+            "reference_proposal_source_conflict")
+    require(set(proposal["references"]) == set(SPECIMENS), "reference_version_set_incomplete")
+    reviewers = cases["decisions"]
+    independent([reviewers["independent-qa"], reviewers["product-design"]], source_exclusions(original_root, source))
+    decisions = [
+        decision(reviewers[role], role, hex_digest(cases["proposalSha256"]), checks, proposal["createdAtNs"])
+        for role, checks in (("independent-qa", REFERENCE_QA), ("product-design", REFERENCE_DESIGN))
+    ]
+    for name, reference in proposal["references"].items():
+        result = read_attempt(original_root, reference["attemptResult"])
+        require(source["attempts"][name] == reference["attemptResult"] and result["attempt"] == reference["attempt"]
+                and result["pageArtifacts"] == reference["pages"] and result["pdf"] == reference["pdf"] and
+                result["configuration"] == reference["configuration"], "reference_proposal_source_conflict")
+    save_json(journal.root / "restricted" / "reference-decisions.json", reviewers)
+    frozen = {"candidate": proposal["candidate"], "procedure": proposal["procedure"],
+              "sourceRunSha256": proposal["sourceRunSha256"], "proposalSha256": cases["proposalSha256"],
+              "proposedAtNs": proposal["createdAtNs"], "frozenAtNs": time.time_ns(), "decisions": decisions,
+              "references": {name: entry | {"key": key({"proposal": cases["proposalSha256"], "specimen": name,
+                                                       "decisions": decisions, "procedure": proposal["procedure"]})}
+                             for name, entry in proposal["references"].items()}}
+    journal.complete("review", {"referenceDecisions": decisions})
+    journal.finish("reference-frozen", "eligible_for_scoring", **frozen)
+
+
+def procedure_identity():
+    return {"driver": snapshot(Path(__file__).absolute(), MAX_PDF).facts["sha256"],
+            "expectations": snapshot(HERE / "expectations.md", MAX_PDF).facts["sha256"], "specification": SPECIFICATION}
+
+
+def source_exclusions(root, result):
+    data = snapshot(root / "restricted" / "reviewer-exclusions.json", 65536)
+    require(data.facts["sha256"] == result["reviewerExclusionsSha256"], "reviewer_exclusions_changed", "failed")
+    return strict_json(data.data)
+
+
+def frozen_references(cases, candidate, tools, expectations):
+    freeze_root, original = Path(cases["frozen"]), Path(cases["referenceRun"])
+    frozen, _ = reviewed_input(freeze_root, "result.json", cases["frozenSha256"])
+    original_result, _ = reviewed_input(original, "result.json", frozen["sourceRunSha256"])
+    require(frozen["outcome"] == "reference-frozen" and frozen["procedure"] == procedure_identity() and
+            frozen["candidate"] == candidate == original_result["candidate"] and
+            0 < frozen["frozenAtNs"] < time.time_ns(), "frozen_reference_ineligible")
+    reviews = read_json(freeze_root / "restricted" / "reference-decisions.json")
+    independent([reviews["independent-qa"], reviews["product-design"]], source_exclusions(original, original_result))
+    fresh_decisions = [decision(reviews[role], role, frozen["proposalSha256"], checks, frozen["proposedAtNs"])
+                       for role, checks in (("independent-qa", REFERENCE_QA), ("product-design", REFERENCE_DESIGN))]
+    require(fresh_decisions == frozen["decisions"], "frozen_reference_review_changed", "failed")
+    refs = {}
+    for name in SPECIMENS:
+        entry = frozen["references"][name]
+        result = read_attempt(original, entry["attemptResult"])
+        require(entry["expected"] == expectations[name] and result["attempt"] == entry["attempt"] and
+                result["pageArtifacts"] == entry["pages"] and result["pdf"] == entry["pdf"] and
+                entry["attempt"]["configurationPreflight"] == key(tools.preflight) and
+                result["configuration"] == entry["configuration"] and entry["key"] ==
+                key({"proposal": frozen["proposalSha256"], "specimen": name, "decisions": fresh_decisions,
+                     "procedure": frozen["procedure"]}), "frozen_reference_binding_changed", "failed")
+        pages = read_pages(original, entry["pages"], result["evaluation"]["pages"])
+        regions = validate_regions(name, expectations[name], entry["regions"], pages)
+        measurements = compare_pages(pages, expectations[name]["pages"], regions)
+        require(not measurements["failures"] and measurements["pages"] == entry["measurements"],
+                "frozen_reference_measurements_changed", "failed")
+        refs[name] = entry | {"pages": pages, "regions": regions}
+    return original, refs
+
+
+def matrix_summary(results, repeats, substitutions):
+    failed = [label for label, item in results.items()
+              if item["outcome"] == "failed" or item["inspection"] == "failed" and not item["controlDetected"]]
+    failed.extend(name for name, item in repeats.items() if not item["matches"])
+    missing = [label for label, item in results.items() if item["outcome"] == "incomplete"]
+    finals = {name: "unqualified" for name in SPECIMENS}
+    for name in SPECIMENS:
+        if name in failed or any(item["attempt"]["specimen"]["specimen"] == name for label, item in results.items()
+                                 if label in failed):
+            finals[name] = "failed"
+        elif not failed and not missing and name in repeats:
+            finals[name] = "independent-review-pending"
+        else:
+            finals[name] = "incomplete"
+    return {"versions": finals, "failed": failed, "incomplete": missing,
+            "timesNewRoman": "open" if substitutions else "pending"}
+
+
+def reviewed_score(journal, cases):
+    root = Path(cases["scoredRun"])
+    scored, public = reviewed_input(root, "result.json", cases["scoredRunSha256"])
+    require(scored["outcome"] == "review-ready" and scored["procedure"] == procedure_identity(),
+            "scored_matrix_not_eligible")
+    require(set(scored["attempts"]) == {*PAGE_CONTROLS, *STAGE_CONTROLS,
+                                       *(f"{name}-{number}" for name in SPECIMENS for number in (1, 2))},
+            "scored_matrix_incomplete")
+    results = {}
+    for label, file in scored["attempts"].items():
+        result = read_attempt(root, file)
+        require(result["attempt"]["attempt"] == label and result["attempt"]["candidate"] == key(scored["candidate"])
+                and result["outcome"] == ("control-detected" if label in PAGE_CONTROLS | STAGE_CONTROLS
+                                           else "automated-checks-met"), "scored_attempt_ineligible")
+        results[label] = result
+    require(set(scored["repeats"]) == set(SPECIMENS), "scored_repeats_incomplete")
+    for name, entry in scored["repeats"].items():
+        repeat = strict_json(artifact_read(root, entry))
+        first, second = (results[f"{name}-{number}"] for number in (1, 2))
+        recalculated = compare_repeat(first["evaluation"], second["evaluation"])
+        require(repeat["matches"] and recalculated["matches"] and
+                first["pdf"] == repeat["first"] and second["pdf"] == repeat["second"] and
+                first["attempt"]["specimen"] == second["attempt"]["specimen"] == repeat["binding"] and
+                first["attempt"]["reference"] == second["attempt"]["reference"] == repeat["reference"] and
+                first["configuration"] == second["configuration"] == repeat["configuration"],
+                "scored_repeat_conflict", "failed")
+    journal.begin("review")
+    journal.record("review-subject-opened", {"candidate": scored["candidate"], "scoredRun": public,
+                                             "attempts": scored["attempts"], "checks": scored["reviewChecks"]})
+    reviewers = cases["decisions"]
+    save_json(journal.root / "restricted" / "candidate-decisions.json", reviewers)
+    independent([reviewers["independent-qa"], reviewers["product-design"]], source_exclusions(root, scored))
+    bound, issues = [], []
+    for role in ("independent-qa", "product-design"):
+        try:
+            bound.append(decision(reviewers[role], role, public["sha256"], scored["reviewChecks"][role],
+                                  scored["createdAtNs"]))
+        except Hold as issue:
+            journal.record("decision-open", {"role": role, "outcome": issue.outcome, "reason": issue.reason,
+                                              "decisionSha256": key(reviewers[role])})
+            issues.append(issue)
+    if issues:
+        outcome = "failed" if any(item.outcome == "failed" for item in issues) else "incomplete"
+        journal.finish(outcome, "independent_candidate_review_open", candidate=scored["candidate"],
+                       scopedVersions={name: outcome for name in SPECIMENS}, scoredRun=public, decisions=bound)
+        return
+    journal.complete("review", {"decisions": bound, "scoredRun": public})
+    journal.finish("qualified", "independent_candidate_review_met", candidate=scored["candidate"],
+                   scope=scored["fontConfiguration"], configuration=scored["configuration"], scoredRun=public,
+                   repeats=scored["repeats"], attempts=scored["attempts"], decisions=bound,
+                   versions={name: "qualified" for name in SPECIMENS},
+                   timesNewRoman="qualified" if scored["fontConfiguration"] == "times-new-roman" else "open")
+
+
+def qualification_run(args, journal, cases, expectations):
+    journal.begin("candidate")
+    record = read_json(args.candidate)
+    intended = {field: value for field in ("specification", "revision", "tree")
+                if isinstance(value := record.get(field), str) and re.fullmatch(r"[a-f0-9]{40}", value)}
+    journal.record("candidate-requested", intended)
+    windows = Windows()
+    procedure = procedure_identity()
+    candidate, seat, excluded = observe_candidate(record, args.fixture_executable, windows, journal)
+    excluded_path = journal.root / "restricted" / "reviewer-exclusions.json"
+    save_json(excluded_path, excluded)
+    journal.run_id = str(uuid.uuid4())
+    journal.record("run-bound", {"id": journal.run_id, "procedure": procedure})
+    if args.phase == "reference":
+        store = NativeStore(journal.root / "restricted" / "native", args.fixture_executable, candidate["fixture"],
+                            expectations)
+        journal.begin("source")
+        store.initialize(initialize_new=True)
+        for name in SPECIMENS:
+            _, opened = store.reopen(name, journal.root / "restricted" / (name + "-custody"))
+            journal.record("native-version-reopened", {"binding": store.bindings[name], "opened": opened.public})
+        journal.complete("source", {"bindings": store.bindings})
+        refs = {}
+        order = [(name, name, None) for name in SPECIMENS]
+    else:
+        tools = Tools(read_json(args.toolchain), candidate, seat, windows, journal)
+        original, refs = frozen_references(cases, candidate, tools, expectations)
+        store = NativeStore(original / "restricted" / "native", args.fixture_executable, candidate["fixture"],
+                            expectations)
+        journal.begin("source")
+        store.initialize(initialize_new=False)
+        require(all(store.bindings[name] == refs[name]["specimen"] for name in SPECIMENS),
+                "frozen_native_version_mismatch", "failed")
+        journal.complete("source", {"bindings": store.bindings, "frozen": cases["frozenSha256"]})
+        order = [
+            ("short-1", "short", None), ("flowing-1", "flowing", None),
+            ("wrong-version", "short", "wrong-version"), ("replacement-1", "replacement", None),
+            ("replacement-2", "replacement", None), ("short-2", "short", None), ("flowing-2", "flowing", None),
+            *((case, data[0], case) for case, data in PAGE_CONTROLS.items()),
+            *((case, "short", case) for case in STAGE_CONTROLS if case != "wrong-version"),
+        ]
+
+    results, clean, entries, repeats, repeat_entries = {}, {}, {}, {}, {}
+    if args.phase == "reference":
+        tools = Tools(read_json(args.toolchain), candidate, seat, windows, journal)
+    for label, name, control in order:
+        parent = clean.get(f"{name}-1")
+        if control and control != "wrong-version" and parent is None:
+            journal.record("case-withheld", {"attempt": label, "reason": "exact_clean_parent_unavailable"})
+            continue
+        result, retained = attempt(journal, label, name, store, tools, expectations, refs.get(name), control, parent)
+        results[label] = result
+        entries[label] = artifact(journal.root, journal.root / label / "result.json")
+        journal.record("attempt-closed", {"attempt": label, "result": entries[label],
+                                           "outcome": result["outcome"], "lastCompletedStage": result["lastCompletedStage"]})
+        if retained:
+            clean[label] = retained
+            if label.endswith("-2"):
+                first = clean.get(f"{name}-1")
+                if first:
+                    journal.begin("repeat")
+                    repeat = compare_repeat(first["evaluation"], retained["evaluation"])
+                    repeat.update(first=first["pdf"], second=retained["pdf"], binding=store.bindings[name],
+                                  reference=refs[name]["key"], configuration=result["configuration"],
+                                  containerDigestChanged=first["pdf"]["sha256"] != retained["pdf"]["sha256"])
+                    if repeat["containerDigestChanged"] and repeat["matches"]:
+                        repeat["containerDifference"] = "page pixels, geometry, masks and ordered text reproduce"
+                    path = journal.root / f"{name}-repeat.json"
+                    save_json(path, repeat)
+                    repeats[name] = repeat
+                    repeat_entries[name] = artifact(journal.root, path)
+                    journal.complete("repeat", {"version": name, "comparison": repeat_entries[name]})
+        if result.get("sessionBlocked") or result["reason"] in ("interrupted", "conversion_interrupted"):
+            break
+
+    attempted_all = len(results) == len(order)
+    ready = attempted_all and all(r["outcome"] in ("automated-checks-met", "control-detected") for r in results.values())
+    if args.phase == "score":
+        ready = ready and set(repeats) == set(SPECIMENS) and all(v["matches"] for v in repeats.values())
+    summary = matrix_summary(results, repeats, tools.preflight["fontConfiguration"] != "times-new-roman")
+    outcome = ("reference-captured" if args.phase == "reference" else "review-ready") if ready else (
+        "failed" if summary["failed"] else "incomplete")
+    configuration = {name: next((r["configuration"] for r in results.values()
+                                if r["attempt"]["specimen"]["specimen"] == name and "configuration" in r), None)
+                     for name in SPECIMENS}
+    require(procedure == procedure_identity(), "procedure_changed_during_run", "failed")
+    verify_checkout(candidate)
+    final = {"candidate": candidate, "procedure": procedure, "run": journal.run_id,
+             "createdAtNs": time.time_ns(), "reviewerExclusionsSha256": snapshot(excluded_path, 65536).facts["sha256"],
+             "attempts": entries, "withheldAttempts": [label for label, *_ in order if label not in entries],
+             "fontConfiguration": tools.preflight["fontConfiguration"], "configuration": configuration,
+             "repeats": repeat_entries, **summary}
+    if args.phase == "score":
+        design = [f"{label}/page-{i}/{check}" for label, item in results.items()
+                  if label not in PAGE_CONTROLS and label not in STAGE_CONTROLS
+                  for i in range(1, len(item.get("pageArtifacts", [])) + 1) for check in REFERENCE_DESIGN]
+        design += ["clip/full-clean-and-controlled-page", "clip/visible-interior-defect", "clip/readable-text-alternative"]
+        final["reviewChecks"] = {"independent-qa": [*FINAL_QA, *(f"control/{case}" for case in PAGE_CONTROLS | STAGE_CONTROLS)],
+                                 "product-design": design}
+        final["frozenReference"] = cases["frozenSha256"]
+    journal.finish(outcome, "independent_review_pending" if ready else "qualification_checks_open", **final)
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--phase", choices=("reference", "propose", "freeze", "score", "review"), required=True)
+    for name in ("candidate", "toolchain", "fixture-executable", "cases", "evidence"):
+        parser.add_argument("--" + name, type=Path, required=name in ("cases", "evidence"))
+    args = parser.parse_args(argv)
+    if args.phase in ("reference", "score") and not all((args.candidate, args.toolchain, args.fixture_executable)):
+        parser.error("reference and score require the candidate, toolchain and fixture executable")
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    try:
+        regular_path(args.evidence.parent)
+        require(args.evidence.is_absolute() and not args.evidence.is_relative_to(REPO) and
+                not args.evidence.exists(), "fresh_external_evidence_root_required")
+        journal = Journal(args.evidence, {"phase": args.phase})
+    except (Hold, OSError):
+        print("Evidence directory must be new, local and outside the checkout.", file=sys.stderr)
+        return 2
+    try:
+        cases = read_json(args.cases)
+        expected = load_expectations()
+        if args.phase == "propose":
+            reference_proposal(journal, cases, expected)
+        elif args.phase == "freeze":
+            freeze_reference(journal, cases)
+        elif args.phase == "review":
+            reviewed_score(journal, cases)
+        else:
+            qualification_run(args, journal, cases, expected)
+    except (Hold, OSError, KeyError, ValueError, TypeError, IndexError, AttributeError, ImportError,
+            struct.error, ET.ParseError, zipfile.BadZipFile, zlib.error, subprocess.SubprocessError,
+            KeyboardInterrupt) as error:
+        issue = log_issue(journal, error)
+        journal.finish(issue.outcome, issue.reason)
+    outcome = read_json(journal.root / "result.json")["outcome"]
+    print(outcome)
+    return 2 if outcome in ("failed", "incomplete") else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
