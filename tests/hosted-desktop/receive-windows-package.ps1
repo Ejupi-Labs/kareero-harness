@@ -30,6 +30,7 @@ if ($OrdinaryLaunch) {
     $query = $OrdinaryLaunch.query
     $decision = $OrdinaryLaunch.decision
     $checkpoint = $OrdinaryLaunch.checkpoint
+    $files = $OrdinaryLaunch['files']
     $endpoint = 'repos/Ejupi-Labs/kareero-harness/actions'
     $result = @{}
     $outerBytes = $innerBytes = $null
@@ -69,10 +70,16 @@ if ($OrdinaryLaunch) {
         $result.artifactFound = $true
         $file = Join-Path $OrdinaryLaunch.staging 'artifact.zip'
         $directory = Join-Path $OrdinaryLaunch.staging 'package'
+        Assert-OrdinaryTime $files.deadline
         if (!(& $query "$artifact/zip" $file)) { return }
-        $files = $OrdinaryLaunch.files
-        $outerBytes = & $files.openFile $file $files
-        if ($outerBytes.Length -lt 1 -or $outerBytes.Length -gt 500MB) { return }
+        Assert-OrdinaryTime $files.deadline
+        try { $outerBytes = & $files.openFile $file $files }
+        catch [IO.InvalidDataException] { $result.outerFileMatches = $false; return }
+        catch { return }
+        if ($outerBytes.Length -gt 500MB) {
+            $result.outerSizeAllowed = $false
+            return
+        }
         $result.outerSha256 = Get-OrdinaryStreamDigest $outerBytes $files.deadline
         & $checkpoint $result
         if (& $decision $result $pins outer) { return }
@@ -80,7 +87,10 @@ if ($OrdinaryLaunch) {
         try { $inner = Expand-WindowsPackageArtifact $file $directory -TypedRefusal -Verified $outerBytes -Files $files }
         catch [IO.InvalidDataException] { $result.outerContents = $false; return }
         $result.outerContents = $true
-        $innerBytes = & $files.openFile $inner $files
+        Assert-OrdinaryTime $files.deadline
+        try { $innerBytes = & $files.openFile $inner $files }
+        catch [IO.InvalidDataException] { $result.innerFileMatches = $false; return }
+        catch { return }
         $result.zipSha256 = Get-OrdinaryStreamDigest $innerBytes $files.deadline
         & $checkpoint $result
     } finally {

@@ -1,9 +1,12 @@
 function Confirm-OwnedWindowClose($Process, [IntPtr]$Hwnd, [scriptblock]$HasOwner, [hashtable]$Observation) {
     if ($Observation) {
         $result = @{requested = $null; normalExit = $null; released = $null; resourcesReleased = $null}
-        if ($Hwnd -eq [IntPtr]::Zero -or (& $Observation.remaining) -le 0 -or
-            (& $HasOwner $Hwnd $Process.Id) -ne $true) { return $result }
-        try { $result.requested = & $Observation.request } catch { return $result }
+        try {
+            if ($Hwnd -eq [IntPtr]::Zero -or (& $Observation.remaining) -le 0) { return $result }
+            $owned = & $HasOwner $Hwnd $Process.Id
+            if ($owned -isnot [bool] -or !$owned -or (& $Observation.remaining) -le 0) { return $result }
+            $result.requested = & $Observation.request
+        } catch { return $result }
         if ($Observation['checkpoint']) { & $Observation['checkpoint'] $result }
         if ($result.requested -ne $true) { return $result }
         while ((& $Observation.remaining) -gt 20) {

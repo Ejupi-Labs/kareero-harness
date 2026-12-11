@@ -28,11 +28,7 @@ function Confirm-Member($Entry, $Pin) {
     $stream = $Entry.Open()
     try {
         if ($OrdinaryLaunch) {
-            $hash = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
-            try {
-                Copy-OrdinaryPackageBytes $stream $null $OrdinaryLaunch.files.deadline $hash
-                $digest = [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()
-            } finally { $hash.Dispose() }
+            $digest = Get-OrdinaryStreamDigest $stream $OrdinaryLaunch.files.deadline
         } else {
             $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant()
         }
@@ -49,14 +45,15 @@ function Confirm-Member($Entry, $Pin) {
             Reject-StockArchive 'Expected an ARM64 PE program.'
         }
     } finally { $reader.Dispose() }
+    if ($OrdinaryLaunch) { Assert-OrdinaryTime $OrdinaryLaunch.files.deadline }
 }
 
 function Confirm-InstalledFile([string]$Path, [string]$Digest) {
     if ($OrdinaryLaunch) {
-        $file = [IO.File]::Open($Path, 'Open', 'Read', 'Read')
-        try { $actual = Get-OrdinaryStreamDigest $file $OrdinaryLaunch.files.deadline }
-        finally { $file.Dispose() }
-    } else { $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
+        & $OrdinaryLaunch.confirmInstalled $Path $Digest
+        return
+    }
+    $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
     if ($actual -ine $Digest) { throw 'Installed file digest mismatch.' }
 }
 
@@ -101,6 +98,7 @@ if (!$VerifyOnly -and (
 $opened = [Collections.Generic.List[IDisposable]]::new()
 try {
     $items = @(Get-ChildItem -LiteralPath $PackageDirectory -Force)
+    if ($OrdinaryLaunch -and $items.Count -lt 4) { throw [IO.IOException]::new() }
     if ($items.Count -ne 4 -or @($items | Where-Object {
         $_.PSIsContainer -or $_.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)
     }).Count) { Reject-StockArchive 'Expected exactly four ordinary package files.' }
@@ -119,6 +117,7 @@ try {
             $reader = [IO.StreamReader]::new($file, [Text.Encoding]::UTF8, $true, 1024, $true)
             try { $sidecarText[$path] = $reader.ReadToEnd() }
             finally { $reader.Dispose() }
+            Assert-OrdinaryTime $OrdinaryLaunch.files.deadline
         } else {
             if ((Get-Item -LiteralPath $path).Length -gt 32768) { Reject-StockArchive 'Invalid package sidecar.' }
             $sidecarText[$path] = Get-Content -Raw -LiteralPath $path
@@ -162,8 +161,12 @@ try {
     if ($embedded.Length -ne $manifestLength) { Reject-StockArchive 'Embedded manifest length mismatch.' }
     $stream = $embedded.Open()
     try {
-        $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant()
-        if ($hash -cne $receipt.manifestSha256) { Reject-StockArchive 'Embedded manifest digest mismatch.' }
+        if ($OrdinaryLaunch) {
+            $digest = Get-OrdinaryStreamDigest $stream $OrdinaryLaunch.files.deadline
+        } else {
+            $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant()
+        }
+        if ($digest -cne $receipt.manifestSha256) { Reject-StockArchive 'Embedded manifest digest mismatch.' }
     } finally { $stream.Dispose() }
 
     Confirm-Member $zip.GetEntry('Kareero Setup.exe') $receipt.setup
@@ -177,12 +180,15 @@ try {
         desktopSha256 = $manifest.desktop.sha256; cliSha256 = $manifest.cli.sha256
         archiveIntegrity = 'PASS'; defaultInstallation = 'NOT_RUN'; documentImport = 'NOT_RUN'
     }
+    if ($OrdinaryLaunch) { $report.productVersion = $manifest.productVersion }
     if ($VerifyOnly) { $report | ConvertTo-Json -Compress; return }
     if ($OrdinaryLaunch) {
         if (!$SetupOnly -or [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($EvidenceDirectory)) -ine $OrdinaryLaunch.staging) {
             throw 'Ordinary launch requires a new Setup-only staging directory.'
         }
+        Assert-OrdinaryTime $OrdinaryLaunch.files.deadline
         & $OrdinaryLaunch.files.createDirectory $EvidenceDirectory $OrdinaryLaunch.files
+        Assert-OrdinaryTime $OrdinaryLaunch.files.deadline
         & $OrdinaryLaunch.files.expand $zip (Join-Path $EvidenceDirectory 'unpacked') $OrdinaryLaunch.files
     }
 } finally {

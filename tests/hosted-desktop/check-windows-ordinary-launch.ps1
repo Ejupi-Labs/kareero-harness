@@ -53,15 +53,34 @@ $script:ordinaryReasons = @{
     package_expired = 'unexpired pinned artifact'
     published_digest_unknown = 'published outer artifact digest'
     published_digest_mismatch = 'approved published outer artifact digest'
+    outer_size_mismatch = 'bounded downloaded outer artifact'
+    outer_identity_mismatch = 'approved downloaded outer artifact binding'
     outer_digest_unknown = 'downloaded outer artifact digest'
     outer_digest_mismatch = 'approved downloaded outer artifact digest'
     outer_contents_mismatch = 'approved outer artifact members'
+    inner_identity_mismatch = 'approved extracted Windows ZIP binding'
     inner_digest_unknown = 'extracted Windows ZIP digest'
     inner_digest_mismatch = 'approved extracted Windows ZIP digest'
     package_members_unknown = 'verified package receipt, manifest and ARM64 members'
     package_members_mismatch = 'approved package receipt, manifest and ARM64 members'
     setup_unconfirmed = 'verified default install and status readback'
-    launch_inputs_unknown = 'verified installed stock launcher and desktop image'
+    staged_package_mismatch = 'approved package at Setup preparation'
+    staged_package_unknown = 'verified package at Setup preparation'
+    staged_input_mismatch = 'approved extracted Setup and release members'
+    staged_input_unknown = 'verified extracted Setup and release members'
+    staged_marker_present = 'absence of the installation marker beside staged Setup'
+    staged_marker_unknown = 'absence of the installation marker beside staged Setup'
+    installed_input_mismatch = 'approved installed Setup, launcher and release members'
+    installed_input_unknown = 'verified installed Setup, launcher and release members'
+    installed_status_mismatch = 'approved default installation status'
+    installed_status_unknown = 'verified default installation status'
+    install_readback_mismatch = 'verified default installation after conflicting install readback'
+    launch_inputs_unknown = 'verified installed stock launcher and release programs'
+    launch_inputs_mismatch = 'approved installed stock launcher and release programs'
+    launch_marker_unknown = 'verified installed ownership marker'
+    launch_marker_mismatch = 'approved installed ownership marker'
+    launch_selector_unknown = 'verified active release selection'
+    launch_selector_mismatch = 'approved active release selection'
     child_binding_unknown = 'single live child and stock launcher binding'
     child_token_unknown = 'independent live child rights'
     child_rights_disqualified = 'ordinary live child rights'
@@ -76,7 +95,7 @@ $script:ordinaryComparisons = @(
     'windows','primaryIdentity','effectiveContext','elevated','administratorEnabled',
     'profileOwner','profileLoaded','localAppData','userContinuity','sessionContinuity',
     'profileContinuity','folderContinuity','activeConsole','consoleConnected','consoleSession',
-    'interactiveStation','defaultDesktop','threadDesktop','programsParent','installationAbsent','appDataAbsent','launchInputs',
+    'interactiveStation','defaultDesktop','threadDesktop','programsParent','installationAbsent','appDataAbsent','stagedMarkerAbsent','launchInputs',
     'launcherExited','singleChild','parent','start','user','session','image','nativeImage',
     'childElevated','childAdministratorEnabled','owned','visible','nonMinimized','uncloaked',
     'topLevel','onMonitor','unowned','expectedMain','foreground','coverageComplete','requested','normalExit','released','resourcesReleased'
@@ -91,7 +110,7 @@ function Select-OrdinaryEnum($Value, [string[]]$Allowed) {
 }
 
 function Select-OrdinaryCount($Value) {
-    if ($Value -is [int] -and $Value -in @(0, 1)) { $Value }
+    if (($Value -is [int] -or $Value -is [long]) -and $Value -in @(0, 1)) { [int]$Value }
 }
 
 function Get-OrdinaryDecision([string]$State, [string]$Reason, [string]$Basis) {
@@ -168,7 +187,15 @@ function Get-OrdinaryContextDecision($Fact, $Initial, [string]$Stage) {
         }
     }
     if ($Stage -ceq 'pre-launch eligibility' -and ($Fact.launchInputs -isnot [bool] -or !$Fact.launchInputs)) {
-        return Get-OrdinaryDecision UNKNOWN launch_inputs_unknown runner
+        switch -CaseSensitive ($Fact.launchInputReason) {
+            { $_ -cin @('launch_inputs_mismatch','launch_marker_mismatch','launch_selector_mismatch') } {
+                if ($Fact.launchInputs -is [bool]) { return Get-OrdinaryDecision REFUSED $_ package }
+            }
+            { $_ -cin @('launch_marker_unknown','launch_selector_unknown') } {
+                return Get-OrdinaryDecision UNKNOWN $_ package
+            }
+        }
+        return Get-OrdinaryDecision UNKNOWN launch_inputs_unknown package
     }
     if ($null -eq $Initial -and ($null -eq $Fact.userKey -or $null -eq $Fact.sessionKey -or
         $null -eq $Fact.profileKey -or $null -eq $Fact.folderKey)) {
@@ -244,12 +271,21 @@ function Get-OrdinaryPackageDecision($Fact, $Pins, [string]$Through = 'members')
         return Get-OrdinaryDecision REFUSED published_digest_mismatch package
     }
     if ($Through -ceq 'artifact') { return }
+    if ($Fact.outerFileMatches -is [bool] -and !$Fact.outerFileMatches) {
+        return Get-OrdinaryDecision REFUSED outer_identity_mismatch package
+    }
+    if ($Fact.outerSizeAllowed -is [bool] -and !$Fact.outerSizeAllowed) {
+        return Get-OrdinaryDecision REFUSED outer_size_mismatch package
+    }
     if (!(Test-OrdinaryValue $Fact.outerSha256 '^[a-f0-9]{64}\z')) {
         return Get-OrdinaryDecision UNKNOWN outer_digest_unknown package
     }
     if ($Fact.outerSha256 -cne $Pins.outerSha256) { return Get-OrdinaryDecision REFUSED outer_digest_mismatch package }
     if ($Through -ceq 'outer') { return }
     if ($Fact.outerContents -eq $false) { return Get-OrdinaryDecision REFUSED outer_contents_mismatch package }
+    if ($Fact.innerFileMatches -is [bool] -and !$Fact.innerFileMatches) {
+        return Get-OrdinaryDecision REFUSED inner_identity_mismatch package
+    }
     if (!(Test-OrdinaryValue $Fact.zipSha256 '^[a-f0-9]{64}\z')) {
         return Get-OrdinaryDecision UNKNOWN inner_digest_unknown package
     }
@@ -260,7 +296,8 @@ function Get-OrdinaryPackageDecision($Fact, $Pins, [string]$Through = 'members')
     }
     $members = $Fact.members
     if ($members.archiveIntegrity -cne 'PASS' -or $members.sourceRevision -cne $Pins.productRevision -or
-        $members.carrierRevision -cne $Pins.workflowRevision -or $members.archiveSha256 -cne $Pins.zipSha256) {
+        $members.carrierRevision -cne $Pins.workflowRevision -or $members.archiveSha256 -cne $Pins.zipSha256 -or
+        !(Test-OrdinaryValue $members.productVersion '^[0-9]+\.[0-9]+\.[0-9]+\z')) {
         return Get-OrdinaryDecision UNKNOWN package_members_unknown package
     }
     foreach ($name in @('setupSha256','manifestSha256','desktopSha256','cliSha256')) {
@@ -268,6 +305,31 @@ function Get-OrdinaryPackageDecision($Fact, $Pins, [string]$Through = 'members')
             return Get-OrdinaryDecision UNKNOWN package_members_unknown package
         }
     }
+}
+
+function Get-OrdinarySetupDecision($Fact, $InstallCalls, $StatusCalls) {
+    $reason = $Fact['setupInputReason']
+    if ($reason -isnot [string]) { return Get-OrdinaryDecision UNKNOWN setup_unconfirmed runner }
+    if ($InstallCalls -eq 0 -and $StatusCalls -eq 0) {
+        switch -CaseSensitive ($reason) {
+            { $_ -cin @('staged_package_mismatch','staged_input_mismatch','staged_marker_present') } {
+                return Get-OrdinaryDecision REFUSED $_ package
+            }
+            { $_ -cin @('staged_package_unknown','staged_input_unknown','staged_marker_unknown') } {
+                return Get-OrdinaryDecision UNKNOWN $_ package
+            }
+        }
+    }
+    if ($InstallCalls -eq 1) {
+        if (($reason -ceq 'installed_input_mismatch' -and $null -ne $StatusCalls) -or
+            ($reason -ceq 'installed_status_mismatch' -and $StatusCalls -eq 1)) {
+            return Get-OrdinaryDecision REFUSED $reason package
+        }
+        if ($reason -cin @('installed_input_unknown','installed_status_unknown','install_readback_mismatch')) {
+            return Get-OrdinaryDecision UNKNOWN $reason package
+        }
+    }
+    Get-OrdinaryDecision UNKNOWN setup_unconfirmed runner
 }
 
 function Publish-OrdinaryRecord($State, [scriptblock]$Publish, [string]$Kind, [string]$Stage, [string]$StageState, $Decision, $Fact) {
@@ -285,7 +347,10 @@ function Publish-OrdinaryRecord($State, [scriptblock]$Publish, [string]$Kind, [s
         kind = $Kind; sequence = $State.sequence; stage = $Stage; state = $StageState
         lastCompleted = $State.lastCompleted; stages = [ordered]@{}
         reason = $State.reason
-        nextPrerequisite = if ($Decision) { $script:ordinaryReasons[$Decision.reason] }
+        nextPrerequisite = if ($Kind -ceq 'result' -and $State.teardownReason) { $script:ordinaryReasons[$State.teardownReason] }
+                           elseif ($Kind -ceq 'result' -and $State.resourceReason) { $script:ordinaryReasons[$State.resourceReason] }
+                           elseif ($Kind -ceq 'result' -and $State.cleanupReason) { $script:ordinaryReasons[$State.cleanupReason] }
+                           elseif ($Decision) { $script:ordinaryReasons[$Decision.reason] }
                            elseif ($State.stop) { $script:ordinaryReasons[$State.stop.reason] }
                            elseif ($Kind -ceq 'result') { 'none' } else { $State.nextStage }
         setupCount = Select-OrdinaryCount $State.setupCount
@@ -361,7 +426,11 @@ function Assert-OrdinaryTime([long]$Deadline) {
 }
 
 function Save-OrdinaryStageFact($Journal, $Fact) {
-    $snapshot = ConvertTo-Json -InputObject $Fact -Depth 24 -Compress -WarningAction Stop
+    $snapshotFacts = [ordered]@{} + $Fact
+    foreach ($key in @('installCalls','statusCalls','launcherCount')) {
+        if ($snapshotFacts.Contains($key)) { $snapshotFacts[$key] = Select-OrdinaryCount $snapshotFacts[$key] }
+    }
+    $snapshot = ConvertTo-Json -InputObject $snapshotFacts -Depth 24 -Compress -WarningAction Stop
     [Threading.Monitor]::Enter($Journal.SyncRoot)
     try {
         $completed = [Diagnostics.Stopwatch]::GetTimestamp()
@@ -384,12 +453,15 @@ function Read-OrdinaryStageFact($Journal) {
 }
 
 function Get-OrdinaryStreamDigest([IO.Stream]$Stream, [long]$Deadline) {
-    $Stream.Position = 0
+    if ($Stream.CanSeek) { $Stream.Position = 0 }
     $hash = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
     try {
         Copy-OrdinaryPackageBytes $Stream $null $Deadline $hash
         [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()
-    } finally { $hash.Dispose(); $Stream.Position = 0 }
+    } finally {
+        $hash.Dispose()
+        if ($Stream.CanSeek) { $Stream.Position = 0 }
+    }
 }
 
 function Copy-OrdinaryPackageBytes([IO.Stream]$Source, [IO.Stream]$Destination, [long]$Deadline, $Hash) {
@@ -397,7 +469,8 @@ function Copy-OrdinaryPackageBytes([IO.Stream]$Source, [IO.Stream]$Destination, 
     do {
         Assert-OrdinaryTime $Deadline
         $count = $Source.Read($buffer, 0, $buffer.Length)
-        if ($Destination) { $Destination.Write($buffer, 0, $count) }
+        Assert-OrdinaryTime $Deadline
+        if ($Destination -and $count -gt 0) { $Destination.Write($buffer, 0, $count) }
         if ($Hash) { $Hash.AppendData($buffer, 0, $count) }
     } while ($count -gt 0)
     Assert-OrdinaryTime $Deadline
@@ -418,7 +491,6 @@ function Update-OrdinaryPackageEvidence($Record, $Fact, $Pins) {
     if ($null -eq (Get-OrdinaryPackageDecision $Fact $Pins)) {
         $Record.productRevision = $Pins.productRevision
         $Record.setupSha256 = $Fact.members.setupSha256
-        $Record.launcherSha256 = $Fact.members.setupSha256
         $Record.manifestSha256 = $Fact.members.manifestSha256
     }
 }
@@ -478,13 +550,16 @@ function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [sc
                     $State.installCalls = Select-OrdinaryCount $fact.installCalls
                     $State.statusCalls = Select-OrdinaryCount $fact.statusCalls
                     $same = $true
-                    foreach ($key in @('sourceRevision','carrierRevision','archiveSha256','setupSha256','manifestSha256','desktopSha256','cliSha256')) {
+                    if ($fact.installedRootVerified -is [bool] -and $fact.installedRootVerified -and $State.installCalls -eq 1) {
+                        $State.installedRoot = 'runner disposal pending'
+                    }
+                    foreach ($key in @('sourceRevision','carrierRevision','archiveSha256','setupSha256','manifestSha256','desktopSha256','cliSha256','productVersion')) {
                         if ($fact[$key] -cne $context.members[$key]) { $same = $false }
                     }
-                    if ($fact.installedRootVerified -eq $true -and $fact.defaultInstallation -ceq 'PASS' -and
+                    if ($State.installedRoot -ceq 'runner disposal pending' -and $fact.defaultInstallation -ceq 'PASS' -and
                         $same -and $State.installCalls -eq 1 -and $State.statusCalls -eq 1) {
                         $State.setupCount = 1
-                        $State.installedRoot = 'runner disposal pending'
+                        $State.packageEvidence.launcherSha256 = $context.members.setupSha256
                     } elseif ($State.installCalls -eq 0 -and $State.statusCalls -eq 0) {
                         $State.setupCount = 0
                         $State.installedRoot = 'not installed'
@@ -492,8 +567,10 @@ function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [sc
                             $decision = Get-OrdinaryContextDecision $fact.eligibility $context.initial 'pre-Setup eligibility'
                             if ($decision) { $blockedGate = 'pre-Setup eligibility' }
                         }
-                        if (!$decision) { $decision = Get-OrdinaryDecision UNKNOWN setup_unconfirmed runner }
-                    } else { $decision = Get-OrdinaryDecision UNKNOWN setup_unconfirmed runner }
+                    }
+                    if (!$decision -and $State.setupCount -ne 1) {
+                        $decision = Get-OrdinarySetupDecision $fact $State.installCalls $State.statusCalls
+                    }
                 }
                 'launch and child binding' {
                     $State.launcherCount = Select-OrdinaryCount $fact.launcherCount
@@ -529,8 +606,10 @@ function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [sc
                 }
                 foreground {
                     $qualified = Test-OrdinaryMainWindow $fact
-                    $State.finalComparisons.foreground = if ($qualified -and $fact.foreground -is [bool]) { $fact.foreground }
-                    if (!$qualified -or $fact.foreground -isnot [bool] -or (!$fact.foreground -and $fact.coverageComplete -ne $true)) {
+                    $fact.foreground = if ($qualified -and $fact.foreground -is [bool] -and
+                        ($fact.foreground -or ($fact.coverageComplete -is [bool] -and $fact.coverageComplete))) { $fact.foreground }
+                    $State.finalComparisons.foreground = $fact.foreground
+                    if ($null -eq $fact.foreground) {
                         $decision = Get-OrdinaryDecision UNKNOWN foreground_unknown 'stock launch'
                     } elseif (!$fact.foreground) {
                         $decision = Get-OrdinaryDecision REFUSED foreground_not_observed 'stock launch'
@@ -601,6 +680,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
+using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
 public static class OrdinaryWindowsProbe
@@ -1161,6 +1241,20 @@ public static class OrdinaryWindowsProbe
         }
     }
 
+    public static ProcessEntry[] ChildCandidates(int launcher)
+    {
+        return Array.FindAll(Processes(), row => row.Id != launcher &&
+            (row.Parent == launcher || string.Equals(row.Name, "kareero.exe", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    public static bool BindsChild(int launcher, int pid, SafeProcessHandle process, long started)
+    {
+        if (!Alive(process) || Started(process) != started) return false;
+        var candidates = ChildCandidates(launcher);
+        return candidates.Length == 1 && candidates[0].Id == pid && candidates[0].Parent == launcher &&
+            Alive(process) && Started(process) == started;
+    }
+
     public sealed class WindowBinding
     {
         public IntPtr Handle;
@@ -1232,10 +1326,40 @@ public static class OrdinaryWindowsProbe
         return !IsWindow(window) && ReadOwner(window, originalThread, originalPid) == null && !IsWindow(window);
     }
 
-    public static bool RequestClose(IntPtr window, uint thread, int pid, SafeProcessHandle process)
+    public static bool MatchesWindow(WindowBinding sample, IntPtr window, uint thread)
     {
-        return Alive(process) && ReadOwner(window, thread, pid) == true &&
-            PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero);
+        return sample.SearchComplete && sample.Candidates == 1 && sample.Handle == window && sample.Thread == thread &&
+            sample.Owned == true && sample.Visible == true && sample.NonMinimized == true && sample.Uncloaked == true &&
+            sample.TopLevel == true && sample.OnMonitor == true && sample.Unowned == true && sample.ExpectedMain == true;
+    }
+
+    public static bool? DispatchClose(long deadline, Func<bool> binding, Func<bool> post)
+    {
+        if (!binding() || Stopwatch.GetTimestamp() >= deadline) return null;
+        return post();
+    }
+
+    public static bool? RequestClose(IntPtr window, uint thread, int pid, SafeProcessHandle process,
+        long started, int launcher, ForegroundWatch watch, long deadline)
+    {
+        return DispatchClose(deadline,
+            () => BindsChild(launcher, pid, process, started) && MatchesWindow(ReadWindow(pid), window, thread) &&
+                watch.SameLifetime(window) && Alive(process) && Started(process) == started &&
+                ReadOwner(window, thread, pid) == true,
+            () => PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero));
+    }
+
+    public static async Task CopyReceiverOutput(Stream source, Stream destination, long deadline)
+    {
+        var buffer = new byte[65536];
+        while (Stopwatch.GetTimestamp() < deadline)
+        {
+            int count = await source.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
+            if (Stopwatch.GetTimestamp() >= deadline) throw new TimeoutException();
+            if (count == 0) return;
+            await destination.WriteAsync(buffer, 0, count).ConfigureAwait(false);
+        }
+        throw new TimeoutException();
     }
 
     public sealed class ForegroundWatch : IDisposable
@@ -1575,6 +1699,7 @@ function New-OrdinaryStageEntry($Tree, [string]$Path, [bool]$Directory, [long]$D
     $creator = $reference = $guard = $null
     try {
         $operation = if ($Directory) { 'create-directory' } else { 'create-file' }
+        Assert-OrdinaryTime $Deadline
         $creator = [OrdinaryWindowsProbe]::StageChild($parent.guard, $leaf, $Directory, $operation)
         $binding = [OrdinaryWindowsProbe]::BindFile($creator)
         if ($binding.Path -cne ($parent.binding.Path + '\' + $leaf.ToUpperInvariant())) { throw [IO.IOException]::new() }
@@ -1615,9 +1740,9 @@ function Open-OrdinaryStageFile($Tree, [string]$Path, [long]$Deadline) {
     if (!$entry -or $entry.directory) { throw [IO.IOException]::new() }
     $file = [OrdinaryWindowsProbe]::StageChild($entry.parent.guard, $entry.leaf, $false, 'read-file')
     try {
-        if (!$file -or !(Test-OrdinaryFileBinding $entry.binding ([OrdinaryWindowsProbe]::BindFile($file)))) {
-            throw [IO.IOException]::new()
-        }
+        if (!$file) { throw [IO.FileNotFoundException]::new() }
+        $binding = Read-OrdinaryFileBinding $file
+        if (!(Test-OrdinaryFileBinding $entry.binding $binding)) { throw [IO.InvalidDataException]::new() }
         $stream = [IO.FileStream]::new($file, [IO.FileAccess]::Read)
         $file = $null
         $stream
@@ -1625,18 +1750,21 @@ function Open-OrdinaryStageFile($Tree, [string]$Path, [long]$Deadline) {
 }
 
 function Expand-OrdinaryPackageEntries($Zip, [string]$Destination, $Options) {
+    Assert-OrdinaryTime $Options.deadline
     & $Options.createDirectory $Destination $Options
     $payloadCreated = $false
     foreach ($entry in $Zip.Entries) {
         $path = Join-Path $Destination $entry.FullName
         if ($entry.FullName.StartsWith('payload/', [StringComparison]::Ordinal) -and !$payloadCreated) {
+            Assert-OrdinaryTime $Options.deadline
             & $Options.createDirectory (Join-Path $Destination 'payload') $Options
             $payloadCreated = $true
         }
         $output = $inputStream = $null
         try {
-            $output = & $Options.createFile $path $Options
             $inputStream = $entry.Open()
+            Assert-OrdinaryTime $Options.deadline
+            $output = & $Options.createFile $path $Options
             Copy-OrdinaryPackageBytes $inputStream $output $Options.deadline
             if ($output.Length -ne $entry.Length) { throw [IO.InvalidDataException]::new() }
         } finally {
@@ -1681,7 +1809,10 @@ function Invoke-OrdinaryReceiverQuery([string]$Endpoint, [string]$Destination) {
     $output = $process = $stdout = $stderr = $null
     $retired = $false
     try {
-        if ($Destination) { $output = & $stageFiles.createFile $Destination $stageFiles }
+        if ($Destination) {
+            Assert-OrdinaryTime $operationDeadline
+            $output = & $stageFiles.createFile $Destination $stageFiles
+        }
         $root = [OrdinaryWindowsProbe]::Resolve($Live.staging, $false)
         if (!(Test-OrdinaryFileBinding $Live.tree.entries[$Live.staging].binding $root)) { return }
         Assert-OrdinaryTime $operationDeadline
@@ -1689,12 +1820,11 @@ function Invoke-OrdinaryReceiverQuery([string]$Endpoint, [string]$Destination) {
         $process = [Diagnostics.Process]::Start($info)
         [void]$info.Environment.Remove('GH_TOKEN')
         $process.StandardInput.Close()
-        $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-        $stdout = if ($output) { $process.StandardOutput.BaseStream.CopyToAsync($output) }
-                  else { $process.StandardOutput.ReadToEndAsync() }
-
         # Reserve part of the same interval for retirement of the receiver and its streams.
         $retirementDeadline = $operationDeadline - [Diagnostics.Stopwatch]::Frequency
+        $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $stdout = if ($output) { [OrdinaryWindowsProbe]::CopyReceiverOutput($process.StandardOutput.BaseStream, $output, $retirementDeadline) }
+                  else { $process.StandardOutput.ReadToEndAsync() }
         $retired = Wait-OrdinaryHelperStreams $process $stdout $stderr $retirementDeadline ([int]::MaxValue)
         if (!$retired -or $process.ExitCode -ne 0) { return }
         if ($Destination) { return $true }
@@ -1703,7 +1833,9 @@ function Invoke-OrdinaryReceiverQuery([string]$Endpoint, [string]$Destination) {
     finally {
         if ($process) {
             if (!$retired -and (Get-OrdinaryRemaining $operationDeadline) -gt 0) {
-                try { if (!$process.HasExited) { $process.Kill() } } catch { }
+                try {
+                    if (!$process.HasExited) { Assert-OrdinaryTime $operationDeadline; $process.Kill() }
+                } catch { }
                 $retired = Wait-OrdinaryHelperStreams $process $stdout $stderr $operationDeadline ([int]::MaxValue)
             }
             $process.Dispose()
@@ -1762,8 +1894,10 @@ function Invoke-OrdinarySetupProgram($Info, [string]$Operation) {
     if ((Get-OrdinaryRemaining $operationDeadline) -le 100) { throw [TimeoutException]::new() }
     $callDeadline = [Math]::Min($operationDeadline - [Diagnostics.Stopwatch]::Frequency / 10, (New-OrdinaryDeadline 45))
     $count = if ($Operation -ceq 'install') { 'installCalls' } else { 'statusCalls' }
+    if ($Operation -ceq 'status') { $setupFacts.setupInputReason = 'installed_status_unknown' }
     $setupFacts[$count] = $null
     if (!(Save-OrdinaryStageFact $journal $setupFacts)) { throw [TimeoutException]::new() }
+    Assert-OrdinaryTime $callDeadline
     $live.setupActive = $true
     $process = [Diagnostics.Process]::Start($Info)
     $setupFacts[$count] = 1
@@ -1778,11 +1912,14 @@ function Invoke-OrdinarySetupProgram($Info, [string]$Operation) {
         if (!$retired -or $process.ExitCode -ne 0 -or $stdout.Result.Length -gt 32768) {
             throw [IO.IOException]::new()
         }
-        $stdout.Result | ConvertFrom-Json -AsHashtable -Depth 10 -ErrorAction Stop
+        Assert-OrdinaryTime $callDeadline
+        Read-OrdinarySetupReceipt $stdout.Result
     } finally {
         if (!$retired -and (Get-OrdinaryRemaining $operationDeadline) -gt 0) {
             # Apply the adapter's existing retirement only to this owned Setup process.
-            try { if (!$process.HasExited) { $process.Kill() } } catch { }
+            try {
+                if (!$process.HasExited) { Assert-OrdinaryTime $operationDeadline; $process.Kill() }
+            } catch { }
             $retired = Wait-OrdinaryHelperStreams $process $stdout $stderr $operationDeadline 5000
         }
         if ($retired) { $live.setupActive = $false }
@@ -1790,16 +1927,22 @@ function Invoke-OrdinarySetupProgram($Info, [string]$Operation) {
     }
 }
 
-function Open-OrdinaryVerifiedImage([string]$Path, $Directory, [string]$Digest, [long]$Deadline) {
+function Read-OrdinaryFileBinding($Handle) {
+    try { [OrdinaryWindowsProbe]::BindFile($Handle) }
+    catch { throw [IO.IOException]::new() }
+}
+
+function Open-OrdinaryBoundFile([string]$Path, $Directory, [long]$Deadline) {
     Assert-OrdinaryTime $Deadline
     $handle = [OrdinaryWindowsProbe]::StageChild($Directory.handle, [IO.Path]::GetFileName($Path), $false, 'read-file')
     if (!$handle) { throw [IO.IOException]::new() }
     $file = $null
     try {
         $file = [IO.FileStream]::new($handle, [IO.FileAccess]::Read)
-        $binding = [OrdinaryWindowsProbe]::BindFile($file.SafeFileHandle)
-        if ($binding.Path -cne ($Directory.binding.Path + '\' + [IO.Path]::GetFileName($Path).ToUpperInvariant()) -or
-            (Get-OrdinaryStreamDigest $file $Deadline) -cne $Digest) { throw [IO.IOException]::new() }
+        $binding = Read-OrdinaryFileBinding $file.SafeFileHandle
+        if ($binding.Path -cne ($Directory.binding.Path + '\' + [IO.Path]::GetFileName($Path).ToUpperInvariant())) {
+            throw [IO.InvalidDataException]::new()
+        }
         @{file = $file; binding = $binding; path = $Path}
         $file = $handle = $null
     } finally {
@@ -1808,7 +1951,17 @@ function Open-OrdinaryVerifiedImage([string]$Path, $Directory, [string]$Digest, 
     }
 }
 
+function Open-OrdinaryVerifiedImage([string]$Path, $Directory, [string]$Digest, [long]$Deadline) {
+    $image = Open-OrdinaryBoundFile $Path $Directory $Deadline
+    try {
+        if ((Get-OrdinaryStreamDigest $image.file $Deadline) -cne $Digest) { throw [IO.InvalidDataException]::new() }
+        $image
+        $image = $null
+    } finally { if ($image) { $image.file.Dispose() } }
+}
+
 function Test-OrdinaryImagePath($Image) {
+    if (!$Image.binding) { throw [IO.IOException]::new() }
     Test-OrdinaryFileBinding $Image.binding ([OrdinaryWindowsProbe]::Resolve($Image.path, $false))
 }
 
@@ -1824,7 +1977,7 @@ function Open-OrdinarySetupInputs([string]$Program, [string]$Verb, $Live, $Conte
             $file = Open-OrdinaryStageFile $Live.tree $path $Deadline
             $image = @{file = $file; path = $path; binding = $Live.tree.entries[$path].binding}
             $Images.Add($image)
-            if ((Get-OrdinaryStreamDigest $file $Deadline) -cne $member.Value) { throw [IO.IOException]::new() }
+            if ((Get-OrdinaryStreamDigest $file $Deadline) -cne $member.Value) { throw [IO.InvalidDataException]::new() }
         }
     } else {
         $root = $Live.installedDirectory
@@ -1833,18 +1986,60 @@ function Open-OrdinarySetupInputs([string]$Program, [string]$Verb, $Live, $Conte
     }
 }
 
+function Stop-OrdinarySetupInput($Fact, [string]$Reason) {
+    $Fact.setupInputReason = $Reason
+    $null = Save-OrdinaryStageFact $journal $Fact
+    throw [IO.IOException]::new()
+}
+
+function Read-OrdinaryStagedMarkerAbsent([string]$Program, $Live) {
+    $path = [IO.Path]::GetDirectoryName($Program)
+    $entry = $Live.tree.entries[$path]
+    if (!$entry -or !$entry.guard) { return }
+    $parent = @{path = $path; handle = $entry.guard; binding = $entry.binding}
+    try {
+        if (Test-OrdinaryDirectoryPath $parent) { Read-OrdinaryBoundAbsent $parent '.kareero-installation' }
+    } catch { }
+}
+
+function Test-OrdinaryInstalledStatus($Receipt, $Context) {
+    if ($Receipt -isnot [System.Collections.IDictionary]) { return }
+    $local = $Context.initial.localPath
+    $root = Join-Path $local 'Programs/Kareero'
+    $expected = @{
+        state = 'ready'; revision = $Context.members.sourceRevision
+        applicationData = Join-Path $local 'com.ejupilabs.kareero'
+        desktop = Join-Path $root 'Kareero.exe'; cli = Join-Path $root 'kareero-cli.exe'
+    }
+    if ($Context.members['productVersion']) { $expected.version = $Context.members.productVersion }
+    foreach ($key in $expected.Keys) {
+        if ($Receipt[$key] -isnot [string] -or !$Receipt[$key]) { return }
+    }
+    foreach ($key in $expected.Keys) {
+        if ($key -cin @('applicationData','desktop','cli')) {
+            if ($Receipt[$key] -ine $expected[$key]) { return $false }
+        } elseif ($Receipt[$key] -cne $expected[$key]) { return $false }
+    }
+    $true
+}
+
 function Invoke-OrdinarySetupCall([string]$Program, [string]$Verb, $Report, $Live, $Context, [long]$Deadline) {
     $images = [Collections.Generic.List[object]]::new()
+    $inputKind = if ($Verb -ceq 'install') { 'staged_input' } else { 'installed_input' }
     try {
-        foreach ($key in @('sourceRevision','carrierRevision','archiveSha256','setupSha256','manifestSha256','desktopSha256','cliSha256')) {
-            if ($Report[$key] -cne $Context.members[$key]) { throw [IO.InvalidDataException]::new() }
+        foreach ($key in @('sourceRevision','carrierRevision','archiveSha256','setupSha256','manifestSha256','desktopSha256','cliSha256','productVersion')) {
+            if ($Report[$key] -cne $Context.members[$key]) { Stop-OrdinarySetupInput $setupFacts staged_package_mismatch }
         }
-        Open-OrdinarySetupInputs $Program $Verb $Live $Context $Deadline $images
+        [void]$setupFacts.Remove('setupInputReason')
+        try {
+            Open-OrdinarySetupInputs $Program $Verb $Live $Context $Deadline $images
+            foreach ($image in $images) {
+                if (!(Test-OrdinaryImagePath $image)) { throw [IO.InvalidDataException]::new() }
+            }
+        } catch [IO.InvalidDataException] { Stop-OrdinarySetupInput $setupFacts "${inputKind}_mismatch" }
+        catch { Stop-OrdinarySetupInput $setupFacts "${inputKind}_unknown" }
         $info = New-OrdinaryProcessInfo $Program ([IO.Path]::GetDirectoryName($Program)) @($Verb)
         $info.CreateNoWindow = $true
-        foreach ($image in $images) {
-            if (!(Test-OrdinaryImagePath $image)) { throw [IO.IOException]::new() }
-        }
         if ($Verb -ceq 'install') {
             $eligibility = Read-OrdinaryActionEligibility 'pre-Setup eligibility' $Deadline @{
                 context = { param($stage, $limit) Read-OrdinaryContext $stage $limit -ContextOnly }
@@ -1855,26 +2050,84 @@ function Invoke-OrdinarySetupCall([string]$Program, [string]$Verb, $Report, $Liv
                 $null = Save-OrdinaryStageFact $journal $setupFacts
                 throw [IO.IOException]::new()
             }
+            Assert-OrdinaryTime $Deadline
+            $setupFacts.stagedMarkerAbsent = Read-OrdinaryStagedMarkerAbsent $Program $Live
+            Assert-OrdinaryTime $Deadline
+            if ($setupFacts.stagedMarkerAbsent -eq $false) { Stop-OrdinarySetupInput $setupFacts staged_marker_present }
+            if ($setupFacts.stagedMarkerAbsent -ne $true) { Stop-OrdinarySetupInput $setupFacts staged_marker_unknown }
         } else {
-            foreach ($directory in $Live.installDirectories) {
-                Assert-OrdinaryTime $Deadline
-                if (!(Test-OrdinaryDirectoryPath $directory)) { throw [IO.IOException]::new() }
-            }
+            try {
+                foreach ($directory in $Live.installDirectories) {
+                    Assert-OrdinaryTime $Deadline
+                    if (!(Test-OrdinaryDirectoryPath $directory)) { throw [IO.InvalidDataException]::new() }
+                }
+            } catch [IO.InvalidDataException] { Stop-OrdinarySetupInput $setupFacts installed_input_mismatch }
+            catch { Stop-OrdinarySetupInput $setupFacts installed_input_unknown }
         }
-        $receipt = Invoke-OrdinarySetupProgram $info $Verb
-        if ($Verb -ceq 'install' -and $receipt.state -ceq 'ready') {
+        Assert-OrdinaryTime $Deadline
+        try { $receipt = Invoke-OrdinarySetupProgram $info $Verb }
+        catch {
+            if ($Verb -ceq 'status') { Stop-OrdinarySetupInput $setupFacts installed_status_unknown }
+            throw
+        }
+        Assert-OrdinaryTime $Deadline
+        $status = Test-OrdinaryInstalledStatus $receipt $Context
+        if ($Verb -ceq 'status') {
+            if ($status -eq $false) { Stop-OrdinarySetupInput $setupFacts installed_status_mismatch }
+            if ($status -ne $true) { Stop-OrdinarySetupInput $setupFacts installed_status_unknown }
+            [void]$setupFacts.Remove('setupInputReason')
+        } else {
+            if ($status -eq $false) { Stop-OrdinarySetupInput $setupFacts install_readback_mismatch }
+            if ($status -ne $true) { throw [IO.IOException]::new() }
+        }
+        if ($Verb -ceq 'install') {
             Assert-OrdinaryTime $Deadline
             $root = Open-OrdinaryBoundDirectory (Join-Path $Live.programsDirectory.path 'Kareero') $Live.programsDirectory
             if (!$root) { throw [IO.IOException]::new() }
             $Live.installedDirectory = $root
             $Live.installDirectories.Add($root)
+            if (Test-OrdinaryDirectoryPath $root) {
+                $setupFacts.installedRootVerified = $true
+                $null = Save-OrdinaryStageFact $journal $setupFacts
+            }
         }
         $receipt
     } finally { foreach ($image in $images) { $image.file.Dispose() } }
 }
 
+function Open-OrdinaryReleaseDirectory($Root, [string]$Revision, $Directories, [long]$Deadline) {
+    Assert-OrdinaryTime $Deadline
+    $releases = Open-OrdinaryBoundDirectory (Join-Path $Root.path 'releases') $Root
+    if (!$releases) { throw [IO.IOException]::new() }
+    $Directories.Add($releases)
+    Assert-OrdinaryTime $Deadline
+    $release = Open-OrdinaryBoundDirectory (Join-Path $releases.path $Revision) $releases
+    if (!$release) { throw [IO.IOException]::new() }
+    $Directories.Add($release)
+    $release
+}
+
+function Confirm-OrdinaryInstalledFile([string]$Path, [string]$Digest, $Live, $Context, [long]$Deadline) {
+    $root = $Live.installedDirectory
+    $directories = [Collections.Generic.List[object]]::new()
+    $image = $null
+    try {
+        $directory = if ([IO.Path]::GetDirectoryName($Path) -ieq $root.path) { $root }
+                     else { Open-OrdinaryReleaseDirectory $root $Context.pins.productRevision $directories $Deadline }
+        if ([IO.Path]::GetDirectoryName($Path) -ine $directory.path) { throw [IO.IOException]::new() }
+        $image = Open-OrdinaryVerifiedImage $Path $directory $Digest $Deadline
+        if (!(Test-OrdinaryImagePath $image)) { throw [IO.InvalidDataException]::new() }
+        Assert-OrdinaryTime $Deadline
+    } catch [IO.InvalidDataException] { Stop-OrdinarySetupInput $setupFacts installed_input_mismatch }
+    catch { Stop-OrdinarySetupInput $setupFacts installed_input_unknown }
+    finally {
+        if ($image) { $image.file.Dispose() }
+        Close-OrdinaryDirectories $directories
+    }
+}
+
 function Invoke-OrdinaryDefaultSetup($Live, $Context, [long]$OperationDeadline) {
-    $setupFacts = @{installCalls = 0; statusCalls = 0}
+    $setupFacts = @{installCalls = 0; statusCalls = 0; setupInputReason = 'staged_package_unknown'}
     $result = @{}
     try {
         if (!(Save-OrdinaryStageFact $journal $setupFacts)) { return @{} }
@@ -1886,6 +2139,10 @@ function Invoke-OrdinaryDefaultSetup($Live, $Context, [long]$OperationDeadline) 
                 param($program, $verb, $report)
                 Invoke-OrdinarySetupCall $program $verb $report $Live $Context $OperationDeadline
             }
+            confirmInstalled = {
+                param($path, $digest)
+                Confirm-OrdinaryInstalledFile $path $digest $Live $Context $OperationDeadline
+            }
         }
         $arguments = @{
             SetupOnly = $true; PackageDirectory = Join-Path $Live.staging 'package'
@@ -1895,10 +2152,26 @@ function Invoke-OrdinaryDefaultSetup($Live, $Context, [long]$OperationDeadline) 
         }
         $raw = & (Join-Path $PSScriptRoot '../application-delivery/qualify-stock-windows-archive.ps1') @arguments
         $result = $raw | ConvertFrom-Json -AsHashtable
-        if ($result.defaultInstallation -ceq 'PASS' -and $result.stage -ceq 'setup_complete' -and
-            (Test-OrdinaryDirectoryPath $Live.localDirectory) -and (Test-OrdinaryDirectoryPath $Live.programsDirectory) -and
-            (Test-OrdinaryDirectoryPath $Live.installedDirectory)) {
-            $result.installedRootVerified = $true
+        if ($result.defaultInstallation -ceq 'PASS') {
+            # Keep the earlier root observation if the final path readback fails.
+            $result.defaultInstallation = 'INCOMPLETE'
+            $setupFacts.setupInputReason = 'installed_input_unknown'
+            if ($result.stage -ceq 'setup_complete' -and $Live.localDirectory -and $Live.programsDirectory -and
+                $Live.installedDirectory -and $Live.installDirectories) {
+                foreach ($directory in $Live.installDirectories) {
+                    Assert-OrdinaryTime $OperationDeadline
+                    if (!(Test-OrdinaryDirectoryPath $directory)) {
+                        Stop-OrdinarySetupInput $setupFacts installed_input_mismatch
+                    }
+                }
+                $setupFacts.installedRootVerified = $true
+                [void]$setupFacts.Remove('setupInputReason')
+                $result.defaultInstallation = 'PASS'
+            }
+        }
+    } catch [IO.InvalidDataException] {
+        if ($setupFacts.installCalls -eq 0 -and $setupFacts.statusCalls -eq 0) {
+            $setupFacts.setupInputReason = 'staged_package_mismatch'
         }
     } catch { }
     foreach ($key in $setupFacts.Keys) { $result[$key] = $setupFacts[$key] }
@@ -1907,58 +2180,188 @@ function Invoke-OrdinaryDefaultSetup($Live, $Context, [long]$OperationDeadline) 
 }
 
 function Get-OrdinaryBoundProcess($Live) {
-    if (!(Test-OrdinaryChildLifetime $Live)) { return $false }
-    $entries = @([OrdinaryWindowsProbe]::Processes() | Where-Object {
-        $_.Parent -eq $live.launcher.Id -or $_.Name -ieq 'kareero.exe'
-    })
-    $matching = @($entries | Where-Object Id -EQ $live.childId)
-    if ($matching.Count -ne 1 -or $matching[0].Parent -ne $live.launcher.Id) { return $false }
-    foreach ($entry in $entries) {
-        if ($entry.Id -eq $live.childId) { continue }
-        if ($entry.Id -eq $live.launcher.Id) { continue }
-        return $false
-    }
-    Test-OrdinaryChildLifetime $Live
+    $Live.child -and [OrdinaryWindowsProbe]::BindsChild(
+        $Live.launcher.Id, $Live.childId, $Live.child, $Live.childStart)
 }
 
-function Test-OrdinaryChildLifetime($Live) {
-    $Live.child -and [OrdinaryWindowsProbe]::Alive($Live.child) -and
-        [OrdinaryWindowsProbe]::Started($Live.child) -eq $Live.childStart
+function Read-OrdinaryBoundBytes([IO.Stream]$File, [int]$Limit, [long]$Deadline) {
+    Assert-OrdinaryTime $Deadline
+    $length = $File.Length
+    if ($length -gt $Limit) { throw [IO.InvalidDataException]::new() }
+    $bytes = [byte[]]::new($length)
+    Assert-OrdinaryTime $Deadline
+    $File.ReadExactly($bytes, 0, $bytes.Length)
+    Assert-OrdinaryTime $Deadline
+    ,$bytes
+}
+
+function Read-OrdinaryStockJsonObject([Text.Json.JsonElement]$Object, [string[]]$Required, [string[]]$Optional = @()) {
+    if ($Object.ValueKind -ne 'Object') { throw [IO.InvalidDataException]::new() }
+    $fields = [hashtable]::new([StringComparer]::Ordinal)
+    foreach ($field in $Object.EnumerateObject()) {
+        if ($field.Name -cnotin $Required -and $field.Name -cnotin $Optional -or $fields.ContainsKey($field.Name)) {
+            throw [IO.InvalidDataException]::new()
+        }
+        $fields.Add($field.Name, $field.Value)
+    }
+    foreach ($key in $Required) {
+        if (!$fields.ContainsKey($key)) { throw [IO.InvalidDataException]::new() }
+    }
+    $fields
+}
+
+function Read-OrdinarySetupReceipt([string]$Json) {
+    $document = [Text.Json.JsonDocument]::Parse($Json)
+    try {
+        $fields = Read-OrdinaryStockJsonObject $document.RootElement @(
+            'state','revision','version','previousRevision','desktop','cli','applicationData','runtime','browserPairing')
+        $receipt = @{}
+        foreach ($key in $fields.Keys) { $receipt[$key] = $fields[$key].GetString() }
+        $receipt
+    } finally { $document.Dispose() }
+}
+
+function Test-OrdinaryStockFormat([Text.Json.JsonElement]$Format) {
+    $version = [uint32]0
+    $Format.ValueKind -eq 'Number' -and $Format.TryGetUInt32([ref]$version) -and $version -eq 1
+}
+
+function Read-OrdinaryStockRelease([Text.Json.JsonElement]$Object, [Text.Encoding]$Utf8) {
+    $release = Read-OrdinaryStockJsonObject $Object @('format','revision','productVersion','platform','desktop','cli')
+    if (!(Test-OrdinaryStockFormat $release.format)) { throw [IO.InvalidDataException]::new() }
+    $revision = $release.revision.GetString()
+    $version = $release.productVersion.GetString()
+    if (!(Test-OrdinaryValue $revision '^[a-f0-9]{40}\z') -or !$version -or
+        $Utf8.GetByteCount($version) -ge 48 -or $release.platform.GetString() -cne 'windows-arm64') {
+        throw [IO.InvalidDataException]::new()
+    }
+    $result = @{revision = $revision; productVersion = $version}
+    foreach ($key in @('desktop','cli')) {
+        $program = Read-OrdinaryStockJsonObject $release[$key] @('bytes','sha256')
+        $bytes = [uint64]0
+        $sha256 = $program.sha256.GetString()
+        if ($program.bytes.ValueKind -ne 'Number' -or !$program.bytes.TryGetUInt64([ref]$bytes) -or
+            $bytes -eq 0 -or $bytes -gt 150MB -or !(Test-OrdinaryValue $sha256 '^[a-f0-9]{64}\z')) {
+            throw [IO.InvalidDataException]::new()
+        }
+        $result[$key] = @{bytes = $bytes; sha256 = $sha256}
+    }
+    $result
+}
+
+function Read-OrdinaryStockSelection([byte[]]$Bytes) {
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $json = $null
+    try {
+        $json = [Text.Json.JsonDocument]::Parse($utf8.GetString($Bytes))
+        $state = Read-OrdinaryStockJsonObject $json.RootElement @('format','launcherSha256','active') @('previous')
+        $launcher = $state.launcherSha256.GetString()
+        if (!(Test-OrdinaryStockFormat $state.format) -or !(Test-OrdinaryValue $launcher '^[a-f0-9]{64}\z')) {
+            throw [IO.InvalidDataException]::new()
+        }
+        $active = Read-OrdinaryStockRelease $state.active $utf8
+        if ($state.ContainsKey('previous') -and $state.previous.ValueKind -ne 'Null') {
+            $previous = Read-OrdinaryStockRelease $state.previous $utf8
+            if ($previous.revision -ceq $active.revision) { throw [IO.InvalidDataException]::new() }
+        }
+        @{launcherSha256 = $launcher; active = $active}
+    } catch [Text.Json.JsonException], [Text.DecoderFallbackException], [Text.EncoderFallbackException], [InvalidOperationException] {
+        throw [IO.InvalidDataException]::new()
+    } finally { if ($json) { $json.Dispose() } }
+}
+
+function Read-OrdinaryLaunchInputPaths($Live, $Fact, [long]$Deadline) {
+    $Fact.launchInputs = $null
+    $Fact.launchInputReason = 'launch_inputs_unknown'
+    $inputs = [ordered]@{
+        launch_inputs = @('launcherImage','productImage','cliImage')
+        launch_marker = @('installationMarker')
+        launch_selector = @('activeSelection')
+    }
+    foreach ($group in $inputs.GetEnumerator()) {
+        $Fact.launchInputReason = $group.Key + '_unknown'
+        foreach ($name in $group.Value) {
+            Assert-OrdinaryTime $Deadline
+            if (!$Live[$name]) { return }
+            $matched = Test-OrdinaryImagePath $Live[$name]
+            Assert-OrdinaryTime $Deadline
+            if ($matched -isnot [bool]) { return }
+            if (!$matched) {
+                $Fact.launchInputs = $false
+                $Fact.launchInputReason = $group.Key + '_mismatch'
+                return
+            }
+        }
+    }
+    Assert-OrdinaryTime $Deadline
+    $Fact.launchInputs = $true
+    [void]$Fact.Remove('launchInputReason')
 }
 
 function Open-OrdinaryLaunchInputs($Live, $Context, [long]$Deadline) {
-    $root = $Live.installedDirectory
-    if (!$root -or !(Test-OrdinaryDirectoryPath $root)) { return $false }
-    $revision = $Context.pins.productRevision
-    $releases = Open-OrdinaryBoundDirectory (Join-Path $root.path 'releases') $root
-    if (!$releases) { return $false }
-    $Live.installDirectories.Add($releases)
-    $activeRelease = Open-OrdinaryBoundDirectory (Join-Path $releases.path $revision) $releases
-    if (!$activeRelease) { return $false }
-    $Live.installDirectories.Add($activeRelease)
-    $Live.launcherImage = Open-OrdinaryVerifiedImage (Join-Path $root.path 'Kareero.exe') $root $Context.members.setupSha256 $Deadline
-    $Live.productImage = Open-OrdinaryVerifiedImage (Join-Path $activeRelease.path 'kareero.exe') $activeRelease $Context.members.desktopSha256 $Deadline
+    $fact = @{launchInputs = $null; launchInputReason = 'launch_inputs_unknown'}
+    $group = 'launch_inputs'
+    try {
+        $root = $Live.installedDirectory
+        if (!$root) { return $fact }
+        if (!(Test-OrdinaryDirectoryPath $root)) { throw [IO.InvalidDataException]::new() }
+        $revision = $Context.pins.productRevision
+        $members = $Context.members
+        $release = Open-OrdinaryReleaseDirectory $root $revision $Live.installDirectories $Deadline
+        $Live.launcherImage = Open-OrdinaryVerifiedImage (Join-Path $root.path 'Kareero.exe') $root $members.setupSha256 $Deadline
+        $Live.productImage = Open-OrdinaryVerifiedImage (Join-Path $release.path 'kareero.exe') $release $members.desktopSha256 $Deadline
+        $Live.cliImage = Open-OrdinaryVerifiedImage (Join-Path $release.path 'kareero-cli.exe') $release $members.cliSha256 $Deadline
+        $group = 'launch_marker'
+        $Live.installationMarker = Open-OrdinaryBoundFile (Join-Path $root.path '.kareero-installation') $root $Deadline
+        $marker = Read-OrdinaryBoundBytes $Live.installationMarker.file 128 $Deadline
+        if ([Text.Encoding]::ASCII.GetString($marker) -cne "Kareero Windows installation v1`n") {
+            throw [IO.InvalidDataException]::new()
+        }
+        $group = 'launch_selector'
+        $Live.activeSelection = Open-OrdinaryBoundFile (Join-Path $root.path 'active.json') $root $Deadline
+        $selection = Read-OrdinaryStockSelection (Read-OrdinaryBoundBytes $Live.activeSelection.file 12000 $Deadline)
+        $active = $selection.active
+        if ($selection.launcherSha256 -cne $members.setupSha256 -or $active.revision -cne $revision -or
+            $active.productVersion -cne $members.productVersion -or $active.desktop.sha256 -cne $members.desktopSha256 -or
+            $active.cli.sha256 -cne $members.cliSha256 -or $active.desktop.bytes -ne $Live.productImage.file.Length -or
+            $active.cli.bytes -ne $Live.cliImage.file.Length) { throw [IO.InvalidDataException]::new() }
+        try { Read-OrdinaryLaunchInputPaths $Live $fact $Deadline } catch { }
+    } catch [IO.InvalidDataException] {
+        $fact.launchInputs = $false
+        $fact.launchInputReason = $group + '_mismatch'
+    } catch {
+        if ($fact.launchInputReason -eq 'launch_inputs_unknown') { $fact.launchInputReason = $group + '_unknown' }
+    }
     Assert-OrdinaryTime $Deadline
-    $Live.foregroundWatch = [OrdinaryWindowsProbe+ForegroundWatch]::new()
-    $true
+    $fact
 }
 
 function Read-OrdinaryLaunchParents($Live, $Fact, [long]$Deadline) {
-    $Fact.launchInputs = $false
+    $Fact.launchInputs = $null
     if ($Fact.threadDesktop -eq $true) {
         $Fact.threadDesktop = if ($null -ne $Live.launchThread -and $null -ne $Fact.threadId) { $Fact.threadId -eq $Live.launchThread }
     }
     if ($Fact.localAppData -ne $true) { return }
     $local = $Live.localDirectory
-    if (($local.binding.Identity + ':' + $local.binding.Path) -cne $Fact.folderKey -or !(Test-OrdinaryDirectoryPath $local)) {
+    try { $localMatches = Test-OrdinaryDirectoryPath $local } catch { $localMatches = $null }
+    if ($localMatches -isnot [bool]) { $Fact.localAppData = $null; return }
+    if (!$localMatches -or ($local.binding.Identity + ':' + $local.binding.Path) -cne $Fact.folderKey) {
         $Fact.localAppData = $false
         return
     }
-    foreach ($directory in $Live.installDirectories) {
-        Assert-OrdinaryTime $Deadline
-        if (!(Test-OrdinaryDirectoryPath $directory)) { return }
-    }
-    $Fact.launchInputs = (Test-OrdinaryImagePath $Live.launcherImage) -and (Test-OrdinaryImagePath $Live.productImage)
+    try {
+        foreach ($directory in $Live.installDirectories) {
+            Assert-OrdinaryTime $Deadline
+            $matched = Test-OrdinaryDirectoryPath $directory
+            if ($matched -isnot [bool]) { throw [IO.IOException]::new() }
+            if (!$matched) {
+                $Fact.launchInputs = $false
+                $Fact.launchInputReason = 'launch_inputs_mismatch'
+                break
+            }
+        }
+        if ($Fact.launchInputs -ne $false) { Read-OrdinaryLaunchInputPaths $Live $Fact $Deadline }
+    } catch { }
     # The last filesystem observation uses the same held LocalApplicationData directory as Setup.
     Assert-OrdinaryTime $Deadline
     $Fact.appDataAbsent = Read-OrdinaryBoundAbsent $local 'com.ejupilabs.kareero'
@@ -1979,6 +2382,8 @@ function Invoke-OrdinaryLaunchCall($Live, $Context, [long]$Deadline, $Operations
         # The single stock invocation inherits the already attached desktop and primary token.
         if (!(Save-OrdinaryStageFact $journal @{launcherCount = $null})) { return $fact }
         $fact.launcherCount = $null
+        Assert-OrdinaryTime $Deadline
+        $Live.launcherUnsettled = $true
         $Live.launcher = & $Operations.start $info
         if (!$Live.launcher) { return $fact }
         $fact.launcherCount = 1
@@ -1992,6 +2397,8 @@ function Start-OrdinaryStockLauncher($Live, $Context, [long]$Deadline) {
         prepare = {
             if (!$Live.readyForLaunch -or !$Live.installedDirectory -or (Get-OrdinaryRemaining $Deadline) -le 75) { return }
             if (@([OrdinaryWindowsProbe]::Processes() | Where-Object Name -IEQ 'kareero.exe').Count) { return }
+            Assert-OrdinaryTime $Deadline
+            $Live.foregroundWatch = [OrdinaryWindowsProbe+ForegroundWatch]::new()
             New-OrdinaryProcessInfo $Live.launcherImage.path $Live.installedDirectory.path @()
         }
         context = { param($stage, $limit) Read-OrdinaryContext $stage $limit -ContextOnly }
@@ -2007,18 +2414,16 @@ function Start-OrdinaryStockLauncher($Live, $Context, [long]$Deadline) {
         $launcherStart = [OrdinaryWindowsProbe]::Started($live.launcher.SafeHandle)
         $launcherExitTime = $null
         while ((Get-OrdinaryRemaining $Deadline) -gt 100) {
-            $candidates = @([OrdinaryWindowsProbe]::Processes() | Where-Object {
-                $_.Id -ne $live.launcher.Id -and ($_.Parent -eq $live.launcher.Id -or $_.Name -ieq 'kareero.exe')
-            })
+            $candidates = @([OrdinaryWindowsProbe]::ChildCandidates($live.launcher.Id))
             if ($candidates.Count -gt 1) { return $fact }
             if ($live.launcher.HasExited) {
+                $live.launcherUnsettled = $false
                 if ($live.launcher.ExitCode -ne 0) { return $fact }
                 $fact.launcherExited = $true
                 $launcherExitTime = $live.launcher.ExitTime.ToUniversalTime().ToFileTimeUtc()
             }
             if ($candidates.Count -eq 1) {
                 $candidate = $candidates[0]
-                $fact.singleChild = $true
                 $fact.parent = $candidate.Parent -eq $live.launcher.Id
                 if (!$fact.parent -or $live.childId -and $live.childId -ne $candidate.Id) { return $fact }
                 if (!$live.child) {
@@ -2044,9 +2449,19 @@ function Start-OrdinaryStockLauncher($Live, $Context, [long]$Deadline) {
         $fact.user = [OrdinaryWindowsProbe]::User($token) -ceq $context.initial.userKey
         $fact.session = [OrdinaryWindowsProbe]::TokenSession($token) -eq $context.initial.sessionKey -and
             [OrdinaryWindowsProbe]::Session($live.childId) -eq $context.initial.sessionKey
-        if (!(Get-OrdinaryBoundProcess $live)) { $fact.singleChild = $null }
+        if (Get-OrdinaryBoundProcess $live) { $fact.singleChild = $true }
     } catch { }
-    finally { if ($token) { $token.Dispose() } }
+    finally {
+        if ($token) { $token.Dispose() }
+        if ($Live['launcherUnsettled']) {
+            # Keep the selection held if the launcher might still read it.
+            try {
+                if ($Live.launcher.HasExited -or $Live.launcher.WaitForExit((Get-OrdinaryRemaining $Deadline))) {
+                    $Live.launcherUnsettled = $false
+                }
+            } catch { }
+        }
+    }
     $fact
 }
 
@@ -2054,14 +2469,14 @@ function Read-OrdinaryChildRights($Live, $Context) {
     $result = @{}
     $token = $null
     try {
-        if (!(Test-OrdinaryChildLifetime $live)) { return $result }
+        if (!(Get-OrdinaryBoundProcess $live)) { return $result }
         $token = [OrdinaryWindowsProbe]::Token($live.child)
         if ([OrdinaryWindowsProbe]::User($token) -cne $context.initial.userKey -or
             [OrdinaryWindowsProbe]::TokenSession($token) -ne $context.initial.sessionKey) { return $result }
         $result.elevated = [OrdinaryWindowsProbe]::Elevated($token)
         $result.integrity = [OrdinaryWindowsProbe]::Integrity($token)
         $result.administratorEnabled = [OrdinaryWindowsProbe]::AdministratorEnabled($token)
-        if (!(Test-OrdinaryChildLifetime $live)) { return @{} }
+        if (!(Get-OrdinaryBoundProcess $live)) { return @{} }
     } catch { return @{} }
     finally { if ($token) { $token.Dispose() } }
     $result
@@ -2076,9 +2491,9 @@ function Test-OrdinaryMainWindow($Window) {
 }
 
 function Test-OrdinaryWindowTarget($Live, $Window) {
-    if (!(Test-OrdinaryChildLifetime $Live) -or !$Live.foregroundWatch.SameLifetime($Window.Handle)) { return $false }
-    $current = [OrdinaryWindowsProbe]::ReadExpectedWindow($Window.Handle, $Live.childId)
-    $Window.Thread -eq $current.Thread -and (Test-OrdinaryMainWindow $current) -and
+    if (!(Get-OrdinaryBoundProcess $Live) -or !$Live.foregroundWatch.SameLifetime($Window.Handle)) { return $false }
+    $current = [OrdinaryWindowsProbe]::ReadWindow($Live.childId)
+    [OrdinaryWindowsProbe]::MatchesWindow($current, $Window.Handle, $Window.Thread) -and
         $Live.foregroundWatch.SameLifetime($Window.Handle) -and
         [OrdinaryWindowsProbe]::ReadOwner($Window.Handle, $Window.Thread, $Live.childId) -eq $true
 }
@@ -2087,11 +2502,10 @@ function Read-OrdinaryWindowForeground($Live, $Context, $Window) {
     $console = [OrdinaryWindowsProbe]::ReadConsole($PID, $context.initial.sessionKey)
     if ($console.Connected -ne $true -or $console.SameSession -ne $true -or $console.Station -ne $true -or
         $console.DefaultDesktop -ne $true -or $console.Thread -ne $true -or $console.ThreadId -ne $live.launchThread -or
-        !(Test-OrdinaryChildLifetime $live) -or !$live.foregroundWatch.SameLifetime($window.Handle)) { return }
+        !(Get-OrdinaryBoundProcess $live) -or !$live.foregroundWatch.SameLifetime($window.Handle)) { return }
     $readback = [OrdinaryWindowsProbe]::ReadWindow($live.childId)
-    if ($window.Handle -ne $readback.Handle -or $window.Thread -ne $readback.Thread -or
-        !(Test-OrdinaryMainWindow $readback) -or !$Live.foregroundWatch.SameLifetime($Window.Handle) -or
-        !(Test-OrdinaryChildLifetime $Live)) { return }
+    if (![OrdinaryWindowsProbe]::MatchesWindow($readback, $window.Handle, $window.Thread) -or
+        !$Live.foregroundWatch.SameLifetime($Window.Handle) -or !(Get-OrdinaryBoundProcess $Live)) { return }
     $readback.Foreground
 }
 
@@ -2101,7 +2515,7 @@ function Read-OrdinaryForeground($Live, $Context, [long]$Deadline) {
     $stableSamples = 0
     try {
         while ((Get-OrdinaryRemaining $Deadline) -gt 150) {
-            if (!(Test-OrdinaryChildLifetime $live)) { return @{} }
+            if (!(Get-OrdinaryBoundProcess $live)) { return @{} }
             $window = [OrdinaryWindowsProbe]::ReadWindow($live.childId)
             if (!$window.SearchComplete) { return @{} }
             if ($window.Candidates -gt 1) {
@@ -2132,7 +2546,7 @@ function Read-OrdinaryForeground($Live, $Context, [long]$Deadline) {
             }
             $live.window = $stable = $window
             $stableSamples++
-            if (!(Test-OrdinaryChildLifetime $live) -or
+            if (!(Get-OrdinaryBoundProcess $live) -or
                 [OrdinaryWindowsProbe]::ReadOwner($window.Handle, $window.Thread, $live.childId) -ne $true) {
                 $live.window = $null
                 return @{}
@@ -2160,7 +2574,10 @@ function Close-OrdinaryDesktop($Live, [long]$Deadline) {
     . (Join-Path $PSScriptRoot '../application-delivery/installed-process-close.ps1')
     $observation = @{
         remaining = { Get-OrdinaryRemaining $deadline }
-        request = { [OrdinaryWindowsProbe]::RequestClose($window.Handle, $window.Thread, $live.childId, $live.child) }
+        request = {
+            [OrdinaryWindowsProbe]::RequestClose($window.Handle, $window.Thread, $live.childId, $live.child,
+                $live.childStart, $live.launcher.Id, $live.foregroundWatch, $deadline)
+        }
         exit = {
             if (![OrdinaryWindowsProbe]::Alive($live.child)) { [OrdinaryWindowsProbe]::ExitCode($live.child) -eq 0 }
         }
@@ -2182,6 +2599,7 @@ function Remove-OrdinaryStageEntry($Entry, [long]$Deadline, $Operations) {
         $Entry.guard.Dispose()
         $Entry.guard = $null
     }
+    Assert-OrdinaryTime $Deadline
     # Keep the original identity reference until the deletion handle is bound. The parent stays held.
     $handle = & $Operations.open $Entry 'delete'
     try {
@@ -2189,6 +2607,7 @@ function Remove-OrdinaryStageEntry($Entry, [long]$Deadline, $Operations) {
         Assert-OrdinaryTime $Deadline
         $Entry.reference.Dispose()
         $Entry.reference = $null
+        Assert-OrdinaryTime $Deadline
         & $Operations.delete $handle
     } finally { if ($handle) { $handle.Dispose() } }
     Assert-OrdinaryTime $Deadline
@@ -2200,10 +2619,20 @@ function Remove-OrdinaryStageEntry($Entry, [long]$Deadline, $Operations) {
 
 function Clear-OrdinaryStaging($Live, [long]$Deadline) {
     if (!$Live.detachedObserver) {
-        foreach ($resource in @($Live.foregroundWatch, $Live.launcherImage.file, $Live.productImage.file, $Live.child, $Live.launcher)) {
+        if ($Live.launcherUnsettled -and $Live.launcher) {
+            try { if ($Live.launcher.HasExited) { $Live.launcherUnsettled = $false } } catch { }
+        }
+        if (!$Live.launcherUnsettled) {
+            foreach ($name in @('activeSelection','installationMarker','cliImage','productImage','launcherImage')) {
+                $image = $Live[$name]
+                if ($image) { try { $image.file.Dispose() } catch { } }
+            }
+            if ($Live.launcher) { try { $Live.launcher.Dispose() } catch { } }
+            Close-OrdinaryDirectories $Live.installDirectories
+        }
+        foreach ($resource in @($Live.foregroundWatch, $Live.child)) {
             if ($resource) { try { $resource.Dispose() } catch { } }
         }
-        Close-OrdinaryDirectories $Live.installDirectories
     }
     if ($Live.stagingBusy -or $Live.receiverUnsettled -or $Live.setupActive) { return @{staging = 'unknown'} }
     $tree = $Live.tree
@@ -2247,10 +2676,10 @@ function Invoke-OrdinaryLiveStage([string]$Stage, $Context, [long]$Deadline, $Li
         'verified Setup' { Invoke-OrdinaryDefaultSetup $Live $Context $Deadline }
         'pre-launch eligibility' {
             # Read back installed launch inputs before taking the final eligibility sample.
-            $live.readyForLaunch = $false
-            try { $live.readyForLaunch = Open-OrdinaryLaunchInputs $Live $Context $Deadline } catch { }
+            $inputs = Open-OrdinaryLaunchInputs $Live $Context $Deadline
             $fact = Read-OrdinaryContext $Stage $Deadline
-            $fact.launchInputs = $live.readyForLaunch
+            foreach ($key in $inputs.Keys) { $fact[$key] = $inputs[$key] }
+            $live.readyForLaunch = $inputs.launchInputs -eq $true
             $live.launchThread = $fact.threadId
             $fact
         }
