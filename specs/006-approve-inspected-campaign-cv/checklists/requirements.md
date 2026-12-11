@@ -4,7 +4,7 @@ Use the [specification](../spec.md), [contract](../contracts/inspected-cv-applic
 
 ## Scope and user actions
 
-- [ ] CHK001 Do the shortlist, exact goal history, Agent Applications and prepared confirmation converge on one review of the exact native version? Does the prepared handoff persist across restart without selection?
+- [ ] CHK001 Do the shortlist, exact goal history, Agent Applications and prepared confirmation converge on one review of the exact native version? Does preparation require an explicit account and literal content in the normal form, then reopen across restart without reselecting?
 - [ ] CHK002 Can the person read the full byte count and hash, open the exact export, and recover when only inspection evidence is unavailable? Can the person open the separate retained letter after restart?
 - [ ] CHK003 Are defer, decline, review, approve, explicit Send and confirmed revocation separately counted, keyboard-operable and recoverable? Do the checks cover progress, changed controls, preserved focus, visible and programmatic statuses and actual spoken feedback?
 - [ ] CHK004 Is the generated letter and broader generated-file authority excluded, while separately retained materials and fixed originals retain their own paths?
@@ -19,5 +19,5 @@ Use the [specification](../spec.md), [contract](../contracts/inspected-cv-applic
 ## Evidence and recovery
 
 - [ ] CHK009 Can a receiver independently verify the full frozen envelope, expected attempt-derived Message-ID, unchanged bytes after a postclaim replacement, claim and attempt before POST, and durable custody before acceptance or response loss?
-- [ ] CHK010 Can exact settled replay precede current guards? Do Check and inspected-class Reconcile refusal have zero effects, and do live same-goal, cross-goal, alias and alternate-channel duplicates lose the original reservation even after proved no-send?
+- [ ] CHK010 Can exact settled approval and committed Send replay precede current guards with zero writes or lookups? Does the exact request recover before the attempt ID is known, including before provider settlement? Do Check and inspected-class Reconcile refusal have zero effects, and do live same-goal, cross-goal, alias and alternate-channel duplicates lose the original reservation even after proved no-send?
 - [ ] CHK011 Do the tasks require exact written approval and integrated reviewed #44 proof before implementation, both #42 Provided modes, exact native, mounted, receiver and installed evidence, and independent combined review before merge?
