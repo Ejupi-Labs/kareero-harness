@@ -56,10 +56,12 @@ def fields(value, length):
     return value if isinstance(value, list) and len(value) == length else [None] * length
 
 
-def phase(value, spawned, cutoff):
+def phase(value, spawned, cutoff, natural_exit_at):
     observed, elapsed = fields(value, 2)
-    if (ordered(spawned, observed) and before(observed, cutoff) and clock(elapsed)
-            and elapsed <= observed - spawned + CLOCK_ROUNDING_US):
+    if not (ordered(spawned, observed) and before(observed, cutoff) and clock(elapsed)):
+        return None
+    upper = min(observed, natural_exit_at) if clock(natural_exit_at) else observed
+    if ordered(spawned, upper) and elapsed <= upper - spawned + CLOCK_ROUNDING_US:
         return observed, elapsed
     return None
 
@@ -145,9 +147,13 @@ def assess_case(case, records, identity, runner, checkout):
     if not (matched is True and ordered(spawned, image_before, image_after) and before(image_after, cutoff)):
         missing.append("live_child_image")
 
+    observed_exit = get("native_exit")
+    exit_at, code = fields(observed_exit.get("exit"), 2)
+    natural_exit = case in ("nonzero_exit", "delayed_owned_reply")
+    natural_exit_at = exit_at if natural_exit else None
     child = get("child_phases")
     phase_rows = fields(child.get("phases"), 4)
-    phases = [phase(row, spawned, cutoff) for row in phase_rows]
+    phases = [phase(row, spawned, cutoff, natural_exit_at) for row in phase_rows]
     if any(row is not None and observed is None for row, observed in zip(phase_rows, phases)):
         conflicts.append("child_phase_chronology")
     phase_count = 4 if case == "delayed_owned_reply" else 0 if case == "short_timeout" else 1
@@ -160,14 +166,12 @@ def assess_case(case, records, identity, runner, checkout):
         missing.append("child_phase_envelope")
     if phase_count and not phases[0]:
         missing.append("after_read_readiness")
-    observed_exit = get("native_exit")
     timeout = get("native_timeout")
     cleanup = None
-    if case in ("nonzero_exit", "delayed_owned_reply"):
+    if natural_exit:
         if not (null_fields(timeout, "decision", "reply_seen_us") and timeout.get("reply") == "unavailable"
                 and null_fields(observed_exit, "kill_requested", "kill", "reap")):
             conflicts.append("exclusive_terminal_branch")
-        exit_at, code = fields(observed_exit.get("exit"), 2)
         if not (ordered(origin, exit_at) and before(exit_at, cutoff) and type(code) is int
                 and code == (7 if case == "nonzero_exit" else 0)):
             missing.append("terminal_exit")

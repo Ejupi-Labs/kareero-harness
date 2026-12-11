@@ -244,20 +244,48 @@ class CapturedLauncherTiming(unittest.TestCase):
         self.assertEqual(result["classification"], "unqualified")
         self.assertEqual(result["actual"], "owned")
 
+    def test_late_readiness_packet_must_fit_the_natural_exit_bound(self):
+        rows = list(capture_rows())
+        case = "nonzero_exit"
+        ready = event(rows, case, "child_phases")["phases"][0]
+        ready[:] = [400, 192]
+        self.assertTrue(reconcile(capture(rows), IDENTITY)["all_cases_verified"])
+
+        ready[1] += 1
+        result = reconcile(capture(rows), IDENTITY)["cases"][case]
+        self.assertEqual(result["classification"], "unqualified")
+        self.assertIn("child_phase_chronology", result["conflicts"])
+        self.assertEqual(result["actual"], {"failed": "scheduler_exit"})
+
+    def test_valid_delay_cannot_substitute_for_reply_emission_lifetime(self):
+        rows = list(capture_rows())
+        case = "delayed_owned_reply"
+        spawned = event(rows, case, "native_input")["spawn_returned_us"]
+        terminal = event(rows, case, "native_exit")["exit"][0]
+        phases = event(rows, case, "child_phases")["phases"]
+        phases[3] = [terminal + 100, terminal - spawned + 3]
+        result = reconcile(capture(rows), IDENTITY)["cases"][case]
+        self.assertEqual(result["classification"], "unqualified")
+        self.assertIn("child_phase_chronology", result["conflicts"])
+        self.assertEqual(result["actual"], "owned")
+
     def test_parent_bound_allows_only_the_documented_clock_rounding(self):
         rows = list(capture_rows())
         case = "delayed_owned_reply"
         phases = event(rows, case, "child_phases")["phases"]
         child_delay = phases[2][1] - phases[1][1]
         spawned = event(rows, case, "native_input")["spawn_returned_us"]
-        # Packets can arrive after the poll. Their own elapsed readings remain
-        # physically possible while the terminal observation limits the delay.
+        # At the rounding boundary, both absolute samples and the full delay
+        # fit the lifetime. The finish and emission packets can arrive later.
+        phases[0][1] = phases[1][1] = 0
+        phases[2][1] = phases[3][1] = child_delay
         exit_record = event(rows, case, "native_exit")
         exit_record["exit"][0] = spawned + child_delay - 2
         self.assertTrue(reconcile(capture(rows), IDENTITY)["all_cases_verified"])
         exit_record["exit"][0] -= 1
         result = reconcile(capture(rows), IDENTITY)["cases"][case]
-        self.assertIn("delay_within_process_lifetime", result["missing"])
+        self.assertEqual(result["classification"], "unqualified")
+        self.assertIn("child_phase_chronology", result["conflicts"])
         self.assertEqual(result["actual"], "owned")
 
     def test_non_lookup_phases_need_explicit_absent_early_lookup(self):

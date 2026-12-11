@@ -361,9 +361,11 @@ fn evidence_expected(
         && lookup_matches
         && observed.phases[..phase_count].iter().all(|phase| {
             phase.is_some_and(|(received, elapsed)| {
+                // A packet may arrive after exit, but its sample must fit the child's lifetime.
+                let latest_sample = trace.exit.map_or(received, |(exit, _)| received.min(exit));
                 received < deadline
                     && spawned
-                        .and_then(|origin| after(origin, received))
+                        .and_then(|origin| after(origin, latest_sample))
                         .is_some_and(|upper| child_elapsed_fits_parent(elapsed, upper))
             })
         })
