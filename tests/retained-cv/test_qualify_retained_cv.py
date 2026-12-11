@@ -137,6 +137,18 @@ def portable_fault(case, deadline, cwd=None):
             "termination": termination}
 
 
+def delay_timeout_witness(result, delay):
+    nanos = delay * 10**9
+    shifted = {field: result[field] + nanos for field in ("exitNs", "cleanupObservedNs", "observedNs",
+               "cleanupObservedMonotonicNs", "observedMonotonicNs")}
+    proof = result["deadlineProof"] | {"secondsAfterCutoff": result["deadlineProof"]["secondsAfterCutoff"] + delay}
+    termination = result["termination"]
+    shifted["termination"] = termination | proof | {field: termination[field] + nanos for field in (
+        "liveObservedMonotonicNs", "requestedMonotonicNs", "acceptedMonotonicNs",
+        "liveObservedNs", "requestedNs", "acceptedNs")}
+    return shifted | {"deadlineProof": proof}
+
+
 def portable_guard(path):
     return path.open("rb")
 
@@ -351,6 +363,56 @@ class ConversionBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(cv.Hold, "^timeout_control_unobserved$"):
             self.stage("conversion-timeout", unaccounted, deadline=.1)
         self.assert_no_pdf_admission("timeout_control_unobserved", "conversion")
+
+    def test_conversion_intake_refuses_a_coherently_delayed_timeout_witness(self):
+        def delayed(*args):
+            result = self.launch_fault("conversion-timeout")(*args)
+            return result | delay_timeout_witness(result, 300)
+
+        with self.assertRaisesRegex(cv.Hold, "^timeout_control_unobserved$"):
+            self.stage("conversion-timeout", delayed, deadline=.1)
+        self.assert_no_pdf_admission("timeout_control_unobserved", "conversion")
+
+    def test_stale_output_readback_stop_preserves_owned_exit_and_removes_marker(self):
+        session = cv.SessionConversion(self.root, {"syntheticLogon": 1})
+        read = cv.snapshot
+        stale = self.journal.root / "restricted" / "output" / cv.PDF_NAME
+        launched = False
+
+        def launch(*args):
+            nonlocal launched
+            result = self.launch_fault("conversion-failed")(*args)
+            launched = True
+            return result
+
+        def stop_after_exit(path, *args, **kwargs):
+            if path == stale and launched:
+                raise KeyboardInterrupt
+            return read(path, *args, **kwargs)
+
+        with patch.object(cv, "snapshot", stop_after_exit):
+            with self.assertRaises((cv.Hold, KeyboardInterrupt)):
+                self.stage("conversion-failed", launch, session=session)
+        (observed,) = cv.event_facts(self.journal.observations, "conversion-observed")
+        self.assertEqual((observed["exit"], observed["cleanup"]), (19, True))
+        self.assertEqual(cv.event_facts(self.journal.observations, "conversion-session-release-observed"),
+                         [{"markerAbsent": True, "interrupted": False}])
+        self.assertEqual(cv.event_facts(self.journal.observations, "stale-output-rechecked"),
+                         [{"disposition": "interrupted"}])
+        self.assertTrue(self.journal.interrupted)
+        self.assert_no_pdf_admission("conversion_nonzero", "conversion")
+        session.require_released()
+
+    def test_interrupted_source_recheck_keeps_measured_nonzero_exit(self):
+        def stop_cold_read():
+            raise KeyboardInterrupt
+
+        with self.assertRaisesRegex(cv.Hold, "^conversion_nonzero$") as failure:
+            self.stage("conversion-failed", self.launch_fault("conversion-failed"), reopen=stop_cold_read)
+        self.assertEqual(failure.exception.outcome, "failed")
+        self.assertTrue(self.journal.interrupted)
+        self.assertFalse(cv.event_facts(self.journal.observations, "source-rechecked"))
+        self.assertEqual(cv.event_facts(self.journal.observations, "conversion-observed")[0]["exit"], 19)
 
     def test_unavailable_staged_guard_withholds_launch(self):
         def unavailable(_path):
@@ -626,8 +688,7 @@ class SimulatedWindowsJob(cv.Windows):
                     return True
                 if self.exit_before_cutoff:
                     self.active = 0
-                # The observer resumed after cutoff.
-                self.clock += 2
+                self.clock = self.wake_time
                 return True
             if name == "TerminateJobObject":
                 self.active, self.exit = 0, args[1]
@@ -664,7 +725,9 @@ class SimulatedWindowsJob(cv.Windows):
 
 
 class OwnedJobTests(unittest.TestCase):
-    def observe_job(self, job, arguments=None, cwd=None, *, late_watchdog=False):
+    def observe_job(self, job, arguments=None, cwd=None, *, late_watchdog=False, delay=0, deadline=1,
+                    interrupt_join=False):
+        job.wake_time = job.clock + deadline + delay
         class CutoffEvent:
             flag = False
 
@@ -678,22 +741,25 @@ class OwnedJobTests(unittest.TestCase):
                 return self.flag
 
         class CutoffThread:
-            def __init__(self, target, args, daemon):
-                self.target, self.args = target, args
+            def __init__(self, target, daemon):
+                self.target = target
                 assert daemon
 
             def start(self):
                 self.armed = job.clock
 
-            def join(self):
+            def join(self, _timeout):
+                if interrupt_join:
+                    raise KeyboardInterrupt
                 clock = iter((job.clock if late_watchdog else self.armed,))
                 with patch.object(cv.time, "monotonic_ns", lambda: int(next(clock, job.clock) * 10**9)):
-                    self.target(*self.args)
+                    self.target()
 
+        lock = cv.threading.Lock
         with (patch.object(cv.time, "monotonic", lambda: job.clock),
               patch.object(cv.time, "monotonic_ns", lambda: int(job.clock * 10**9)),
-              patch.object(cv, "threading", SimpleNamespace(Thread=CutoffThread, Event=CutoffEvent))):
-            return job.run_job(arguments or [Path(sys.executable)], cwd or Path.cwd(), 1, lambda row: row,
+              patch.object(cv, "threading", SimpleNamespace(Thread=CutoffThread, Event=CutoffEvent, Lock=lock))):
+            return job.run_job(arguments or [Path(sys.executable)], cwd or Path.cwd(), deadline, lambda row: row,
                                is_writer=arguments is not None)
 
     def test_writer_job_retains_the_exact_windows_creation_inputs(self):
@@ -764,11 +830,33 @@ class OwnedJobTests(unittest.TestCase):
         self.assertGreater(result["observedNs"], result["exitNs"])
 
     def test_watchdog_started_after_cutoff_cleans_up_without_confirming_timeout(self):
-        result = self.observe_job(SimulatedWindowsJob(), late_watchdog=True)
+        result = self.observe_job(SimulatedWindowsJob(), late_watchdog=True, delay=1)
         self.assertEqual(result["issue"].reason, "conversion_cutoff_unobserved")
         self.assertIsNone(result["deadlineProof"])
         self.assertFalse(result["timeout"])
         self.assertTrue(result["cleanup"] and result["terminatedOwnedTree"])
+
+    def test_armed_watchdog_waking_five_minutes_late_terminates_without_timeout_credit(self):
+        job = SimulatedWindowsJob()
+        result = self.observe_job(job, delay=300, deadline=cv.DEADLINE)
+        term = result["termination"]
+        cutoff = result["launchMonotonicNs"] + cv.DEADLINE * 10**9
+        self.assertLess(term["armedMonotonicNs"], cutoff)
+        self.assertEqual(term["liveObservedMonotonicNs"] - cutoff, 300 * 10**9)
+        self.assertTrue(term["terminationAccepted"])
+        self.assertEqual(job.log.count("TerminateJobObject"), 1)
+        self.assertEqual((result["cleanup"], result["terminatedOwnedTree"], result["exit"]), (True, True, 124))
+        self.assertEqual((result["timeout"], result["deadlineProof"]), (False, None))
+        self.assertEqual(result["issue"].reason, "conversion_cutoff_unobserved")
+
+    def test_stop_while_waiting_for_watchdog_still_requests_owned_cleanup(self):
+        job = SimulatedWindowsJob()
+        result = self.observe_job(job, interrupt_join=True)
+        self.assertTrue(result["interrupted"] and result["cleanup"] and result["terminatedOwnedTree"])
+        self.assertEqual(job.log.count("TerminateJobObject"), 1)
+        self.assertEqual(result["treeExitCodes"], [124])
+        self.assertEqual(result["issue"].reason, "conversion_interrupted")
+        self.assertIsNone(result["deadlineProof"])
 
     def test_owned_tree_freshness_uses_latest_reaped_child_exit(self):
         result = self.observe_job(SimulatedWindowsJob(owned_child=True))
@@ -2946,6 +3034,229 @@ class ReviewChainTests(unittest.TestCase):
             other, _, other_report = self.phase("review", "partial-score-with-substituted-attempt", repinned)
             with self.assertRaisesRegex(cv.Hold, "^stopped_score_binding_changed$"):
                 cv.reopen_scored_subject(other, other_report, EXPECTATIONS)
+
+    def test_coherently_delayed_timeout_witness_is_refused_at_review_intake_and_reopen(self):
+        def delay_timeout(root, attempt):
+            events = cv.check_journal(root, attempt)
+            observation = cv.single_observation(events, "conversion-observed", restricted=True)
+            raw, public = observation["restricted"], observation["facts"]
+            late = delay_timeout_witness(raw | {"deadlineProof": public["deadlineProof"]}, 300)
+            proof = late.pop("deadlineProof")
+            late["processExitNs"] = {pid: exited + 300 * 10**9 for pid, exited in raw["processExitNs"].items()}
+            self.change_observation(root, attempt, "conversion-observed", {"deadlineProof": proof})
+            self.change_observation(root, attempt, "conversion-observed", late, restricted=True)
+
+        with self.editable_evidence_at_recorded_path(self.score, "coherently-delayed-timeout"):
+            manifest = self.score / "result.json"
+            scored = cv.read_json(manifest)
+            self.replace_attempt(self.score, scored, "conversion-timeout", delay_timeout)
+            closing = scored["journal"][-1]
+            self.assertTrue(closing["path"].endswith("-score-closed.json"))
+            path = self.score / closing["path"]
+            record = cv.read_json(path)
+            record["facts"]["historySha256"] = cv.key(scored["journal"][:-1])
+            path.write_bytes(cv.json_bytes(record))
+            scored["journal"][-1] = cv.artifact(self.score, path)
+            manifest.write_bytes(cv.json_bytes(scored))
+            root, status, report = self.review_score("coherently-delayed-timeout-intake", self.score)
+            self.assertEqual((status, report["reason"]), (2, "conversion_control_termination_unproved"))
+            self.assertFalse(report.get("decisions"))
+            with self.assertRaisesRegex(cv.Hold, "^conversion_control_termination_unproved$"):
+                cv.reopen_scored_subject(root, report, EXPECTATIONS)
+
+    def test_stopped_first_parse_and_completed_fresh_snapshot_reopen_only_the_exact_pdf(self):
+        convert = cv.stage_output
+        for boundary in ("parse-interrupted", "parse-failed", "after-fresh-checkpoint"):
+            with self.subTest(boundary=boundary):
+                postflight_fonts = False
+
+                def stop_at_boundary(journal, case, *args, **kwargs):
+                    nonlocal postflight_fonts
+                    if journal.root.name != "short-2":
+                        return convert(journal, case, *args, **kwargs)
+                    if boundary != "after-fresh-checkpoint":
+                        def stop_parse(_data):
+                            if boundary == "parse-failed":
+                                raise cv.Hold("synthetic_first_parse_failed", "failed")
+                            raise KeyboardInterrupt
+                        return convert(journal, case, *args, **(kwargs | {"parse": stop_parse}))
+                    result = convert(journal, case, *args, **kwargs)
+                    postflight_fonts = True
+                    return result
+
+                def stop_at_font_sample(measure):
+                    if postflight_fonts:
+                        raise KeyboardInterrupt
+                    return measure()
+
+                with patch.object(cv, "stage_output", stop_at_boundary):
+                    score, status, scored = self.synthetic_live_phase(
+                        "score", boundary, self.score_inputs, self.session, observe_fonts=stop_at_font_sample)
+                outcome = "failed" if boundary == "parse-failed" else "incomplete"
+                self.assertEqual((status, scored["outcome"]), (2, outcome))
+                inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+                root, status, review = self.phase("review", boundary + "-intact", inputs)
+                self.assertEqual((status, review["outcome"]), (2, outcome))
+                _, _, attempts, coverage = cv.reopen_scored_subject(root, review, EXPECTATIONS)
+                stopped = attempts["short-2"]
+                self.assertEqual(stopped["lastCompletedStage"],
+                                 "fresh_pdf" if boundary == "after-fresh-checkpoint" else "conversion")
+                self.assertNotIn("pageArtifacts", stopped)
+                self.assertEqual(coverage, [])
+                self.assertTrue(cv.artifact_read(score, attempts["short-1"]["pageArtifacts"][0]["image"]))
+                if outcome == "failed":
+                    self.assertEqual(stopped["reason"], "synthetic_first_parse_failed")
+                pdf = score / "short-2" / "inspection.pdf"
+                original_pdf = pdf.read_bytes()
+                other_pdf = original_pdf.replace(b"\nstartxref", b"\n% other PDF container\nstartxref", 1)
+                self.assertNotEqual(other_pdf, original_pdf)
+                self.assertEqual(cv.ClassicPdf(other_pdf).pages, cv.ClassicPdf(original_pdf).pages)
+                for change, content in (("removed", None), ("same-pages", other_pdf), ("same-bytes", original_pdf)):
+                    with self.subTest(change=change), replaced_file(pdf, content):
+                        with self.assertRaises((cv.Hold, OSError)):
+                            cv.reopen_scored_subject(root, review, EXPECTATIONS)
+                        other, status, refused = self.phase("review", f"{boundary}-{change}", inputs)
+                        self.assertEqual(status, 2)
+                        events = cv.check_journal(other, refused)
+                        self.assertTrue(cv.event_facts(events, "review-subject-unverified"))
+                        self.assertFalse(refused.get("decisions"))
+                        if outcome == "failed":
+                            self.assertEqual((refused["outcome"], refused["failed"]), ("failed", ["short-2"]))
+                _, events = cv.read_attempt(score, scored["attempts"]["short-2"])
+                self.assertEqual(cv.single_observation(events, "pdf-parse-decoder-observed", restricted=True)[
+                    "restricted"]["module"], self.module)
+                decoder_entry = next(item for item in stopped["journal"] if "pdf-parse-decoder-observed" in item["path"])
+                decoder_path = pdf.parent / "restricted" / decoder_entry["path"]
+                with replaced_file(decoder_path, None):
+                    with self.assertRaises((cv.Hold, OSError)):
+                        cv.reopen_scored_subject(root, review, EXPECTATIONS)
+
+    def test_stopped_score_reopens_child_receipt_and_pages_without_parent_closure(self):
+        record = cv.Journal.record
+
+        def stop_before_closure(journal, name, data=None, restricted=None):
+            if journal.phase == "score" and name == "attempt-closed" and data["attempt"] == "flowing-1":
+                raise KeyboardInterrupt
+            return record(journal, name, data, restricted)
+
+        with patch.object(cv.Journal, "record", stop_before_closure):
+            score, status, scored = self.synthetic_live_phase("score", "child-closed", self.score_inputs, self.session)
+        receipt = score / "flowing-1" / "result.json"
+        inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+        root, review_status, report = self.phase("review", "child-closed-intake", inputs)
+        _, _, attempts, coverage = cv.reopen_scored_subject(root, report, EXPECTATIONS)
+        self.assertEqual((status, review_status, scored["outcome"], coverage), (2, 2, "incomplete", []))
+        self.assertEqual(set(scored["attempts"]), {"short-1"})
+        self.assertEqual(scored["withheldAttempts"][0], "flowing-1")
+        self.assertEqual(scored["stoppedCase"], {"attempt": "flowing-1", "stage": "fonts", "held": True,
+                                                "lastCompletedStage": "fonts", "sessionBlocked": False})
+        self.assertEqual(attempts["flowing-1"], cv.read_json(receipt))
+        self.assertEqual(len(attempts["flowing-1"]["pageArtifacts"]), 2)
+        self.assertFalse(report.get("decisions"))
+        prior = attempts["short-1"]["pageArtifacts"][0]["image"]
+        self.assertTrue(cv.artifact_read(score, prior))
+        page = score / attempts["flowing-1"]["pageArtifacts"][0]["image"]["path"]
+        width, height = attempts["flowing-1"]["evaluation"]["pages"][0]["geometry"]["raster"]
+        pixels = cv.read_png(page.read_bytes(), width, height)
+        compress = cv.zlib.compress
+        with patch.object(cv.zlib, "compress", lambda data: compress(data, 1)):
+            same_pixels = cv.png(pixels, width, height)
+        self.assertNotEqual(page.read_bytes(), same_pixels)
+        self.assertEqual(cv.read_png(same_pixels, width, height), pixels)
+        other_receipt = self.score / "flowing-1" / "result.json"
+        self.assertEqual(cv.read_json(other_receipt)["evaluation"], attempts["flowing-1"]["evaluation"])
+        for path, content in ((receipt, None), (receipt, other_receipt.read_bytes()), (page, None), (page, same_pixels)):
+            with self.subTest(artifact=path.name, removed=content is None), replaced_file(path, content):
+                with self.assertRaises((cv.Hold, OSError)):
+                    cv.reopen_scored_subject(root, report, EXPECTATIONS)
+
+    def test_score_stop_on_either_side_of_child_receipt_write_preserves_only_durable_proof(self):
+        save = cv.save_json
+        for boundary in ("before-child-write", "after-child-write", "after-parent-close"):
+            with self.subTest(boundary=boundary):
+                def stop_at_receipt(path, data):
+                    if boundary != "after-parent-close" and path.parent.name == "flowing-1" and path.name == "result.json":
+                        if boundary == "after-child-write":
+                            save(path, data)
+                        raise KeyboardInterrupt
+                    return save(path, data)
+
+                record = cv.Journal.record
+
+                def stop_at_parent_close(journal, name, data=None, restricted=None):
+                    record(journal, name, data, restricted)
+                    if (boundary == "after-parent-close" and journal.phase == "score" and
+                            name == "attempt-closed" and data["attempt"] == "flowing-1"):
+                        raise KeyboardInterrupt
+
+                label = f"child-receipt-{boundary}"
+                with (patch.object(cv, "save_json", stop_at_receipt),
+                      patch.object(cv.Journal, "record", stop_at_parent_close)):
+                    score, status, scored = self.synthetic_live_phase("score", label, self.score_inputs, self.session)
+                inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+                root, _, report = self.phase("review", label + "-review", inputs)
+                _, _, attempts, coverage = cv.reopen_scored_subject(root, report, EXPECTATIONS)
+                self.assertEqual((status, scored["outcome"], coverage), (2, "incomplete", []))
+                self.assertEqual(set(attempts), {"short-1"} if boundary == "before-child-write" else {"short-1", "flowing-1"})
+                self.assertEqual(scored["stoppedCase"]["stage"], "fonts" if boundary == "after-child-write" else "tools")
+                self.assertEqual(set(scored["attempts"]), {"short-1", "flowing-1"} if boundary == "after-parent-close"
+                                 else {"short-1"})
+
+    def test_interrupted_stale_readback_reopens_failure_and_prior_pages_without_control_credit(self):
+        label = "stop-during-stale-readback"
+        stale = self.root / label / "conversion-failed" / "restricted" / "output" / cv.PDF_NAME
+        read = cv.snapshot
+        stale_reads = 0
+
+        def stop_after_fault_exit(path, *args, **kwargs):
+            nonlocal stale_reads
+            if path == stale:
+                stale_reads += 1
+                if stale_reads == 2:
+                    raise KeyboardInterrupt
+            return read(path, *args, **kwargs)
+
+        with patch.object(cv, "snapshot", stop_after_fault_exit):
+            score, status, scored = self.synthetic_live_phase("score", label, self.score_inputs, self.session)
+        self.assertEqual((status, scored["outcome"], scored["failed"]), (2, "failed", ["conversion-failed"]))
+        self.assertEqual(scored["withheldAttempts"], ["conversion-timeout"])
+        inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+        root, status, report = self.phase("review", label + "-review", inputs)
+        _, _, attempts, coverage = cv.reopen_scored_subject(root, report, EXPECTATIONS)
+        self.assertEqual((status, report["outcome"], coverage), (2, "failed", []))
+        stopped = attempts["conversion-failed"]
+        self.assertEqual((stopped["reason"], stopped["operatorStopped"], stopped["sessionBlocked"],
+                          stopped["controlDetected"]), ("conversion_nonzero", True, False, False))
+        self.assertTrue(cv.artifact_read(score, attempts["short-1"]["pageArtifacts"][0]["image"]))
+        self.assertFalse(report.get("decisions"))
+
+    def test_measured_child_failure_remains_failed_when_parent_case_closure_is_interrupted(self):
+        record = cv.Journal.record
+
+        def stop_before_closure(journal, name, data=None, restricted=None):
+            if journal.phase == "score" and name == "attempt-closed" and data["attempt"] == "flowing-1":
+                self.assertEqual(data["outcome"], "failed")
+                raise KeyboardInterrupt
+            return record(journal, name, data, restricted)
+
+        def fail_flowing(render, path, profile, output, deadline):
+            result = render(path, profile, output, deadline)
+            if profile.parent.parent.name == "flowing-1":
+                return result | {"issue": cv.Hold("synthetic_conversion_failure", "failed")}
+            return result
+
+        with patch.object(cv.Journal, "record", stop_before_closure):
+            score, status, scored = self.synthetic_live_phase(
+                "score", "unclosed-failed-child", self.score_inputs, self.session, render_override=fail_flowing)
+        self.assertEqual((status, scored["outcome"], scored["failed"]), (2, "failed", ["flowing-1"]))
+        self.assertEqual(scored["withheldAttempts"][0], "flowing-1")
+        inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+        root, status, report = self.phase("review", "unclosed-failed-child-review", inputs)
+        _, _, attempts, coverage = cv.reopen_scored_subject(root, report, EXPECTATIONS)
+        self.assertEqual((status, report["outcome"], coverage), (2, "failed", []))
+        self.assertEqual(attempts["flowing-1"]["reason"], "synthetic_conversion_failure")
+        self.assertTrue(cv.artifact_read(score, attempts["short-1"]["pageArtifacts"][0]["image"]))
+        self.assertFalse(report.get("decisions"))
 
     def test_score_stopped_before_candidate_observation_reopens_as_held(self):
         with patch.object(cv, "Windows", side_effect=cv.Hold("synthetic_candidate_unavailable")):
