@@ -1,6 +1,6 @@
 # Requirements checklist for keeping the approved CV original
 
-Review the exact [specification](../spec.md#keep-the-original-in-delegated-gmail-approvals), [contract](../contracts/delegated-gmail-mandate.md) and [plan](../plan.md). Mark an item when its documented requirement is specific, internally consistent and verifiable. The checklist records requirements review. Implementation and acceptance evidence have their own candidate records.
+Review the exact [specification](../spec.md#keep-the-original-in-delegated-gmail-approvals), [contract](../contracts/delegated-gmail-mandate.md) and [plan](../plan.md). Reviewers mark an item when its documented requirement is specific, internally consistent and verifiable. The checklist records requirements review. Implementation and acceptance evidence have their own candidate records.
 
 ## Selection and consent
 
@@ -18,4 +18,5 @@ Review the exact [specification](../spec.md#keep-the-original-in-delegated-gmail
 ## Evidence and reviews
 
 - [ ] CHK008 Does the plan measure claims, transport and receipts independently for refusal, acknowledgement, lost acknowledgement and passive cold return, using only synthetic inputs and controlled local transport? [Verification](../plan.md#verification).
-- [ ] CHK009 Does the handoff require fresh owner and independent QA review of the exact revised package and independent QA approval before a separate implementation assignment? Are both implementation leads, Architecture, Product Design and independent QA reviews tied to the exact combined candidate and its evidence? [Review and handoff](../plan.md#review-and-handoff), [ordered tasks](../tasks.md).
+- [ ] CHK009 Does the handoff require fresh written approval from both the owner and independent QA for the exact revised package before code, followed by a separate implementation assignment? Are both implementation leads, Architecture, Product Design and independent QA reviews tied to the exact combined candidate and its evidence? [Review and handoff](../plan.md#review-and-handoff), [ordered tasks](../tasks.md).
+- [ ] CHK010 Do the mounted and installed Run settings cases exercise setup to review and staged review through **Back to settings** to reopened review for both scopes, with a later-page original and a same-name alternative sharing the short ID prefix? Do they compare the visible choice, retained loaded choice and native reviewed version ID, filename, byte count, SHA-256 and verified origin? Are status and actual focus checked after controls are usable, with no substitution and zero new grants, claims or submissions? Do an unverified return and failed retry preserve identity and earlier approvals and withhold review or confirmation until exact revalidation, with successful explicit recovery also covered? [Return verification](../plan.md#run-settings-return-with-a-later-page-original).
