@@ -123,9 +123,11 @@ def portable_fault(case, deadline, cwd=None):
             proof = {"active": 1, "total": 1, "terminationAccepted": True,
                      "secondsAfterCutoff": (live_order - start - round(deadline * 10**9)) / 10**9,
                      "terminationCode": code}
-            termination = proof | {"armedMonotonicNs": armed, "liveObservedMonotonicNs": live_order,
-                                   "requestedMonotonicNs": requested_order, "acceptedMonotonicNs": accepted_order,
-                                   "liveObservedNs": live, "requestedNs": requested, "acceptedNs": accepted}
+            termination = proof | {"origin": "watchdog", "armedMonotonicNs": armed,
+                                   "liveObservedMonotonicNs": live_order, "requestedMonotonicNs": requested_order,
+                                   "returnedMonotonicNs": accepted_order, "acceptedMonotonicNs": accepted_order,
+                                   "liveObservedNs": live, "requestedNs": requested,
+                                   "returnedNs": accepted, "acceptedNs": accepted}
         assert process.poll() == code
         exited, exit_order = time.time_ns(), time.monotonic_ns()
     return {"launched": True, "timeout": bool(proof), "cleanup": True, "terminatedOwnedTree": bool(proof),
@@ -145,8 +147,8 @@ def delay_timeout_witness(result, delay):
     proof = result["deadlineProof"] | {"secondsAfterCutoff": result["deadlineProof"]["secondsAfterCutoff"] + delay}
     termination = result["termination"]
     shifted["termination"] = termination | proof | {field: termination[field] + nanos for field in (
-        "liveObservedMonotonicNs", "requestedMonotonicNs", "acceptedMonotonicNs",
-        "liveObservedNs", "requestedNs", "acceptedNs")}
+        "liveObservedMonotonicNs", "requestedMonotonicNs", "returnedMonotonicNs", "acceptedMonotonicNs",
+        "liveObservedNs", "requestedNs", "returnedNs", "acceptedNs")}
     return shifted | {"deadlineProof": proof}
 
 
@@ -374,6 +376,32 @@ class ConversionBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(cv.Hold, "^timeout_control_unobserved$"):
             self.stage("conversion-timeout", unaccounted, deadline=.1)
         self.assert_no_pdf_admission("timeout_control_unobserved", "conversion")
+
+    def test_timeout_evidence_requires_the_exact_watchdog_return(self):
+        deadline = 1
+        launch, cutoff = 10**9, 2 * 10**9
+        accepted = cutoff + 3_000_000
+        proof = {"active": 1, "total": 1, "terminationAccepted": True,
+                 "secondsAfterCutoff": .001, "terminationCode": 124}
+        public = {"deadlineSeconds": deadline, "deadlineProof": proof, "exit": 124}
+        termination = proof | {"origin": "watchdog", "armedMonotonicNs": launch,
+                               "liveObservedNs": cutoff + 1_000_000, "liveObservedMonotonicNs": cutoff + 1_000_000,
+                               "requestedNs": cutoff + 2_000_000, "requestedMonotonicNs": cutoff + 2_000_000,
+                               "acceptedNs": accepted, "acceptedMonotonicNs": accepted,
+                               "returnedNs": accepted, "returnedMonotonicNs": accepted}
+        raw = {"launchNs": launch, "launchMonotonicNs": launch, "termination": termination,
+               "exitNs": accepted + 1_000_000, "cleanupObservedNs": accepted + 10_000_000,
+               "observedNs": accepted + 11_000_000, "cleanupObservedMonotonicNs": accepted + 10_000_000,
+               "observedMonotonicNs": accepted + 11_000_000}
+        cv.verify_timeout_lifecycle(public, raw, deadline, "timeout_return_unproved")
+        for field, value in (("origin", "coordinator"), ("returnedNs", None),
+                             ("returnedNs", termination["acceptedNs"] + 1),
+                             ("returnedMonotonicNs", None),
+                             ("returnedMonotonicNs", termination["acceptedMonotonicNs"] + 100_000_000)):
+            with self.subTest(field=field, value=value):
+                changed = raw | {"termination": termination | {field: value}}
+                with self.assertRaisesRegex(cv.Hold, "^timeout_return_unproved$"):
+                    cv.verify_timeout_lifecycle(public, changed, deadline, "timeout_return_unproved")
 
     def test_conversion_intake_refuses_a_coherently_delayed_timeout_witness(self):
         def delayed(*args):
@@ -613,6 +641,139 @@ class ConversionBoundaryTests(unittest.TestCase):
                                  [{"reason": reason, "processCreationReached": False}])
                 self.assertFalse(self.journal.session_blocked)
                 session.require_released()
+
+    def test_accounting_start_boundaries_journal_no_launch_and_release_the_session(self):
+        reader_type = cv.JobAccountingReader
+        start = reader_type.start
+        for boundary in ("before-acquisition", "constructor-return", "worker-handoff"):
+            with self.subTest(boundary=boundary):
+                job = SimulatedWindowsJob()
+                session = cv.SessionConversion(self.root, {"syntheticLogon": 1})
+                self.journal = cv.Journal(self.root / boundary, {})
+                worker_ready = threading.Event()
+                requests = cv.SimpleQueue()
+                workers = []
+
+                def get():
+                    worker_ready.set()
+                    return requests.get()
+
+                def thread(**kwargs):
+                    worker = threading.Thread(**kwargs)
+                    workers.append(worker)
+                    return worker
+
+                def construct(*args):
+                    reader = reader_type(*args)
+                    if boundary == "constructor-return":
+                        raise KeyboardInterrupt
+                    return reader
+
+                def start_reader(reader):
+                    if boundary == "before-acquisition":
+                        raise KeyboardInterrupt
+                    start(reader)
+                    self.assertTrue(worker_ready.wait(1))
+                    raise KeyboardInterrupt
+
+                def launch(_path, profile, _out, deadline):
+                    return job.run_job([Path(sys.executable)], profile, deadline, lambda row: row, is_writer=False)
+
+                try:
+                    with (patch.object(cv, "JobAccountingReader", side_effect=construct),
+                          patch.object(reader_type, "start", start_reader),
+                          patch.object(cv, "SimpleQueue", return_value=SimpleNamespace(get=get, put=requests.put)),
+                          patch.object(cv, "Thread", thread),
+                          self.assertRaisesRegex(cv.NoConversionLaunch, "^conversion_interrupted$")):
+                        self.stage(None, launch, session=session)
+                    for worker in workers:
+                        worker.join(.5)
+                        self.assertFalse(worker.is_alive())
+                finally:
+                    requests.put(None)
+                    for worker in workers:
+                        worker.join(1)
+                self.assertEqual(len(workers), int(boundary == "worker-handoff"))
+                for handle in (11, 12, 13):
+                    self.assertEqual(job.log.count(("close", handle)),
+                                     int(handle != 13 or boundary == "worker-handoff"))
+                for operation in ("CreateProcessW", "TerminateJobObject", "WaitForSingleObject"):
+                    self.assertNotIn(operation, job.log)
+                result = self.journal.finish("incomplete", "conversion_interrupted", inspection="withheld",
+                                             sessionBlocked=self.journal.session_blocked)
+                events = cv.check_journal(self.journal.root, result)
+                self.assertEqual(cv.event_facts(events, "conversion-not-launched"),
+                                 [{"reason": "conversion_interrupted", "processCreationReached": False}])
+                self.assertFalse(cv.event_facts(events, "conversion-observed"))
+                self.assertTrue(cv.event_facts(events, "operator-stop-observed"))
+                self.assertEqual((result["lastCompletedStage"], result["sessionBlocked"]), ("ready", False))
+                session.require_released()
+
+    def test_watchdog_start_refusal_journals_only_observed_exit_and_cleanup(self):
+        for scope, confirmed, accepted, exit_code in (("confirmed", True, True, 124),
+                                                       ("unresolved", False, True, None),
+                                                       ("exited-before-fallback", True, False, 19)):
+            with self.subTest(scope=scope):
+                job = SimulatedWindowsJob(confirmed_exit=confirmed)
+                if not accepted:
+                    call = job.call
+
+                    def terminate_after_exit(name, *signature):
+                        if name != "TerminateJobObject":
+                            return call(name, *signature)
+
+                        def terminate(_job, _code):
+                            job.log.append(name)
+                            job.active, job.exit = 0, exit_code
+                            return False
+
+                        return terminate
+
+                    job.call = terminate_after_exit
+                session = cv.SessionConversion(self.root, {"syntheticLogon": scope})
+                self.journal = cv.Journal(self.root / scope, {})
+
+                def refuse_start():
+                    self.assertIn("CreateProcessW", job.log)
+                    raise OSError("synthetic watchdog start refusal")
+
+                def launch(_path, profile, _out, deadline):
+                    return job.run_job([Path(sys.executable)], profile, deadline, lambda row: row, is_writer=False)
+
+                reason = "conversion_watchdog_unavailable" if confirmed else "conversion_cleanup_unconfirmed"
+                with (patch.object(cv, "threading", SimpleNamespace(
+                        Thread=lambda **_: SimpleNamespace(start=refuse_start),
+                        Event=threading.Event, Lock=threading.Lock)),
+                      self.assertRaisesRegex(cv.Hold, "^" + reason + "$") as caught):
+                    self.stage("conversion-timeout", launch, session=session)
+                result = self.journal.finish(caught.exception.outcome, caught.exception.reason, inspection="withheld",
+                                             controlDetected=False, sessionBlocked=self.journal.session_blocked)
+                self.assertEqual((result["outcome"], result["lastCompletedStage"], result["sessionBlocked"]),
+                                 ("incomplete", "ready", not confirmed))
+                self.assertIn("decoded", result["unobserved"])
+                self.assertFalse((self.journal.root / "inspection.pdf").exists())
+                events = cv.check_journal(self.journal.root, result)
+                observed = cv.single_observation(events, "conversion-observed", restricted=True)
+                public, restricted = observed["facts"], observed["restricted"]
+                self.assertEqual((public["launched"], public["cleanup"], public["exit"], public["treeExitCodes"]),
+                                 (True, confirmed, exit_code, [exit_code] if confirmed else []))
+                self.assertEqual(public["issue"], "conversion_watchdog_unavailable")
+                self.assertEqual(public["finalAccounting"], {"active": 0, "total": 1})
+                self.assertFalse(public["timeout"])
+                self.assertIsNone(public["deadlineProof"])
+                self.assertEqual(restricted["processExitCodes"], {"23": exit_code} if confirmed else {})
+                self.assertEqual(restricted["processExitNs"], {"23": 10_100} if confirmed else {})
+                self.assertIs(restricted["cleanupObservedMonotonicNs"] is not None, confirmed)
+                termination = restricted["termination"]
+                self.assertEqual((termination["origin"], termination["terminationAccepted"]),
+                                 ("coordinator", accepted))
+                for suffix in ("MonotonicNs", "Ns"):
+                    returned = termination["returned" + suffix]
+                    self.assertIsInstance(returned, int)
+                    self.assertEqual(termination["accepted" + suffix], returned if accepted else None)
+                self.assertEqual(session.marker.is_file(), not confirmed)
+                for event in ("conversion-session-release-observed", "stale-output-rechecked"):
+                    self.assertIs(bool(cv.event_facts(events, event)), confirmed)
 
     def test_uncertain_process_creation_without_a_root_handle_keeps_the_session_blocked(self):
         session = cv.SessionConversion(self.root, {"syntheticLogon": 1})
@@ -1199,6 +1360,84 @@ class OwnedJobTests(unittest.TestCase):
                     self.assertTrue(closed_after_handoff, "the owner did not receive a stop after startup interruption")
         self.assertEqual(job.log.count(("close", 13)), 1)
         self.assertLess(job.log.index(("close", 11)), job.log.index(("close", 13)))
+
+    def test_reader_constructor_handoff_stop_closes_duplicate_without_launch(self):
+        job = SimulatedWindowsJob()
+        worker_ready = threading.Event()
+        requests = cv.SimpleQueue()
+        workers = []
+        constructor = cv.JobAccountingReader
+
+        def get():
+            worker_ready.set()
+            return requests.get()
+
+        def tracked_thread(**kwargs):
+            worker = threading.Thread(**kwargs)
+            workers.append(worker)
+            return worker
+
+        def stop_after_construction(*args):
+            constructor(*args)
+            # The old constructor already owns a live duplicate at this point.
+            if workers:
+                self.assertTrue(worker_ready.wait(1))
+            raise KeyboardInterrupt
+
+        with (patch.object(cv, "JobAccountingReader", side_effect=stop_after_construction),
+              patch.object(cv, "Thread", tracked_thread),
+              patch.object(cv, "SimpleQueue", return_value=SimpleNamespace(get=get, put=requests.put))):
+            try:
+                with self.assertRaisesRegex(cv.NoConversionLaunch, "^conversion_interrupted$"):
+                    job.run_job([Path(sys.executable)], Path.cwd(), .1, lambda row: row, is_writer=False)
+                for worker in workers:
+                    worker.join(.5)
+                    self.assertFalse(worker.is_alive(), "reader still waiting after coordinator returned")
+                self.assertEqual(job.log.count(("close", 13)), job.log.count("DuplicateHandle"))
+            finally:
+                requests.put(None)
+                for worker in workers:
+                    worker.join(1)
+        self.assertEqual(job.log.count(("close", 11)), 1)
+        self.assertEqual(job.log.count(("close", 12)), 1)
+        self.assertNotIn("CreateProcessW", job.log)
+        self.assertNotIn("TerminateJobObject", job.log)
+
+    def test_watchdog_start_refusal_returns_owned_cleanup_without_timeout_credit(self):
+        job = SimulatedWindowsJob()
+        workers = []
+
+        def thread(**kwargs):
+            worker = threading.Thread(**kwargs)
+            workers.append(worker)
+            return worker
+
+        def refuse_start():
+            self.assertIn("CreateProcessW", job.log)
+            raise RuntimeError("synthetic watchdog start refusal")
+
+        with (patch.object(cv, "Thread", thread),
+              patch.object(cv, "threading", SimpleNamespace(
+                  Thread=lambda **_: SimpleNamespace(start=refuse_start), Event=threading.Event, Lock=threading.Lock))):
+            result = job.run_job([Path(sys.executable)], Path.cwd(), .1, lambda row: row, is_writer=False)
+        for worker in workers:
+            worker.join(.5)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual((result["issue"].outcome, result["issue"].reason),
+                         ("incomplete", "conversion_watchdog_unavailable"))
+        self.assertTrue(result["launched"] and result["cleanup"] and result["terminatedOwnedTree"])
+        self.assertEqual((result["exit"], result["processExitCodes"], result["processExitNs"]),
+                         (124, {23: 124}, {23: 10_100}))
+        self.assertEqual(result["finalAccounting"], {"active": 0, "total": 1})
+        self.assertEqual(result["termination"]["origin"], "coordinator")
+        self.assertTrue(result["termination"]["terminationAccepted"])
+        self.assertIsNotNone(result["cleanupObservedMonotonicNs"])
+        self.assertFalse(result["timeout"])
+        self.assertIsNone(result["deadlineProof"])
+        self.assertNotIn("ResumeThread", job.log)
+        self.assertEqual(job.log.count("TerminateJobObject"), 1)
+        for handle in (11, 12, 13, 21, 22):
+            self.assertEqual(job.log.count(("close", handle)), 1)
 
     def test_stalled_job_accounting_cannot_delay_cleanup_or_prove_timeout(self):
         class StalledAccountingJob(SimulatedWindowsJob):
@@ -1821,8 +2060,8 @@ class ReviewChainTests(unittest.TestCase):
                 for field in ("exitNs", "cleanupObservedNs", "observedNs",
                               "cleanupObservedMonotonicNs", "observedMonotonicNs"):
                     result[field] += delta
-                for field in ("liveObservedMonotonicNs", "requestedMonotonicNs", "acceptedMonotonicNs",
-                              "liveObservedNs", "requestedNs", "acceptedNs"):
+                for field in ("liveObservedMonotonicNs", "requestedMonotonicNs", "returnedMonotonicNs",
+                              "acceptedMonotonicNs", "liveObservedNs", "requestedNs", "returnedNs", "acceptedNs"):
                     termination[field] += delta
                 proof = result["deadlineProof"] | {"terminationCode": exit_code}
                 result["deadlineProof"] = proof
@@ -3448,6 +3687,42 @@ class ReviewChainTests(unittest.TestCase):
             with self.assertRaisesRegex(cv.Hold, "^conversion_control_termination_unproved$"):
                 cv.reopen_scored_subject(root, report, EXPECTATIONS)
 
+    def test_timeout_watchdog_return_and_origin_are_required_at_review_intake_and_reopen(self):
+        for field in ("returnedNs", "returnedMonotonicNs", "origin"):
+            with self.subTest(field=field):
+                def change_timeout(root, attempt):
+                    observed = cv.single_observation(cv.check_journal(root, attempt),
+                                                     "conversion-observed", restricted=True)
+                    termination = observed["restricted"]["termination"].copy()
+                    if field == "returnedNs":
+                        del termination[field]
+                    elif field == "returnedMonotonicNs":
+                        termination[field] += 100_000_000
+                    else:
+                        termination[field] = "coordinator"
+                    self.change_observation(root, attempt, "conversion-observed", {"termination": termination},
+                                            restricted=True)
+
+                label = "timeout-reopen-" + field
+                with self.editable_evidence_at_recorded_path(self.score, label):
+                    manifest = self.score / "result.json"
+                    scored = cv.read_json(manifest)
+                    self.replace_attempt(self.score, scored, "conversion-timeout", change_timeout)
+                    terminal = self.score / scored["journal"][-1]["path"]
+                    closing = cv.read_json(terminal)
+                    closing["facts"]["historySha256"] = cv.key(scored["journal"][:-1])
+                    closing["facts"]["resultSha256"] = cv.key(
+                        {name: value for name, value in scored.items() if name != "journal"})
+                    terminal.write_bytes(cv.json_bytes(closing))
+                    scored["journal"][-1] = cv.artifact(self.score, terminal)
+                    manifest.write_bytes(cv.json_bytes(scored))
+                    root, status, report = self.review_score(label, self.score)
+                    self.assertEqual((status, report["reason"]), (2, "conversion_control_termination_unproved"))
+                    self.assertFalse(report.get("decisions"))
+                    for read in (cv.read_scored_subject, cv.reopen_scored_subject):
+                        with self.assertRaisesRegex(cv.Hold, "^conversion_control_termination_unproved$"):
+                            read(root, report, EXPECTATIONS)
+
     def test_stopped_first_parse_and_completed_fresh_snapshot_reopen_only_the_exact_pdf(self):
         convert = cv.stage_output
         for boundary in ("parse-interrupted", "parse-failed", "after-fresh-checkpoint"):
@@ -3655,6 +3930,292 @@ class ReviewChainTests(unittest.TestCase):
                 self.assertEqual((status, report["outcome"], coverage), (2, "failed", []))
                 self.assertEqual(attempts["flowing-1"]["reason"], "synthetic_conversion_failure")
                 self.assertTrue(cv.artifact_read(score, attempts["short-1"]["pageArtifacts"][0]["image"]))
+                self.assertFalse(report.get("decisions"))
+
+    def test_torn_fonts_event_preserves_preceding_verified_pages(self):
+        write = cv.write_new
+        label = "torn-fonts-journal"
+        score_root = self.root / label
+        torn = []
+
+        def tear_fonts_event(path, data):
+            if (path.parent == score_root / "flowing-1" and path.name.endswith("-began.json") and
+                    cv.strict_json(data)["facts"]["stage"] == "fonts"):
+                torn.append(path)
+                write(path, b"{")
+                raise OSError("synthetic tear after writing a partial fonts event")
+            return write(path, data)
+
+        with patch.object(cv, "write_new", tear_fonts_event):
+            score, status, scored = self.synthetic_live_phase("score", label, self.score_inputs, self.session)
+        self.assertEqual((status, scored["outcome"]), (2, "incomplete"))
+        (torn_path,) = torn
+        self.assertTrue(torn_path.name.startswith(".pending-"))
+        self.assertEqual(torn_path.read_bytes(), b"{")
+        inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+        root, status, report = self.phase("review", label + "-review", inputs)
+        self.assertEqual((status, report["outcome"]), (2, "incomplete"))
+        for attempts, coverage in (cv.read_scored_subject(root, report, EXPECTATIONS)[2:4],
+                                   cv.reopen_scored_subject(root, report, EXPECTATIONS)[2:4]):
+            self.assertFalse(coverage)
+            child = attempts["flowing-1"]
+            self.assertEqual((child["outcome"], child["lastCompletedStage"], child["stoppedStage"]),
+                             ("incomplete", "page_checks", "page_checks"))
+            self.assertIn("fonts", child["unobserved"])
+            self.assertFalse(child["controlDetected"])
+            self.assertEqual(len(child["pageArtifacts"]), 2)
+            for page in child["pageArtifacts"]:
+                self.assertTrue(cv.artifact_read(score, page["image"]))
+        self.assertEqual(torn_path.read_bytes(), b"{")
+
+    def test_score_close_write_fault_reconciles_exact_leaf_before_fallback(self):
+        write = cv.write_new
+        for boundary in ("first-write", "absent", "persisted"):
+            with self.subTest(boundary=boundary):
+                label = "terminal-write-error-" + boundary
+                score_root = self.root / label
+                first = []
+
+                record = cv.Journal.record
+
+                def stop_after_pages(journal, name, data=None, restricted=None):
+                    record(journal, name, data, restricted)
+                    if (journal.root == score_root / "flowing-1" and name == "completed" and
+                            data["stage"] == "page_checks"):
+                        raise KeyboardInterrupt
+
+                def fail_close_write(path, data):
+                    if path.parent == score_root and path.name.endswith("-score-closed.json") and not first:
+                        first.append((path, data))
+                        if boundary in ("first-write", "persisted"):
+                            write(path, data)
+                        if boundary == "first-write":
+                            return
+                        raise OSError("synthetic score journal write error")
+                    return write(path, data)
+
+                with (patch.object(cv, "write_new", fail_close_write),
+                      patch.object(cv.Journal, "record", stop_after_pages)):
+                    score, status, scored = self.synthetic_live_phase(
+                        "score", label, self.score_inputs, self.session)
+                self.assertEqual((status, scored["outcome"]), (2, "incomplete"))
+                [(path, payload)] = first
+                closes = list(score.glob("*-score-closed.json"))
+                self.assertEqual(len(closes), 1)
+                if boundary != "absent":
+                    self.assertEqual(closes, [path])
+                    self.assertEqual(path.read_bytes(), payload)
+                else:
+                    self.assertFalse(path.exists())
+                events = cv.check_journal(score, scored)
+                self.assertEqual([row["event"] for row in events].count("score-closed"), 1)
+                self.assertEqual(events[-1]["facts"]["historySha256"], cv.key(scored["journal"][:-1]))
+                self.assertEqual(bool(cv.event_facts(events, "restricted-error")), boundary == "absent")
+                inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+                root, status, report = self.phase("review", label + "-review", inputs)
+                self.assertEqual((status, report["outcome"]), (2, "incomplete"))
+                for attempts, coverage in (cv.read_scored_subject(root, report, EXPECTATIONS)[2:4],
+                                           cv.reopen_scored_subject(root, report, EXPECTATIONS)[2:4]):
+                    self.assertEqual(set(attempts), {"short-1", "flowing-1"})
+                    self.assertFalse(coverage)
+                    for child in attempts.values():
+                        for page in child["pageArtifacts"]:
+                            self.assertTrue(cv.artifact_read(score, page["image"]))
+
+    def test_synced_terminal_score_event_survives_first_artifact_read_error(self):
+        artifact, save = cv.artifact, cv.save_json
+        label = "synced-close-read-error"
+        score_root = self.root / label
+        close_writes = []
+
+        def stop_child_receipt(path, data):
+            if path == score_root / "flowing-1" / "result.json":
+                raise KeyboardInterrupt
+            return save(path, data)
+
+        def fail_first_close_read(root, path, **kwargs):
+            if root == score_root and path.name.endswith("-score-closed.json") and not close_writes:
+                close_writes.append((path, path.read_bytes()))
+                raise OSError("synthetic terminal readback failure after sync")
+            return artifact(root, path, **kwargs)
+
+        with (patch.object(cv, "artifact", fail_first_close_read),
+              patch.object(cv, "save_json", stop_child_receipt)):
+            score, status, scored = self.synthetic_live_phase("score", label, self.score_inputs, self.session)
+        self.assertEqual((status, scored["outcome"], scored["reason"]), (2, "incomplete", "interrupted"))
+        [(path, payload)] = close_writes
+        self.assertEqual(list(score.glob("*-score-closed.json")), [path])
+        self.assertEqual(path.read_bytes(), payload)
+        events = cv.check_journal(score, scored)
+        self.assertEqual(events[-1]["event"], "score-closed")
+        inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+        root, status, report = self.phase("review", label + "-review", inputs)
+        self.assertEqual((status, report["outcome"]), (2, "incomplete"))
+        for attempts, coverage in (cv.read_scored_subject(root, report, EXPECTATIONS)[2:4],
+                                   cv.reopen_scored_subject(root, report, EXPECTATIONS)[2:4]):
+            self.assertEqual(set(attempts), {"short-1", "flowing-1"})
+            self.assertFalse(coverage)
+            self.assertTrue(cv.artifact_read(score, attempts["short-1"]["pageArtifacts"][0]["image"]))
+            self.assertEqual(len(attempts["flowing-1"]["pageArtifacts"]), 2)
+
+    def test_unproved_terminal_write_leaves_original_bytes_without_fallback_publication(self):
+        artifact, snapshot = cv.artifact, cv.snapshot
+        for boundary in ("missing-after-sync", "changed", "malformed", "unreadable", "prior-event-changed"):
+            with self.subTest(boundary=boundary):
+                score = self.root / ("unproved-terminal-" + boundary)
+                terminal = score / "002-score-closed.json"
+                previous = score / "001-opened.json"
+                observed = []
+
+                def stop_at_terminal(_args, journal, _cases, _expectations):
+                    journal.finish("incomplete", "synthetic_terminal_hold")
+
+                def fail_read(root, path, **kwargs):
+                    if path != terminal or observed:
+                        return artifact(root, path, **kwargs)
+                    payload = path.read_bytes()
+                    if boundary == "missing-after-sync":
+                        path.unlink()
+                        payload = None
+                    elif boundary in ("changed", "malformed"):
+                        payload = (cv.json_bytes({"event": "score-closed", "facts": {}})
+                                   if boundary == "changed" else b"{")
+                        path.write_bytes(payload)
+                    elif boundary == "prior-event-changed":
+                        previous.write_bytes(b"{}")
+                    observed.append(payload)
+                    raise OSError("synthetic first terminal read failure after sync")
+
+                def read(path, *args, **kwargs):
+                    if boundary == "unreadable" and path == terminal and observed:
+                        raise PermissionError("synthetic terminal read refusal")
+                    return snapshot(path, *args, **kwargs)
+
+                stdout = io.StringIO()
+                with (patch.object(cv, "qualification_run", side_effect=stop_at_terminal),
+                      patch.object(cv, "artifact", fail_read), patch.object(cv, "snapshot", read),
+                      redirect_stdout(stdout)):
+                    status = cv.main(["--phase", "score", "--cases", str(self.input), "--evidence", str(score),
+                                      "--candidate", str(self.input), "--toolchain", str(self.input),
+                                      "--fixture-executable", sys.executable])
+                self.assertEqual((status, stdout.getvalue().strip()), (2, "incomplete"))
+                (payload,) = observed
+                self.assertFalse((score / "result.json").exists())
+                self.assertFalse(list(score.glob("*-restricted-error.json")))
+                self.assertEqual(list(score.glob("*-score-closed.json")), [terminal] if payload else [])
+                if payload is not None:
+                    self.assertEqual(terminal.read_bytes(), payload)
+
+    def test_terminal_score_recovery_preserves_conflicting_result_bytes(self):
+        score = self.root / "score-result-conflict"
+        journal = cv.Journal(score, {"phase": "score"})
+        result = score / "result.json"
+        # A conflicting receipt can share an exact prefix without belonging to this writer.
+        original = b'{\n  "completed": ['
+        cv.write_new(result, original)
+        with self.assertRaisesRegex(cv.Hold, "^score_result_publication_conflict$"):
+            journal.finish("incomplete", "synthetic_result_conflict")
+        self.assertEqual(result.read_bytes(), original)
+        self.assertEqual(len(list(score.glob("*-score-closed.json"))), 1)
+
+    def test_score_read_paths_refuse_unproved_terminal_journal_without_mutation(self):
+        root, status, report = self.phase("review", "terminal-journal-readback", self.final_inputs)
+        self.assertEqual(status, 0)
+        scored = cv.read_json(self.score / "result.json")
+        terminal = self.score / scored["journal"][-1]["path"]
+        original = terminal.read_bytes()
+        self.assertEqual(cv.check_journal(self.score, scored)[-1]["event"], "score-closed")
+        cv.read_scored_subject(root, report, EXPECTATIONS)
+        cv.reopen_scored_subject(root, report, EXPECTATIONS)
+        for payload in (None, b"{", cv.json_bytes({"event": "score-closed", "facts": {}})):
+            with self.subTest(payload=payload), replaced_file(terminal, payload):
+                with self.assertRaises((cv.Hold, OSError)):
+                    cv.check_journal(self.score, scored)
+                for read in (cv.read_scored_subject, cv.reopen_scored_subject):
+                    with self.assertRaises((cv.Hold, OSError)):
+                        read(root, report, EXPECTATIONS)
+                self.assertEqual(terminal.read_bytes() if terminal.exists() else None, payload)
+
+        snapshot = cv.snapshot
+
+        def unavailable(path, *args, **kwargs):
+            if path == terminal:
+                raise PermissionError("synthetic terminal read refusal")
+            return snapshot(path, *args, **kwargs)
+
+        with patch.object(cv, "snapshot", unavailable):
+            for read in (cv.read_scored_subject, cv.reopen_scored_subject):
+                with self.assertRaises(PermissionError):
+                    read(root, report, EXPECTATIONS)
+        duplicate = self.score / f"{len(scored['journal']) + 1:03}-score-closed.json"
+        cv.write_new(duplicate, original)
+        try:
+            with self.assertRaisesRegex(cv.Hold, "^journal_event_order_changed$"):
+                cv.check_journal(self.score, scored)
+            for read in (cv.read_scored_subject, cv.reopen_scored_subject):
+                with self.assertRaisesRegex(cv.Hold, "^journal_event_order_changed$"):
+                    read(root, report, EXPECTATIONS)
+            self.assertEqual(duplicate.read_bytes(), original)
+        finally:
+            duplicate.unlink()
+        self.assertEqual(terminal.read_bytes(), original)
+
+    def test_stopped_ordinary_writer_nonzero_requires_restricted_process_corroboration(self):
+        record = cv.Journal.record
+
+        def nonzero_writer(render, path, profile, output, deadline):
+            result = render(path, profile, output, deadline)
+            if profile.parent.parent.name != "flowing-1":
+                return result
+            return result | {"exit": 19, "treeExitCodes": [19], "processExitCodes": {21: 19}}
+
+        for evidence in ("exact", "ordinary-failure", "unknown", "contradictory"):
+            with self.subTest(evidence=evidence):
+                def stop_after_writer(journal, name, data=None, restricted=None):
+                    stopping = journal.root.name == "flowing-1" and name == "conversion-observed"
+                    if stopping and evidence == "contradictory":
+                        restricted = restricted | {"processExitCodes": {21: 0}}
+                    if stopping and evidence == "unknown":
+                        restricted = None
+                    record(journal, name, data, restricted)
+                    if stopping and evidence != "ordinary-failure":
+                        raise KeyboardInterrupt
+
+                label = "nonzero-writer-" + evidence
+                stopped = evidence != "ordinary-failure"
+                with (tempfile.TemporaryDirectory(dir=self.root) as session_root,
+                      patch.object(type(self), "session_state", Path(session_root)),
+                      patch.object(cv.Journal, "record", stop_after_writer)):
+                    score, status, scored = self.synthetic_live_phase(
+                        "score", label, self.score_inputs, self.session, render_override=nonzero_writer)
+                    self.assertIs(cv.SessionConversion(Path(session_root), self.session).marker.is_file(), stopped)
+                self.assertEqual((status, scored["outcome"], scored["failed"]), (2, "failed", ["flowing-1"]))
+                child, events = cv.read_attempt(score, scored["attempts"]["flowing-1"])
+                self.assertEqual((child["outcome"], child["lastCompletedStage"], child["sessionBlocked"]),
+                                 ("failed", "ready", stopped))
+                self.assertEqual(child["reason"], "conversion_nonzero")
+                self.assertNotIn("pdf", child)
+                self.assertFalse(cv.event_facts(events, "stale-output-rechecked"))
+                earlier, _ = cv.read_attempt(score, scored["attempts"]["short-1"])
+                page = earlier["pageArtifacts"][0]["image"]
+                pixels = cv.artifact_read(score, page)
+                originals = {path: cv.sha(path.read_bytes()) for path in score.rglob("*") if path.is_file()}
+                inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+                root, status, report = self.phase("review", label + "-review", inputs)
+                self.assertEqual(status, 2)
+                verified = evidence in ("exact", "ordinary-failure")
+                for read in (cv.read_scored_subject, cv.reopen_scored_subject):
+                    if verified:
+                        attempts, coverage = read(root, report, EXPECTATIONS)[2:4]
+                        self.assertEqual((attempts["flowing-1"], coverage), (child, []))
+                    else:
+                        with self.assertRaises(cv.Hold):
+                            read(root, report, EXPECTATIONS)
+                review_events = cv.check_journal(root, report)
+                self.assertIs(bool(cv.event_facts(review_events, "review-subject-verified")), verified)
+                self.assertEqual(cv.artifact_read(score, page), pixels)
+                self.assertEqual({path: cv.sha(path.read_bytes()) for path in score.rglob("*") if path.is_file()},
+                                 originals)
                 self.assertFalse(report.get("decisions"))
 
     def test_stop_after_conversion_observation_preserves_nonzero_exit_with_marker_and_stale_readback_on_hold(self):

@@ -325,6 +325,14 @@ def artifact_read(root, entry, limit=MAX_PDF, *, allow_empty=False):
     return found.data
 
 
+def write_journal_leaf(path, payload):
+    # Publish a numbered leaf only after its complete bytes have been synced.
+    pending = path.with_name(".pending-" + path.name)
+    write_new(pending, payload)
+    os.link(pending, path)
+    pending.unlink()
+
+
 class Journal:
     def __init__(self, root, binding):
         self.root = root
@@ -338,6 +346,7 @@ class Journal:
         self.interrupted = False
         self.score_publication = None
         self.score_write_started = False
+        self.journal_write_unproved = False
         self.record("opened", binding)
 
     @property
@@ -354,12 +363,17 @@ class Journal:
                      if row["event"] in ("began", "completed")), None)
 
     def record(self, name, data=None, restricted=None):
+        require(not self.journal_write_unproved, "journal_write_unproved")
         count = len(self.records) + 1
         leaf = f"{count:03}-{name}.json"
         private = None
         if restricted is not None:
-            save_json(self.root / "restricted" / leaf, restricted)
-            private = artifact(self.root, self.root / "restricted" / leaf)
+            private_path = self.root / "restricted" / leaf
+            private_payload = json_bytes(restricted)
+            write_journal_leaf(private_path, private_payload)
+            private = artifact(self.root, private_path)
+            require(private["bytes"] == len(private_payload) and private["sha256"] == sha(private_payload),
+                    "restricted_journal_write_changed", "failed")
         path = self.root / leaf
         observation = {"event": name, "facts": data or {}}
         payload = json_bytes(observation)
@@ -367,17 +381,30 @@ class Journal:
         if private is not None:
             entry["restrictedSha256"] = private["sha256"]
         expected = {field: entry[field] for field in ("path", "bytes", "sha256")}
+        written = False
         try:
-            write_new(path, payload)
+            if name == "score-closed":
+                write_new(path, payload)
+            else:
+                write_journal_leaf(path, payload)
+            written = True
             require(artifact(self.root, path) == expected, "journal_event_write_changed", "failed")
             self.records.append((entry, observation))
-        except KeyboardInterrupt:
+        except (Hold, OSError, KeyboardInterrupt) as error:
             if len(self.records) < count:
-                # Reconcile a signal delivered while writing this new numbered event.
-                if path.exists() and artifact(self.root, path, allow_empty=True) == expected:
-                    self.records.append((entry, observation))
+                # Fallback can only write at this ordinal if the original leaf is proved absent.
+                self.journal_write_unproved = True
+                regular_path(self.root)
+                try:
+                    mode = path.lstat().st_mode
+                except FileNotFoundError:
+                    if not written and not isinstance(error, FileExistsError):
+                        self.journal_write_unproved = False
                 else:
-                    path.unlink(missing_ok=True)
+                    if (stat.S_ISREG(mode) and not isinstance(error, FileExistsError) and
+                            snapshot(path, len(payload), allow_empty=True).data == payload):
+                        self.records.append((entry, observation))
+                        self.journal_write_unproved = False
             raise
 
     def begin(self, name):
@@ -388,6 +415,7 @@ class Journal:
 
     def finish(self, outcome, reason, **facts):
         if self.phase == "score":
+            require(not self.journal_write_unproved, "journal_write_unproved")
             completed = {row["stage"]: row["observation"] for row in event_facts(self.observations, "completed")}
             if "tools" in completed:
                 facts.setdefault("fontConfiguration", completed["tools"]["fontConfiguration"])
@@ -416,7 +444,7 @@ class Journal:
             try:
                 self.record("score-closed", closing)
                 return self.publish_score_result()
-            except (OSError, KeyboardInterrupt):
+            except (Hold, OSError, KeyboardInterrupt):
                 if self.observations[-1]["event"] != "score-closed":
                     raise
                 return self.publish_score_result(recovering=True)
@@ -426,11 +454,13 @@ class Journal:
 
     def publish_score_result(self, *, recovering=False):
         report, closing = self.score_publication
-        require(self.observations[-1] == {"event": "score-closed", "facts": closing},
+        require(not self.journal_write_unproved and
+                self.observations[-1] == {"event": "score-closed", "facts": closing},
                 "score_close_unproved")
         report = report | {"journal": [entry for entry, _ in self.records]}
         path = self.root / "result.json"
         if recovering:
+            read_numbered_journal(self.root, report["journal"])
             try:
                 existing = snapshot(path, MAX_PDF, allow_empty=True).data
             except FileNotFoundError:
@@ -444,7 +474,11 @@ class Journal:
                         "score_result_publication_conflict", "failed")
                 path.unlink()
         self.score_write_started = True
-        save_json(path, report)
+        try:
+            save_json(path, report)
+        except FileExistsError:
+            self.score_write_started = False
+            raise
         return report
 
 
@@ -1412,46 +1446,47 @@ class JobAccountingReader:
     """Keep native accounting off the deadlines that govern termination and cleanup."""
 
     def __init__(self, windows, job):
-        current = windows.call("GetCurrentProcess", W.HANDLE)()
-        reader = W.HANDLE()
+        self.windows = windows
+        self.job = job
+        self.handle = W.HANDLE()
         self.requests = SimpleQueue()
         self.closed = Event()
-        ownership_lock = threading.Lock()
-        worker_owns_handle = False
+        self.ownership_lock = threading.Lock()
+        self.worker_owns_handle = False
+
+    def start(self):
+        windows = self.windows
+        current = windows.call("GetCurrentProcess", W.HANDLE)()
         query = windows.call("QueryInformationJobObject", W.BOOL, W.HANDLE, C.c_int, C.c_void_p,
                              W.DWORD, C.c_void_p)
 
         def observe():
-            nonlocal worker_owns_handle
-            with ownership_lock:
+            with self.ownership_lock:
                 if self.closed.is_set():
                     return
-                worker_owns_handle = True
+                self.worker_owns_handle = True
             try:
                 while (reply := self.requests.get()) is not None and not self.closed.is_set():
                     state = JobAccounting()
                     try:
-                        query(reader.value, 1, C.byref(state), C.sizeof(state), None) or win_error()
+                        query(self.handle.value, 1, C.byref(state), C.sizeof(state), None) or win_error()
                         reply.put((state, time.monotonic_ns(), time.time_ns()))
                     except (Hold, OSError) as error:
                         reply.put(error)
             finally:
-                windows.close(reader.value)
+                windows.close(self.handle.value)
 
         try:
             windows.call("DuplicateHandle", W.BOOL, W.HANDLE, W.HANDLE, W.HANDLE, C.POINTER(W.HANDLE),
-                         W.DWORD, W.BOOL, W.DWORD)(current, job, current, C.byref(reader), 0, False, 2) or win_error()
+                         W.DWORD, W.BOOL, W.DWORD)(
+                current, self.job, current, C.byref(self.handle), 0, False, 2) or win_error()
             try:
                 Thread(target=observe, daemon=True).start()
             except (RuntimeError, OSError):
                 raise Hold("conversion_accounting_unavailable") from None
         except BaseException:
             # A start interrupted in the caller can still have scheduled the worker.
-            with ownership_lock:
-                self.close()
-                close_reader = not worker_owns_handle
-            if close_reader and reader.value:
-                windows.close(reader.value)
+            self.close()
             raise
 
     def sample(self, seconds):
@@ -1467,8 +1502,13 @@ class JobAccountingReader:
 
     def close(self):
         # A stuck call keeps its own handle. The controller still requests termination and closes its handle.
-        self.closed.set()
-        self.requests.put(None)
+        with self.ownership_lock:
+            if self.closed.is_set():
+                return
+            self.closed.set()
+            self.requests.put(None)
+            if not self.worker_owns_handle and self.handle.value:
+                self.windows.close(self.handle.value)
 
 
 class SessionConversion:
@@ -1845,10 +1885,14 @@ class Windows:
             association = JobPort(1, port)
             configure(job, 7, C.byref(association), C.sizeof(association)) or win_error()
             accounting_reader = JobAccountingReader(self, job)
+            accounting_reader.start()
             self.create_job_process(job, arguments, cwd, info, mark_process_creation)
             cutoff = launch_order + round(deadline * 10**9)
-            watchdog = threading.Thread(target=terminate_at_deadline, daemon=True)
-            watchdog.start()
+            try:
+                watchdog = threading.Thread(target=terminate_at_deadline, daemon=True)
+                watchdog.start()
+            except (RuntimeError, OSError):
+                raise Hold("conversion_watchdog_unavailable") from None
             bind(info.pid, info.process, os.getpid())
             require(time.monotonic_ns() < cutoff, "conversion_observation_budget_exhausted")
             require(self.call("ResumeThread", W.DWORD, W.HANDLE)(info.thread) == 1, "conversion_resume_failed")
@@ -1952,6 +1996,8 @@ class Windows:
                 stopped.set()
                 with termination_lock:
                     final_termination, final_proof = termination, deadline_proof
+                    if issue and issue.reason == "conversion_watchdog_unavailable":
+                        final_proof = None
                     forced = bool(termination and termination["terminationAccepted"])
                     # The requesting worker closes the primary if native termination still holds it.
                     primary_detached = True
@@ -2649,6 +2695,7 @@ def recheck_stale_output(journal, path, injected):
 
 def observed_nonzero_exit(conversion):
     return (conversion["cleanup"] and conversion["launched"] and not conversion["terminatedOwnedTree"] and
+            conversion.get("issue") != "conversion_watchdog_unavailable" and
             (conversion["exit"] or any(conversion["treeExitCodes"])))
 
 
@@ -3083,11 +3130,11 @@ def reviewed_input(root, leaf, digest):
     return result, public
 
 
-def check_journal(root, result, *, reopen_failed_source=False):
-    require(result["journal"], "previous_journal_missing")
+def read_numbered_journal(root, entries):
+    require(entries, "previous_journal_missing")
     events = []
     previous = 0
-    for event in result["journal"]:
+    for event in entries:
         observation = strict_json(artifact_read(root, event))
         number = JOURNAL_LEAF.fullmatch(event["path"])
         require(number and int(number[1]) == previous + 1 and number[2] == observation["event"],
@@ -3098,20 +3145,29 @@ def check_journal(root, result, *, reopen_failed_source=False):
         if "restrictedSha256" in event:
             local = snapshot(root / "restricted" / Path(event["path"]).name, MAX_PDF)
             require(local.facts["sha256"] == event["restrictedSha256"], "restricted_journal_changed", "failed")
-            observation["restricted"] = private = strict_json(local.data)
-        if observation["event"] == "prerequisite-evidence-retained":
-            private = observation.get("restricted")
+            observation["restricted"] = strict_json(local.data)
+        events.append(observation)
+    require({path.name for path in root.iterdir() if JOURNAL_LEAF.fullmatch(path.name)} ==
+            {event["path"] for event in entries}, "journal_event_order_changed", "failed")
+    if events[0] == {"event": "opened", "facts": {"phase": "score"}}:
+        require([i for i, observation in enumerate(events) if observation["event"] == "score-closed"] ==
+                [len(events) - 1], "journal_event_order_changed", "failed")
+    return events
+
+
+def check_journal(root, result, *, reopen_failed_source=False):
+    events = read_numbered_journal(root, result["journal"])
+    for event in events:
+        if event["event"] == "prerequisite-evidence-retained":
+            private = event.get("restricted")
             require(private, "prerequisite_review_evidence_missing")
-            facts = observation["facts"]
+            facts = event["facts"]
             require(decision(private["decision"], facts["role"], private["subject"]) == facts and
                     private["artifact"]["path"] == prerequisite_copy(facts),
                     "prerequisite_review_binding_changed", "failed")
             raw = review_evidence(private["original"], facts["evidenceSha256"])
             require(artifact_read(root, private["artifact"]) == raw.data,
                     "prerequisite_review_evidence_changed", "failed")
-        events.append(observation)
-    require({path.name for path in root.iterdir() if JOURNAL_LEAF.fullmatch(path.name)} ==
-            {event["path"] for event in result["journal"]}, "journal_event_order_changed", "failed")
     failed_source = False
     if reopen_failed_source and result["outcome"] == "failed" and result["reason"] == "source_changed_after_attempt":
         change = single_observation(events, "source-change-observed", restricted=True)
@@ -3930,6 +3986,20 @@ def verify_clean_writer(public, raw, writer, decoder, session):
                                       "clean_writer_process_unproved")
 
 
+def verify_nonzero_writer(public, raw, writer, decoder, session):
+    reason = "writer_nonzero_exit_unproved"
+    processes = raw.get("processes")
+    require(isinstance(processes, list) and processes and public["launched"] is True and
+            public["timeout"] is False and public["terminatedOwnedTree"] is False and
+            public["deadlineProof"] is None and "termination" in raw and raw["termination"] is None and
+            observed_nonzero_exit(public), reason, "failed")
+    verify_conversion_cleanup(public, raw, len(processes), reason)
+    verify_exit_before_cutoff(raw, reason)
+    # A launcher can exit with an error before it starts a renderer.
+    verify_owned_conversion_processes(public, raw, writer, "soffice.com", decoder["process"], session, reason,
+                                      require_all_images=False)
+
+
 def ordered_times(*values):
     return all(type(value) is int and value > 0 for value in values) and list(values) == sorted(values)
 
@@ -3954,11 +4024,14 @@ def verify_exit_before_cutoff(raw, reason):
 
 
 def timeout_request_at_cutoff(start, cutoff, termination):
-    armed, live, requested, accepted = (termination.get(field) for field in
-        ("armedMonotonicNs", "liveObservedMonotonicNs", "requestedMonotonicNs", "acceptedMonotonicNs"))
+    armed, live, requested, returned, accepted = (termination.get(field) for field in
+        ("armedMonotonicNs", "liveObservedMonotonicNs", "requestedMonotonicNs",
+         "returnedMonotonicNs", "acceptedMonotonicNs"))
     # Allow one job observation interval to sample and dispatch at expiry. A normal conversion
     # still requires observed exit before the cutoff, and cleanup can finish separately.
-    return ordered_times(start, armed, cutoff, live, requested, accepted) and accepted <= cutoff + JOB_POLL_MS * 10**6
+    return (termination.get("origin") == "watchdog" and ordered_times(start, armed, cutoff, live, requested, returned,
+                                                                     accepted) and
+            returned == accepted <= cutoff + JOB_POLL_MS * 10**6)
 
 
 def verify_timeout_lifecycle(public, raw, deadline, reason, outcome="failed"):
@@ -3969,12 +4042,15 @@ def verify_timeout_lifecycle(public, raw, deadline, reason, outcome="failed"):
     cutoff = start + round(deadline * 10**9)
     live_order, accepted_order = (termination.get(field) for field in
                                  ("liveObservedMonotonicNs", "acceptedMonotonicNs"))
-    live, requested, accepted = (termination.get(field) for field in ("liveObservedNs", "requestedNs", "acceptedNs"))
+    live, requested, returned, accepted = (termination.get(field) for field in
+                                           ("liveObservedNs", "requestedNs", "returnedNs", "acceptedNs"))
     require(public["deadlineSeconds"] == deadline and timeout_request_at_cutoff(start, cutoff, termination) and
             ordered_times(accepted_order, raw.get("cleanupObservedMonotonicNs"), raw.get("observedMonotonicNs")) and
             raw.get("zeroActiveMonotonicNs") is None and
             ordered_times(raw.get("launchNs"), live, requested, raw.get("exitNs"), raw.get("cleanupObservedNs"),
-                          raw.get("observedNs")) and ordered_times(requested, accepted, raw.get("cleanupObservedNs")) and
+                          raw.get("observedNs")) and ordered_times(requested, returned, accepted,
+                                                                  raw.get("cleanupObservedNs")) and
+            returned == accepted and
             public["deadlineProof"] == {"active": 1, "total": 1, "terminationAccepted": True,
                                        "secondsAfterCutoff": (live_order - cutoff) / 10**9,
                                        "terminationCode": public["exit"]} and
@@ -3982,15 +4058,17 @@ def verify_timeout_lifecycle(public, raw, deadline, reason, outcome="failed"):
             reason, outcome)
 
 
-def verify_owned_conversion_processes(public, raw, binaries, launcher, controller, session, reason):
+def verify_owned_conversion_processes(public, raw, binaries, launcher, controller, session, reason,
+                                      *, require_all_images=True):
     processes, root, exits, codes = (raw.get(field) for field in
                                      ("processes", "rootPid", "processExitNs", "processExitCodes"))
     require(isinstance(processes, list) and processes and isinstance(exits, dict) and isinstance(codes, dict) and
             len(processes) == public["finalAccounting"]["total"] and
             type(root) is int and root > 0 and type(raw.get("controllerPid")) is int and
-            raw["controllerPid"] == controller["pid"], reason, "failed")
+            raw["controllerPid"] == controller["pid"] and type(public["exit"]) is int and
+            codes.get(str(root)) == public["exit"], reason, "failed")
     launch, exit_ns = raw["launchNs"], raw["exitNs"]
-    seen, images, observed_processes = {}, set(), []
+    seen, images, observed_processes, observed_codes = {}, set(), [], []
     for row in processes:
         require(process_identity_observed(row) and ordinary_process(row, session), reason, "failed")
         pid, parent = row["pid"], row["parent"]
@@ -4001,16 +4079,19 @@ def verify_owned_conversion_processes(public, raw, binaries, launcher, controlle
         require(pid != controller["pid"] and pid not in seen and name in binaries and
                 row["binary"] == binaries[name] and image == Path(binaries[name]["path"]) and
                 type(exited) is int and launch // 100 * 100 <= start <= exited <= exit_ns and
-                type(code) is int and code == public["exit"] and
+                type(code) is int and
                 (parent in seen and seen[parent] <= start <= exits[str(parent)] if seen else
                  pid == root and name == launcher and parent == controller["pid"] and
                  row["started"] >= controller["started"]), reason, "failed")
         seen[pid] = start
         images.add(name)
+        observed_codes.append(code)
         observed_processes.append(public_binary(row["binary"]) |
                                   {"nativeSameUserSession": True, "nonElevatedMedium": True})
     require(set(exits) == set(codes) == {str(pid) for pid in seen} and max(exits.values()) == exit_ns and
-            images == set(binaries) and observed_processes == public["processes"], reason, "failed")
+            (not require_all_images or images == set(binaries)) and observed_processes == public["processes"] and
+            observed_codes == public["treeExitCodes"] and all(type(code) is int for code in public["treeExitCodes"]),
+            reason, "failed")
 
 
 def verify_clean_fonts(root, result, events, preflight):
@@ -4537,11 +4618,13 @@ def verify_stopped_attempt_evidence(root, result, events, ref, expected, preflig
         conversion = None
         if "conversion" in stages:
             conversion = verify_writer_lifecycle(attempt_root, events, writer, decoder, session, ready, rechecked)
-        elif event_facts(events, "conversion-observed"):
+        elif result["reason"] == "conversion_nonzero" or event_facts(events, "conversion-observed"):
             observed = single_observation(events, "conversion-observed", restricted=True)
             verify_writer_launch(attempt_root, events, writer, ready, observed)
             public, raw = observed["facts"], observed["restricted"]
-            if (public["cleanup"] and public["exit"] == 0 and not public["terminatedOwnedTree"] and
+            if result["reason"] == "conversion_nonzero" or observed_nonzero_exit(public):
+                verify_nonzero_writer(public, raw, writer, decoder, session)
+            elif (public["cleanup"] and public["exit"] == 0 and not public["terminatedOwnedTree"] and
                     raw["zeroActiveMonotonicNs"] is not None):
                 verify_clean_writer(public | {"issue": None}, raw, writer, decoder, session)
         if ("pdf" in result or "fresh_pdf" in stages or event_facts(events, "pdf-snapshot-opened") or
@@ -4873,6 +4956,7 @@ def main(argv=None):
             struct.error, ET.ParseError, zipfile.BadZipFile, zlib.error, subprocess.SubprocessError,
             KeyboardInterrupt) as error:
         try:
+            require(not journal.journal_write_unproved, "journal_write_unproved")
             if journal.phase == "score" and journal.observations[-1]["event"] == "score-closed":
                 journal.publish_score_result(recovering=True)
             else:
