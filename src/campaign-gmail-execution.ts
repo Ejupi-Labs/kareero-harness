@@ -24,8 +24,8 @@ function deviceState(value: PromiseSettledResult<WorkerState | null>, campaign?:
 }
 
 export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, goalId: string,
-  service: CampaignSettingsService, makeId: () => string, returned: (captureFocus: () => void) => Promise<boolean | undefined>,
-  focusVersion: () => number) {
+  service: CampaignSettingsService, makeId: () => string, returned: (captureFocus?: () => void) => Promise<boolean | undefined>,
+  focusVersion: () => number | null) {
   const doc = host.ownerDocument;
   let controls = new Map<string, Promise<RunSettings>>();
   let worker: Promise<WorkerState | null> | undefined;
@@ -95,10 +95,12 @@ export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, 
           campaign: { campaignId: scope.campaignId, revision: scope.revision, plan: campaign }, service, makeId,
           backLabel: 'Back to Gmail approvals',
           back: () => {
+            const startedWithFocus = focusVersion() !== null;
             closeSettings?.(); closeSettings = undefined; shell.hidden = false;
-            let version = focusVersion();
-            void returned(() => { version = focusVersion(); }).then(restore => {
-              if (!live || !restore) return;
+            let version: number | null = null;
+            const captureFocus = startedWithFocus ? () => { version = focusVersion(); } : undefined;
+            void returned(captureFocus).then(restore => {
+              if (!live || !restore || version === null || focusVersion() !== version) return;
               returnFocus = { key: controlKey, version };
               focusRunSettings(controlKey);
             });

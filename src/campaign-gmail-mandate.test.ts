@@ -267,7 +267,8 @@ function deferred() {
 }
 
 function mountOriginalPicker(initial = [sameName], later = [laterOriginal], initiallyUnavailable = false, firstHasMore = true,
-  configuration: { thirdPage?: boolean; savedStatusPending?: Promise<void>; failList?: boolean; emptyApprovals?: boolean } = {}) {
+  configuration: { thirdPage?: boolean; savedStatusPending?: Promise<void>; failList?: boolean; emptyApprovals?: boolean;
+    readPage?: (before: string | null) => { documents: Array<typeof cv>; nextBefore: string | null }; nativeDeadline?: boolean } = {}) {
   const host = document.body.appendChild(document.createElement('main'));
   const saved = { id: 'saved-approval', revision: 1, status: 'paused', used: 1, nextAt: 1900000000,
     attempts: [{ attemptId: 'previous-attempt', status: 'uncertain', claimedAt: 1800000000,
@@ -289,7 +290,13 @@ function mountOriginalPicker(initial = [sameName], later = [laterOriginal], init
   const call = vi.fn<Invoke>(async (name, args) => {
     const input = args?.input as Record<string, unknown>;
     if (name === 'list_career_documents') {
-      pageCalls.push(input.before as string | null);
+      const before = input.before as string | null;
+      pageCalls.push(before);
+      if (configuration.readPage) {
+        const page = configuration.readPage(before);
+        reads.push(page);
+        return page;
+      }
       if (input.before === 'tail-cursor') {
         await tailReply;
         if (failTail) throw Error('Unavailable tail page');
@@ -335,7 +342,8 @@ function mountOriginalPicker(initial = [sameName], later = [laterOriginal], init
       return { status: 'review', reviewDigest: 'synthetic-review-digest', review: {
         id: input.requestId, draft: wrongReview ? { ...draft, document: tuple(sameName) } : draft,
         class: current, accountLabel: account.label, documentBytes: laterOriginal.byteLength, documentOrigin: 'provided',
-        confirmedFacts: [], confirmUntil: 2000000000,
+        confirmedFacts: [], confirmUntil: configuration.nativeDeadline
+          ? Math.min(Number(draft.expiresAt), Math.floor(Date.now() / 1000) + 15 * 60) : 2000000000,
       } };
     }
     throw Error('Unexpected authority or submission');
@@ -442,6 +450,23 @@ function expectLoadedVersions(view: OriginalPicker, versions: Array<typeof cv>) 
   expect([...view.picker().options].map(option => option.value)).toEqual(['', ...versions.map(item => item.fileVersionId)]);
   expect(view.picker().value).toBe(laterOriginal.fileVersionId);
 }
+
+function rawLibrary(rows: Array<typeof cv>) {
+  let unavailable: string | null | undefined;
+  return {
+    readPage(before: string | null) {
+      if (before === unavailable) throw Error('Unavailable page');
+      // The fixture array is newest first, independent of the version IDs and picker eligibility.
+      const boundary = before === null ? -1 : rows.findIndex(row => row.fileVersionId === before);
+      if (before !== null && boundary < 0) throw { code: 'document_conflict' };
+      const documents = rows.slice(boundary + 1, boundary + 3);
+      return { documents, nextBefore: boundary + 3 < rows.length ? documents.at(-1)!.fileVersionId : null };
+    },
+    failPage(before: string | undefined) { unavailable = before; },
+  };
+}
+
+const filteredRow = (n: number) => ({ ...generated, fileVersionId: `12345678-1000-4000-8000-${String(n).padStart(12, '0')}` });
 
 describe('The imported CV picker', () => {
   beforeEach(() => document.body.replaceChildren());
@@ -872,6 +897,261 @@ describe('Ownership of the exact original on return', () => {
     await view.wait(confirm);
     expect(view.actionCalls('review')).toHaveLength(staged ? 2 : 1);
     view.noEffects();
+  });
+});
+
+describe('The imported CV page boundary on return', () => {
+  beforeEach(() => document.body.replaceChildren());
+
+  it.each(approvalRoutes.flatMap(route => (['shifted', 'refresh failed', 'exhausted then grew'] as const)
+    .map(library => ({ ...route, library }))))
+  ('keeps the shifted same-name alternative ($library, future $future, staged $staged)', async ({ library, future, staged }) => {
+    const rows = [filteredRow(3), filteredRow(7), laterOriginal, sameName];
+    if (library !== 'exhausted then grew') rows.push(filteredRow(2));
+    const { readPage, failPage } = rawLibrary(rows);
+    const view = mountOriginalPicker(undefined, undefined, false, true, { readPage });
+    const { confirm, approval } = await prepareLaterOriginal(view, { future, staged });
+    pressEnter(await view.wait('Run settings', view.formHost));
+    const start = view.pageCalls.length;
+    if (library === 'exhausted then grew') {
+      // Remove the original first-page cursor and grow beyond the automatic replay budget.
+      rows.splice(1, 1);
+      rows.unshift(...Array.from({ length: 10 }, (_, index) => filteredRow(100 - index)));
+    } else rows.unshift(filteredRow(4));
+    const firstCursor = rows[1].fileVersionId;
+    if (library === 'refresh failed') failPage(firstCursor);
+    pressEnter(await view.wait('Back to Gmail approvals'));
+    await view.wait(approval);
+    expect(view.actionCalls('verify_original')).toHaveLength(1);
+    expectOriginalIdentity(view);
+    if (staged) pressEnter(await view.wait('Back to settings'));
+    const replay = view.pageCalls.slice(start);
+    expect(replay.slice(0, 2)).toEqual([null, firstCursor]);
+    expect(replay.length).toBeLessThanOrEqual(3);
+    expectLoadedVersions(view, [laterOriginal, sameName]);
+    view.select(sameName.fileVersionId);
+    for (const value of [sameName.filename, sameName.contentDigest, String(sameName.byteLength), 'Imported original']) {
+      expect(view.formHost.textContent).toContain(value);
+    }
+    view.select(laterOriginal.fileVersionId);
+    if (library === 'refresh failed') {
+      expect(liveStatus(view.host)).toContain('saved documents could not be read');
+      failPage(undefined);
+      pressEnter(await view.wait('Retry loading saved documents'));
+      expect(view.pageCalls.at(-1)).toBe(firstCursor);
+      await view.wait('Load more saved documents');
+    }
+    // Continue over the remaining raw pages, including pages with only filtered rows.
+    for (let remaining = rows.length; remaining > 0 && view.button('Load more saved documents'); remaining--) {
+      const cursor = readPage(view.pageCalls.at(-1)!).nextBefore;
+      pressEnter(await view.wait('Load more saved documents'));
+      expect(view.pageCalls.at(-1)).toBe(cursor);
+      await view.wait('Review approval');
+      expectLoadedVersions(view, [laterOriginal, sameName]);
+    }
+    expect(view.button('Load more saved documents')).toBeUndefined();
+    expect(view.button('Retry loading saved documents')).toBeUndefined();
+    expect(liveStatus(view.host)).not.toContain('Import an original');
+    expect(view.actionCalls('review')).toHaveLength(staged ? 1 : 0);
+    pressEnter(await view.wait('Review approval'));
+    await view.wait(confirm);
+    expectOriginalIdentity(view);
+    expect(view.actionCalls('review')).toHaveLength(staged ? 2 : 1);
+    expect(view.actionCalls('verify_original')).toHaveLength(1);
+    view.noEffects();
+  });
+
+  it.each(approvalRoutes)('reconciles removed and newly ineligible versions after a raw boundary is deleted ($future, staged $staged)', async route => {
+    const removed = filteredRow(7);
+    const rows = [sameName, removed, laterOriginal, oldestOriginal, filteredRow(2)];
+    const { readPage } = rawLibrary(rows);
+    const view = mountOriginalPicker(undefined, undefined, false, true, { readPage });
+    const { approval } = await prepareLaterOriginal(view, route);
+    pressEnter(await view.wait('Run settings', view.formHost));
+    const start = view.pageCalls.length;
+    rows.splice(0, 2, { ...sameName, gmailOriginalEligible: false });
+    rows.splice(2, 1);
+    pressEnter(await view.wait('Back to Gmail approvals'));
+    await view.wait(approval);
+    if (route.staged) pressEnter(await view.wait('Back to settings'));
+    expect(view.pageCalls.slice(start)).toEqual([null, laterOriginal.fileVersionId]);
+    expectLoadedVersions(view, [laterOriginal]);
+    expect(view.button('Load more saved documents')).toBeUndefined();
+    expect(view.actionCalls('verify_original')).toHaveLength(1);
+    expectOriginalIdentity(view);
+    view.noEffects();
+  });
+
+  it.each(approvalRoutes)('keeps the failed page cursor through return and rebuilds after a removed cursor is retried ($future, staged $staged)', async route => {
+    const rows = [filteredRow(3), filteredRow(7), laterOriginal, sameName, oldestOriginal];
+    const { readPage, failPage } = rawLibrary(rows);
+    const view = mountOriginalPicker(undefined, undefined, false, true, { readPage });
+    const { confirm } = await prepareLaterOriginal(view, { ...route, staged: false });
+    failPage(sameName.fileVersionId);
+    pressEnter(await view.wait('Load more saved documents'));
+    await view.wait('Retry loading saved documents');
+    if (route.staged) {
+      pressEnter(await view.wait('Review approval'));
+      await view.wait(confirm);
+    }
+    pressEnter(await view.wait('Run settings', view.formHost));
+    const start = view.pageCalls.length;
+    failPage(undefined);
+    rows.splice(3, 1);
+    pressEnter(await view.wait('Back to Gmail approvals'));
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Run settings'));
+    if (route.staged) pressEnter(await view.wait('Back to settings'));
+    expect(view.pageCalls).toHaveLength(start);
+    expectLoadedVersions(view, [laterOriginal, sameName]);
+    expect(view.actionCalls('verify_original')).toHaveLength(1);
+    pressEnter(await view.wait('Retry loading saved documents'));
+    await view.wait('Retry loading saved documents');
+    expect(view.pageCalls.slice(start)).toEqual([sameName.fileVersionId]);
+    expectLoadedVersions(view, [laterOriginal, sameName]);
+    pressEnter(await view.wait('Refresh'));
+    await vi.waitFor(() => expect(view.actionCalls('verify_original')).toHaveLength(2));
+    await view.wait('Review approval');
+    expect(view.pageCalls.slice(start + 1)).toEqual([null, rows[1].fileVersionId]);
+    expectLoadedVersions(view, [laterOriginal, oldestOriginal]);
+    expect(view.button('Load more saved documents')).toBeUndefined();
+    expect(view.button('Retry loading saved documents')).toBeUndefined();
+    view.noEffects();
+  });
+});
+
+describe('Gmail approval focus after document departure', () => {
+  beforeEach(() => document.body.replaceChildren());
+
+  it.each(approvalRoutes.flatMap(route => [false, true].map(refused => ({ ...route, refused }))))
+  ('settles return without restoring focus after departure ($future, staged $staged, refused $refused)', async ({ future, staged, refused }) => {
+    const view = mountOriginalPicker();
+    const { approval } = await prepareLaterOriginal(view, { future, staged });
+    pressEnter(await view.wait('Run settings', view.formHost));
+    const pending = deferred();
+    view.delayVerification(pending.pending);
+    if (refused) view.setBytes(changedBytes);
+    pressEnter(await view.wait('Back to Gmail approvals'));
+    await vi.waitFor(() => expect(view.actionCalls('verify_original')).toHaveLength(1));
+    expect(view.button(approval)?.disabled).toBe(true);
+    const remembered = document.activeElement;
+    const target = future ? document : window;
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    try {
+      target.dispatchEvent(new FocusEvent('blur'));
+      if (!refused) {
+        focused.mockReturnValue(true);
+        target.dispatchEvent(new FocusEvent('focus'));
+      }
+      pending.release();
+      const recovery = refused ? (staged ? 'Back to settings' : 'Retry original verification') : approval;
+      await view.wait(recovery);
+      await vi.waitFor(() => expect(liveStatus(view.host)).toContain(refused ? 'could not verify' : 'verified and restored'));
+      await view.wait('Run settings', view.formHost);
+      expect(document.activeElement).toBe(remembered);
+      expect(view.button(approval)?.disabled).toBe(refused);
+      expectOriginalIdentity(view, refused);
+      expect(view.actionCalls('review')).toHaveLength(staged ? 1 : 0);
+      view.noEffects();
+    } finally {
+      focused.mockRestore();
+      view.view.dispose();
+    }
+  });
+
+  it.each(approvalRoutes.flatMap(route => [false, true].map(refused => ({ ...route, refused }))))
+  ('settles explicit retry without restoring focus after departure ($future, after staged $staged, refused $refused)', async ({ future, staged, refused }) => {
+    const view = mountOriginalPicker();
+    await prepareLaterOriginal(view, { future, staged });
+    pressEnter(await view.wait('Run settings', view.formHost));
+    view.setBytes(changedBytes);
+    pressEnter(await view.wait('Back to Gmail approvals'));
+    if (staged) pressEnter(await view.wait('Back to settings'));
+    const retry = await view.wait('Retry original verification');
+    expect(document.activeElement).toBe(retry);
+    const pending = deferred();
+    view.delayVerification(pending.pending);
+    if (!refused) view.setBytes(originalBytes);
+    pressEnter(retry);
+    await vi.waitFor(() => expect(view.actionCalls('verify_original')).toHaveLength(2));
+    expect(view.button('Review approval')?.disabled).toBe(true);
+    const remembered = document.activeElement;
+    const target = future ? window : document;
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const refocus = vi.spyOn(retry, 'focus');
+    try {
+      target.dispatchEvent(new FocusEvent('blur'));
+      if (refused) {
+        focused.mockReturnValue(true);
+        target.dispatchEvent(new FocusEvent('focus'));
+      }
+      pending.release();
+      await view.wait(refused ? 'Retry original verification' : 'Review approval');
+      expect(liveStatus(view.host)).toContain(refused ? 'could not verify' : 'verified. Review the approval again');
+      expect(view.button('Review approval')?.disabled).toBe(refused);
+      expect(document.activeElement).toBe(remembered);
+      expect(refocus).not.toHaveBeenCalled();
+      expectOriginalIdentity(view, refused);
+      expect(view.actionCalls('review')).toHaveLength(staged ? 1 : 0);
+      view.noEffects();
+    } finally {
+      refocus.mockRestore();
+      focused.mockRestore();
+      view.view.dispose();
+    }
+  });
+});
+
+describe('The staged Gmail review deadline on return', () => {
+  beforeEach(() => document.body.replaceChildren());
+
+  it.each([false, true].flatMap(future => (['in Run settings', 'during verification', 'after moving focus'] as const)
+    .map(expiry => ({ future, expiry }))))
+  ('holds the recorded review when confirmation expires $expiry (future $future)', async ({ future, expiry }) => {
+    const reviewedAt = 1800000000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(reviewedAt * 1000);
+    const view = mountOriginalPicker(undefined, undefined, false, true, { nativeDeadline: true });
+    try {
+      const { confirm } = await prepareLaterOriginal(view, { future, staged: true });
+      const recorded = view.formHost.querySelector<HTMLDetailsElement>('details[data-readback]')!;
+      const recordedKey = recorded.getAttribute('data-readback');
+      recorded.open = true;
+      pressEnter(await view.wait('Run settings', view.formHost));
+      const deadline = (reviewedAt + 15 * 60) * 1000;
+      if (expiry === 'in Run settings') clock.mockReturnValue(deadline);
+      const pending = deferred();
+      view.delayVerification(pending.pending);
+      pressEnter(await view.wait('Back to Gmail approvals'));
+      await vi.waitFor(() => expect(view.actionCalls('verify_original')).toHaveLength(1));
+      expect(view.button(confirm)?.disabled).toBe(true);
+      const back = await view.wait('Back to agent session');
+      if (expiry === 'after moving focus') back.focus();
+      clock.mockReturnValue(deadline);
+      pending.release();
+      const edit = await view.wait('Back to settings');
+      await view.wait('Run settings', view.formHost);
+      expect(view.button(confirm)?.disabled).toBe(true);
+      expect(document.activeElement).toBe(expiry === 'after moving focus' ? back : edit);
+      expect(liveStatus(view.host)).toMatch(/review expired.*fresh review/i);
+      expect(view.formHost.querySelector('details[data-readback]')?.getAttribute('data-readback')).toBe(recordedKey);
+      expect(view.formHost.querySelector<HTMLDetailsElement>('details[data-readback]')?.open).toBe(true);
+      expectOriginalIdentity(view);
+      expect(view.formHost.textContent).not.toContain('Unverified');
+      expect(view.actionCalls('review')).toHaveLength(1);
+      pressEnter(edit);
+      expect(document.activeElement).toBe(view.picker());
+      expectLoadedVersions(view, [sameName, laterOriginal]);
+      pressEnter(await view.wait('Review approval'));
+      await view.wait(confirm);
+      expect(view.formHost.querySelector('details[data-readback]')?.getAttribute('data-readback')).not.toBe(recordedKey);
+      expectOriginalIdentity(view);
+      expect(view.actionCalls('review')).toHaveLength(2);
+      expect(view.actionCalls('verify_original')).toHaveLength(1);
+      expect(liveStatus(view.host)).not.toContain('review expired');
+      view.noEffects();
+    } finally {
+      clock.mockRestore();
+      view.view.dispose();
+    }
   });
 });
 
