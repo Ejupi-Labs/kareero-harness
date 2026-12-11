@@ -244,6 +244,9 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     failedCursorConflict = false;
     documentRefreshFailed = false;
     loadedPages += count;
+    if (nextBefore || !selectedOriginal || readVersions.has(selectedOriginal.fileVersionId)) return false;
+    holdOriginalFromList('The selected original no longer appears in the saved documents.');
+    return true;
   }
   function markPageFailed(error: unknown) {
     failedPage = true;
@@ -265,6 +268,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         const page = await getDocuments(before);
         if (disposed) return;
         if (page.nextBefore !== null && cursors.has(page.nextBefore)) throw new Error('Repeated document cursor');
+        reconcileOriginalRow(page);
         for (const version of page.versions) {
           versions.add(version);
           choices.delete(version);
@@ -295,6 +299,17 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     const choice = selectedOriginal;
     if (reason) heldOriginals.set(choice.fileVersionId, { choice, reason });
     else heldOriginals.delete(choice.fileVersionId);
+  }
+  function holdOriginalFromList(reason: string) {
+    // Supersede any verification that was already in flight for this choice.
+    selectionRevision++;
+    setOriginalHold(reason);
+  }
+  function reconcileOriginalRow(page: DocumentPage) {
+    const choice = selectedOriginal;
+    if (!choice || !page.versions.has(choice.fileVersionId) || page.choices.some(item => matchesOriginal(choice, item))) return false;
+    holdOriginalFromList(errors.stale_packet);
+    return true;
   }
   function currentCampaigns() {
     return approvalsCurrent ? (listing?.campaigns ?? []).filter(item => item.goalId === options.goal.id) : [];
@@ -683,29 +698,35 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     }
     setupScope = () => JSON.stringify([campaign.value, selectedCampaign()?.revision, account.value, selectedAccount()?.generation,
       wording.value, tenant.value, mailbox.value, domains.value]);
-    const more = button('Load more saved documents', () => void perform(async () => {
-      if (!nextBefore && !failedPage) return;
-      const before = nextBefore;
-      listStatus.textContent = 'Loading saved documents…';
-      let added = 0;
-      try {
-        const page = await getDocuments(before);
-        if (disposed) return;
-        added = page.choices.filter(item => !documents.some(existing => existing.fileVersionId === item.fileVersionId)).length;
-        applyPage(page, !before);
-        const choice = selectedOriginal;
-        if (choice && page.versions.has(choice.fileVersionId) && !page.choices.some(item => matchesOriginal(choice, item))) {
-          setOriginalHold(errors.stale_packet);
-          announceHold();
+    const more = button('Load more saved documents', () => {
+      const ownsFocus = doc.activeElement === more;
+      void perform(async () => {
+        if (!nextBefore && !failedPage) return;
+        const before = nextBefore;
+        listStatus.textContent = 'Loading saved documents…';
+        let added = 0;
+        let originalUnavailable = false;
+        try {
+          const page = await getDocuments(before);
+          if (disposed) return;
+          added = page.choices.filter(item => !documents.some(existing => existing.fileVersionId === item.fileVersionId)).length;
+          const contradicted = reconcileOriginalRow(page);
+          const absent = applyPage(page, !before);
+          originalUnavailable = contradicted || absent;
+          if (originalUnavailable) announceHold();
+        } catch (error) {
+          if (disposed) return;
+          markPageFailed(error);
         }
-      } catch (error) {
         if (disposed) return;
-        markPageFailed(error);
-      }
-      if (disposed) return;
-      renderPicker?.(true);
-      focusAfter = () => (failedPage || (!added && nextBefore) ? more : documents.length || selectedOriginal ? document : listStatus).focus();
-    }));
+        renderPicker?.(true);
+        focusAfter = () => {
+          if (originalUnavailable) recoveryTarget?.().focus();
+          else if (failedPage || (!added && nextBefore)) more.focus();
+          else (documents.length || selectedOriginal ? document : listStatus).focus();
+        };
+      }, undefined, () => ownsFocus && hasDocumentFocus());
+    });
     const retry = button('Retry original verification', () => void perform(async () => {
       const choice = selectedOriginal;
       if (!choice || !originalHold || staged || !setupAvailable) return;

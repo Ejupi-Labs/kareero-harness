@@ -259,6 +259,7 @@ const tooLarge = { ...cv, fileVersionId: 'too-large', byteLength: 11 * 1024 * 10
 const oldestOriginal = { ...sameName, fileVersionId: '12345678-0000-4000-8000-000000000003' };
 const savedCampaign = { ...approved, campaignId: '12345678-0000-4000-8000-000000000012' };
 const tuple = ({ fileVersionId, filename, contentDigest }: typeof cv) => ({ fileVersionId, filename, contentDigest });
+type RawPage = { documents: Array<typeof cv>; nextBefore: string | null };
 
 function deferred() {
   let release!: () => void;
@@ -268,7 +269,7 @@ function deferred() {
 
 function mountOriginalPicker(initial = [sameName], later = [laterOriginal], initiallyUnavailable = false, firstHasMore = true,
   configuration: { thirdPage?: boolean; savedStatusPending?: Promise<void>; failList?: boolean; emptyApprovals?: boolean;
-    readPage?: (before: string | null) => { documents: Array<typeof cv>; nextBefore: string | null }; nativeDeadline?: boolean } = {}) {
+    readPage?: (before: string | null) => RawPage | Promise<RawPage>; nativeDeadline?: boolean } = {}) {
   const host = document.body.appendChild(document.createElement('main'));
   const saved = { id: 'saved-approval', revision: 1, status: 'paused', used: 1, nextAt: 1900000000,
     attempts: [{ attemptId: 'previous-attempt', status: 'uncertain', claimedAt: 1800000000,
@@ -293,7 +294,7 @@ function mountOriginalPicker(initial = [sameName], later = [laterOriginal], init
       const before = input.before as string | null;
       pageCalls.push(before);
       if (configuration.readPage) {
-        const page = configuration.readPage(before);
+        const page = await configuration.readPage(before);
         reads.push(page);
         return page;
       }
@@ -903,6 +904,185 @@ describe('Ownership of the exact original on return', () => {
 describe('The imported CV page boundary on return', () => {
   beforeEach(() => document.body.replaceChildren());
 
+  it.each(approvalRoutes.flatMap(route => (['verification first', 'page first'] as const).flatMap(order =>
+    (['changed digest', 'ineligible'] as const).map(change => ({ ...route, order, change })))))
+  ('holds a contradictory raw original despite successful verification ($change, $order, future $future, staged $staged)',
+    async ({ future, staged, order, change }) => {
+      const rows = [filteredRow(3), filteredRow(7), laterOriginal, sameName, oldestOriginal];
+      const library = rawLibrary(rows);
+      const page = deferred();
+      const verification = deferred();
+      let limitPage = false;
+      const view = mountOriginalPicker(undefined, undefined, false, true, { async readPage(before) {
+        if (limitPage && before === rows[1].fileVersionId) await page.pending;
+        return library.readPage(before);
+      } });
+      const { approval } = await prepareLaterOriginal(view, { future, staged });
+      pressEnter(await view.wait('Run settings', view.formHost));
+      limitPage = true;
+      view.delayVerification(verification.pending);
+      const start = view.pageCalls.length;
+      pressEnter(await view.wait('Back to Gmail approvals'));
+      await vi.waitFor(() => expect(view.pageCalls.slice(start)).toEqual([null, rows[1].fileVersionId]));
+      expect(view.actionCalls('verify_original')).toHaveLength(1);
+      const [verifyCall] = view.actionCalls('verify_original');
+      const nativeCheck = view.call.mock.results[view.call.mock.calls.indexOf(verifyCall)].value;
+      const changeRow = () => {
+        rows[2] = change === 'changed digest' ? { ...laterOriginal, contentDigest: hash(changedBytes) }
+          : { ...laterOriginal, gmailOriginalEligible: false };
+        expect(rows[2].byteLength).toBe(laterOriginal.byteLength);
+      };
+      const settlePage = async () => {
+        page.release();
+        await vi.waitFor(() => expect(view.reads.at(-1)).toEqual(library.readPage(rows[1].fileVersionId)));
+      };
+      const settleVerification = async () => {
+        verification.release();
+        await expect(nativeCheck).resolves.toMatchObject({ status: 'original_verified', document: tuple(laterOriginal) });
+      };
+      if (order === 'verification first') {
+        await settleVerification();
+        expect(view.button(approval)?.disabled).toBe(true);
+        changeRow();
+        await settlePage();
+      } else {
+        changeRow();
+        await settlePage();
+        expect(view.button(approval)?.disabled).toBe(true);
+        await settleVerification();
+      }
+      await view.wait('Run settings', view.formHost);
+      expect(view.button(approval)?.disabled, 'the raw contradiction must keep the original action disabled').toBe(true);
+      expectOriginalIdentity(view, true);
+      expect(liveStatus(view.host)).toContain('could not verify the exact retained original');
+      expect(liveStatus(view.host)).not.toContain('verified and restored');
+      if (staged) {
+        const edit = await view.wait('Back to settings');
+        expect(document.activeElement).toBe(edit);
+        pressEnter(edit);
+      }
+      const retry = await view.wait('Retry original verification');
+      expect(document.activeElement).toBe(retry);
+      expect(view.picker().value).toBe(laterOriginal.fileVersionId);
+      expect([...view.picker().options].map(option => option.value).sort()).toEqual(['', sameName.fileVersionId, laterOriginal.fileVersionId]);
+      view.refuse(true);
+      pressEnter(retry);
+      await view.wait('Retry original verification');
+      expect(view.button('Review approval')?.disabled).toBe(true);
+      expectOriginalIdentity(view, true);
+      rows[2] = laterOriginal;
+      view.refuse(false);
+      pressEnter(retry);
+      await view.wait('Review approval');
+      expect(document.activeElement).toBe(view.picker());
+      expect(view.picker().value).toBe(laterOriginal.fileVersionId);
+      expect(view.formHost.textContent).not.toContain('Unverified');
+      expect(view.actionCalls('verify_original')).toHaveLength(3);
+      expect(view.actionCalls('review')).toHaveLength(staged ? 1 : 0);
+      view.noEffects();
+    });
+
+  it.each(approvalRoutes.flatMap(route => ([3, 4] as const).flatMap(pages =>
+    (['removed', 'still present', 'ineligible'] as const).map(change => ({ ...route, pages, change })))))
+  ('reconciles an unread selected original through $pages raw pages ($change, future $future, staged $staged)',
+    async ({ future, staged, pages, change }) => {
+      const reviewedAt = 1800000000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(reviewedAt * 1000);
+      const rows = [filteredRow(3), filteredRow(7), laterOriginal, sameName, filteredRow(2)];
+      const { readPage, failPage } = rawLibrary(rows);
+      const view = mountOriginalPicker(undefined, undefined, false, true, { readPage, nativeDeadline: true });
+      try {
+        const { confirm } = await prepareLaterOriginal(view, { future, staged });
+        pressEnter(await view.wait('Run settings', view.formHost));
+        rows.unshift(...Array.from({ length: 2 * (pages - 2) }, (_, index) => filteredRow(100 - index)));
+        const start = view.pageCalls.length;
+        if (staged) clock.mockReturnValue((reviewedAt + 15 * 60) * 1000);
+        pressEnter(await view.wait('Back to Gmail approvals'));
+        if (staged) {
+          const edit = await view.wait('Back to settings');
+          await view.wait('Run settings', view.formHost);
+          expect(view.button(confirm)?.disabled).toBe(true);
+          expect(liveStatus(view.host)).toMatch(/review expired.*fresh review/i);
+          pressEnter(edit);
+        }
+        await view.wait('Review approval');
+        expect(view.pageCalls.slice(start)).toEqual([null, rows[1].fileVersionId]);
+        expect(view.actionCalls('verify_original')).toHaveLength(1);
+        expectLoadedVersions(view, [laterOriginal, sameName]);
+        const selectedIndex = rows.indexOf(laterOriginal);
+        if (change === 'removed') rows.splice(selectedIndex, 1);
+        if (change === 'ineligible') rows[selectedIndex] = { ...laterOriginal, gmailOriginalEligible: false };
+        const cursor = rows[3].fileVersionId;
+        failPage(cursor);
+        pressEnter(await view.wait('Load more saved documents'));
+        const retryPage = await view.wait('Retry loading saved documents');
+        expect(view.pageCalls.at(-1)).toBe(cursor);
+        expect(liveStatus(view.host)).toContain('saved documents could not be read');
+        expect(view.button('Retry original verification')).toBeUndefined();
+        expect(view.button('Review approval')?.disabled).toBe(false);
+        expectLoadedVersions(view, [laterOriginal, sameName]);
+        failPage(undefined);
+        pressEnter(retryPage);
+        expect(view.pageCalls.at(-1)).toBe(cursor);
+        await vi.waitFor(() => expect(view.picker().disabled).toBe(false));
+        if (pages === 4) {
+          expect(view.button('Retry original verification')).toBeUndefined();
+          expect(view.button('Review approval')?.disabled).toBe(false);
+          expect(liveStatus(view.host)).toContain('More saved documents are available');
+          expectLoadedVersions(view, [laterOriginal, sameName]);
+        }
+        for (let remaining = Math.ceil(rows.length / 2) - 3; remaining > 0; remaining--) {
+          const next = readPage(view.pageCalls.at(-1)!).nextBefore;
+          expect(next).not.toBeNull();
+          pressEnter(await view.wait('Load more saved documents'));
+          expect(view.pageCalls.at(-1)).toBe(next);
+          await vi.waitFor(() => expect(view.picker().disabled).toBe(false));
+        }
+        expect(view.button('Load more saved documents')).toBeUndefined();
+        expect(view.pageCalls.length - start).toBe(Math.ceil(rows.length / 2) + 1);
+        expect(view.button('Retry loading saved documents')).toBeUndefined();
+        expect(view.actionCalls('verify_original')).toHaveLength(1);
+        expect(view.picker().value).toBe(laterOriginal.fileVersionId);
+        const alternative = [...view.picker().options].find(option => option.value === sameName.fileVersionId);
+        expect(alternative?.textContent).toBe(`${sameName.filename} · ${sameName.fileVersionId}`);
+        const held = change !== 'still present';
+        expect(view.button('Review approval')?.disabled).toBe(held);
+        expect(view.picker().selectedOptions[0].textContent?.includes('Unverified'),
+          'a completed scan must flag the exact earlier choice when the raw version is absent or ineligible').toBe(held);
+        expectOriginalIdentity(view, held);
+        expect(liveStatus(view.host)).not.toContain('Import an original');
+        if (held) {
+          expect(liveStatus(view.host)).toContain(change === 'removed' ? 'no longer appears in the saved documents' : 'could not verify');
+          expect(liveStatus(view.host)).not.toContain('verified and restored');
+          const recovery = await view.wait('Retry original verification');
+          if (change === 'removed') expect(document.activeElement).toBe(recovery);
+          pressEnter(await view.wait('Run settings', view.formHost));
+          view.refuse(true);
+          pressEnter(await view.wait('Back to Gmail approvals'));
+          const retry = await view.wait('Retry original verification');
+          expect(document.activeElement).toBe(retry);
+          expectOriginalIdentity(view, true);
+          if (change === 'removed') rows.splice(selectedIndex, 0, laterOriginal);
+          else rows[selectedIndex] = laterOriginal;
+          view.refuse(false);
+          pressEnter(retry);
+          await view.wait('Review approval');
+          expect(document.activeElement).toBe(view.picker());
+          expect(liveStatus(view.host)).toContain('verified. Review the approval again');
+          expect(view.button('Retry original verification')).toBeUndefined();
+          expect(view.button(confirm)).toBeUndefined();
+          expect(view.actionCalls('verify_original')).toHaveLength(3);
+        } else expect(view.button('Retry original verification')).toBeUndefined();
+        expectOriginalIdentity(view);
+        expect(view.picker().value).toBe(laterOriginal.fileVersionId);
+        expect(view.actionCalls('review')).toHaveLength(staged ? 1 : 0);
+        view.noEffects();
+      } finally {
+        clock.mockRestore();
+        view.view.dispose();
+      }
+    });
+
   it.each(approvalRoutes.flatMap(route => (['shifted', 'refresh failed', 'exhausted then grew'] as const)
     .map(library => ({ ...route, library }))))
   ('keeps the shifted same-name alternative ($library, future $future, staged $staged)', async ({ library, future, staged }) => {
@@ -1021,6 +1201,72 @@ describe('The imported CV page boundary on return', () => {
 
 describe('Gmail approval focus after document departure', () => {
   beforeEach(() => document.body.replaceChildren());
+
+  it.each([false, true].flatMap(future => (['success', 'failure', 'retry'] as const).flatMap(pageResult =>
+    (['settlement before blur', 'blur before settlement', 'departed and re-entered', 'deliberate later focus', 'owned focus', 'unowned action'] as const)
+      .map(focus => ({ future, pageResult, focus })))))
+  ('settles a delayed saved-document $pageResult with $focus (future $future)', async ({ future, pageResult, focus }) => {
+    const view = mountOriginalPicker(undefined, undefined, false, true, { thirdPage: true });
+    await prepareLaterOriginal(view, { future, staged: false });
+    if (pageResult === 'retry') {
+      view.failTail(true);
+      pressEnter(await view.wait('Load more saved documents'));
+      await view.wait('Retry loading saved documents');
+    }
+    view.failTail(pageResult === 'failure');
+    const pending = deferred();
+    view.delayTail(pending.pending);
+    const action = await view.wait(pageResult === 'retry' ? 'Retry loading saved documents' : 'Load more saved documents');
+    const back = await view.wait('Back to agent session');
+    const start = view.pageCalls.length;
+    if (focus === 'unowned action') {
+      back.focus();
+      action.click();
+    } else pressEnter(action);
+    expect(view.pageCalls.slice(start)).toEqual(['tail-cursor']);
+    expect(liveStatus(view.host)).toContain('Loading saved documents');
+    expect(view.button('Review approval')?.disabled).toBe(true);
+    const destination = pageResult === 'failure' ? action : view.picker();
+    const restore = vi.spyOn(destination, 'focus');
+    const focused = vi.spyOn(document, 'hasFocus');
+    const blurTarget = future ? document : window;
+    try {
+      if (focus === 'settlement before blur' || focus === 'blur before settlement' || focus === 'departed and re-entered') {
+        focused.mockReturnValue(false);
+        if (focus !== 'settlement before blur') blurTarget.dispatchEvent(new FocusEvent('blur'));
+      }
+      if (focus === 'departed and re-entered') {
+        focused.mockReturnValue(true);
+        blurTarget.dispatchEvent(new FocusEvent('focus'));
+      }
+      if (focus === 'deliberate later focus') back.focus();
+      const remembered = document.activeElement;
+      pending.release();
+      await view.wait('Review approval');
+      const owned = focus === 'owned focus';
+      expect(restore, 'load settlement may focus only for an action with current document and control ownership').toHaveBeenCalledTimes(owned ? 1 : 0);
+      expect(document.activeElement).toBe(owned ? destination : remembered);
+      if (focus === 'settlement before blur') blurTarget.dispatchEvent(new FocusEvent('blur'));
+      if (pageResult === 'failure') {
+        expect(await view.wait('Retry loading saved documents')).toBe(action);
+        expect(liveStatus(view.host)).toContain('saved documents could not be read');
+        expectLoadedVersions(view, [sameName, laterOriginal]);
+      } else {
+        expect(view.button('Load more saved documents')).toBeUndefined();
+        expect(view.button('Retry loading saved documents')).toBeUndefined();
+        expect(liveStatus(view.host)).not.toMatch(/Loading saved documents|could not be read|Import an original/);
+        expectLoadedVersions(view, [sameName, laterOriginal, oldestOriginal]);
+      }
+      expectOriginalIdentity(view);
+      expect(view.actionCalls('review')).toHaveLength(0);
+      expect(view.actionCalls('verify_original')).toHaveLength(0);
+      view.noEffects();
+    } finally {
+      restore.mockRestore();
+      focused.mockRestore();
+      view.view.dispose();
+    }
+  });
 
   it.each(approvalRoutes.flatMap(route => [false, true].map(refused => ({ ...route, refused }))))
   ('settles return without restoring focus after departure ($future, staged $staged, refused $refused)', async ({ future, staged, refused }) => {
