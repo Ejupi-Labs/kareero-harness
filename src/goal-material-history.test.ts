@@ -259,3 +259,89 @@ it.each(['active re-entry', 'blur before reply', 'reply queued before blur'] as 
   expect(native.mock.calls.filter(([name]) => name === 'list_campaign_materials')).toHaveLength(3);
   active.mockRestore(); focus.mockRestore();
 });
+
+it.each(['Review ID field', 'Find review button'] as const)('holds a %s lookup when refreshed History supplies a conflicting binding', async trigger => {
+  const root = document.body.appendChild(document.createElement('main'));
+  const original = draftFixture().review;
+  const replacement = structuredClone(original);
+  replacement.operation.reviewDigest = '9'.repeat(64);
+  replacement.draft.source.listingTitle = 'Replacement role';
+  replacement.draft.paragraphs[0].text = 'Replacement role';
+  const reply = deferred<Page>();
+  let catalog = original;
+  const native = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    expect(command).toBe('list_campaign_materials');
+    const input = args?.input as { operationId?: string };
+    return input.operationId ? reply.response : { reviews: [catalog], nextBefore: null };
+  });
+  mountGoalMaterialHistory(root, draftContext.selection.goalId, vi.fn(), native);
+  await flush();
+  const field = root.querySelector<HTMLInputElement>('input')!;
+  const find = field.form!.querySelector<HTMLButtonElement>('button')!;
+  const active = trigger === 'Review ID field' ? field : find;
+  field.value = original.operation.operationId;
+  active.focus(); field.form!.requestSubmit();
+  expect(native).toHaveBeenCalledTimes(2);
+  catalog = replacement;
+  const refresh = Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Refresh history')!;
+  refresh.click(); await flush();
+  expect(root.querySelector('ul li button')?.textContent).toContain('Replacement role');
+  active.focus();
+  reply.complete({ reviews: [original], nextBefore: null }); await flush();
+  expect(native).toHaveBeenCalledTimes(3);
+  expect({ presentedTitle: root.querySelector('h2')?.textContent ?? null,
+    keptFocus: document.activeElement === active, held: root.textContent?.includes('This recorded review could not be confirmed.') }).toEqual({
+    presentedTitle: null, keptFocus: true, held: true,
+  });
+});
+
+it.each(['retained Check first', 'earlier Open first'] as const)(
+  'keeps the later deliberate retained-save Check when a different History Open settles: %s', async order => {
+    const root = document.body.appendChild(document.createElement('main')), view = draftFixture();
+    const other = draftFixture(draftContext, draftIdentity, 2).review;
+    const differentReview = deferred<Page>();
+    const pendingCheck = deferred<OrderCheck>();
+    const save: OrderSave = { request: { binding: view.binding, requestId: fixtureId(380), parent: view.root,
+      order: view.head.order, intent: { kind: 'reorder' } }, payloadDigest: 'd'.repeat(64), outcome: { state: 'pending' } };
+    const native = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      const input = args?.input as Record<string, unknown>;
+      if (command === 'list_campaign_materials') {
+        if (input.operationId === other.operation.operationId) return differentReview.response;
+        return { reviews: input.operationId ? [view.review] : [view.review, other], nextBefore: null };
+      }
+      if (command === 'read_campaign_cv_save_recovery') return { saves: [save], nextBefore: null };
+      if (command === 'check_campaign_cv_order_save') return pendingCheck.response;
+      throw Error('unexpected command ' + command);
+    });
+    const button = (label: string) => Array.from(root.querySelectorAll('button')).find(node => node.textContent === label)!;
+    mountGoalMaterialHistory(root, draftContext.selection.goalId, vi.fn(), native);
+    await flush();
+    const [first, second] = root.querySelectorAll<HTMLButtonElement>('ul li button');
+    first.focus(); first.click(); await flush();
+    button('Recover CV save').click(); await flush();
+    const check = button('Check this save');
+    second.focus(); second.click();
+    check.focus(); check.click();
+    expect(document.activeElement).toBe(check);
+    expect(root.textContent).toContain('Checking the retained save');
+    const completeCheck = () => pendingCheck.complete({
+      binding: view.binding, requestId: save.request.requestId, observation: 'observed',
+      save: { ...save, outcome: { state: 'unchanged', revision: view.head } }, advisory: null,
+    });
+    const completeOpen = () => differentReview.complete({ reviews: [other], nextBefore: null });
+    (order === 'retained Check first' ? completeCheck : completeOpen)(); await flush();
+    (order === 'retained Check first' ? completeOpen : completeCheck)(); await flush();
+    expect(native.mock.calls.map(([command]) => command).sort()).toEqual([
+      'check_campaign_cv_order_save', 'list_campaign_materials', 'list_campaign_materials',
+      'list_campaign_materials', 'read_campaign_cv_save_recovery',
+    ]);
+    expect(root.contains(check)).toBe(true);
+    expect(document.activeElement).toBe(check);
+    expect(root.textContent).toContain('Order unchanged at revision 1.');
+    expect(root.textContent).not.toContain('Reading the recorded review…');
+    expect(native.mock.calls.filter(([command]) => command === 'check_campaign_cv_order_save')).toEqual([
+      ['check_campaign_cv_order_save', { input: { binding: view.binding, requestId: save.request.requestId,
+        history: { goalId: draftContext.selection.goalId, review: view.root } } }],
+    ]);
+  }
+);

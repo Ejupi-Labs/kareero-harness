@@ -169,11 +169,24 @@ pub(crate) fn retain_newer_observation_with_integer_id(root: &Path, campaign: Uu
     assert_eq!(ordinary["otherDecisions"][0]["disposition"], "historical");
 }
 
-async fn campaign_adoption(root: &Path, goal: Uuid, posting_id: &str, current: bool) -> Adoption {
-    use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};
+const GREENHOUSE_HOST: &str = "boards.greenhouse.io";
+
+struct CampaignDiscovery {
+    campaign_id: Uuid,
+    operation: Value,
+    at: i64,
+    url: String,
+}
+
+async fn discover_campaign(
+    root: &Path,
+    goal: Uuid,
+    posting_id: &str,
+    current: bool,
+) -> CampaignDiscovery {
     let at = now();
     let campaign_id = Uuid::new_v4();
-    let host = "boards.greenhouse.io";
+    let host = GREENHOUSE_HOST;
     let title = "Synthetic warehouse role";
     let url = format!("https://{host}/synthetic/jobs/{posting_id}");
     let planned = review(
@@ -248,7 +261,56 @@ async fn campaign_adoption(root: &Path, goal: Uuid, posting_id: &str, current: b
     )
     .await
     .unwrap();
-    let operation = &attempt["operationId"];
+    CampaignDiscovery {
+        campaign_id,
+        operation: attempt["operationId"].clone(),
+        at,
+        url,
+    }
+}
+
+async fn leave_admitted_verification<F>(read: impl FnOnce(tokio::sync::oneshot::Sender<()>) -> F)
+where
+    F: std::future::Future<Output = Result<Value>>,
+{
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    tokio::select! {
+        result = read(entered) => panic!("read settled before its native reservation: {result:?}"),
+        result = ready => result.expect("native reservation reached its reader"),
+    }
+}
+
+pub(crate) async fn leave_campaign_verification_pending(root: &Path, goal: Uuid, posting_id: &str) {
+    let discovery = discover_campaign(root, goal, posting_id, true).await;
+    let input = serde_json::from_value(json!({
+        "version":1,"campaignId":discovery.campaign_id,"operationId":discovery.operation,
+        "sourceUrl":discovery.url,"allowedHosts":[GREENHOUSE_HOST,"boards-api.greenhouse.io"]
+    }))
+    .unwrap();
+    leave_admitted_verification(|entered| {
+        verify::execute(
+            root,
+            input,
+            || discovery.at - 59,
+            move |_| async move {
+                entered.send(()).unwrap();
+                std::future::pending().await
+            },
+        )
+    })
+    .await;
+}
+
+async fn campaign_adoption(root: &Path, goal: Uuid, posting_id: &str, current: bool) -> Adoption {
+    use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};
+    let CampaignDiscovery {
+        campaign_id,
+        operation,
+        at,
+        url,
+    } = discover_campaign(root, goal, posting_id, current).await;
+    let host = GREENHOUSE_HOST;
+    let title = "Synthetic warehouse role";
     let verified = verify::execute(
         root,
         serde_json::from_value(json!({
@@ -514,6 +576,23 @@ pub(crate) async fn prepare_panta_verification_for_posting(
     .await;
     let verification = Uuid::new_v4();
     json!({"version":1,"requestId":verification,"goalId":goal,"operationId":operation,"reviewDigest":official["reviewDigest"]})
+}
+
+pub(crate) async fn leave_panta_verification_pending(root: &Path, read: &Value) {
+    let input = read.to_string();
+    leave_admitted_verification(|entered| {
+        execute_with_reader(
+            root,
+            Command::ReadPantaOfficial,
+            input.as_bytes(),
+            |_| async { panic!("unexpected discovery") },
+            move |_| async move {
+                entered.send(()).unwrap();
+                std::future::pending().await
+            },
+        )
+    })
+    .await;
 }
 
 pub(crate) async fn persist_panta_verification(

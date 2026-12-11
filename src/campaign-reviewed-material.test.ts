@@ -112,8 +112,13 @@ describe('reviewed campaign material', () => {
     const outside = document.body.appendChild(document.createElement('button'));
     outside.focus();
     resolve({ ok: true, value: draft }); await flush();
-    expect(app.root.querySelector('h1')?.textContent).toBe('Campaign CV draft');
+    expect(app.root.querySelector('h1')?.textContent).toBe('Prepare a document');
     expect(document.activeElement).toBe(outside);
+    read.mockResolvedValueOnce({ ok: true, value: draft });
+    const reopen = app.control<HTMLButtonElement>('open-cv-draft');
+    reopen.focus(); reopen.click(); await flush();
+    expect(document.activeElement).toBe(app.root.querySelector('[data-cv-focus="heading"]'));
+    expect(read).toHaveBeenLastCalledWith(draftContext, draft.binding.draftId);
     app.view.dispose();
   });
 
@@ -442,5 +447,85 @@ describe('document review history from the goal detail', () => {
     }
     expect(call.mock.calls.map(([command]) => command)).toEqual(Array(4).fill('list_campaign_materials'));
     expect(call.mock.calls[1][1]).toEqual({ input: { goalId: goal.id, before: null, operationId: operation.operationId } });
+  });
+});
+
+describe('delayed CV entry keeps later local interaction', () => {
+  async function prepare(entry: 'open' | 'takeover') {
+    const draft = draftFixture();
+    let complete!: () => void;
+    const pending = new Promise<{ ok: true; value: typeof draft }>(resolve => {
+      complete = () => resolve({ ok: true, value: draft });
+    });
+    const read = vi.fn<CvDraftService['read']>().mockImplementation((_scope, draftId) =>
+      draftId ? pending : Promise.resolve({ ok: true, value: entry === 'open' ? draft : null }));
+    const takeover = vi.fn<CvDraftService['takeover']>(() => pending);
+    const app = setup(draftContext, { cvDrafts: { ...draftService(read), takeover } });
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: draft.review.draft.facts });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [draft.review], nextBefore: null } });
+    vi.mocked(app.service.present).mockResolvedValue({ outcome: 'available', value: draft.review });
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    app.control<HTMLButtonElement>(`open-${draft.root.operationId}`).click(); await flush();
+    return { app, draft, read, takeover, complete, initiator: app.control<HTMLButtonElement>(entry === 'open' ? 'open-cv-draft' : 'take-over-cv') };
+  }
+
+  it.each(['open', 'takeover'] as const)('keeps a later text range when the delayed %s settles', async entry => {
+    const { app, draft, read, complete, initiator } = await prepare(entry);
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      initiator.click();
+      const paragraph = [...app.root.querySelectorAll('p')].find(p => p.textContent?.includes('Check the wording and sources'))!;
+      expect(paragraph.isConnected).toBe(true);
+      paragraph.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      const selected = document.createRange(); selected.selectNodeContents(paragraph);
+      const range = document.getSelection()!;
+      range.removeAllRanges(); range.addRange(selected);
+      paragraph.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+      const text = range.toString();
+      expect(text).toContain('Check the wording');
+      complete(); await flush();
+      expect([app.root.querySelector('h1')?.textContent, paragraph.isConnected, range.toString()]).toEqual(['Prepare a document', true, text]);
+      const open = app.control<HTMLButtonElement>('open-cv-draft');
+      open.focus(); open.click(); await flush();
+      expect(document.activeElement).toBe(app.root.querySelector('[data-cv-focus="heading"]'));
+      expect(read).toHaveBeenLastCalledWith(draftContext, draft.binding.draftId);
+    } finally { hasFocus.mockRestore(); app.view.dispose(); }
+  });
+
+  it.each(['open', 'takeover'] as const)('keeps the existing panel when a shell control gains focus during %s', async entry => {
+    const { app, draft, read, complete, initiator } = await prepare(entry);
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      initiator.focus(); initiator.click();
+      const shell = document.createElement('button'); shell.textContent = 'Shell Settings'; document.body.append(shell); shell.focus();
+      expect(document.activeElement).toBe(shell);
+      complete(); await flush();
+      expect(document.activeElement).toBe(shell);
+      expect(app.root.querySelector('h1')?.textContent).toBe('Prepare a document');
+      const open = app.control<HTMLButtonElement>('open-cv-draft');
+      open.focus(); open.click(); await flush();
+      expect(document.activeElement).toBe(app.root.querySelector('[data-cv-focus="heading"]'));
+      expect(read).toHaveBeenLastCalledWith(draftContext, draft.binding.draftId);
+    } finally { hasFocus.mockRestore(); app.view.dispose(); }
+  });
+
+  it('holds the focused generic Save after its exact review becomes owned by the delayed CV takeover', async () => {
+    const { app, draft, complete, initiator } = await prepare('takeover');
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      vi.mocked(app.service.save).mockResolvedValue({ outcome: 'draft_owned' });
+      initiator.focus(); initiator.click();
+      const oldSave = app.control<HTMLButtonElement>('save'); oldSave.focus();
+      complete(); await flush();
+      expect(app.control<HTMLButtonElement>('save')).toBe(oldSave);
+      expect(document.activeElement).toBe(oldSave);
+      expect(app.control<HTMLButtonElement>('open-cv-draft')?.getAttribute('aria-disabled')).not.toBe('true');
+      expect(oldSave.getAttribute('aria-disabled')).toBe('true');
+      oldSave.click(); await flush();
+      oldSave.removeAttribute('aria-disabled');
+      oldSave.click(); await flush();
+      expect(app.service.save).not.toHaveBeenCalled();
+      expect(app.root.textContent).toContain(draft.root.operationId);
+    } finally { hasFocus.mockRestore(); app.view.dispose(); }
   });
 });

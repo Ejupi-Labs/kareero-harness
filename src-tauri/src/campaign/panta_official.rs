@@ -244,26 +244,37 @@ fn verification_id(raw: &str) -> Option<Uuid> {
         .filter(|id| id.get_version_num() == 4 && id.to_string() == raw)
 }
 
-fn frozen_read_bindings(tx: &Transaction<'_>, goal_id: Uuid) -> Result<Vec<FrozenReadBinding>> {
+fn frozen_read_bindings(
+    tx: &Transaction<'_>,
+    goal_id: Uuid,
+    same_goal: bool,
+) -> Result<Vec<FrozenReadBinding>> {
     let mut statement = tx
         .prepare(
-            "SELECT id FROM requests
-         WHERE json_extract(CASE WHEN json_valid(receipt) THEN receipt END,'$.kind')=?1
-           AND json_extract(CASE WHEN json_valid(receipt) THEN receipt END,'$.goalId')=?2",
+            "WITH intake(id, value) AS (
+                SELECT id, CASE WHEN json_valid(receipt) THEN receipt END FROM requests
+            )
+            SELECT id, json_extract(value,'$.goalId') FROM intake
+            WHERE json_extract(value,'$.kind')=?1
+              AND json_type(value,'$.goalId')='text'
+              AND (json_extract(value,'$.goalId')=?2) IS ?3",
         )
         .map_err(database_error)?;
     let operations = statement
-        .query_map(params![panta_intake::INTAKE, goal_id.to_string()], |row| {
-            row.get::<_, String>(0)
-        })
+        .query_map(
+            params![panta_intake::INTAKE, goal_id.to_string(), same_goal],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
         .map_err(database_error)?;
     let mut bindings = Vec::new();
     for operation in operations {
-        let operation = operation.map_err(database_error)?;
-        let Some(id) = verification_id(&operation) else {
+        let (operation, intake_goal) = operation.map_err(database_error)?;
+        let (Some(id), Some(intake_goal)) =
+            (verification_id(&operation), verification_id(&intake_goal))
+        else {
             continue;
         };
-        let Ok(intake) = panta_intake::load(tx, goal_id, id) else {
+        let Ok(intake) = panta_intake::load(tx, intake_goal, id) else {
             continue;
         };
         let Ok(target) = target(&intake) else {
@@ -310,19 +321,10 @@ pub(super) fn require_current_for_draft(
     context_id: Uuid,
     current: &OfficialObservation,
 ) -> Result<()> {
-    let bindings = frozen_read_bindings(tx, goal_id)?;
+    let bindings = frozen_read_bindings(tx, goal_id, true)?;
+    let mut foreign_bindings = None;
     let mut statement = tx
-        .prepare(
-            "SELECT id,digest,receipt FROM requests
-         WHERE id<>?1 AND (
-           NOT json_valid(receipt)
-           OR json_extract(CASE WHEN json_valid(receipt) THEN receipt END,'$.status')='verified'
-           OR json_type(CASE WHEN json_valid(receipt) THEN receipt END,'$.observation')<>'null'
-           OR json_type(CASE WHEN json_valid(receipt) THEN receipt END,'$.applicationUrl')<>'null'
-           OR json_type(CASE WHEN json_valid(receipt) THEN receipt END,'$.genericSummary')<>'null'
-           OR json_type(CASE WHEN json_valid(receipt) THEN receipt END,'$.genericChannels')<>'null'
-         )",
-        )
+        .prepare("SELECT id,digest,receipt FROM requests WHERE id<>?1")
         .map_err(database_error)?;
     let mut candidates = statement
         .query([current.verification_id.to_string()])
@@ -366,17 +368,36 @@ pub(super) fn require_current_for_draft(
             }
         }
         let Some(binding) = matched else {
-            if material {
-                return Err(Error::StoreUnavailable);
+            if !material {
+                continue;
             }
-            continue;
+            // Consult other goals only to prove disjointness. Their mutable proof
+            // never contributes eligibility or publication evidence to this goal.
+            if foreign_bindings.is_none() {
+                foreign_bindings = Some(frozen_read_bindings(tx, goal_id, false)?);
+            }
+            let mut disjoint = false;
+            for foreign in foreign_bindings.as_deref().unwrap_or_default() {
+                if foreign.request_digest(id)? == expected_digest {
+                    disjoint = true;
+                    break;
+                }
+            }
+            if disjoint {
+                continue;
+            }
+            return Err(Error::StoreUnavailable);
         };
         if !binding.concerns(context_id, current) {
             continue;
         }
         let receipt =
             load_from_intake(tx, &binding.intake, id).map_err(|_| Error::StoreUnavailable)?;
-        let changed = observation(&receipt).ok_or(Error::StoreUnavailable)?;
+        // Exact incomplete and unsuccessful receipts are validated before
+        // allowing the absence of an observation.
+        let Some(changed) = observation(&receipt) else {
+            continue;
+        };
         if changed.identity != current.identity || changed.conflicts_for_same_response(current) {
             return Err(Error::StoreUnavailable);
         }

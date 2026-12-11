@@ -105,6 +105,8 @@ export function createCampaignReviewedMaterial(options: Options) {
   let draftEditor: ReturnType<typeof mountCampaignCvDraft> | null = null;
   let draftReadUnavailable = false, draftBusy = false, draftTicket = 0, viewIntent = 0;
   const draftReviewIsValid = (value: MaterialReview) => validReview(value, context, null);
+  const draftOwnsReview = (item: MaterialReview) => !!savedDraft &&
+    (exactOperation(item.operation, savedDraft.root) || exactOperation(item.operation, savedDraft.head.operation));
   const say = (value: string) => { message = value; if (host && !disposed && !draftEditor) options.announce?.(value); };
   const request = (): MaterialRequest => ({ ...structuredClone(context), kind, language, facts: facts.filter(f => selected.has(f.id)).map(f => ({ id: f.id, revision: f.revision, wording: selected.get(f.id)!.wording })), narrative: structuredClone(narrative) });
   const ready = () => sourcesAvailable && !loading && !busy && !checking && !pending && !awaitingReview && validLanguage(language) && (selected.size > 0 || !!narrative) && (!narrative || (text(narrative.excerpt, 2400) && narrativePage.includes(narrative.excerpt))) && [...selected].every(([id, choice]) => { const fact = facts.find(f => f.id === id); return !!fact && fact.revision === choice.revision && choice.wording === fact.contribution && text(choice.wording, 2000); });
@@ -137,6 +139,9 @@ export function createCampaignReviewedMaterial(options: Options) {
     setDisabled(entry.querySelector('[data-material-focus="read-cv-draft"]'), draftBusy);
     setDisabled(root.querySelector('[data-material-focus="take-over-cv"]'),
       !!savedDraft || draftBusy || loading || busy || checking);
+    if (review && draftOwnsReview(review)) {
+      setDisabled(root.querySelector('[data-material-focus="save"]'), true);
+    }
   }
 
   function render(focus?: string, force = false) {
@@ -179,8 +184,8 @@ export function createCampaignReviewedMaterial(options: Options) {
       appendMaterialText(area, review, narratives);
       const note = doc.createElement('p'); note.textContent = 'Check the wording and sources. This text review does not preview the Word document layout.'; area.append(note);
       if (review.state === 'save_pending' && !passiveReview) { pending = review; const note = doc.createElement('p'); note.textContent = 'This save remains unconfirmed. Check the same save.'; area.append(note); }
-      const currentDraftReview = savedDraft && (exactOperation(review.operation, savedDraft.root) || exactOperation(review.operation, savedDraft.head.operation));
-      if (reviewMembership === 'member' && review.state === 'reviewed') {
+      const currentDraftReview = draftOwnsReview(review);
+      if ((reviewMembership === 'member' || currentDraftReview) && review.state === 'reviewed') {
         const detail = doc.createElement('p');
         detail.textContent = 'This is a retained CV revision. Open the saved CV draft to save its current file.';
         area.append(detail);
@@ -191,8 +196,10 @@ export function createCampaignReviewedMaterial(options: Options) {
       if (options.cvDrafts && review.draft.request.kind === 'cv' && !savedDraft && !passiveReview && reviewMembership === 'nonmember') {
         area.append(button('Take over editing', 'take-over-cv', () => void openDraft(review!), draftBusy || loading || busy || checking));
       }
-      if (review.state === 'reviewed' && !passiveReview && !currentDraftReview && reviewMembership === 'nonmember') area.append(button('Save this document', 'save', () => void save(), loading || busy || !!pending));
-      else if (review.document) { const version = doc.createElement('p'); version.textContent = `Saved version: ${review.document.fileVersionId}`; area.append(version); }
+      if (review.state === 'reviewed' && !passiveReview && !currentDraftReview && reviewMembership === 'nonmember') {
+        const operation = review.operation;
+        area.append(button('Save this document', 'save', () => void save(operation), loading || busy || !!pending));
+      } else if (review.document) { const version = doc.createElement('p'); version.textContent = `Saved version: ${review.document.fileVersionId}`; area.append(version); }
       section.append(area);
     }
     const history = doc.createElement('section'), hh = doc.createElement('h2'); hh.textContent = 'Saved drafts and documents'; hh.tabIndex = -1; hh.dataset.materialFocus = 'history-heading'; history.append(hh);
@@ -226,18 +233,24 @@ export function createCampaignReviewedMaterial(options: Options) {
     const ticket = ++draftTicket, existing = savedDraft, requestedView = viewIntent;
     const doc = root.ownerDocument;
     const action = selectedReview ? 'take-over-cv' : 'open-cv-draft';
-    const panelFocus = () => doc.hasFocus() && doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement)
-      ? doc.activeElement.dataset.materialFocus : undefined;
-    const initialFocus = panelFocus();
+    const selectedRange = () => {
+      const selection = doc.getSelection();
+      if (!selection || selection.isCollapsed || !selection.rangeCount ||
+          !selection.getRangeAt(0).intersectsNode(root)) return null;
+      return [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const;
+    };
+    const initialFocus = doc.activeElement;
+    const initialRange = selectedRange();
     draftBusy = true; draftEntry(root);
     const result = selectedReview ? await drafts.takeover(context, selectedReview.operation)
       : await drafts.read(context, existing?.binding.draftId);
     if (disposed || ticket !== draftTicket || host !== root || !root.isConnected) return;
     draftBusy = false;
-    const currentFocus = panelFocus();
-    const ownsView = doc.hasFocus() && requestedView === viewIntent &&
-      (!selectedReview || review !== null && exactOperation(review.operation, selectedReview.operation)) &&
-      (currentFocus === undefined || currentFocus === initialFocus);
+    const currentRange = selectedRange();
+    const laterSelection = currentRange?.some((part, index) => part !== initialRange?.[index]);
+    const ownsView = doc.hasFocus() && doc.activeElement === initialFocus && !laterSelection &&
+      requestedView === viewIntent &&
+      (!selectedReview || review !== null && exactOperation(review.operation, selectedReview.operation));
     if (!result.ok || !result.value || !validDraftView(result.value, context, draftReviewIsValid, existing?.binding) ||
         (selectedReview && !exactOperation(result.value.root, selectedReview.operation))) {
       if (ownsView) {
@@ -251,7 +264,8 @@ export function createCampaignReviewedMaterial(options: Options) {
       draftEntry(root);
       return;
     }
-    const ownsFocus = initialFocus === action && currentFocus === action;
+    const ownsFocus = initialFocus instanceof HTMLElement && root.contains(initialFocus) &&
+      initialFocus.dataset.materialFocus === action;
     savedDraft = result.value;
     draftEditor = mountCampaignCvDraft(root, {
       initial: savedDraft, focusOnMount: ownsFocus, service: drafts, makeId: options.makeId ?? newGoalId,
@@ -372,8 +386,9 @@ export function createCampaignReviewedMaterial(options: Options) {
     }
   }
 
-  async function save() {
-    if (passiveReview || !review || reviewMembership !== 'nonmember' || review.state !== 'reviewed' || loading || busy || pending) return;
+  async function save(operation: MaterialOperation) {
+    if (!review || !exactOperation(review.operation, operation) || draftOwnsReview(review) ||
+        passiveReview || reviewMembership !== 'nonmember' || review.state !== 'reviewed' || loading || busy || pending) return;
     const item = structuredClone(review), ticket = ++epoch;
     pending = item; busy = true; say('Saving the document…'); render();
     const timer = setTimeout(() => {

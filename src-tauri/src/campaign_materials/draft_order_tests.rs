@@ -1392,6 +1392,8 @@ fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_dra
             "missing-status-with-array-posting",
             "mirrored-url-targets-different-posting",
             "missing-source-and-both-posting-identities",
+            "missing-state-and-all-publication-output",
+            "unknown-state-and-all-publication-output",
             "completed-observation-in-claimed-attempt",
             "completed-observation-in-unavailable-attempt",
             "same-id-from-another-attempt",
@@ -1525,6 +1527,16 @@ fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_dra
                             row["posting"]["apiUrl"] = wrong.into();
                             row["observation"]["apiUrl"] = wrong.into();
                         }
+                        "missing-state-and-all-publication-output"
+                        | "unknown-state-and-all-publication-output" => {
+                            let fields = row.as_object_mut().unwrap();
+                            for key in ["state", "posting", "observation"] {
+                                fields.remove(key);
+                            }
+                            if case.starts_with("unknown-") {
+                                row["state"] = "unrecognized".into();
+                            }
+                        }
                         "missing-source-and-both-posting-identities" => {
                             row.as_object_mut().unwrap().remove("sourceUrl");
                             row.as_object_mut().unwrap().remove("posting");
@@ -1586,6 +1598,8 @@ fn matching_panta_candidates_require_consistent_posting_recency_and_frozen_intak
             "pending-with-application-url",
             "pending-with-generic-summary",
             "pending-with-generic-channels",
+            "missing-status-and-all-publication-output",
+            "unknown-status-and-all-publication-output",
             "missing-time",
             "missing-digest",
         ] {
@@ -1752,6 +1766,22 @@ fn matching_panta_candidates_require_consistent_posting_recency_and_frozen_intak
                             _ => unreachable!(),
                         }
                     }
+                    "missing-status-and-all-publication-output"
+                    | "unknown-status-and-all-publication-output" => {
+                        let fields = row.as_object_mut().unwrap();
+                        for key in [
+                            "status",
+                            "observation",
+                            "applicationUrl",
+                            "genericSummary",
+                            "genericChannels",
+                        ] {
+                            fields.remove(key);
+                        }
+                        if case.starts_with("unknown-") {
+                            row["status"] = "unrecognized".into();
+                        }
+                    }
                     "bad-official-operation" => row["operationId"] = 42.into(),
                     "missing-time" => {
                         row["observation"]
@@ -1820,40 +1850,30 @@ fn equivalent_verified_and_unfinished_publications_leave_draft_current() {
                         layout["kind"] = "plain".into();
                     });
                     draft_order_fixture::alias_newest_campaign_publication(root, campaign);
-                    draft_order_fixture::retain_newer_observation(root, campaign, false);
-                    draft_order_fixture::edit_newest_campaign_publication(root, campaign, |row| {
-                        row["state"] = "pending".into();
-                        row["observation"] = serde_json::Value::Null;
-                        row["posting"] = serde_json::Value::Null;
-                    });
+                    draft_order_fixture::leave_campaign_verification_pending(root, goal, "42")
+                        .await;
                 }
                 Scope::Panta { context, .. } => {
-                    for equivalence in [true, false] {
-                        let next =
-                            draft_order_fixture::prepare_panta_verification(root, goal, context)
-                                .await;
-                        let saved = draft_order_fixture::persist_panta_verification_with_content(
-                            root,
-                            &next,
-                            &publication.response_sha256,
-                            content,
-                        )
-                        .await
-                        .unwrap();
-                        assert_eq!(saved["status"], "verified");
-                        draft_order_fixture::edit_panta_request(root, &next["requestId"], |row| {
-                            if equivalence {
-                                row["observation"]["observedAt"] = publication.observed_at.into();
-                                let layout =
-                                    &mut row["observation"]["applicationEmail"]["cvLayout"];
-                                assert_eq!(layout["kind"], "active_plain");
-                                layout["kind"] = "plain".into();
-                            } else {
-                                row["status"] = "pending".into();
-                                row["observation"] = serde_json::Value::Null;
-                            }
-                        });
-                    }
+                    let next =
+                        draft_order_fixture::prepare_panta_verification(root, goal, context).await;
+                    let saved = draft_order_fixture::persist_panta_verification_with_content(
+                        root,
+                        &next,
+                        &publication.response_sha256,
+                        content,
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(saved["status"], "verified");
+                    draft_order_fixture::edit_panta_request(root, &next["requestId"], |row| {
+                        row["observation"]["observedAt"] = publication.observed_at.into();
+                        let layout = &mut row["observation"]["applicationEmail"]["cvLayout"];
+                        assert_eq!(layout["kind"], "active_plain");
+                        layout["kind"] = "plain".into();
+                    });
+                    let reserved =
+                        draft_order_fixture::prepare_panta_verification(root, goal, context).await;
+                    draft_order_fixture::leave_panta_verification_pending(root, &reserved).await;
                 }
             }
             for pending in [&unchanged, &changed] {
@@ -1878,58 +1898,117 @@ fn equivalent_verified_and_unfinished_publications_leave_draft_current() {
 }
 
 #[test]
-fn independently_verified_foreign_panta_context_and_campaign_posting_leave_draft_current() {
+fn foreign_campaign_producer_overrides_damaged_current_posting_mirror() {
+    tauri::async_runtime::block_on(assert_damaged_foreign_publication_is_disjoint(
+        "campaign posting",
+    ));
+}
+
+#[test]
+fn foreign_panta_producer_overrides_damaged_current_context_or_goal_mirror() {
     tauri::async_runtime::block_on(async {
-        for panta in [false, true] {
-            let directory = tempfile::tempdir().unwrap();
-            let root = directory.path();
-            let goal = goal(root);
-            let adoption = if panta {
-                draft_order_fixture::retained_panta(root, goal).await
-            } else {
-                draft_order_fixture::current_campaign(root, goal, "42").await
-            };
-            let reviews = Reviews::default();
-            let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
-            let pending = stage(root, request(&view, view.head.order.clone())).unwrap();
-            if panta {
-                let other =
-                    draft_order_fixture::new_panta_context(root, goal, campaign::now() + 600).await;
-                let next = draft_order_fixture::prepare_panta_verification(root, goal, other).await;
-                assert_eq!(
-                    draft_order_fixture::persist_panta_verification(root, &next, &"b".repeat(64))
-                        .await
-                        .unwrap()["status"],
-                    "verified"
-                );
-                draft_order_fixture::edit_panta_request(root, &next["requestId"], |row| {
-                    let receipt = row.as_object_mut().unwrap();
-                    for key in [
-                        "kind",
-                        "operationId",
-                        "verificationId",
-                        "scope",
-                        "authority",
-                        "tenant",
-                        "postingId",
-                    ] {
-                        receipt.remove(key);
-                    }
-                    row["observation"] = serde_json::json!([]);
-                });
-            } else {
-                draft_order_fixture::current_campaign(root, goal, "43").await;
-            }
-            assert!(matches!(
-                observe(root, &pending, None).advisory.unwrap().evidence,
-                SourceEligibility::Current
-            ));
-            assert!(matches!(
-                settle(root, &pending).unwrap().outcome,
-                SaveOutcome::Unchanged { .. }
-            ));
+        for case in ["Panta context", "Panta goal"] {
+            assert_damaged_foreign_publication_is_disjoint(case).await;
         }
     });
+}
+
+async fn assert_damaged_foreign_publication_is_disjoint(case: &str) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let goal_id = goal(root);
+    let adoption = if case == "campaign posting" {
+        draft_order_fixture::current_campaign(root, goal_id, "42").await
+    } else {
+        draft_order_fixture::retained_panta(root, goal_id).await
+    };
+    let reviews = Reviews::default();
+    let initial = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+    let original_file = export(&initial);
+    present_file(&reviews, root, original_file.clone()).unwrap();
+    save_file(&reviews, root, original_file.clone()).unwrap();
+    let original_receipt = encode(&check_file(root, original_file.clone()).unwrap()).unwrap();
+    let advance = stage(
+        root,
+        request(&initial, initial.head.order.iter().rev().cloned().collect()),
+    )
+    .unwrap();
+    settle(root, &advance).unwrap();
+    let view = reopen(root, &initial);
+    let unchanged = stage(root, request(&view, view.head.order.clone())).unwrap();
+    let append = stage(
+        root,
+        request(&view, view.head.order.iter().rev().cloned().collect()),
+    )
+    .unwrap();
+    let input = export(&view);
+    present_file(&reviews, root, input.clone()).unwrap();
+
+    if case == "campaign posting" {
+        let foreign = draft_order_fixture::current_campaign(root, goal_id, "43").await;
+        let Scope::Campaign(foreign) = foreign.scope else {
+            unreachable!()
+        };
+        draft_order_fixture::edit_newest_campaign_publication(root, foreign, |row| {
+            row["observation"]["identity"]["postingId"] = "42".into();
+        });
+    } else {
+        let foreign_goal = if case == "Panta goal" {
+            goal(root)
+        } else {
+            goal_id
+        };
+        let other =
+            draft_order_fixture::new_panta_context(root, foreign_goal, campaign::now() + 600).await;
+        let next = draft_order_fixture::prepare_panta_verification(root, foreign_goal, other).await;
+        assert_eq!(
+            draft_order_fixture::persist_panta_verification(root, &next, &"b".repeat(64))
+                .await
+                .unwrap()["status"],
+            "verified"
+        );
+        draft_order_fixture::edit_panta_request(root, &next["requestId"], |row| {
+            if case == "Panta goal" {
+                row["goalId"] = goal_id.to_string().into();
+            } else {
+                let receipt = row.as_object_mut().unwrap();
+                for key in [
+                    "kind",
+                    "operationId",
+                    "verificationId",
+                    "scope",
+                    "authority",
+                    "tenant",
+                    "postingId",
+                ] {
+                    receipt.remove(key);
+                }
+            }
+            row["observation"] = serde_json::json!([]);
+        });
+    }
+    eprintln!("checking disjoint producer with damaged output: {case}");
+    assert!(check_file(root, input.clone()).unwrap().document.is_none());
+    assert_eq!(
+        encode(&check_file(root, original_file).unwrap()).unwrap(),
+        original_receipt
+    );
+    for order in [&unchanged, &append] {
+        assert!(matches!(
+            observe(root, order, None).advisory.unwrap().evidence,
+            SourceEligibility::Current
+        ));
+    }
+    assert!(matches!(
+        settle(root, &unchanged).unwrap().outcome,
+        SaveOutcome::Unchanged { .. }
+    ));
+    save_file(&reviews, root, input.clone()).unwrap();
+    assert!(check_file(root, input).unwrap().document.is_some());
+    assert!(matches!(
+        settle(root, &append).unwrap().outcome,
+        SaveOutcome::Committed { .. }
+    ));
 }
 
 #[test]

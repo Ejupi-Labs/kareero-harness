@@ -442,9 +442,8 @@ fn load_matching_observation(
     if authority == "greenhouse" && !greenhouse_target_matches(posting, &receipt.source_url) {
         return Err(Error::StoreUnavailable);
     }
-    // Keep attempted rows until the exact attempt, retained source and producer
-    // approval have been considered. Receipt source and posting mirrors are
-    // independent signals of damage, never the only way to locate a candidate.
+    // Resolve the retained producer before examining status or publication
+    // output. A damaged receipt may no longer advertise that it completed.
     let mut statement = tx
         .prepare(
             "SELECT attempts.campaign, attempts.id, attempts.revision, attempts.status,
@@ -452,11 +451,7 @@ fn load_matching_observation(
          FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign,
               json_each(attempts.evidence,'$.postings') AS receipts
          WHERE receipts.type='object'
-           AND (attempts.id IS NOT ?1 OR json_extract(receipts.value,'$.id') IS NOT ?2)
-           AND (json_extract(receipts.value,'$.state')='verified'
-             OR json_type(receipts.value,'$.posting')<>'null'
-             OR json_type(receipts.value,'$.observation')<>'null'
-             OR json_type(receipts.value,'$.officialApi.applyUrl')<>'null')",
+           AND (attempts.id IS NOT ?1 OR json_extract(receipts.value,'$.id') IS NOT ?2)",
         )
         .map_err(database_error)?;
     let mut candidates = statement
@@ -486,27 +481,21 @@ fn load_matching_observation(
                 && embedded["identity"]["tenant"] == posting.tenant
                 && embedded["identity"]["postingId"] == posting.posting_id);
 
+        let source_signal = [&candidate["sourceUrl"], &embedded["sourceUrl"]]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .any(|source| source_names_publication(source, authority, posting));
         let mut direct_source = None;
-        let mut source_signal = false;
         let mut generic = false;
-        if let Some(leads) = evidence["leads"].as_array() {
+        if let (Some(leads), Some(approval)) = (evidence["leads"].as_array(), approval) {
             for source in leads.iter().filter_map(|lead| lead["sourceUrl"].as_str()) {
-                let names_target = source_names_publication(source, authority, posting);
-                source_signal |= names_target
-                    && (candidate["sourceUrl"] == source || embedded["sourceUrl"] == source);
-                if let Some(approval) = approval {
-                    if authority == "greenhouse"
-                        && names_target
-                        && greenhouse_approval_matches(source, approval)?
-                    {
-                        direct_source = Some(source);
-                    }
-                    if names_target
-                        && let Ok(url) = reqwest::Url::parse(source)
-                        && let Some(host) = url.host_str()
-                    {
-                        generic |= approval == digest(&("job_posting", source, host))?;
-                    }
+                if greenhouse_approval_matches(source, approval)? {
+                    direct_source = Some(source);
+                }
+                if let Ok(url) = reqwest::Url::parse(source)
+                    && let Some(host) = url.host_str()
+                {
+                    generic |= approval == digest(&("job_posting", source, host))?;
                 }
             }
         }
@@ -519,18 +508,19 @@ fn load_matching_observation(
                 verification_id: Uuid::nil(),
             })
         };
-        let api_source = if authority != "greenhouse" {
-            approval
-                .zip(attempt_reference())
-                .and_then(|(approval, reference)| {
-                    official_api::producer_source(&evidence, reference, revision, approval)
-                })
-                .filter(|source| source_names_publication(source, authority, posting))
-        } else {
-            None
-        };
+        let api_source = approval
+            .zip(attempt_reference())
+            .and_then(|(approval, reference)| {
+                official_api::producer_source(&evidence, reference, revision, approval)
+            });
         let producer_source = direct_source.or(api_source);
-        if producer_source.is_none() && !mirrored && (!source_signal || generic) {
+        if generic
+            || producer_source
+                .is_some_and(|source| !source_names_publication(source, authority, posting))
+        {
+            continue;
+        }
+        if producer_source.is_none() && !mirrored && !source_signal {
             continue;
         }
         let attempt_state: String = row.get(3).map_err(database_error)?;
@@ -545,7 +535,6 @@ fn load_matching_observation(
         let competing = rows.next().ok_or(Error::StoreUnavailable)?;
         if id == binding.verification_id
             || rows.next().is_some()
-            || competing.state != State::Verified
             || evidence.prior_response_rejection().is_some()
             || !evidence
                 .leads
@@ -585,6 +574,16 @@ fn load_matching_observation(
                 None,
             )
             .map_err(|_| Error::StoreUnavailable)?;
+        }
+        if competing.state != State::Verified {
+            if producer_source.is_some()
+                && competing.posting.is_none()
+                && competing.observation.is_none()
+                && competing.generic_channels.is_none()
+            {
+                continue;
+            }
+            return Err(Error::StoreUnavailable);
         }
         let changed_posting = competing.posting.as_ref().ok_or(Error::StoreUnavailable)?;
         let changed = competing

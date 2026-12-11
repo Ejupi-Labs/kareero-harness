@@ -121,7 +121,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     const listed = rows.get(id);
     if (!found || !validHistoricalMaterial(found, goalId) || found.operation.operationId !== id
         || (row && reviewBinding(found) !== reviewBinding(row))
-        || (trigger.dataset.reviewBinding && listed && reviewBinding(listed) !== trigger.dataset.reviewBinding)) {
+        || (listed && reviewBinding(found) !== reviewBinding(listed))) {
       reviewMessage.textContent = 'This recorded review could not be confirmed.';
       return;
     }
@@ -188,6 +188,9 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       let recorded = save, checking = false;
       const check = button('Check this save', () => {
         if (checking || !active(expected)) return;
+        reviewRead++;
+        requestedLookup = undefined;
+        reviewMessage.textContent = '';
         checking = true; check.setAttribute('aria-disabled', 'true');
         checkMessage.textContent = 'Checking the retained save…';
         void drafts.check({ binding: save.request.binding, requestId: save.request.requestId, history: anchor }).then(reply => {
