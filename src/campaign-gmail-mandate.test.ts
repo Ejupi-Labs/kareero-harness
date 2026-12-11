@@ -256,34 +256,68 @@ const laterOriginal = { ...sameName, fileVersionId: '12345678-0000-4000-8000-000
   byteLength: Buffer.byteLength(originalBytes), contentDigest: hash(originalBytes) };
 const generated = { ...cv, fileVersionId: 'generated-document', origin: 'generated', gmailOriginalEligible: false };
 const tooLarge = { ...cv, fileVersionId: 'too-large', byteLength: 11 * 1024 * 1024, gmailOriginalEligible: false };
+const oldestOriginal = { ...sameName, fileVersionId: '12345678-0000-4000-8000-000000000003' };
+const savedCampaign = { ...approved, campaignId: '12345678-0000-4000-8000-000000000012' };
 const tuple = ({ fileVersionId, filename, contentDigest }: typeof cv) => ({ fileVersionId, filename, contentDigest });
 
-function mountOriginalPicker(initial = [sameName], later = [laterOriginal], initiallyUnavailable = false, firstHasMore = true) {
+function deferred() {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  return { pending, release };
+}
+
+function mountOriginalPicker(initial = [sameName], later = [laterOriginal], initiallyUnavailable = false, firstHasMore = true,
+  configuration: { thirdPage?: boolean; savedStatusPending?: Promise<void>; failList?: boolean; emptyApprovals?: boolean } = {}) {
   const host = document.body.appendChild(document.createElement('main'));
-  const saved = { id: 'saved-approval', revision: 1, status: 'paused', used: 0, nextAt: 1900000000, attempts: [],
-    review: { id: 'saved-review', class: approved, confirmedFacts: [], accountLabel: account.label, documentBytes: cv.byteLength,
-      documentOrigin: 'provided', draft: { campaignId: approved.campaignId, campaignRevision: approved.revision,
+  const saved = { id: 'saved-approval', revision: 1, status: 'paused', used: 1, nextAt: 1900000000,
+    attempts: [{ attemptId: 'previous-attempt', status: 'uncertain', claimedAt: 1800000000,
+      snapshot: { title: 'Earlier vacancy', officialIdentity: { authority: 'greenhouse', tenant: 'earlier-board', postingId: 'earlier-posting' },
+        recipient: 'saved@example.invalid', document: tuple(cv) }, documentBytes: cv.byteLength, documentOrigin: 'provided' }],
+    review: { id: 'saved-review', class: savedCampaign, confirmedFacts: [], accountLabel: account.label, documentBytes: cv.byteLength,
+      documentOrigin: 'provided', draft: { campaignId: savedCampaign.campaignId, campaignRevision: savedCampaign.revision,
         tenant: 'earlier-board', mailbox: 'saved@example.invalid', subject: 'Application', body: 'Synthetic message',
         document: tuple(cv), intervalMinutes: 15, maxAttempts: 2, expiresAt: 2000000000 } } };
   let failFirst = initiallyUnavailable, failLater = false, refuseVerification = false, bytes = originalBytes, wrongReview = false;
+  let failList = configuration.failList ?? false, failTail = false;
+  let campaigns = [approved], accountChoices = [account];
   let verificationReply: Promise<void> | undefined;
+  let listReply: Promise<void> | undefined;
+  let tailReply: Promise<void> | undefined;
   let requestCount = 0;
   const reads: unknown[] = [];
+  const pageCalls: Array<string | null> = [];
   const call = vi.fn<Invoke>(async (name, args) => {
     const input = args?.input as Record<string, unknown>;
     if (name === 'list_career_documents') {
+      pageCalls.push(input.before as string | null);
+      if (input.before === 'tail-cursor') {
+        await tailReply;
+        if (failTail) throw Error('Unavailable tail page');
+        const page = { documents: [oldestOriginal], nextBefore: null };
+        reads.push(page);
+        return page;
+      }
       if (input.before ? failLater : failFirst) throw Error('Unavailable page');
-      const page = input.before ? { documents: later, nextBefore: null }
+      const page = input.before ? { documents: later, nextBefore: configuration.thirdPage ? 'tail-cursor' : null }
         : { documents: initial, nextBefore: firstHasMore ? 'raw-cursor' : null };
       reads.push(page);
       return page;
     }
-    if (name === 'list_goal_campaign_controls') return { version: 1, nextAfterCampaignId: null,
-      campaigns: [{ campaignId: approved.campaignId, revision: approved.revision, controlRevision: 0, backgroundEnabled: false,
-        paused: false, revoked: false, unsettled: false }] };
+    if (name === 'list_goal_campaign_controls') {
+      if (input.campaignId === savedCampaign.campaignId) await configuration.savedStatusPending;
+      const current = [savedCampaign, ...campaigns].find(campaign => campaign.campaignId === input.campaignId);
+      return { version: 1, nextAfterCampaignId: null, campaigns: current ? [{
+        campaignId: current.campaignId, revision: current.revision, controlRevision: 0, backgroundEnabled: false,
+        paused: false, revoked: false, unsettled: false,
+      }] : [] };
+    }
     if (name === 'manage_installed_campaign_worker' && input.action === 'status') throw 'platform_unsupported';
     if (name !== 'manage_goal_gmail_mandate') throw Error('Unexpected operation');
-    if (input.action === 'list') return { status: 'listed', campaigns: [approved], mandates: [saved] };
+    if (input.action === 'list') {
+      await listReply;
+      if (failList) throw Error('Unavailable approval list');
+      return { status: 'listed', campaigns, mandates: configuration.emptyApprovals ? [] : [saved] };
+    }
     if (input.action === 'verify_original') {
       expect(input.document).toEqual(tuple(laterOriginal));
       expect(input.byteLength).toBe(laterOriginal.byteLength);
@@ -295,21 +329,24 @@ function mountOriginalPicker(initial = [sameName], later = [laterOriginal], init
     if (input.action === 'review') {
       const draft = input.draft as Record<string, unknown>;
       expect(draft.document).toEqual(tuple(laterOriginal));
+      const current = campaigns.find(item => item.campaignId === draft.campaignId);
+      if (!current || draft.campaignRevision !== current.revision) throw { code: 'campaign_changed' };
+      if (!accountChoices.some(item => item.id === draft.accountId && item.generation === draft.accountGeneration)) throw { code: 'account_changed' };
       return { status: 'review', reviewDigest: 'synthetic-review-digest', review: {
         id: input.requestId, draft: wrongReview ? { ...draft, document: tuple(sameName) } : draft,
-        class: approved, accountLabel: account.label, documentBytes: laterOriginal.byteLength, documentOrigin: 'provided',
+        class: current, accountLabel: account.label, documentBytes: laterOriginal.byteLength, documentOrigin: 'provided',
         confirmedFacts: [], confirmUntil: 2000000000,
       } };
     }
     throw Error('Unexpected authority or submission');
   });
   const view = mountCampaignGmailMandate(host, { goal, back: vi.fn(), call, makeId: () => 'synthetic-request-' + ++requestCount,
-    readChoices: async () => ({ accounts: [account], models: [] }) });
+    readChoices: async () => ({ accounts: accountChoices, models: [] }) });
   const button = (label: string, root: ParentNode = host) =>
-    [...root.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === label && !node.hidden);
+    [...root.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === label && !node.closest('[hidden]'));
   const wait = (label: string, root?: ParentNode) => vi.waitFor(() => {
     const control = button(label, root);
-    expect(control?.disabled).toBe(false);
+    expect(control?.disabled, label).toBe(false);
     return control!;
   });
   const picker = () => [...host.querySelectorAll<HTMLSelectElement>('label select')].find(node => node.labels?.[0]?.firstChild?.textContent === 'CV original')!;
@@ -336,15 +373,33 @@ function mountOriginalPicker(initial = [sameName], later = [laterOriginal], init
   }
   const actionCalls = (action: string) => call.mock.calls.filter(([name, args]) =>
     name === 'manage_goal_gmail_mandate' && (args?.input as Record<string, unknown>).action === action);
-  const noEffects = () => {
-    expect(call.mock.calls.filter(([name, args]) => ![
-      'list_career_documents', 'list_goal_campaign_controls', 'manage_goal_gmail_mandate', 'manage_installed_campaign_worker',
-    ].includes(name) || (name.endsWith('gmail_mandate') && !['list', 'review', 'verify_original'].includes(
-      String((args?.input as Record<string, unknown>).action))))).toEqual([]);
-    expect(host.querySelector('article')?.textContent).toContain('Paused · 0 of 2 attempts used');
+  const preservedAuthority = () => {
+    const previous = host.querySelector('article');
+    expect(previous?.textContent).toContain('Paused · 1 of 2 attempts used');
+    expect(previous?.textContent).toContain('Outcome uncertain');
+    expect(previous?.textContent).toContain('Attempt ID: previous-attempt');
+    expect(previous?.textContent).toContain('saved@example.invalid');
+    const file = [...previous!.querySelectorAll('details')].find(node => node.textContent?.startsWith('Reviewed document:'));
+    for (const value of [cv.filename, cv.fileVersionId, String(cv.byteLength), cv.contentDigest, 'Imported original']) {
+      expect(file?.textContent).toContain(value);
+    }
   };
-  return { host, view, call, button, wait, picker, select, prepare, actionCalls, noEffects, reads,
+  const noEffects = () => {
+    expect(call.mock.calls.filter(([name, args]) => {
+      const { action } = args?.input as Record<string, unknown>;
+      if (name === 'list_career_documents' || name === 'list_goal_campaign_controls') return false;
+      if (name === 'manage_installed_campaign_worker') return action !== 'status';
+      return name !== 'manage_goal_gmail_mandate' || !['list', 'review', 'verify_original'].includes(String(action));
+    })).toEqual([]);
+    if (!configuration.emptyApprovals) preservedAuthority();
+  };
+  const formHost = host.querySelector('section > div')!;
+  return { host, view, call, button, wait, picker, select, prepare, actionCalls, noEffects, preservedAuthority, reads, formHost, pageCalls,
     failPage: (initial: boolean, later: boolean) => { failFirst = initial; failLater = later; },
+    failTail: (value: boolean) => { failTail = value; }, delayTail: (pending: Promise<void>) => { tailReply = pending; },
+    failList: (value: boolean) => { failList = value; }, delayList: (pending: Promise<void>) => { listReply = pending; },
+    setCampaigns: (value: typeof campaigns) => { campaigns = value; },
+    setAccounts: (value: typeof accountChoices) => { accountChoices = value; },
     refuse: (value: boolean) => { refuseVerification = value; }, setBytes: (value: string) => { bytes = value; },
     wrongReview: () => { wrongReview = true; }, delayVerification: (pending: Promise<void>) => { verificationReply = pending; } };
 }
@@ -357,6 +412,36 @@ function pressEnter(control: HTMLElement) {
 }
 
 const liveStatus = (host: HTMLElement) => [...host.querySelectorAll('[role="status"]')].map(node => node.textContent).join(' ');
+
+const approvalRoutes = [false, true].flatMap(future => [false, true].map(staged => ({ future, staged })));
+type ApprovalRoute = typeof approvalRoutes[number];
+type OriginalPicker = ReturnType<typeof mountOriginalPicker>;
+
+async function prepareLaterOriginal(view: OriginalPicker, { future, staged }: ApprovalRoute) {
+  pressEnter(await view.wait('Load more saved documents'));
+  await vi.waitFor(() => expect(document.activeElement).toBe(view.picker()));
+  view.select(laterOriginal.fileVersionId);
+  view.prepare(future);
+  const confirm = future ? 'Approve sending to new verified employers' : 'Approve automatic Gmail applications';
+  if (staged) {
+    pressEnter(await view.wait('Review approval'));
+    await view.wait(confirm);
+  }
+  return { confirm, approval: staged ? confirm : 'Review approval' };
+}
+
+function expectOriginalIdentity(view: OriginalPicker, unverified = false) {
+  for (const value of [laterOriginal.filename, laterOriginal.fileVersionId, laterOriginal.contentDigest, 'Imported original']) {
+    expect(view.formHost.textContent).toContain(value);
+  }
+  expect([...view.formHost.querySelectorAll('dd')].some(node => node.textContent === String(laterOriginal.byteLength))).toBe(true);
+  if (unverified) expect(view.formHost.textContent).toContain('Unverified');
+}
+
+function expectLoadedVersions(view: OriginalPicker, versions: Array<typeof cv>) {
+  expect([...view.picker().options].map(option => option.value)).toEqual(['', ...versions.map(item => item.fileVersionId)]);
+  expect(view.picker().value).toBe(laterOriginal.fileVersionId);
+}
 
 describe('The imported CV picker', () => {
   beforeEach(() => document.body.replaceChildren());
@@ -482,10 +567,10 @@ describe('The imported CV picker', () => {
     }
     let settle!: () => void;
     view.delayVerification(new Promise(resolve => { settle = resolve; }));
+    const beforeReturn = view.reads.length;
     pressEnter(await view.wait('Back to Gmail approvals'));
     await vi.waitFor(() => expect(view.actionCalls('verify_original')).toHaveLength(1));
     expect(view.button(staged ? confirm : 'Review approval')?.disabled).toBe(true);
-    if (result === 'changed bytes') expect(view.reads.at(-1)).toMatchObject({ documents: [sameName] });
     settle();
     if (result === 'verified') {
       await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Run settings'));
@@ -503,8 +588,13 @@ describe('The imported CV picker', () => {
       expect(view.button('Review approval')?.disabled).toBe(true);
       expect(view.host.querySelector('form')?.textContent).toContain(laterOriginal.contentDigest);
       if (result === 'changed bytes') {
-        pressEnter(await view.wait('Load more saved documents'));
-        await vi.waitFor(() => expect(view.reads.at(-1)).toMatchObject({ documents: [laterOriginal] }));
+        const readablePages = [{ documents: [sameName], nextBefore: 'raw-cursor' }, { documents: [laterOriginal], nextBefore: null }];
+        expect(view.reads.slice(beforeReturn)).toEqual(readablePages);
+        const beforeRefresh = view.reads.length;
+        pressEnter(await view.wait('Refresh'));
+        await view.wait('Retry original verification');
+        expect(view.reads.slice(beforeRefresh)).toEqual(readablePages);
+        expect(view.actionCalls('verify_original')).toHaveLength(1);
         expect(view.button('Review approval')?.disabled).toBe(true);
       }
       pressEnter(await view.wait('Retry original verification'));
@@ -556,6 +646,382 @@ describe('The imported CV picker', () => {
     expect(view.picker().value).toBe(sameName.fileVersionId);
     expect(view.host.querySelector('form')?.textContent).toContain(sameName.contentDigest);
     expect(view.host.querySelector('form')?.textContent).not.toContain(laterOriginal.contentDigest);
+    view.select(laterOriginal.fileVersionId);
+    expect(view.button('Review approval')?.disabled).toBe(true);
+    expect(view.button('Retry original verification')).toBeDefined();
+    expectOriginalIdentity(view, true);
+    expect(view.actionCalls('review')).toHaveLength(0);
+    view.noEffects();
+  });
+});
+
+describe('Ownership of the exact original on return', () => {
+  beforeEach(() => document.body.replaceChildren());
+
+  it.each([false, true].flatMap(future => [false, true].map(retrying => ({ future, retrying }))))
+  ('blocks a late Run settings entry during a page read ($future, page retry $retrying)', async ({ future, retrying }) => {
+    const status = deferred();
+    const page = deferred();
+    const view = mountOriginalPicker(undefined, undefined, false, true, { thirdPage: true, savedStatusPending: status.pending });
+    await prepareLaterOriginal(view, { future, staged: false });
+    if (retrying) {
+      view.failTail(true);
+      pressEnter(await view.wait('Load more saved documents'));
+      await view.wait('Retry loading saved documents');
+      view.failTail(false);
+    }
+    view.delayTail(page.pending);
+    pressEnter(await view.wait(retrying ? 'Retry loading saved documents' : 'Load more saved documents'));
+    await vi.waitFor(() => expect(view.pageCalls.at(-1)).toBe('tail-cursor'));
+    status.release();
+    const entry = await vi.waitFor(() => {
+      const control = view.button('Run settings', view.host.querySelector('article')!);
+      expect(control).toBeDefined();
+      return control!;
+    });
+    const escaped = !entry.disabled;
+    if (escaped) {
+      pressEnter(entry);
+      view.setBytes(changedBytes);
+      pressEnter(await view.wait('Back to Gmail approvals'));
+    } else {
+      entry.click();
+      expect(view.button('Back to Gmail approvals')).toBeUndefined();
+    }
+    page.release();
+    await view.wait('Review approval');
+    if (escaped) {
+      expect(view.actionCalls('verify_original'), 'return during the page read skipped exact verification').toHaveLength(1);
+      return;
+    }
+    view.setBytes(changedBytes);
+    pressEnter(await view.wait('Run settings', view.host.querySelector('article')!));
+    pressEnter(await view.wait('Back to Gmail approvals'));
+    await view.wait('Retry original verification');
+    expect(view.actionCalls('verify_original')).toHaveLength(1);
+    expect(view.button('Review approval')?.disabled).toBe(true);
+    expect(view.actionCalls('review')).toHaveLength(0);
+    expectOriginalIdentity(view, true);
+    view.noEffects();
+  });
+
+  it.each(approvalRoutes.flatMap(route => (['approval refresh', 'return verification'] as const).map(operation => ({ ...route, operation }))))
+  ('blocks a late Run settings entry during $operation ($future, staged $staged)', async ({ future, staged, operation }) => {
+    const status = deferred();
+    const pending = deferred();
+    const view = mountOriginalPicker(undefined, undefined, false, true, { savedStatusPending: status.pending });
+    const { approval } = await prepareLaterOriginal(view, { future, staged });
+    if (operation === 'approval refresh') {
+      view.delayList(pending.pending);
+      pressEnter(await view.wait('Refresh'));
+    } else {
+      pressEnter(await view.wait('Run settings', view.formHost));
+      view.delayVerification(pending.pending);
+      pressEnter(await view.wait('Back to Gmail approvals'));
+    }
+    await vi.waitFor(() => expect(view.actionCalls('verify_original')).toHaveLength(1));
+    expect(view.button(approval)?.disabled).toBe(true);
+    status.release();
+    const entry = await vi.waitFor(() => {
+      const control = view.button('Run settings', view.host.querySelector('article')!);
+      expect(control).toBeDefined();
+      return control!;
+    });
+    const escaped = !entry.disabled;
+    if (escaped) {
+      pressEnter(entry);
+      view.setBytes(changedBytes);
+      pressEnter(await view.wait('Back to Gmail approvals'));
+    } else {
+      entry.click();
+      expect(view.button('Back to Gmail approvals')).toBeUndefined();
+    }
+    pending.release();
+    await view.wait(approval);
+    if (escaped) {
+      expect(view.actionCalls('verify_original'), 'earlier verification must not satisfy a second Run settings return').toHaveLength(2);
+      return;
+    }
+    view.setBytes(changedBytes);
+    pressEnter(await view.wait('Run settings', view.host.querySelector('article')!));
+    pressEnter(await view.wait('Back to Gmail approvals'));
+    await vi.waitFor(() => expect(liveStatus(view.host)).toContain('could not verify the exact retained original'));
+    expect(view.actionCalls('verify_original')).toHaveLength(2);
+    expect(view.button(approval)?.disabled).toBe(true);
+    expect(view.actionCalls('review')).toHaveLength(staged ? 1 : 0);
+    expectOriginalIdentity(view, true);
+    view.noEffects();
+  });
+
+  it.each(approvalRoutes.flatMap(route => [false, true].map(refused => ({ ...route, refused }))))
+  ('preserves deliberate focus while return verification settles ($future, staged $staged, refused $refused)', async ({ future, staged, refused }) => {
+    const view = mountOriginalPicker();
+    const { approval } = await prepareLaterOriginal(view, { future, staged });
+    pressEnter(await view.wait('Run settings', view.formHost));
+    const pending = deferred();
+    view.delayVerification(pending.pending);
+    if (refused) view.setBytes(changedBytes);
+    pressEnter(await view.wait('Back to Gmail approvals'));
+    await vi.waitFor(() => expect(view.actionCalls('verify_original')).toHaveLength(1));
+    expect(view.button(approval)?.disabled).toBe(true);
+    const back = await view.wait('Back to agent session');
+    back.focus();
+    pending.release();
+    const recovery = refused ? (staged ? 'Back to settings' : 'Retry original verification') : approval;
+    await view.wait(recovery);
+    await vi.waitFor(() => expect(liveStatus(view.host)).toContain(refused ? 'could not verify' : 'verified and restored'));
+    await view.wait('Run settings', view.formHost);
+    expect(document.activeElement).toBe(back);
+    expect(view.button(approval)?.disabled).toBe(refused);
+    expectOriginalIdentity(view, refused);
+    view.noEffects();
+  });
+
+  it.each(approvalRoutes.flatMap(route => [false, true].map(refused => ({ ...route, refused }))))
+  ('preserves deliberate focus while explicit retry settles ($future, after staged $staged, refused $refused)', async ({ future, staged, refused }) => {
+    const view = mountOriginalPicker();
+    await prepareLaterOriginal(view, { future, staged });
+    pressEnter(await view.wait('Run settings', view.formHost));
+    view.setBytes(changedBytes);
+    pressEnter(await view.wait('Back to Gmail approvals'));
+    if (staged) pressEnter(await view.wait('Back to settings'));
+    const retry = await view.wait('Retry original verification');
+    expect(document.activeElement).toBe(retry);
+    const pending = deferred();
+    view.delayVerification(pending.pending);
+    if (!refused) view.setBytes(originalBytes);
+    pressEnter(retry);
+    await vi.waitFor(() => expect(view.actionCalls('verify_original')).toHaveLength(2));
+    expect(view.button('Review approval')?.disabled).toBe(true);
+    const back = await view.wait('Back to agent session');
+    back.focus();
+    pending.release();
+    await view.wait(refused ? 'Retry original verification' : 'Review approval');
+    expect(document.activeElement).toBe(back);
+    expect(view.button('Review approval')?.disabled).toBe(refused);
+    expect(liveStatus(view.host)).toContain(refused ? 'could not verify' : 'verified. Review the approval again');
+    expectOriginalIdentity(view, refused);
+    expect(view.actionCalls('review')).toHaveLength(staged ? 1 : 0);
+    view.noEffects();
+  });
+
+  it.each(approvalRoutes)('keeps focus on a prior attempt disclosure across a refused return ($future, staged $staged)', async route => {
+    const view = mountOriginalPicker();
+    const { approval } = await prepareLaterOriginal(view, route);
+    pressEnter(await view.wait('Run settings', view.formHost));
+    const pending = deferred();
+    view.setBytes(changedBytes);
+    view.delayVerification(pending.pending);
+    pressEnter(await view.wait('Back to Gmail approvals'));
+    await vi.waitFor(() => expect(view.actionCalls('verify_original')).toHaveLength(1));
+    const receiptSummary = () => view.host.querySelector<HTMLElement>('article > ul > li > details > summary')!;
+    expect(receiptSummary().textContent).toBe('Reviewed document: synthetic-cv.pdf');
+    receiptSummary().parentElement!.setAttribute('open', '');
+    receiptSummary().focus();
+    expect(document.activeElement).toBe(receiptSummary());
+    pending.release();
+    await vi.waitFor(() => expect(liveStatus(view.host)).toContain('could not verify the exact retained original'));
+    await view.wait(route.staged ? 'Back to settings' : 'Retry original verification');
+    expect(document.activeElement).toBe(receiptSummary());
+    expect(receiptSummary().parentElement?.hasAttribute('open')).toBe(true);
+    expect(view.button(approval)?.disabled).toBe(true);
+    expectOriginalIdentity(view, true);
+    view.noEffects();
+  });
+
+  it.each(approvalRoutes.flatMap(route => [false, true].map(failedTail => ({ ...route, failedTail }))))
+  ('keeps the loaded page chain through return and refresh ($future, staged $staged, failed tail $failedTail)', async ({ future, staged, failedTail }) => {
+    const view = mountOriginalPicker(undefined, undefined, false, true, { thirdPage: failedTail });
+    await prepareLaterOriginal(view, { future, staged: false });
+    if (failedTail) {
+      view.failTail(true);
+      pressEnter(await view.wait('Load more saved documents'));
+      await view.wait('Retry loading saved documents');
+    }
+    const confirm = future ? 'Approve sending to new verified employers' : 'Approve automatic Gmail applications';
+    if (staged) {
+      pressEnter(await view.wait('Review approval'));
+      await view.wait(confirm);
+    }
+    pressEnter(await view.wait('Run settings', view.formHost));
+    pressEnter(await view.wait('Back to Gmail approvals'));
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe('Run settings'));
+    if (staged) {
+      pressEnter(await view.wait('Back to settings'));
+      expect(document.activeElement).toBe(view.picker());
+    }
+    expectLoadedVersions(view, [sameName, laterOriginal]);
+    expect(view.button('Load more saved documents')).toBeUndefined();
+    expect(!!view.button('Retry loading saved documents')).toBe(failedTail);
+    pressEnter(await view.wait('Refresh'));
+    await vi.waitFor(() => expect(view.actionCalls('verify_original')).toHaveLength(2));
+    await view.wait('Review approval');
+    expect(view.button('Load more saved documents')).toBeUndefined();
+    if (failedTail) {
+      const retry = await view.wait('Retry loading saved documents');
+      view.failTail(false);
+      pressEnter(retry);
+      await vi.waitFor(() => expect(document.activeElement).toBe(view.picker()));
+      expect(view.pageCalls.at(-1)).toBe('tail-cursor');
+      expectLoadedVersions(view, [sameName, laterOriginal, oldestOriginal]);
+    }
+    expect(view.button('Load more saved documents')).toBeUndefined();
+    expect(view.button('Retry loading saved documents')).toBeUndefined();
+    if (!failedTail) expectLoadedVersions(view, [sameName, laterOriginal]);
+    pressEnter(await view.wait('Review approval'));
+    await view.wait(confirm);
+    expect(view.actionCalls('review')).toHaveLength(staged ? 2 : 1);
+    view.noEffects();
+  });
+});
+
+describe('Current approval scope and saved authority', () => {
+  beforeEach(() => document.body.replaceChildren());
+
+  it.each(approvalRoutes)('offers a fresh review after a campaign revision changes ($future, staged $staged)', async ({ future, staged }) => {
+    const view = mountOriginalPicker();
+    const { approval, confirm } = await prepareLaterOriginal(view, { future, staged });
+    pressEnter(await view.wait('Run settings', view.formHost));
+    const current = { ...approved, revision: approved.revision + 1, query: 'Current matching criteria' };
+    view.setCampaigns([current]);
+    pressEnter(await view.wait('Back to Gmail approvals'));
+    await vi.waitFor(() => expect(liveStatus(view.host)).toContain('Review the current campaign'));
+    expect(view.actionCalls('verify_original')).toHaveLength(1);
+    if (staged) {
+      expect(view.button(approval)?.disabled).toBe(true);
+      view.button(approval)?.click();
+      pressEnter(await view.wait('Back to settings'));
+    }
+    expect(view.picker().value).toBe(laterOriginal.fileVersionId);
+    const campaign = view.formHost.querySelector('select')!;
+    expect(campaign.selectedOptions[0]?.textContent).toBe(current.query);
+    expectOriginalIdentity(view);
+    pressEnter(await view.wait('Review approval'));
+    await view.wait(confirm);
+    expect(view.actionCalls('review').at(-1)?.[1]?.input).toMatchObject({
+      draft: { campaignId: current.campaignId, campaignRevision: current.revision, document: tuple(laterOriginal),
+        ...(future ? { futureEmployers: { domains: [] } } : { tenant: 'synthetic', mailbox: 'jobs@example.invalid' }) },
+    });
+    expect(view.actionCalls('review')).toHaveLength(staged ? 2 : 1);
+    view.noEffects();
+  });
+
+  it.each(approvalRoutes.flatMap(route => (['account', 'campaign'] as const).map(missing => ({ ...route, missing }))))
+  ('retains a refused original while the $missing is unavailable ($future, after staged $staged)', async ({ future, staged, missing }) => {
+    const view = mountOriginalPicker();
+    const { approval, confirm } = await prepareLaterOriginal(view, { future, staged });
+    pressEnter(await view.wait('Run settings', view.formHost));
+    if (missing === 'account') view.setAccounts([]);
+    else view.setCampaigns([]);
+    view.setBytes(changedBytes);
+    pressEnter(await view.wait('Back to Gmail approvals'));
+    if (staged) {
+      const edit = await view.wait('Back to settings');
+      expect(document.activeElement).toBe(edit);
+      expect(view.button(approval)?.disabled).toBe(true);
+      pressEnter(edit);
+    }
+    await vi.waitFor(() => expect(liveStatus(view.host)).toContain('could not verify the exact retained original'));
+    const refresh = await view.wait('Refresh');
+    expect(document.activeElement).toBe(refresh);
+    expect(liveStatus(view.host)).toContain('could not verify the exact retained original');
+    expect(liveStatus(view.host)).toContain(missing === 'account' ? 'Gmail account' : 'campaign');
+    expect(liveStatus(view.host)).not.toContain('Retry original verification');
+    expectOriginalIdentity(view, true);
+    expect(view.button('Review approval')?.disabled ?? true).toBe(true);
+    expect(view.button('Retry original verification')).toBeUndefined();
+    view.preservedAuthority();
+
+    if (missing === 'account') view.setAccounts([account]);
+    else view.setCampaigns([approved]);
+    view.setBytes(originalBytes);
+    pressEnter(refresh);
+    const retry = await view.wait('Retry original verification');
+    expect(document.activeElement).toBe(retry);
+    expect(view.actionCalls('verify_original')).toHaveLength(1);
+    expect(view.button('Review approval')?.disabled).toBe(true);
+    expectOriginalIdentity(view, true);
+    pressEnter(retry);
+    await vi.waitFor(() => expect(document.activeElement).toBe(view.picker()));
+    expect(view.actionCalls('verify_original')).toHaveLength(2);
+    expectLoadedVersions(view, [sameName, laterOriginal]);
+    pressEnter(await view.wait('Review approval'));
+    await view.wait(confirm);
+    expect(view.actionCalls('review')).toHaveLength(staged ? 2 : 1);
+    view.noEffects();
+  });
+
+  it('distinguishes a first approval-list failure from a successfully read empty list', async () => {
+    const view = mountOriginalPicker(undefined, undefined, false, true, { failList: true, emptyApprovals: true });
+    await vi.waitFor(() => expect(liveStatus(view.host)).toContain('Gmail approvals could not be refreshed'));
+    expect(view.host.textContent).not.toContain('Automatic Gmail applications are off for this goal.');
+    expect(view.button('Review approval')?.disabled ?? true).toBe(true);
+    expect(view.actionCalls('list')).toHaveLength(1);
+    view.failList(false);
+    pressEnter(await view.wait('Refresh'));
+    await vi.waitFor(() => expect(view.host.textContent).toContain('Automatic Gmail applications are off for this goal.'));
+    expect(liveStatus(view.host)).not.toContain('could not be refreshed');
+    expect(view.actionCalls('list')).toHaveLength(2);
+    view.noEffects();
+  });
+
+  it('reports a confirmed empty list only while the approval read is current', async () => {
+    const view = mountOriginalPicker(undefined, undefined, false, true, { emptyApprovals: true });
+    await vi.waitFor(() => expect(view.host.textContent).toContain('Automatic Gmail applications are off for this goal.'));
+    expect(view.actionCalls('list')).toHaveLength(1);
+    view.failList(true);
+    pressEnter(await view.wait('Refresh'));
+    await vi.waitFor(() => expect(liveStatus(view.host)).toContain('Gmail approvals could not be refreshed'));
+    expect(view.host.textContent).not.toContain('Automatic Gmail applications are off for this goal.');
+    expect(view.actionCalls('verify_original')).toHaveLength(0);
+    view.noEffects();
+  });
+
+  it('retains the last saved approval and its history when a passive list refresh fails', async () => {
+    const view = mountOriginalPicker();
+    await view.wait('Load more saved documents');
+    view.preservedAuthority();
+    view.failList(true);
+    pressEnter(await view.wait('Refresh'));
+    await vi.waitFor(() => expect(liveStatus(view.host)).toContain('Gmail approvals could not be refreshed'));
+    view.preservedAuthority();
+    expect(view.host.textContent).not.toContain('Automatic Gmail applications are off for this goal.');
+    expect(view.button('Resume approval')?.disabled).toBe(true);
+    expect(view.actionCalls('verify_original')).toHaveLength(0);
+    view.failList(false);
+    pressEnter(await view.wait('Refresh'));
+    await view.wait('Resume approval');
+    expect(liveStatus(view.host)).not.toContain('could not be refreshed');
+    view.noEffects();
+  });
+
+  it.each(approvalRoutes)('keeps approval choices held after exact file success during a failed list return ($future, staged $staged)', async ({ future, staged }) => {
+    const view = mountOriginalPicker();
+    const { approval, confirm } = await prepareLaterOriginal(view, { future, staged });
+    pressEnter(await view.wait('Run settings', view.formHost));
+    view.failList(true);
+    pressEnter(await view.wait('Back to Gmail approvals'));
+    await vi.waitFor(() => expect(view.actionCalls('verify_original')).toHaveLength(1));
+    await vi.waitFor(() => expect(liveStatus(view.host)).toContain('Gmail approvals could not be refreshed'));
+    const held = [...view.formHost.querySelectorAll('button')].find(button => button.textContent === approval);
+    expect(held?.disabled).toBe(true);
+    held?.click();
+    expectOriginalIdentity(view);
+    expect(view.formHost.textContent).not.toContain('Unverified');
+    view.preservedAuthority();
+    expect(view.actionCalls('review')).toHaveLength(staged ? 1 : 0);
+    expect(view.host.textContent).not.toContain('Automatic Gmail applications are off for this goal.');
+
+    view.failList(false);
+    pressEnter(await view.wait('Refresh'));
+    await view.wait(approval);
+    expect(view.actionCalls('verify_original')).toHaveLength(2);
+    expect(liveStatus(view.host)).not.toContain('could not be refreshed');
+    if (staged) pressEnter(await view.wait('Back to settings'));
+    expect(view.picker().value).toBe(laterOriginal.fileVersionId);
+    pressEnter(await view.wait('Review approval'));
+    await view.wait(confirm);
+    expect(view.actionCalls('review')).toHaveLength(staged ? 2 : 1);
     view.noEffects();
   });
 });

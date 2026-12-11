@@ -95,18 +95,25 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   let disposed = false;
   let busy = false;
   let listing: List | null = null;
+  let approvalsCurrent = false;
+  let accountsReadable = false;
   let accounts: AgentAccountChoice[] = [];
   let documents: OriginalChoice[] = [];
+  let loadedPages = 0;
   let nextBefore: string | null = null;
   let failedPage = false;
+  let documentRefreshFailed = false;
   let selectedOriginal: OriginalChoice | null = null;
   let originalHold: string | null = null;
   const heldOriginals = new Map<string, { choice: OriginalChoice; reason: string }>();
   let selectionRevision = 0;
   let staged: ReviewReply | null = null;
+  let stagedProblem: string | undefined;
   let confirmId: string | null = null;
   let focusAfter: (() => void) | undefined;
-  let refreshSetupExecution: (() => void) | undefined;
+  let refreshSetup: (() => void) | undefined;
+  let setupAvailable = false;
+  let setupProblem = '';
   let renderPicker: ((announcePage?: boolean) => void) | undefined;
   let recoveryTarget: (() => HTMLElement) | undefined;
   let setupScope: (() => string) | undefined;
@@ -145,30 +152,41 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     status, refresh, formHost, approvals);
   host.replaceChildren(shell);
   back.focus();
+  let focusVersion = 0;
+  const recordFocus = () => { focusVersion++; };
+  doc.addEventListener('focusin', recordFocus);
   const execution = createGmailExecutionView(host, shell, options.goal.id, createCampaignRunSettings(call), options.makeId,
-    async () => {
-      let restored = false;
-      await perform(async () => { restored = await reload(true); });
-      return restored;
-    }, () => refresh.focus());
+    captureFocus => perform(() => reload(true), () => { refresh.focus(); captureFocus(); }), () => focusVersion);
 
+  function notice(message = '') {
+    status.textContent = [
+      !approvalsCurrent && 'Gmail approvals could not be refreshed. Choose Refresh to check the saved state.',
+      !accountsReadable && 'Gmail account choices are unavailable. Choose Refresh to check again.',
+      staged ? stagedProblem : setupProblem,
+      message,
+    ].filter(Boolean).join(' ');
+  }
   function feedback(error: unknown) {
     const code = object(error) && typeof error.code === 'string' ? error.code : '';
-    status.textContent = errors[code] ?? 'Kareero could not confirm this change. Refresh to see the saved state.';
+    notice(errors[code] ?? 'Kareero could not confirm this change. Refresh to see the saved state.');
   }
-  async function perform(action: () => Promise<void>) {
-    if (busy || disposed) return;
+  async function perform<T>(action: () => Promise<T>, initialFocus?: () => void): Promise<T | undefined> {
+    if (busy || disposed || shell.hidden) return;
     busy = true;
     const controls = Array.from(shell.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)'))
       .filter(control => control !== back && control !== refresh);
+    execution.setBusy(true);
     for (const control of controls) control.setAttribute('disabled', '');
-    try { await action(); } catch (error) { if (!disposed) feedback(error); }
+    initialFocus?.();
+    const enteredWithFocus = focusVersion;
+    try { return await action(); } catch (error) { if (!disposed) feedback(error); }
     finally {
       busy = false;
       if (!disposed) {
         for (const control of controls) control.removeAttribute('disabled');
+        execution.setBusy(false);
         renderPicker?.();
-        focusAfter?.();
+        if (focusVersion === enteredWithFocus) focusAfter?.();
       }
       focusAfter = undefined;
     }
@@ -192,6 +210,32 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     documents = restart ? [...page.choices, ...kept] : [...kept, ...page.choices];
     nextBefore = page.nextBefore;
     failedPage = false;
+    loadedPages++;
+  }
+  async function refreshDocuments() {
+    // Keep an outstanding page retry attached to the chain that produced its cursor.
+    if (loadedPages && failedPage) return;
+    const pages = new Map<string | null, DocumentPage>();
+    let before: string | null = null;
+    const exhausted = loadedPages > 0 && nextBefore === null;
+    try {
+      do {
+        if (pages.has(before)) throw new Error('Repeated document cursor');
+        const page = await getDocuments(before);
+        pages.set(before, page);
+        before = page.nextBefore;
+      } while (before && (pages.size < loadedPages || exhausted));
+    } catch {
+      if (disposed) return;
+      if (loadedPages) documentRefreshFailed = true;
+      else failedPage = true;
+      return;
+    }
+    if (disposed) return;
+    documents = [];
+    loadedPages = 0;
+    documentRefreshFailed = false;
+    for (const [cursor, page] of pages) applyPage(page, cursor === null);
   }
   function keepVerifiedChoice(choice: OriginalChoice) {
     const index = documents.findIndex(item => item.fileVersionId === choice.fileVersionId);
@@ -205,9 +249,15 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     if (reason) heldOriginals.set(choice.fileVersionId, { choice, reason });
     else heldOriginals.delete(choice.fileVersionId);
   }
-  function reviewCurrent(review: Review) {
-    return listing?.campaigns.some(current => current.goalId === options.goal.id
-      && current.campaignId === review.class.campaignId && current.revision === review.class.revision);
+  function currentCampaigns() {
+    return approvalsCurrent ? (listing?.campaigns ?? []).filter(item => item.goalId === options.goal.id) : [];
+  }
+  function reviewScopeProblem(review: Review) {
+    if (approvalsCurrent && !currentCampaigns().some(item => item.campaignId === review.class.campaignId
+      && item.revision === review.class.revision)) return errors.campaign_changed;
+    if (accountsReadable && !accounts.some(account => account.id === review.draft.accountId
+      && account.generation === review.draft.accountGeneration)) return errors.account_changed;
+    return undefined;
   }
   async function checkOriginal(choice: OriginalChoice, review?: Review) {
     try {
@@ -219,57 +269,77 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       return fileProblem(error) ?? errors.stale_packet;
     }
   }
-  async function reload(preserveForm = false) {
-    const choice = selectedOriginal;
-    const operation = ++selectionRevision;
+  async function verifySelection(choice: OriginalChoice, explicitRetry = false) {
     const review = staged;
+    const version = ++selectionRevision;
     const scope = setupScope?.();
-    const checking = !!choice && (preserveForm || !originalHold);
-    if (checking) status.textContent = 'Verifying the selected original…';
-    const [saved, choices, originals, verification] = await Promise.allSettled([
-      send({ action: 'list' }), options.readChoices(options.goal.id), getDocuments(null),
-      checking ? checkOriginal(choice, review?.review) : Promise.resolve(null),
+    const previousHold = originalHold;
+    setOriginalHold(previousHold ?? errors.stale_packet);
+    notice('Verifying the selected original…');
+    const reason = await checkOriginal(choice, review?.review);
+    return () => {
+      if (disposed || version !== selectionRevision || review !== staged || scope !== setupScope?.()) return false;
+      setOriginalHold(reason ?? (explicitRetry ? null : previousHold));
+      if (originalHold) return false;
+      keepVerifiedChoice(choice);
+      return true;
+    };
+  }
+  async function reload(returning = false) {
+    const verification = selectedOriginal && (returning || !originalHold)
+      ? verifySelection(selectedOriginal) : null;
+    const [saved, choices, , verified] = await Promise.allSettled([
+      send({ action: 'list' }), options.readChoices(options.goal.id), refreshDocuments(), verification,
     ]);
     if (disposed) return false;
-    const current = operation === selectionRevision && review === staged && scope === setupScope?.();
+    const restored = verified.status === 'fulfilled' && verified.value?.();
     const value = saved.status === 'fulfilled' ? saved.value : null;
     const listed = object(value) && value.status === 'listed' && Array.isArray(value.campaigns) && Array.isArray(value.mandates);
+    approvalsCurrent = listed;
     if (listed) listing = value as List;
+    accountsReadable = choices.status === 'fulfilled';
     accounts = choices.status === 'fulfilled' ? choices.value.accounts : [];
-    if (originals.status === 'fulfilled') applyPage(originals.value, true);
-    else { nextBefore = null; failedPage = true; }
-    if (checking && current) {
-      setOriginalHold((verification.status === 'fulfilled' ? verification.value : errors.stale_packet) ?? originalHold);
-      if (!originalHold) keepVerifiedChoice(choice);
-    }
     execution.reset();
     showApprovals();
-    if (staged) showReview(!preserveForm, listed);
-    else if ((preserveForm || selectedOriginal) && refreshSetupExecution) refreshSetupExecution();
+    if (staged) {
+      stagedProblem ??= reviewScopeProblem(staged.review);
+      showReview(!returning && approvalsCurrent && accountsReadable && !stagedProblem && !originalHold);
+    } else if (refreshSetup) refreshSetup();
     else showForm();
     renderPicker?.(true);
     if (originalHold) {
       announceHold();
       focusAfter = () => recoveryTarget?.().focus();
-    } else if (staged && (!listed || !reviewCurrent(staged.review))) {
-      status.textContent = errors.campaign_changed;
-    } else if (checking && current) {
-      status.textContent = 'The selected original was verified and restored.';
     } else {
-      status.textContent = !listed ? 'Gmail approvals could not be refreshed.' : choices.status === 'rejected'
-        ? 'Account choices are unavailable. Saved approvals can still be managed.' : '';
+      notice(restored ? 'The selected original was verified and restored.' : '');
+      if (staged ? stagedProblem : selectedOriginal && !setupAvailable) focusAfter = () => recoveryTarget?.().focus();
     }
-    return current && !originalHold;
+    return approvalsCurrent && accountsReadable && !stagedProblem && !originalHold && (!verification || !!restored);
   }
   function load() { return perform(async () => { await reload(); }); }
   function announceHold() {
-    status.textContent = originalHold + (staged
-      ? ' Use Back to settings to retry verification or choose an eligible original.'
-      : ' Retry original verification or choose another eligible original, then review the approval again.');
+    notice(originalHold + (staged ? ' Use Back to settings for recovery.'
+      : setupAvailable ? ' Retry original verification or choose another eligible original, then review the approval again.'
+      : ' Choose Refresh when the required choices are available.'));
   }
 
-  function fileDetails(document: Draft['document'], bytes?: number, origin?: 'provided') {
+  function replaceReadback(container: HTMLElement, ...content: Node[]) {
+    const active = doc.activeElement;
+    const previous = new Map([...container.querySelectorAll<HTMLDetailsElement>('details[data-readback]')]
+      .map(details => [details.dataset.readback, details]));
+    container.replaceChildren(...content);
+    let restore: HTMLElement | null = null;
+    for (const details of container.querySelectorAll<HTMLDetailsElement>('details[data-readback]')) {
+      const prior = previous.get(details.dataset.readback);
+      if (!prior) continue;
+      details.open = prior.open;
+      if (prior.querySelector('summary') === active) restore = details.querySelector('summary');
+    }
+    restore?.focus();
+  }
+  function fileDetails(key: string, document: Draft['document'], bytes?: number, origin?: 'provided') {
     const details = el('details');
+    details.dataset.readback = key;
     const metadata: Array<[string, string]> = [['Version', document.fileVersionId]];
     if (origin === 'provided') metadata.push(['Origin', 'Imported original']);
     if (Number.isSafeInteger(bytes)) metadata.push(['Byte count', String(bytes)]);
@@ -277,7 +347,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     details.append(el('summary', `Reviewed document: ${document.filename}`), terms(metadata));
     return details;
   }
-  function detail(review: Review, unverified = false) {
+  function detail(key: string, review: Review, unverified = false) {
     const group = el('div');
     const { draft, class: approved } = review;
     const future = draft.futureEmployers;
@@ -304,12 +374,13 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       ['Frequency', `At least ${draft.intervalMinutes} minutes between attempts`],
       ['Maximum attempts', String(draft.maxAttempts)],
       ['Expires', stamp(draft.expiresAt)],
-    ]), fileDetails(draft.document, review.documentBytes, review.documentOrigin));
+    ]), fileDetails(key, draft.document, review.documentBytes, review.documentOrigin));
     if (review.instruction) group.append(el('p', `Reviewed publication: ${review.instruction.title} · ${review.instruction.tenant}/${review.instruction.postingId}`));
     const criteria = el('ul');
-    for (const criterion of approved.matching.criteria) {
+    for (const [index, criterion] of approved.matching.criteria.entries()) {
       const item = el('li', [criterion.label, criterion.mode === 'required' ? 'Required' : 'Preferred', criterion.rule.accepted].filter(Boolean).join(' · '));
       const rule = el('details');
+      rule.dataset.readback = `${key}/criterion/${index}`;
       rule.append(el('summary', 'View matching rule'), el('pre', JSON.stringify(criterion.rule, null, 2), 'agent-verbatim'));
       item.append(rule);
       criteria.append(item);
@@ -328,9 +399,11 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   }
 
   function showApprovals() {
-    approvals.replaceChildren(el('h2', 'Saved approvals'));
+    const content = doc.createDocumentFragment();
+    content.append(el('h2', 'Saved approvals'));
     const saved = listing?.mandates.filter(item => item.review.class.goalId === options.goal.id) ?? [];
-    if (!saved.length) approvals.append(el('p', 'Automatic Gmail applications are off for this goal.'));
+    if (approvalsCurrent && !saved.length) content.append(el('p', 'Automatic Gmail applications are off for this goal.'));
+    if (!approvalsCurrent && saved.length) content.append(el('p', 'Showing the last read approvals. Refresh to manage them.'));
     for (const mandate of saved) {
       const entry = el('article', undefined, 'agent-record');
       const statusText = statuses[mandate.status] ?? 'Unavailable';
@@ -338,7 +411,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       entry.append(el('h3', draft.futureEmployers ? 'New verified employers' : draft.mailbox), el('p',
         `${mandate.review.class.query} · ${draft.futureEmployers ? 'Verified Greenhouse offers' : 'Greenhouse board ' + draft.tenant}`), el('p',
         `Gmail approval · ${statusText} · ${mandate.used} of ${mandate.review.draft.maxAttempts} attempts used`, 'agent-state'));
-      if (mandate.status === 'active' || mandate.status === 'paused') {
+      if (approvalsCurrent && (mandate.status === 'active' || mandate.status === 'paused')) {
         const { class: approved, draft } = mandate.review;
         if (draft.campaignId === approved.campaignId && draft.campaignRevision === approved.revision) {
           entry.append(execution.section(approved, 'saved-' + mandate.id));
@@ -349,21 +422,24 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         const reason = mandate.lastCheck.reason;
         const problem = fileProblem({ code: reason });
         entry.append(el('p', errors[reason] ?? 'The latest vacancy needs review.'));
-        if (problem && mandate.status !== 'revoked') {
+        if (approvalsCurrent && problem && mandate.status !== 'revoked') {
           entry.append(button('Choose an original for fresh review', () => {
             if (busy) return;
             staged = null;
+            stagedProblem = undefined;
             confirmId = null;
             selectedOriginal = null;
             originalHold = null;
             selectionRevision++;
             showForm(draft);
-            status.textContent = 'Choose an eligible original and review it. Revoke the earlier approval before approving a replacement for the same scope.';
+            notice('Choose an eligible original and review it. Revoke the earlier approval before approving a replacement for the same scope.');
             recoveryTarget?.().focus();
           }));
         }
       }
-      const summary = el('details'); summary.append(el('summary', 'View approved disclosure'), detail(mandate.review));
+      const summary = el('details');
+      summary.dataset.readback = 'approval/' + mandate.id;
+      summary.append(el('summary', 'View approved disclosure'), detail('disclosure/' + mandate.id, mandate.review));
       entry.append(summary);
       if (mandate.attempts.length) {
         const history = el('ul');
@@ -376,7 +452,7 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
               snapshot.organization, `Board: ${identity.authority} / ${identity.tenant}`, `Posting: ${identity.postingId}`,
             ].filter(value => value).join(' · ')));
             row.append(el('p', `Recipient: ${snapshot.recipient}`));
-            row.append(fileDetails(snapshot.document, attempt.documentBytes, attempt.documentOrigin));
+            row.append(fileDetails('attempt/' + attempt.attemptId, snapshot.document, attempt.documentBytes, attempt.documentOrigin));
           } else if (attempt.employerDestination) {
             const destination = attempt.employerDestination;
             row.append(el('p', `Board: ${destination.board} · Posting: ${destination.postingId}`),
@@ -394,32 +470,39 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       if (mandate.status !== 'revoked') {
         const actions = el('div', undefined, 'actions');
         const control = (change: string) => perform(async () => {
+          if (!approvalsCurrent) return;
           await send({ action: 'control', change, mandateId: mandate.id, expectedRevision: mandate.revision, requestId: options.makeId() });
           await reload();
-          if (!disposed) { status.textContent = 'Gmail approval updated.'; refresh.focus(); }
+          if (!disposed) {
+            if (originalHold) announceHold();
+            else notice('Gmail approval updated.');
+            focusAfter = () => refresh.focus();
+          }
         });
         if (mandate.status === 'active') actions.append(button('Pause approval', () => void control('pause')));
         if (mandate.status === 'paused') actions.append(button('Resume approval', () => void control('resume')));
         actions.append(button('Revoke approval', () => void control('revoke')));
+        for (const action of actions.querySelectorAll('button')) action.disabled = !approvalsCurrent;
         entry.append(actions);
       }
-      approvals.append(entry);
+      content.append(entry);
     }
+    replaceReadback(approvals, content);
   }
 
-  function showReview(focusHeading = true, scopeReadable = true) {
+  function showReview(focusHeading = true) {
     if (!staged) return;
     const review = staged;
-    renderPicker = refreshSetupExecution = setupScope = undefined;
+    renderPicker = refreshSetup = setupScope = undefined;
     const future = !!review.review.draft.futureEmployers;
     const heading = el('h2', future ? 'Review sending to new employers' : 'Review Gmail approval');
     heading.tabIndex = -1;
     const actions = el('div', undefined, 'actions');
-    const canConfirm = () => scopeReadable && staged === review && !originalHold && reviewCurrent(review.review)
+    const canConfirm = () => approvalsCurrent && accountsReadable && staged === review && !stagedProblem && !originalHold
       && review.review.confirmUntil > Date.now() / 1000 && matchesReview(selectedOriginal, review.review);
     const confirm = button(future ? 'Approve sending to new verified employers' : 'Approve automatic Gmail applications', () => void perform(async () => {
       if (!canConfirm()) {
-        showReview(false, scopeReadable);
+        showReview(false);
         focusAfter = () => recoveryTarget?.().focus();
         throw { code: 'review_unavailable' };
       }
@@ -433,53 +516,56 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         if (!reason) throw error;
         setOriginalHold(reason);
         announceHold();
-        showReview(false, scopeReadable);
+        showReview(false);
         focusAfter = () => recoveryTarget?.().focus();
         return;
       }
       if (disposed) return;
       if (!object(result) || result.status !== 'authorized') throw new Error();
-      staged = null; confirmId = null;
+      staged = null; stagedProblem = undefined; confirmId = null;
       selectedOriginal = null;
       await reload();
-      if (!disposed) { status.textContent = 'Gmail approval saved.'; focusAfter = () => refresh.focus(); }
+      if (!disposed) { notice('Gmail approval saved.'); focusAfter = () => refresh.focus(); }
     }), true);
     confirm.disabled = !canConfirm();
     const edit = button('Back to settings', () => {
       if (busy) return;
-      staged = null; confirmId = null; showForm(review.review.draft);
+      staged = null; stagedProblem = undefined; confirmId = null; showForm(review.review.draft);
       if (originalHold) announceHold();
+      else notice();
       recoveryTarget?.().focus();
     });
     recoveryTarget = () => edit;
     actions.append(confirm, edit);
-    formHost.replaceChildren(heading, detail(review.review, !!originalHold), execution.section(review.review.class, 'review'),
+    replaceReadback(formHost, heading, detail('review/' + review.review.id, review.review, !!originalHold),
+      approvalsCurrent ? execution.section(review.review.class, 'review') : execution.deviceSection(),
       el('p', 'Within these limits, Kareero may send future qualifying applications without asking again. Pausing or revoking stops new claims. A claim already in progress may still settle.'), actions);
-    if (focusHeading) heading.focus();
+    if (focusHeading) focusAfter = () => heading.focus();
   }
 
   function showForm(previous?: Draft) {
-    renderPicker = refreshSetupExecution = setupScope = undefined;
-    recoveryTarget = () => refresh;
+    renderPicker = refreshSetup = setupScope = undefined;
+    setupAvailable = false;
+    setupProblem = '';
     formHost.replaceChildren(el('h2', 'Set up an approval'),
       el('p', 'Approval sets limits for future Gmail applications. To process them automatically, allow background work for the campaign and run the installed worker.'));
-    const campaigns = (listing?.campaigns ?? []).filter(item => item.goalId === options.goal.id);
-    if (!campaigns.length || !accounts.length) {
-      formHost.append(el('p', !campaigns.length ? 'Approve matching criteria for a campaign before setting up Gmail.' : 'Connect an eligible Gmail account in Connections.'),
-        campaigns.length === 1 ? execution.section(campaigns[0], 'setup') : execution.deviceSection());
-      return;
-    }
+    const unavailable = el('div');
+    const unavailableExecution = el('div');
     const form = el('form');
-    const select = (label: string, choices: Array<[string, string]>) => {
-      const node = el('select');
-      node.required = true;
-      const placeholder = el('option', label); placeholder.value = ''; node.append(placeholder);
+    function setOptions(node: HTMLSelectElement, label: string, choices: Array<[string, string]>) {
+      const placeholder = el('option', label); placeholder.value = ''; node.replaceChildren(placeholder);
       for (const [value, label] of choices) { const choice = el('option', label); choice.value = value; node.append(choice); }
-      return node;
-    };
-    const campaign = select('Choose a campaign', campaigns.map(item => [item.campaignId, item.query]));
-    const account = select('Choose an account', accounts.map(item => [item.id, item.label]));
-    const document = select('Choose an imported original', []);
+    }
+    const campaign = el('select');
+    const account = el('select');
+    const document = el('select');
+    campaign.required = account.required = document.required = true;
+    let desiredCampaign = previous?.campaignId ?? '';
+    let desiredAccount = previous?.accountId ?? '';
+    let desiredWording = previous?.futureEmployers ? futureScope : previous?.instructionAssessmentId ?? '';
+    let campaignRevision = previous?.campaignRevision;
+    const selectedCampaign = () => currentCampaigns().find(item => item.campaignId === campaign.value);
+    const selectedAccount = () => accounts.find(item => item.id === account.value);
     const input = (type: string, value = '') => { const node = el('input'); node.type = type; node.required = true; node.value = value; return node; };
     const tenant = input('text', previous?.tenant); tenant.maxLength = 80;
     const mailbox = input('email', previous?.mailbox); mailbox.maxLength = 254;
@@ -526,8 +612,6 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       wording.value = choice;
       applyWording();
     }
-    campaign.addEventListener('change', () => loadWording());
-    wording.addEventListener('change', applyWording);
     const subject = input('text', previous?.subject); subject.maxLength = 180;
     const body = el('textarea', previous?.body); body.required = true; body.maxLength = 4000; body.rows = 6;
     const interval = input('number', String(previous?.intervalMinutes ?? 60)); interval.min = '15'; interval.max = '1440';
@@ -536,25 +620,20 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     const localDate = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
     expiry.min = localDate(new Date());
     const expiryLimit = () => {
-      const selected = campaigns.find(item => item.campaignId === campaign.value);
+      const selected = selectedCampaign();
       expiry.max = selected ? localDate(new Date(selected.expiresAt * 1000)) : '';
     };
-    campaign.addEventListener('change', expiryLimit);
-    if (!previous && campaigns.length === 1) campaign.value = campaigns[0].campaignId;
-    if (previous) {
-      campaign.value = previous.campaignId; account.value = previous.accountId;
-      expiry.value = localDate(new Date(previous.expiresAt * 1000));
-    }
+    if (previous && Number.isFinite(previous.expiresAt)) expiry.value = localDate(new Date(previous.expiresAt * 1000));
     const executionHost = el('div');
-    refreshSetupExecution = () => {
-      const current = campaigns.find(item => item.campaignId === campaign.value);
-      executionHost.replaceChildren(current ? execution.section(current, 'setup') : execution.deviceSection());
-    };
-    campaign.addEventListener('change', refreshSetupExecution);
-    refreshSetupExecution();
-    expiryLimit();
-    loadWording(previous?.futureEmployers ? futureScope : previous?.instructionAssessmentId);
-    setupScope = () => JSON.stringify([campaign.value, account.value, wording.value, tenant.value, mailbox.value, domains.value]);
+    function showSetupExecution() {
+      const campaigns = currentCampaigns();
+      const current = selectedCampaign() ?? (!setupAvailable && campaigns.length === 1 ? campaigns[0] : undefined);
+      executionHost.replaceChildren();
+      unavailableExecution.replaceChildren();
+      (setupAvailable ? executionHost : unavailableExecution).append(current ? execution.section(current, 'setup') : execution.deviceSection());
+    }
+    setupScope = () => JSON.stringify([campaign.value, selectedCampaign()?.revision, account.value, selectedAccount()?.generation,
+      wording.value, tenant.value, mailbox.value, domains.value]);
     const more = button('Load more saved documents', () => void perform(async () => {
       if (!nextBefore && !failedPage) return;
       const before = nextBefore;
@@ -580,18 +659,11 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     }));
     const retry = button('Retry original verification', () => void perform(async () => {
       const choice = selectedOriginal;
-      if (!choice || !originalHold || staged) return;
-      const version = ++selectionRevision;
-      const scope = setupScope?.();
-      status.textContent = 'Verifying the selected original…';
-      const reason = await checkOriginal(choice);
-      if (disposed || version !== selectionRevision || scope !== setupScope?.()) return;
-      setOriginalHold(reason);
-      if (reason) announceHold();
-      else {
-        keepVerifiedChoice(choice);
-        status.textContent = 'The selected original was verified. Review the approval again.';
-      }
+      if (!choice || !originalHold || staged || !setupAvailable) return;
+      const reconcile = await verifySelection(choice, true);
+      if (disposed) return;
+      if (reconcile()) notice('The selected original was verified. Review the approval again.');
+      else if (originalHold) announceHold();
       focusAfter = () => recoveryTarget?.().focus();
     }));
     const listStatus = el('p', undefined, 'supporting');
@@ -599,20 +671,82 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     listStatus.id = 'gmail-original-list-status';
     listStatus.tabIndex = -1;
     document.setAttribute('aria-describedby', listStatus.id);
+    const identitySlot = el('div');
     const identity = el('div');
+    const fileLabel = el('p');
+    const fileMetadata = el('details');
+    const byteCount = el('dd');
+    const digest = el('dd');
+    const fileTerms = el('dl', undefined, 'agent-facts');
+    fileTerms.append(el('dt', 'Byte count'), byteCount, el('dt', 'SHA-256'), digest);
+    fileMetadata.append(el('summary', 'View original file details'), fileTerms);
+    identity.append(fileLabel, fileMetadata);
     form.append(field('Campaign', campaign), executionHost, field('Gmail account', account),
       field('Recipient and application scope', wording), destinationFields,
-      field('Subject', subject), field('Message', body), field('CV original', document), identity, listStatus, more, retry,
+      field('Subject', subject), field('Message', body), field('CV original', document), identitySlot, listStatus, more, retry,
       field('Minimum minutes between attempts', interval), field('Maximum attempts', cap), field('Expires at', expiry));
     const submit = el('button', 'Review approval', 'button button-primary'); submit.type = 'submit';
     form.append(submit);
+    function showSetupProblem(message = '') {
+      setupProblem = !approvalsCurrent ? '' : !currentCampaigns().length
+        ? 'Approve matching criteria for a campaign before setting up Gmail, then choose Refresh.'
+        : accountsReadable && !accounts.length ? 'Connect an eligible Gmail account in Connections, then choose Refresh.'
+        : desiredCampaign && !selectedCampaign() ? errors.campaign_changed
+        : desiredAccount && !selectedAccount() ? errors.account_changed
+        : wording.selectedIndex === -1 ? errors.instruction_changed : message;
+    }
+    refreshSetup = () => {
+      if (setupAvailable) {
+        desiredCampaign = campaign.value || desiredCampaign;
+        desiredAccount = account.value || desiredAccount;
+        if (wording.selectedIndex !== -1) desiredWording = wording.value;
+      }
+      const campaigns = currentCampaigns();
+      if (!desiredCampaign && campaigns.length === 1) desiredCampaign = campaigns[0].campaignId;
+      setOptions(campaign, 'Choose a campaign', campaigns.map(item => [item.campaignId, item.query]));
+      setOptions(account, 'Choose an account', accounts.map(item => [item.id, item.label]));
+      campaign.value = campaigns.some(item => item.campaignId === desiredCampaign) ? desiredCampaign : '';
+      account.value = accounts.some(item => item.id === desiredAccount) ? desiredAccount : '';
+      const revision = selectedCampaign()?.revision;
+      const changed = revision !== undefined && campaignRevision !== undefined && revision !== campaignRevision;
+      campaignRevision = revision ?? campaignRevision;
+      setupAvailable = campaigns.length > 0 && accounts.length > 0;
+      const keepSummaryFocus = doc.activeElement === fileMetadata.firstElementChild;
+      form.hidden = !setupAvailable;
+      unavailable.hidden = setupAvailable;
+      const identityHost = setupAvailable ? identitySlot : unavailable;
+      if (identity.parentElement !== identityHost) {
+        identityHost.prepend(identity);
+        if (keepSummaryFocus) fileMetadata.querySelector('summary')?.focus();
+      }
+      expiryLimit();
+      loadWording(desiredWording);
+      showSetupProblem(changed ? errors.campaign_changed : '');
+      showSetupExecution();
+    };
+    function changedScope() {
+      showSetupProblem();
+      if (originalHold) announceHold();
+      else notice();
+      renderPicker?.();
+    }
+    campaign.addEventListener('change', () => {
+      desiredCampaign = campaign.value;
+      campaignRevision = selectedCampaign()?.revision;
+      loadWording();
+      expiryLimit();
+      showSetupExecution();
+      changedScope();
+    });
+    account.addEventListener('change', () => { desiredAccount = account.value; changedScope(); });
+    wording.addEventListener('change', () => { applyWording(); changedScope(); });
     function loadedSelection() {
       const choice = selectedOriginal;
       return choice && documents.some(item => matchesOriginal(choice, item)) ? choice : null;
     }
     renderPicker = (announcePage = false) => {
       const choice = selectedOriginal;
-      const choices = documents.filter(item => item.fileVersionId !== choice?.fileVersionId || !originalHold);
+      const choices = documents.map(item => choice?.fileVersionId === item.fileVersionId && originalHold ? choice : item);
       if (choice && !choices.some(item => item.fileVersionId === choice.fileVersionId)) choices.push(choice);
       const placeholder = el('option', 'Choose an imported original');
       placeholder.value = '';
@@ -624,7 +758,8 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       }
       document.value = choice?.fileVersionId ?? '';
       document.disabled = busy || !choices.length;
-      submit.disabled = busy || !!originalHold || !loadedSelection();
+      submit.disabled = busy || !setupAvailable || !!originalHold || !loadedSelection()
+        || !selectedCampaign() || !selectedAccount() || wording.selectedIndex === -1;
       retry.hidden = !originalHold;
       retry.disabled = busy;
       more.hidden = !nextBefore && !failedPage;
@@ -632,21 +767,21 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       more.textContent = failedPage ? 'Retry loading saved documents' : 'Load more saved documents';
       if (announcePage) {
         listStatus.textContent = failedPage ? 'The saved documents could not be read. Retry loading this page.'
+          : documentRefreshFailed ? 'The loaded document pages could not be refreshed. Choose Refresh to check again.'
           : nextBefore ? 'More saved documents are available.'
           : choices.length ? '' : 'Import an original PDF or DOCX in Career documents, then refresh to choose it here.';
       }
-      const detailsOpen = identity.querySelector('details')?.open;
-      identity.replaceChildren();
+      identity.hidden = !choice;
       if (choice) {
-        const details = el('details');
-        details.open = !!detailsOpen;
-        details.append(el('summary', 'View original file details'), terms([
-          ['Byte count', String(choice.byteLength)], ['SHA-256', choice.contentDigest],
-        ]));
-        identity.append(el('p', `${choice.filename} · ${choice.fileVersionId} · Imported original${originalHold ? ' · Unverified' : ''}`), details);
+        fileLabel.textContent = `${choice.filename} · ${choice.fileVersionId} · Imported original${originalHold ? ' · Unverified' : ''}`;
+        byteCount.textContent = String(choice.byteLength);
+        digest.textContent = choice.contentDigest;
+      } else {
+        fileLabel.textContent = byteCount.textContent = digest.textContent = '';
+        fileMetadata.open = false;
       }
     };
-    recoveryTarget = () => originalHold ? retry : document.disabled ? (more.hidden ? listStatus : more) : document;
+    recoveryTarget = () => !setupAvailable ? refresh : originalHold ? retry : document.disabled ? (more.hidden ? listStatus : more) : document;
     document.addEventListener('change', () => {
       if (document.value === selectedOriginal?.fileVersionId) return;
       selectionRevision++;
@@ -654,12 +789,12 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
       selectedOriginal = held?.choice ?? documents.find(item => item.fileVersionId === document.value) ?? null;
       originalHold = held?.reason ?? null;
       if (originalHold) announceHold();
-      else status.textContent = '';
+      else notice();
       renderPicker?.();
     });
     form.addEventListener('submit', event => {
       event.preventDefault();
-      if (busy || originalHold || !loadedSelection()) return;
+      if (busy || submit.disabled) return;
       const future = wording.value === futureScope;
       const domainNames = future
         ? [...new Set(domains.value.split(',').map(domain => domain.trim().toLowerCase()).filter(Boolean))]
@@ -679,12 +814,10 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
         return;
       }
       void perform(async () => {
-        const selected = campaigns.find(item => item.campaignId === campaign.value);
-        const sender = accounts.find(item => item.id === account.value);
+        const selected = selectedCampaign();
+        const sender = selectedAccount();
         const cv = loadedSelection();
         if (!selected || !sender || !cv || document.value !== cv.fileVersionId) throw new Error();
-        if (!listing?.campaigns.some(current => current.goalId === options.goal.id && current.campaignId === selected.campaignId
-            && current.revision === selected.revision)) throw { code: 'campaign_changed' };
         const expiresAt = Math.floor(new Date(expiry.value).getTime() / 1000);
         const draft: Draft = {
           campaignId: selected.campaignId, campaignRevision: selected.revision, accountId: sender.id, accountGeneration: sender.generation,
@@ -733,13 +866,15 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
           || (requested && (result.review.instruction?.proofDigest !== requested.proofDigest
             || result.review.instruction.heading !== requested.heading || result.review.instruction.excerpt !== requested.excerpt
             || result.review.instruction.tenant !== requested.tenant || result.review.instruction.mailbox !== requested.mailbox))) throw new Error();
-        staged = result as ReviewReply; status.textContent = ''; execution.reset(); showApprovals(); showReview();
+        staged = result as ReviewReply; stagedProblem = undefined; notice(); execution.reset(); showApprovals(); showReview();
       });
     });
-    formHost.append(form);
+    unavailable.append(unavailableExecution);
+    formHost.append(form, unavailable);
+    refreshSetup();
     renderPicker(true);
   }
 
   void load();
-  return { dispose() { disposed = true; execution.dispose(); shell.remove(); } };
+  return { dispose() { disposed = true; doc.removeEventListener('focusin', recordFocus); execution.dispose(); shell.remove(); } };
 }

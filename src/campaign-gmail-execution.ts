@@ -24,19 +24,25 @@ function deviceState(value: PromiseSettledResult<WorkerState | null>, campaign?:
 }
 
 export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, goalId: string,
-  service: CampaignSettingsService, makeId: () => string, returned: () => Promise<boolean>, fallbackFocus: () => void) {
+  service: CampaignSettingsService, makeId: () => string, returned: (captureFocus: () => void) => Promise<boolean | undefined>,
+  focusVersion: () => number) {
   const doc = host.ownerDocument;
   let controls = new Map<string, Promise<RunSettings>>();
   let worker: Promise<WorkerState | null> | undefined;
   let closeSettings: (() => void) | undefined;
   const runButtons = new Map<string, HTMLButtonElement>();
-  let returnFocus: { key: string; from: Element | null } | undefined;
+  let returnFocus: { key: string; version: number } | undefined;
   let live = true;
+  let busy = false;
   function reset() { controls = new Map(); worker = undefined; runButtons.clear(); returnFocus = undefined; }
+  function setBusy(value: boolean) {
+    busy = value;
+    for (const button of runButtons.values()) button.disabled = value;
+  }
   function focusRunSettings(key: string) {
     const target = runButtons.get(key);
-    if (!live || returnFocus?.key !== key || !target || !shell.contains(target)) return;
-    if (doc.activeElement === returnFocus.from) target.focus();
+    if (!live || returnFocus?.key !== key || !target || target.disabled || !shell.contains(target)) return;
+    if (focusVersion() === returnFocus.version && !shell.hidden) target.focus();
     returnFocus = undefined;
   }
   function deviceSection() {
@@ -78,8 +84,10 @@ export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, 
       if (!present) return;
       const open = doc.createElement('button');
       open.type = 'button'; open.className = 'button button-secondary'; open.textContent = 'Run settings';
+      open.disabled = busy;
       open.addEventListener('click', () => {
-        if (!live || closeSettings || generation !== controls || !shell.contains(open)) return;
+        if (!live || busy || closeSettings || generation !== controls || !shell.contains(open) || open.closest('[hidden]')) return;
+        returnFocus = undefined;
         shell.hidden = true;
         const settings = doc.createElement('div');
         host.append(settings);
@@ -88,11 +96,10 @@ export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, 
           backLabel: 'Back to Gmail approvals',
           back: () => {
             closeSettings?.(); closeSettings = undefined; shell.hidden = false;
-            fallbackFocus();
-            const from = doc.activeElement;
-            void returned().then(restore => {
+            let version = focusVersion();
+            void returned(() => { version = focusVersion(); }).then(restore => {
               if (!live || !restore) return;
-              returnFocus = { key: controlKey, from };
+              returnFocus = { key: controlKey, version };
               focusRunSettings(controlKey);
             });
           },
@@ -105,5 +112,5 @@ export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, 
     });
     return panel;
   }
-  return { section, deviceSection, reset, dispose() { live = false; closeSettings?.(); } };
+  return { section, deviceSection, reset, setBusy, dispose() { live = false; closeSettings?.(); } };
 }
