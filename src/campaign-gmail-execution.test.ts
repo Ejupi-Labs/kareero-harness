@@ -64,7 +64,7 @@ function setup(initial: 'new' | 'active', state: WorkerState | 'unsupported' | '
 it('opens exact campaign settings at setup, keeps an unfinished form and refreshes the worker after two explicit changes', async () => {
   const { host, calls, mount } = setup('new');
   mount();
-  await wait(host, 'Review approval');
+  await vi.waitFor(() => expect(button(host, 'Review approval')?.disabled).toBe(true));
   const select = host.querySelector('select')!;
   select.value = campaign.campaignId; select.dispatchEvent(new Event('change'));
   host.querySelector('textarea')!.value = 'Unfinished message';

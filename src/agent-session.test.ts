@@ -200,6 +200,50 @@ describe('goal agent session through the normal desktop shell', () => {
     expect(document.activeElement?.textContent).toBe('Manage Gmail approvals');
   });
 
+  it('reopens a held Gmail disclosure from the session and focuses the original picker for fresh review', async () => {
+    const document = { fileVersionId: mandateId, filename: 'synthetic-cv.pdf', contentDigest: 'a'.repeat(64) };
+    const alternative = { ...document, fileVersionId: laterId, contentDigest: 'b'.repeat(64), origin: 'provided',
+      format: 'pdf', interpretation: 'document', byteLength: 48, gmailOriginalEligible: true };
+    const campaign = { campaignId: applicationId, goalId, revision: 3, expiresAt: 2000000000, query: 'Morning shifts', matching: { criteria: [] } };
+    const saved = { id: mandateId, revision: 1, status: 'active', used: 0, nextAt: 1900000000,
+      lastCheck: { reason: 'stale_packet' }, attempts: [], review: { id: operationId, class: campaign, documentBytes: 47,
+        documentOrigin: 'provided', accountLabel: 'Synthetic account', confirmedFacts: [], draft: {
+          campaignId: applicationId, campaignRevision: 3, document, tenant: 'synthetic', mailbox: 'jobs@example.invalid',
+          subject: 'Application', body: 'Synthetic message', intervalMinutes: 45, maxAttempts: 2, expiresAt: 2000000000,
+        } } };
+    const call = vi.fn<Call>(async (name, args) => {
+      const input = args?.input as Record<string, unknown>;
+      if (name === 'list_career_documents') return { documents: [alternative], nextBefore: null };
+      if (name === 'manage_goal_gmail_mandate' && input.action === 'list') return { status: 'listed', mandates: [saved], campaigns: [campaign] };
+      if (name === 'list_goal_campaign_controls') return { version: 1, nextAfterCampaignId: null,
+        campaigns: [{ campaignId: applicationId, revision: 3, controlRevision: 1, backgroundEnabled: false,
+          paused: false, revoked: false, unsettled: false }] };
+      if (name === 'manage_installed_campaign_worker' && input.action === 'status') throw 'platform_unsupported';
+      throw new Error('Unexpected change or outside call');
+    });
+    const view = setup(async () => empty(), undefined, { careerDocumentsInvoke: call });
+    await view.open();
+    for (let visit = 0; visit < 2; visit++) {
+      view.button('Manage Gmail approvals').click(); await flush();
+      expect(view.root.textContent).toContain('Gmail approval · Active');
+      expect(view.root.textContent).toContain('Background work is off');
+      expect(view.root.textContent).toContain('could not verify the exact retained original');
+      const disclosure = view.root.querySelector<HTMLDetailsElement>('article details')!;
+      disclosure.open = true;
+      expect(disclosure.textContent).toContain(document.contentDigest);
+      expect(disclosure.textContent).not.toContain(alternative.contentDigest);
+      view.button('Choose an original for fresh review').click();
+      const picker = [...view.root.querySelectorAll('select')].find(select => select.labels?.[0]?.firstChild?.textContent === 'CV original')!;
+      expect(view.root.ownerDocument.activeElement).toBe(picker);
+      expect(picker.value).toBe('');
+      expect(view.button('Review approval').disabled).toBe(true);
+      view.button('Back to agent session').click(); await flush();
+      expect(view.root.ownerDocument.activeElement).toBe(view.button('Manage Gmail approvals'));
+    }
+    expect(call.mock.calls.filter(([name]) => name === 'manage_goal_gmail_mandate').map(([, args]) => args?.input))
+      .toEqual(Array.from({ length: 2 }, () => ({ version: 1, action: 'list', goalId })));
+  });
+
   it.each(['campaign', 'Panta'] as const)('moves an exact saved %s packet into the ordinary Gmail review without sending', async scope => {
     const campaign = scope === 'campaign';
     const localContextId = '123e4567-e89b-42d3-a456-426614174006';

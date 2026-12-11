@@ -24,14 +24,21 @@ function deviceState(value: PromiseSettledResult<WorkerState | null>, campaign?:
 }
 
 export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, goalId: string,
-  service: CampaignSettingsService, makeId: () => string, returned: () => Promise<void>, fallbackFocus: () => void) {
+  service: CampaignSettingsService, makeId: () => string, returned: () => Promise<boolean>, fallbackFocus: () => void) {
   const doc = host.ownerDocument;
   let controls = new Map<string, Promise<RunSettings>>();
   let worker: Promise<WorkerState | null> | undefined;
   let closeSettings: (() => void) | undefined;
-  let focusKey: string | undefined;
+  const runButtons = new Map<string, HTMLButtonElement>();
+  let returnFocus: { key: string; from: Element | null } | undefined;
   let live = true;
-  function reset() { controls = new Map(); worker = undefined; }
+  function reset() { controls = new Map(); worker = undefined; runButtons.clear(); returnFocus = undefined; }
+  function focusRunSettings(key: string) {
+    const target = runButtons.get(key);
+    if (!live || returnFocus?.key !== key || !target || !shell.contains(target)) return;
+    if (doc.activeElement === returnFocus.from) target.focus();
+    returnFocus = undefined;
+  }
   function deviceSection() {
     const status = doc.createElement('p');
     status.setAttribute('role', 'status');
@@ -57,6 +64,7 @@ export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, 
     }
     const scope = { goalId, campaignId: campaign.campaignId, revision: campaign.revision };
     const cacheKey = scope.campaignId + '/' + scope.revision;
+    const controlKey = key + '/' + cacheKey;
     const generation = controls;
     const local = controls.get(cacheKey) ?? service.read(scope);
     controls.set(cacheKey, local);
@@ -67,10 +75,7 @@ export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, 
       const text = present ? campaignState(campaignRead.value, campaign.expiresAt) : 'The current settings for this campaign revision could not be verified.';
       const authorized = present && campaign.expiresAt > Math.floor(Date.now() / 1000) ? campaignRead.value : undefined;
       status.textContent = text + ' ' + deviceState(workerRead, authorized);
-      if (!present) {
-        if (focusKey === key) { focusKey = undefined; fallbackFocus(); }
-        return;
-      }
+      if (!present) return;
       const open = doc.createElement('button');
       open.type = 'button'; open.className = 'button button-secondary'; open.textContent = 'Run settings';
       open.addEventListener('click', () => {
@@ -83,15 +88,20 @@ export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, 
           backLabel: 'Back to Gmail approvals',
           back: () => {
             closeSettings?.(); closeSettings = undefined; shell.hidden = false;
-            focusKey = key;
             fallbackFocus();
-            void returned();
+            const from = doc.activeElement;
+            void returned().then(restore => {
+              if (!live || !restore) return;
+              returnFocus = { key: controlKey, from };
+              focusRunSettings(controlKey);
+            });
           },
         });
         closeSettings = () => { dispose(); settings.remove(); };
       });
       panel.append(open);
-      if (focusKey === key) { focusKey = undefined; open.focus(); }
+      runButtons.set(controlKey, open);
+      focusRunSettings(controlKey);
     });
     return panel;
   }
