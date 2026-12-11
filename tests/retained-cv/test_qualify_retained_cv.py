@@ -102,26 +102,38 @@ class Poppler:
 
 def portable_fault(case, deadline, cwd=None):
     wall = time.time_ns()
-    start = time.monotonic()
+    start = time.monotonic_ns()
     proof = None
     termination = None
     with subprocess.Popen(cv.conversion_fault_arguments(case, sys.executable), cwd=cwd) as process:
+        armed = time.monotonic_ns()
         try:
             code = process.wait(deadline)
         except subprocess.TimeoutExpired:
             assert process.poll() is None
-            elapsed = time.monotonic() - start
+            live_order = time.monotonic_ns()
             live = time.time_ns()
+            requested = time.time_ns()
+            requested_order = time.monotonic_ns()
             process.terminate()
-            termination = {"liveObservedNs": live, "acceptedNs": time.time_ns()}
+            accepted_order = time.monotonic_ns()
+            accepted = time.time_ns()
             code = process.wait(2)
             proof = {"active": 1, "total": 1, "terminationAccepted": True,
-                     "secondsAfterCutoff": elapsed - deadline, "terminationCode": code}
+                     "secondsAfterCutoff": (live_order - start - round(deadline * 10**9)) / 10**9,
+                     "terminationCode": code}
+            termination = proof | {"armedMonotonicNs": armed, "liveObservedMonotonicNs": live_order,
+                                   "requestedMonotonicNs": requested_order, "acceptedMonotonicNs": accepted_order,
+                                   "liveObservedNs": live, "requestedNs": requested, "acceptedNs": accepted}
         assert process.poll() == code
+        exited, exit_order = time.time_ns(), time.monotonic_ns()
     return {"launched": True, "timeout": bool(proof), "cleanup": True, "terminatedOwnedTree": bool(proof),
             "exit": code, "treeExitCodes": [code], "deadlineSeconds": deadline, "deadlineProof": proof,
             "finalAccounting": {"active": 0, "total": 1}, "issue": None,
-            "launchNs": wall, "exitNs": time.time_ns(), "processes": [], "rootPid": process.pid,
+            "launchNs": wall, "exitNs": exited, "cleanupObservedNs": time.time_ns(), "observedNs": time.time_ns(),
+            "launchMonotonicNs": start, "zeroActiveMonotonicNs": None if termination else exit_order,
+            "cleanupObservedMonotonicNs": time.monotonic_ns(), "observedMonotonicNs": time.monotonic_ns(),
+            "processes": [], "rootPid": process.pid,
             "termination": termination}
 
 
@@ -501,7 +513,7 @@ class ConversionBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(cv.Hold, "^conversion_session_cleanup_unconfirmed$"):
             restarted.require_released()
         with self.assertRaisesRegex(cv.Hold, "^conversion_session_cleanup_unconfirmed$"):
-            restarted.run(lambda: self.fail("started a second conversion"))
+            restarted.claim()
         cv.SessionConversion(state, {"syntheticLogon": 2}).require_released()
 
     def test_confirmed_owned_exit_releases_the_same_session(self):
@@ -652,21 +664,35 @@ class SimulatedWindowsJob(cv.Windows):
 
 
 class OwnedJobTests(unittest.TestCase):
-    def observe_job(self, job, arguments=None, cwd=None):
+    def observe_job(self, job, arguments=None, cwd=None, *, late_watchdog=False):
+        class CutoffEvent:
+            flag = False
+
+            def set(self):
+                self.flag = True
+
+            def is_set(self):
+                return self.flag
+
+            def wait(self, _seconds):
+                return self.flag
+
         class CutoffThread:
             def __init__(self, target, args, daemon):
                 self.target, self.args = target, args
                 assert daemon
 
             def start(self):
-                pass
+                self.armed = job.clock
 
             def join(self):
-                self.target(*self.args)
+                clock = iter((job.clock if late_watchdog else self.armed,))
+                with patch.object(cv.time, "monotonic_ns", lambda: int(next(clock, job.clock) * 10**9)):
+                    self.target(*self.args)
 
         with (patch.object(cv.time, "monotonic", lambda: job.clock),
               patch.object(cv.time, "monotonic_ns", lambda: int(job.clock * 10**9)),
-              patch.object(cv.threading, "Thread", CutoffThread)):
+              patch.object(cv, "threading", SimpleNamespace(Thread=CutoffThread, Event=CutoffEvent))):
             return job.run_job(arguments or [Path(sys.executable)], cwd or Path.cwd(), 1, lambda row: row,
                                is_writer=arguments is not None)
 
@@ -701,10 +727,20 @@ class OwnedJobTests(unittest.TestCase):
     def test_creation_interruption_without_positive_root_exit_cannot_release_session(self):
         job = SimulatedWindowsJob(interrupt_creation=True, confirmed_exit=False)
         with tempfile.TemporaryDirectory() as root:
-            session = cv.SessionConversion(Path(root).resolve(), {"syntheticLogon": 1})
-            result = session.run(self.observe_job, job)
-            self.assertFalse(result["cleanup"])
-            self.assertEqual(result["treeExitCodes"], [])
+            root = Path(root).resolve()
+            session = cv.SessionConversion(root, {"syntheticLogon": 1})
+            path = root / cv.FILENAME
+            cv.write_new(path, b"synthetic retained input")
+            source = cv.snapshot(path, 65536)
+            binding = {"byteCount": len(source.data), "sha256": source.public["sha256"]}
+            journal = cv.Journal(root / "attempt", {})
+            with self.assertRaisesRegex(cv.Hold, "^conversion_cleanup_unconfirmed$"):
+                cv.stage_output(journal, None, source, path, binding, lambda *_: self.observe_job(job),
+                                session=session, guard=portable_guard)
+            (observed,) = cv.event_facts(journal.observations, "conversion-observed")
+            self.assertEqual((observed["launched"], observed["cleanup"], observed["treeExitCodes"]), (True, False, []))
+            self.assertEqual(observed["issue"], "conversion_interrupted")
+            self.assertFalse(cv.event_facts(journal.observations, "conversion-session-release-observed"))
             with self.assertRaisesRegex(cv.Hold, "^conversion_session_cleanup_unconfirmed$"):
                 session.require_released()
 
@@ -726,6 +762,13 @@ class OwnedJobTests(unittest.TestCase):
         self.assertEqual(result["processExitNs"], {23: 10_100})
         self.assertEqual(result["exitNs"], 10_100)
         self.assertGreater(result["observedNs"], result["exitNs"])
+
+    def test_watchdog_started_after_cutoff_cleans_up_without_confirming_timeout(self):
+        result = self.observe_job(SimulatedWindowsJob(), late_watchdog=True)
+        self.assertEqual(result["issue"].reason, "conversion_cutoff_unobserved")
+        self.assertIsNone(result["deadlineProof"])
+        self.assertFalse(result["timeout"])
+        self.assertTrue(result["cleanup"] and result["terminatedOwnedTree"])
 
     def test_owned_tree_freshness_uses_latest_reaped_child_exit(self):
         result = self.observe_job(SimulatedWindowsJob(owned_child=True))
@@ -1226,7 +1269,7 @@ class ReviewChainTests(unittest.TestCase):
 
     @classmethod
     def synthetic_live_phase(cls, phase, label, cases, session, observe_fonts=None, effective=None,
-                             substitute=False, render_override=None):
+                             substitute=False, render_override=None, verify_decoder=None):
         windows = SimpleNamespace(session_identity=lambda _: session,
                                   conversion_session=lambda identity: cv.SessionConversion(cls.session_state, identity),
                                   no_existing_writer=lambda: None,
@@ -1273,21 +1316,24 @@ class ReviewChainTests(unittest.TestCase):
             launch_order = time.monotonic_ns()
             cv.write_new(out / cv.PDF_NAME, cls.pdfs[cv.sha(path.read_bytes())])
             exited = time.time_ns()
+            exit_order = time.monotonic_ns()
             process = {**session, "pid": 21, "parent": 20, "started": cv.FILETIME_EPOCH + start // 100,
                        "image": str(cls.writer_path), "integrity": 8192, "elevated": False, "activeAdmin": False,
                        "binary": cls.writer_pin}
             return {"launched": True, "timeout": False, "cleanup": True, "terminatedOwnedTree": False,
                     "exit": 0, "treeExitCodes": [0], "deadlineSeconds": deadline, "issue": None,
-                    "launchNs": start, "exitNs": exited, "observedNs": time.time_ns(), "processes": [process],
+                    "launchNs": start, "exitNs": exited, "cleanupObservedNs": time.time_ns(),
+                    "observedNs": time.time_ns(), "processes": [process], "termination": None,
                     "rootPid": 21, "controllerPid": 20, "processExitNs": {21: exited}, "processExitCodes": {21: 0},
                     "invocation": cv.windows_invocation(cv.writer_arguments(cls.writer_path, path, profile, out),
                                                         profile.parent), "launchMonotonicNs": launch_order,
+                    "zeroActiveMonotonicNs": exit_order, "cleanupObservedMonotonicNs": time.monotonic_ns(),
+                    "observedMonotonicNs": time.monotonic_ns(),
                     "finalAccounting": {"active": 0, "total": 1}}
 
         def run_fault(arguments, cwd, deadline, observe, is_writer):
             assert not is_writer and arguments[0] == cls.python["path"]
             case = "conversion-failed" if arguments[-1] == "raise SystemExit(19)" else "conversion-timeout"
-            launch_order = time.monotonic_ns()
             result = portable_fault(case, .25, cwd)
             pid, launched, exited = (result[field] for field in ("rootPid", "launchNs", "exitNs"))
             process = token | {"pid": pid, "parent": driver["pid"], "started": cv.FILETIME_EPOCH + launched // 100,
@@ -1299,15 +1345,21 @@ class ReviewChainTests(unittest.TestCase):
             termination = result["termination"]
             if termination:
                 exit_code = 124
-                proof = result["deadlineProof"] | {"secondsAfterCutoff": 0, "terminationCode": exit_code}
+                delta = round((deadline - result["deadlineSeconds"]) * 10**9)
+                for field in ("exitNs", "cleanupObservedNs", "observedNs",
+                              "cleanupObservedMonotonicNs", "observedMonotonicNs"):
+                    result[field] += delta
+                for field in ("liveObservedMonotonicNs", "requestedMonotonicNs", "acceptedMonotonicNs",
+                              "liveObservedNs", "requestedNs", "acceptedNs"):
+                    termination[field] += delta
+                proof = result["deadlineProof"] | {"terminationCode": exit_code}
                 result["deadlineProof"] = proof
-                termination |= proof | {"liveObservedMonotonicNs": launch_order + deadline * 10**9}
-            cleaned = time.time_ns()
+                termination.update(proof)
+                exited = result["exitNs"]
             return result | {"deadlineSeconds": deadline, "invocation": cv.windows_invocation(arguments, cwd),
-                             "launchMonotonicNs": launch_order, "termination": termination, "processes": [process],
+                             "termination": termination, "processes": [process],
                              "controllerPid": driver["pid"], "treeExitCodes": [exit_code], "exit": exit_code,
-                             "processExitCodes": {pid: exit_code}, "processExitNs": {pid: exited},
-                             "cleanupObservedNs": cleaned, "observedNs": time.time_ns()}
+                             "processExitCodes": {pid: exit_code}, "processExitNs": {pid: exited}}
 
         windows.run_job = run_fault
 
@@ -1390,7 +1442,7 @@ class ReviewChainTests(unittest.TestCase):
                 record["decisionEvidence"]["substitution"] = approved["decisionEvidence"]["independent-qa"]
             with patch.object(cv, "WRITER_MSI", msi["sha256"]), patch.object(cv, "binary", return_value=cls.writer_pin):
                 tools.__init__(record, cls.candidate, session, windows, journal)
-            tools.verify_decoder = lambda: decoder_identity
+            tools.verify_decoder = lambda: verify_decoder(decoder_identity) if verify_decoder else decoder_identity
             tools.render = (lambda *args: render_override(render, *args)) if render_override else render
             if observe_fonts:
                 tools.observe_fonts = lambda: observe_fonts(measure_fonts)
@@ -1463,12 +1515,15 @@ class ReviewChainTests(unittest.TestCase):
                                                             "frozenSha256": self.digest(freeze)}, self.session,
                                                            substitute=True)
         self.assertEqual((status, report["outcome"], report["timesNewRoman"]), (0, "review-ready", "open"))
-        _, status, final = self.phase("review", "substitute-final",
+        final_root, status, final = self.phase("review", "substitute-final",
                                       {"scoredRun": str(scored), "scoredRunSha256": self.digest(scored)} |
                                       self.review_inputs("substitute-candidate-review", self.digest(scored),
                                                          report["reviewChecks"], report["createdAtNs"]))
         self.assertEqual((status, final["outcome"], final["scope"], final["timesNewRoman"]),
                          (0, "qualified", "substitution", "open"))
+        cv.reopen_scored_subject(final_root, final, EXPECTATIONS)
+        with self.assertRaises(cv.Hold):
+            cv.reopen_scored_subject(final_root, final | {"timesNewRoman": "qualified"}, EXPECTATIONS)
 
     def proposal_input(self, capture):
         return {"referenceRun": str(capture), "referenceRunSha256": self.digest(capture),
@@ -1681,7 +1736,7 @@ class ReviewChainTests(unittest.TestCase):
                     if removal_fails:
                         session_guard = cv.SessionConversion(self.session_state, session)
                         with self.assertRaisesRegex(cv.Hold, "^conversion_session_cleanup_unconfirmed$"):
-                            session_guard.run(lambda: self.fail("launched after a marker removal failure"))
+                            session_guard.claim()
 
     def test_live_capture_and_score_reject_a_later_in_place_pdf_write(self):
         snapshot = cv.snapshot
@@ -1800,7 +1855,20 @@ class ReviewChainTests(unittest.TestCase):
     def remove_observation(self, root, attempt, name):
         matching = [entry for entry in attempt["journal"] if cv.read_json(root / entry["path"])["event"] == name]
         self.assertEqual(len(matching), 1)
-        attempt["journal"].remove(matching[0])
+        journal = attempt["journal"]
+        index = journal.index(matching[0])
+        removed = journal.pop(index)
+        (root / removed["path"]).unlink()
+        if "restrictedSha256" in removed:
+            (root / "restricted" / removed["path"]).unlink()
+        for offset in range(index, len(journal)):
+            entry = journal[offset]
+            old = root / entry["path"]
+            renamed = root / (f"{offset + 1:03}-" + old.name.split("-", 1)[1])
+            old.rename(renamed)
+            if "restrictedSha256" in entry:
+                (root / "restricted" / old.name).rename(root / "restricted" / renamed.name)
+            journal[offset] = entry | {"path": renamed.name}
 
     def change_observation(self, root, attempt, name, changes, stage=None, restricted=False):
         for index, entry in enumerate(attempt["journal"]):
@@ -1991,13 +2059,10 @@ class ReviewChainTests(unittest.TestCase):
         captured = cv.read_json(capture / "result.json")
         self.replace_attempt(capture, captured, "short", rehash_late_write)
         (capture / "result.json").write_bytes(cv.json_bytes(captured))
-        proposal = self.expect_phase("propose", "proposal-rehashed-late-pdf", self.proposal_input(capture),
-                                     "reference-proposed")
-        created = cv.read_json(proposal / "result.json")["createdAtNs"]
-        cases = {"referenceRun": str(capture), "proposal": str(proposal), "proposalSha256": self.digest(proposal)}
-        submission = self.review_inputs("reference-rehashed-late-pdf", self.digest(proposal), cv.REFERENCE_CHECKS, created)
-        _, status, result = self.phase("freeze", "freeze-rehashed-late-pdf", cases | submission)
-        self.assertEqual((status, result["outcome"], result["reason"]), (2, "failed", "pdf_write_outside_owned_conversion"))
+        with self.subTest(intake="proposal"):
+            _, status, result = self.phase("propose", "proposal-rehashed-late-pdf", self.proposal_input(capture))
+            self.assertEqual((status, result["outcome"], result["reason"]),
+                             (2, "failed", "pdf_write_outside_owned_conversion"))
         raw_score_pdf = self.score / "short-1" / "restricted" / "output" / cv.PDF_NAME
         times = raw_score_pdf.stat()
         try:
@@ -2006,6 +2071,109 @@ class ReviewChainTests(unittest.TestCase):
         finally:
             os.utime(raw_score_pdf, ns=(times.st_atime_ns, times.st_mtime_ns))
         self.assertEqual((status, result["outcome"], result["reason"]), (2, "failed", "pdf_write_outside_owned_conversion"))
+
+    def test_clean_writer_requires_restricted_cleanup_and_living_parent(self):
+        events = cv.check_journal(self.score, cv.read_json(self.score / "result.json"))
+        _, writer, decoder = cv.run_tools_observation(events, self.session)
+        _, events = cv.read_attempt(self.score, cv.artifact(self.score, self.score / "short-1" / "result.json"))
+        conversion = cv.single_observation(events, "conversion-observed", restricted=True)
+        public, raw = conversion["facts"], conversion["restricted"]
+        cv.verify_clean_writer(public, raw, writer, decoder, self.session)
+        mutations = {f"missing {field}": {key: value for key, value in raw.items() if key != field}
+                     for field in ("finalAccounting", "cleanupObservedNs", "termination")}
+        mutations.update({
+            "active process": raw | {"finalAccounting": {"active": 1, "total": 1}},
+            "unmeasured cleanup": raw | {"cleanupObservedNs": None},
+            "cleanup before creation": raw | {"cleanupObservedNs": raw["launchNs"] - 1},
+            "cleanup after observation": raw | {"cleanupObservedNs": raw["observedNs"] + 1},
+            "accepted termination": raw | {"termination": {"terminationAccepted": True}},
+        })
+        for defect, changed in mutations.items():
+            with self.subTest(defect=defect), self.assertRaisesRegex(cv.Hold, "^clean_conversion_exit_unproved$"):
+                cv.verify_clean_writer(public, changed, writer, decoder, self.session)
+        (parent,) = raw["processes"]
+        parent_pid, child_pid = str(parent["pid"]), parent["pid"] + 1
+        renderer = self.writer_pin | {"path": str(self.writer_path.with_name("soffice.bin"))}
+        child = parent | {"pid": child_pid, "parent": parent["pid"], "image": renderer["path"], "binary": renderer,
+                          "started": cv.FILETIME_EPOCH + raw["exitNs"] // 100}
+        public = public | {"finalAccounting": {"active": 0, "total": 2}, "treeExitCodes": [0, 0],
+                           "processes": [*public["processes"], cv.public_binary(renderer) |
+                                         {"nativeSameUserSession": True, "nonElevatedMedium": True}]}
+        raw = raw | {"processes": [parent, child], "finalAccounting": public["finalAccounting"],
+                     "processExitCodes": {parent_pid: 0, str(child_pid): 0},
+                     "processExitNs": {parent_pid: raw["exitNs"], str(child_pid): raw["exitNs"]}}
+        writer = writer | {"soffice.bin": renderer}
+        cv.verify_clean_writer(public, raw, writer, decoder, self.session)
+        exits = raw["processExitNs"] | {parent_pid: (child["started"] - cv.FILETIME_EPOCH) * 100 - 100}
+        with self.assertRaisesRegex(cv.Hold, "^clean_writer_process_unproved$"):
+            cv.verify_clean_writer(public, raw | {"processExitNs": exits}, writer, decoder, self.session)
+
+    def test_final_intake_refuses_a_late_live_timeout_sample_with_earlier_cleanup(self):
+        def late_sample(root, attempt):
+            events = cv.check_journal(root, attempt)
+            conversion = cv.single_observation(events, "conversion-observed", restricted=True)
+            raw, public = conversion["restricted"], conversion["facts"]
+            delay = 300
+            proof = public["deadlineProof"] | {"secondsAfterCutoff": delay}
+            termination = raw["termination"] | proof | {
+                "liveObservedMonotonicNs": raw["launchMonotonicNs"] + (cv.DEADLINE + delay) * 10**9}
+            self.change_observation(root, attempt, "conversion-observed", {"deadlineProof": proof})
+            self.change_observation(root, attempt, "conversion-observed", {"termination": termination}, restricted=True)
+
+        _, status, result = self.altered_score("late-live-timeout", lambda root, score:
+                                               self.replace_attempt(root, score, "conversion-timeout", late_sample))
+        self.assertEqual((status, result["reason"]), (2, "conversion_control_termination_unproved"))
+
+    def test_prelaunch_refusals_reject_a_contradictory_recorded_launch(self):
+        def add_launch(root, attempt):
+            witnessed = cv.single_observation(cv.check_journal(self.score / "short-1",
+                cv.read_json(self.score / "short-1" / "result.json")), "conversion-observed")
+            path = root / f"{len(attempt['journal']) + 1:03}-conversion-observed.json"
+            cv.save_json(path, {"event": witnessed["event"], "facts": witnessed["facts"]})
+            attempt["journal"].append(cv.artifact(root, path))
+
+        for control in ("writer-unavailable", "output-occupied", "wrong-version"):
+            with self.subTest(control=control):
+                _, status, result = self.altered_score(f"{control}-with-launch", lambda root, score:
+                                                       self.replace_attempt(root, score, control, add_launch))
+                self.assertEqual((status, result["reason"]), (2, "scored_stage_control_unproved"))
+
+    def test_occupied_output_reopens_the_guarded_staged_docx(self):
+        staged = self.score / "output-occupied" / "restricted" / "staged" / cv.FILENAME
+        with replaced_file(staged, staged.read_bytes()):
+            _, status, result = self.review_score("occupied-with-replaced-docx", self.score)
+        self.assertEqual((status, result["reason"]), (2, "clean_attempt_file_changed"))
+
+    def test_first_pdf_parse_requires_a_current_decoder_observation(self):
+        observations = []
+
+        def decoder_check(identity):
+            observations.append("verified")
+            if len(observations) >= 2:
+                raise cv.Hold("loaded_pdfium_dll_changed", "failed")
+            return identity
+
+        with patch.object(cv, "ClassicPdf",
+                side_effect=AssertionError("parsed before post-Writer decoder verification")) as parse:
+            root, status, result = self.synthetic_live_phase(
+                "reference", "decoder-changed-before-first-parse", {}, self.session, verify_decoder=decoder_check)
+        parse.assert_not_called()
+        stopped, events = cv.read_attempt(root, result["attempts"]["short"])
+        self.assertEqual((status, stopped["reason"], stopped["stoppedStage"]),
+                         (2, "loaded_pdfium_dll_changed", "fresh_pdf"))
+        self.assertEqual(len(cv.event_facts(events, "pdf-snapshot-opened")), 1)
+
+    def test_parse_failure_retains_the_exact_current_decoder_and_pdf_observation(self):
+        with patch.object(cv, "ClassicPdf", side_effect=cv.Hold("synthetic_pdf_parse_failed", "failed")):
+            root, status, report = self.synthetic_live_phase("reference", "first-parse-failure", {}, self.session)
+        stopped, events = cv.read_attempt(root, report["attempts"]["short"])
+        self.assertEqual((status, stopped["reason"], stopped["stoppedStage"]),
+                         (2, "synthetic_pdf_parse_failed", "fresh_pdf"))
+        pdf = cv.single_observation(events, "pdf-snapshot-opened")
+        observed = next((event for event in events if event["event"] == "pdf-parse-decoder-observed"), None)
+        self.assertIsNotNone(observed, "failed parse lost its current decoder observation")
+        self.assertEqual(observed["facts"]["pdf"], pdf["facts"])
+        self.assertEqual(observed["restricted"]["module"], self.module)
 
     def test_rehashed_decoder_preflight_must_match_the_actual_session_and_pinned_module(self):
         for change in ("missing", "other-session", "other-module"):
@@ -2190,8 +2358,7 @@ class ReviewChainTests(unittest.TestCase):
 
     def test_final_review_requires_named_stage_proof_in_the_reopened_attempt(self):
         def remove_refusal(root, attempt):
-            attempt["journal"] = [entry for entry in attempt["journal"]
-                                  if cv.read_json(root / entry["path"])["event"] != "occupied-output"]
+            self.remove_observation(root, attempt, "occupied-output")
 
         _, status, result = self.altered_score("missing-stage-proof", lambda root, scored:
                                              self.replace_attempt(root, scored, "output-occupied", remove_refusal))
@@ -2565,6 +2732,234 @@ class ReviewChainTests(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertEqual((result["outcome"], result["reason"]), ("failed", "scored_matrix_failed"))
         self.assertEqual(result["failed"], ["short-1"])
+
+    def test_marker_unlink_interruption_retains_no_launch_or_exit_and_measures_release(self):
+        unlink = Path.unlink
+        for disposition in ("no-launch", "exit"):
+            for removed in (False, True):
+                with self.subTest(disposition=disposition, marker_removed=removed):
+                    label = f"unlink-{disposition}-{removed}"
+                    session = self.session | {"logon": [17 if disposition == "exit" else 18, int(removed)]}
+                    guard = cv.SessionConversion(self.session_state, session)
+
+                    def interrupt_unlink(path, *args, **kwargs):
+                        if path != guard.marker or removed:
+                            unlink(path, *args, **kwargs)
+                        if path == guard.marker:
+                            raise KeyboardInterrupt
+
+                    def launch(render, *args):
+                        if disposition == "no-launch":
+                            raise cv.NoConversionLaunch("synthetic_launch_refusal")
+                        return render(*args)
+
+                    with patch.object(Path, "unlink", interrupt_unlink):
+                        root, status, result = self.synthetic_live_phase(
+                            "reference", label, {}, session, render_override=launch)
+                    self.assertEqual((status, result["outcome"], list(result["attempts"])),
+                                     (2, "incomplete", ["short"]))
+                    stopped, events = cv.read_attempt(root, result["attempts"]["short"])
+                    event = "conversion-not-launched" if disposition == "no-launch" else "conversion-observed"
+                    known = cv.event_facts(events, event)
+                    self.assertEqual(len(known), 1, f"unlink interruption lost the proved {disposition}")
+                    if disposition == "no-launch":
+                        self.assertEqual(known[0], {"reason": "synthetic_launch_refusal", "processCreationReached": False})
+                    else:
+                        self.assertEqual((known[0]["exit"], known[0]["cleanup"]), (0, True))
+                    release = cv.single_observation(events, "conversion-session-release-observed")
+                    self.assertEqual(release["facts"], {"markerAbsent": removed, "interrupted": True})
+                    self.assertLess(events.index(cv.single_observation(events, event)), events.index(release))
+                    self.assertEqual((stopped["operatorStopped"], stopped["sessionBlocked"]), (True, not removed))
+                    if removed:
+                        guard.require_released()
+                    else:
+                        with self.assertRaisesRegex(cv.Hold, "^conversion_session_cleanup_unconfirmed$"):
+                            guard.require_released()
+
+    def test_held_fault_marker_does_not_mask_source_integrity_failure_or_missing_case(self):
+        unlink = Path.unlink
+        session = self.session
+        marker = cv.SessionConversion(self.session_state, session).marker
+
+        def held_fault(path, *args, **kwargs):
+            if path == marker and mutation:
+                # The active attempt has created its stale output before reaching marker release.
+                active = self.root / label / "conversion-failed" / "restricted"
+                if (active / "output" / cv.PDF_NAME).exists():
+                    if mutation == "changed":
+                        (active / "before" / cv.FILENAME).write_bytes(b"synthetic changed retained source")
+                    raise PermissionError("synthetic held marker")
+            return unlink(path, *args, **kwargs)
+
+        for mutation in ("held", "changed"):
+            with self.subTest(source=mutation):
+                label = f"fault-held-source-{mutation}"
+                with patch.object(Path, "unlink", held_fault):
+                    root, status, scored = self.synthetic_live_phase("score", label, self.score_inputs, session)
+                marker.unlink()
+                stopped = cv.strict_json(cv.artifact_read(root, scored["attempts"]["conversion-failed"]))
+                events = [cv.strict_json(cv.artifact_read(root / "conversion-failed", entry))
+                          for entry in stopped["journal"]]
+                self.assertEqual((status, stopped["sessionBlocked"]), (2, True))
+                self.assertEqual(cv.event_facts(events, "conversion-observed")[0]["exit"], 19)
+                self.assertEqual(scored["withheldAttempts"], ["conversion-timeout"])
+                if mutation == "changed":
+                    self.assertEqual((scored["outcome"], stopped["reason"], stopped["controlDetected"]),
+                                     ("failed", "source_changed_after_attempt", False))
+                    self.assertEqual(cv.event_facts(events, "source-recheck-failed"),
+                                     [{"reason": "source_changed_after_attempt", "outcome": "failed"}])
+                else:
+                    self.assertEqual((scored["outcome"], stopped["reason"], stopped["controlDetected"]),
+                                     ("incomplete", "conversion_nonzero", True))
+                self.assertEqual(scored["incomplete"], ["conversion-failed"])
+                final_root, status, review = self.phase("review", label + "-review",
+                                                       {"scoredRun": str(root), "scoredRunSha256": self.digest(root)})
+                original, resumed, attempts, coverage = cv.reopen_scored_subject(final_root, review, EXPECTATIONS)
+                self.assertEqual((status, review["outcome"], original, resumed, coverage),
+                                 (2, scored["outcome"], root, scored, []))
+                self.assertTrue(cv.artifact_read(root, attempts["short-1"]["pageArtifacts"][0]["image"]))
+                self.assertTrue(attempts["conversion-failed"]["sessionBlocked"])
+
+    def test_invalid_subject_has_no_positive_role_credit_when_other_role_is_unobserved(self):
+        for phase, base, subject_root, checks in (
+                ("freeze", self.reference_inputs, self.proposal, cv.REFERENCE_CHECKS),
+                ("review", self.final_inputs, self.score, cv.read_json(self.score / "result.json")["reviewChecks"])):
+            subject = cv.read_json(subject_root / "result.json")
+            source = self.capture if phase == "freeze" else self.score
+            attempt = "short" if phase == "freeze" else "short-1"
+            path = source / attempt / "restricted" / "output" / cv.PDF_NAME
+            for verdict in ("unobserved", "failed", "absent"):
+                with self.subTest(phase=phase, other_role=verdict):
+                    label = f"{phase}-invalid-subject-{verdict}"
+                    submitted = "met" if verdict == "absent" else verdict
+                    submission = self.review_inputs(label, self.digest(subject_root), checks, subject["createdAtNs"],
+                                                    {"product-design": submitted})
+                    if verdict == "absent":
+                        del submission["decisions"]["product-design"]
+                        del submission["decisionEvidence"]["product-design"]
+                    with replaced_file(path, path.read_bytes(), path.parent.parent / "held-output.pdf"):
+                        root, status, report = self.phase(phase, label, base | submission)
+                    self.assertEqual((status, report["outcome"], report["reason"]),
+                                     (2, "failed", "clean_attempt_file_changed"))
+                    self.assertEqual(report["decisions"], [])
+                    dispositions = report["reviewDispositions"]
+                    self.assertEqual(dispositions["independent-qa"]["outcome"], "incomplete")
+                    self.assertEqual(dispositions["product-design"]["outcome"],
+                                     "incomplete" if verdict == "absent" else verdict)
+                    self.assertEqual(cv.strict_json(cv.artifact_read(root, report["decisionRecord"])),
+                                     submission["decisions"])
+                    self.assertIn("referenceInputs" if phase == "freeze" else "evidenceRoot", report)
+
+    def test_interrupted_decision_event_preserves_retained_proof_and_original_pages(self):
+        record = cv.Journal.record
+        for phase, base, reopen in (
+                ("freeze", self.freeze_inputs, cv.reopen_reference_subject),
+                ("review", self.final_inputs, cv.reopen_scored_subject)):
+            for role in cv.REVIEW_ROLES:
+                for after_event in (False, True):
+                    with self.subTest(phase=phase, role=role, after_event=after_event):
+                        label = f"{phase}-interrupted-{role}-event-{after_event}"
+
+                        def interrupt(journal, name, data=None, restricted=None):
+                            if name == "review-decision-observed" and data["role"] == role and not after_event:
+                                raise KeyboardInterrupt
+                            record(journal, name, data, restricted)
+                            if name == "review-decision-observed" and data["role"] == role and after_event:
+                                raise KeyboardInterrupt
+
+                        with patch.object(cv.Journal, "record", interrupt):
+                            root, status, report = self.phase(phase, label, base)
+                        self.assertEqual((status, report["outcome"]), (2, "incomplete"))
+                        events = cv.check_journal(root, report)
+                        proof = next(row for row in cv.event_facts(events, "review-evidence-retained")
+                                     if row["role"] == role)
+                        self.assertTrue(cv.artifact_read(root, proof["artifact"]))
+                        self.assertEqual(report["reviewDispositions"][role]["outcome"],
+                                         "met" if after_event else "incomplete")
+                        result = reopen(root, report, EXPECTATIONS)
+                        if phase == "freeze":
+                            self.assertEqual((result[0], len(result[-1]["flowing"]["pages"])), (self.capture, 2))
+                        else:
+                            self.assertEqual((result[0], len(result[2]["extra"]["pageArtifacts"])), (self.score, 3))
+
+    def test_passive_review_refuses_conflicting_terminal_summary_and_missing_later_verdict(self):
+        scored = cv.read_json(self.score / "result.json")
+        for phase, base, checks, created, reopen in (
+                ("freeze", self.reference_inputs, cv.REFERENCE_CHECKS,
+                 cv.read_json(self.proposal / "result.json")["createdAtNs"], cv.reopen_reference_subject),
+                ("review", self.final_inputs, scored["reviewChecks"], scored["createdAtNs"], cv.reopen_scored_subject)):
+            subject = base.get("proposalSha256") or base["scoredRunSha256"]
+            unobserved = self.review_inputs(f"{phase}-unobserved-close", subject, checks, created,
+                                            {"independent-qa": "unobserved"})
+            root, status, report = self.phase(phase, f"{phase}-unobserved-terminal", base | unobserved)
+            self.assertEqual((status, report["outcome"]), (2, "incomplete"))
+            for changed in ({"outcome": "failed"}, {"reason": "independent_candidate_review_met"},
+                            {"unqualifiedScope": []}, {"timesNewRoman": "qualified"},
+                            {"versions": dict.fromkeys(cv.SPECIMENS, "qualified")}):
+                with self.subTest(phase=phase, summary=changed), self.assertRaises(cv.Hold):
+                    reopen(root, report | changed, EXPECTATIONS)
+
+            adverse = self.review_inputs(f"{phase}-adverse-close", subject, checks, created, {"product-design": "failed"})
+            root, status, report = self.phase(phase, f"{phase}-adverse-terminal", base | adverse)
+            self.assertEqual((status, report["outcome"]), (2, "failed"))
+            forged = report | {
+                "outcome": "incomplete",
+                "reviewDispositions": {"independent-qa": report["reviewDispositions"]["independent-qa"]},
+                "reviewEvidence": {"independent-qa": report["reviewEvidence"]["independent-qa"]},
+                "journal": [entry for entry in report["journal"]
+                            if not (entry["path"].endswith(("-review-evidence-retained.json", "-review-decision-observed.json"))
+                                    and cv.read_json(root / entry["path"])["facts"]["role"] == "product-design")],
+            }
+            with self.subTest(phase=phase, omitted="later adverse decision"), self.assertRaises(cv.Hold):
+                reopen(root, forged, EXPECTATIONS)
+
+    def test_incomplete_score_reopens_prior_pages_and_exact_interrupted_control(self):
+        convert = cv.stage_output
+
+        def interrupt(journal, case, *args, **kwargs):
+            if case == "output-occupied":
+                journal.begin("ready")
+                raise KeyboardInterrupt
+            return convert(journal, case, *args, **kwargs)
+
+        with patch.object(cv, "stage_output", interrupt):
+            score, status, scored = self.synthetic_live_phase("score", "partial-score", self.score_inputs, self.session)
+        self.assertEqual((status, scored["outcome"], scored["incomplete"]), (2, "incomplete", ["output-occupied"]))
+        cases = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+        root, status, report = self.phase("review", "partial-score-intake", self.final_inputs | cases)
+        self.assertEqual((status, report["outcome"], report["scoreOutcome"]), (2, "incomplete", "incomplete"))
+        source, readback, attempts, coverage = cv.reopen_scored_subject(root, report, EXPECTATIONS)
+        self.assertEqual((source, readback, coverage), (score, scored, []))
+        page = attempts["short-1"]["pageArtifacts"][0]["image"]
+        self.assertTrue(cv.artifact_read(source, page))
+        self.assertEqual((attempts["output-occupied"]["stoppedStage"], attempts["output-occupied"]["lastCompletedStage"]),
+                         ("ready", "tools"))
+        self.assertEqual(readback["withheldAttempts"], ["conversion-failed", "conversion-timeout"])
+        self.assertEqual(readback["stoppedCase"], {"attempt": "output-occupied", "stage": "ready", "held": True,
+                                                   "lastCompletedStage": "tools", "sessionBlocked": False})
+        self.assertFalse(report.get("decisions"))
+        swapped = scored | {"attempts": scored["attempts"] | {"short-1": scored["attempts"]["short-2"]}}
+        self.assertEqual(attempts["short-1"]["evaluation"], attempts["short-2"]["evaluation"])
+        path = score / "result.json"
+        with replaced_file(path, cv.json_bytes(swapped)):
+            repinned = cases | {"scoredRunSha256": self.digest(score)}
+            other, _, other_report = self.phase("review", "partial-score-with-substituted-attempt", repinned)
+            with self.assertRaisesRegex(cv.Hold, "^stopped_score_binding_changed$"):
+                cv.reopen_scored_subject(other, other_report, EXPECTATIONS)
+
+    def test_score_stopped_before_candidate_observation_reopens_as_held(self):
+        with patch.object(cv, "Windows", side_effect=cv.Hold("synthetic_candidate_unavailable")):
+            score, status, scored = self.phase("score", "score-stopped-before-candidate", self.score_inputs)
+        self.assertEqual((status, scored["outcome"], scored["stoppedStage"]), (2, "incomplete", "candidate"))
+        root, status, report = self.phase("review", "early-score-intake",
+                                          {"scoredRun": str(score), "scoredRunSha256": self.digest(score)})
+        self.assertEqual((status, report["outcome"], report.get("scoreOutcome")), (2, "incomplete", "incomplete"))
+        source, reopened, attempts, coverage = cv.reopen_scored_subject(root, report, EXPECTATIONS)
+        self.assertEqual((source, reopened, attempts, coverage), (score, scored, {}, []))
+        self.assertEqual(reopened["lastCompletedStage"], None)
+        self.assertEqual(reopened["withheldAttempts"][0], "short-1")
+        self.assertEqual(reopened["stoppedCase"], {"attempt": "short-1", "stage": "candidate", "held": True})
+        self.assertFalse(report.get("decisions"))
 
 
 if __name__ == "__main__":
