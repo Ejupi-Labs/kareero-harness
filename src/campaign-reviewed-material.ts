@@ -22,7 +22,7 @@ export type MaterialService = {
   save(operation: MaterialOperation): Promise<Available<{ operation: MaterialOperation; document: SavedDocument }> | { outcome: 'draft_owned' }>;
   check(operation: MaterialOperation): Promise<{ outcome: 'saved'; operation: MaterialOperation; document: SavedDocument } | { outcome: 'not_observed'; operation: MaterialOperation } | { outcome: 'unavailable' }>;
 };
-type Options = { context: PacketContext; publication?: PacketPublication; service: MaterialService; cvDrafts?: CvDraftService; onBack: () => void; announce?: (text: string) => void; deadlineMs?: number; makeId?: () => string };
+type Options = { context: PacketContext; publication?: PacketPublication; checkDraftEntry?: () => Promise<boolean>; service: MaterialService; cvDrafts?: CvDraftService; onBack: () => void; announce?: (text: string) => void; deadlineMs?: number; makeId?: () => string };
 const uuid = (value: string) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 const hash = (value: string) => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
 const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
@@ -246,10 +246,20 @@ export function createCampaignReviewedMaterial(options: Options) {
     const result = selectedReview ? await drafts.takeover(context, selectedReview.operation)
       : await drafts.read(context, existing?.binding.draftId);
     if (disposed || ticket !== draftTicket || host !== root || !root.isConnected) return;
+    const current = !result.ok || !result.value || !options.checkDraftEntry ||
+      await options.checkDraftEntry().catch(() => false);
+    if (disposed || ticket !== draftTicket || host !== root || !root.isConnected) return;
     draftBusy = false;
     const ownsView = doc.hasFocus() && doc.activeElement === initialFocus && !laterTextInteraction?.() &&
       requestedView === viewIntent &&
       (!selectedReview || review !== null && exactOperation(review.operation, selectedReview.operation));
+    if (!current) {
+      if (ownsView) {
+        say('This saved Panta vacancy has changed or cannot be checked. Return to the shortlist or open Document review history.');
+        render();
+      } else draftEntry(root);
+      return;
+    }
     if (!result.ok || !result.value || !validDraftView(result.value, context, draftReviewIsValid, existing?.binding) ||
         (selectedReview && !exactOperation(result.value.root, selectedReview.operation))) {
       if (ownsView) {

@@ -35,12 +35,13 @@ struct Review {
 }
 
 fn resolve(saved: &Evidence, reference: Reference, revision: i64) -> Result<Review> {
-    let parent = saved
+    let mut parents = saved
         .postings
         .iter()
-        .find(|row| row.id == reference.verification_id)
-        .ok_or(Error::ReviewUnavailable)?;
-    if parent.official_api.is_some()
+        .filter(|row| row.id == reference.verification_id);
+    let parent = parents.next().ok_or(Error::ReviewUnavailable)?;
+    if parents.next().is_some()
+        || parent.official_api.is_some()
         || !matches!(parent.state, State::NeedsReview | State::RequiresCompanion)
         || !saved
             .leads
@@ -94,7 +95,7 @@ pub(super) fn producer_source<'a>(
 ) -> Option<(&'a str, Reference)> {
     let parents = evidence["postings"].as_array()?;
     let leads = evidence["leads"].as_array()?;
-    parents.iter().find_map(|parent| {
+    let mut matches = parents.iter().filter_map(|parent| {
         if !parent["officialApi"].is_null()
             || !matches!(
                 parent["state"].as_str(),
@@ -107,7 +108,11 @@ pub(super) fn producer_source<'a>(
         if !leads.iter().any(|lead| lead["sourceUrl"] == source) {
             return None;
         }
-        let verification_id = Uuid::parse_str(parent["id"].as_str()?).ok()?;
+        let id = parent["id"].as_str()?;
+        if parents.iter().filter(|row| row["id"] == id).take(2).count() != 1 {
+            return None;
+        }
+        let verification_id = Uuid::parse_str(id).ok()?;
         let reference = Reference {
             verification_id,
             ..attempt
@@ -115,7 +120,9 @@ pub(super) fn producer_source<'a>(
         let (_, expected) =
             producer_binding(reference, revision, source, parent["approval"].as_str()?).ok()?;
         (expected == approval).then_some((source, reference))
-    })
+    });
+    let parent = matches.next()?;
+    matches.next().is_none().then_some(parent)
 }
 
 fn prior(saved: &Evidence, reference: Reference) -> Result<Option<&Receipt>> {
@@ -641,7 +648,136 @@ mod tests {
                 load_for_draft(&tx, &binding),
                 Err(Error::StoreUnavailable)
             ));
+            drop(tx);
+            assert_eq!(db.execute(
+                "UPDATE attempts SET evidence=json_set(evidence,'$.postings[1].state','needs_review')
+                 WHERE id=?1 AND json_extract(evidence,'$.postings[1].id')=?2",
+                params![other.operation_id.to_string(),child.to_string()],
+            ).unwrap(),1);
+            let tx = db.transaction().unwrap();
+            assert!(
+                matches!(load_for_draft(&tx, &binding), Err(Error::StoreUnavailable)),
+                "two purported unstamped ordinary admissions for one source cannot both be genuine"
+            );
         });
+    }
+
+    #[test]
+    fn retained_competing_api_producer_survives_missing_or_malformed_result_slot() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        tauri::async_runtime::block_on(async {
+            let (selected, verification_id) = publish_fixture_api(root).await;
+            let (competing, _) = publish_fixture_api(root).await;
+            let binding = AssessmentBinding {
+                campaign_id: selected.campaign_id,
+                revision: 1,
+                goal_id: selected.goal_id,
+                operation_id: selected.operation_id,
+                verification_id,
+            };
+            let mut db = open(root, false).unwrap().unwrap();
+            let evidence: String = db
+                .query_row(
+                    "SELECT evidence FROM attempts WHERE id=?1",
+                    [competing.operation_id.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let key = producer_key(competing.operation_id, 1);
+            let read_producer = |db: &Connection| {
+                db.query_row("SELECT receipt FROM requests WHERE id=?1", [&key], |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap()
+            };
+            let retained = read_producer(&db);
+            for slot in [
+                Some(json!(null)),
+                Some(json!("not a receipt")),
+                Some(json!({})),
+                None,
+            ] {
+                let mut changed: Value = stored(&evidence).unwrap();
+                let rows = changed["postings"].as_array_mut().unwrap();
+                if let Some(slot) = slot {
+                    rows[1] = slot;
+                } else {
+                    rows.pop();
+                }
+                db.execute(
+                    "UPDATE attempts SET evidence=?1 WHERE id=?2",
+                    params![changed.to_string(), competing.operation_id.to_string()],
+                )
+                .unwrap();
+                let tx = db.transaction().unwrap();
+                assert!(matches!(
+                    load_for_draft(&tx, &binding),
+                    Err(Error::StoreUnavailable)
+                ));
+                drop(tx);
+                assert_eq!(read_producer(&db), retained);
+            }
+        });
+    }
+
+    #[test]
+    fn official_api_draft_refuses_duplicate_html_parents_in_both_orders() {
+        for competing in [false, true] {
+            for conflicting_first in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let root = directory.path();
+                tauri::async_runtime::block_on(async {
+                    let (selected, verification_id) = publish_fixture_api(root).await;
+                    let target = if competing {
+                        publish_fixture_api(root).await.0
+                    } else {
+                        selected
+                    };
+                    let binding = AssessmentBinding {
+                        campaign_id: selected.campaign_id,
+                        revision: 1,
+                        goal_id: selected.goal_id,
+                        operation_id: selected.operation_id,
+                        verification_id,
+                    };
+                    let mut db = open(root, false).unwrap().unwrap();
+                    let evidence: String = db
+                        .query_row(
+                            "SELECT evidence FROM attempts WHERE id=?1",
+                            [target.operation_id.to_string()],
+                            |row| row.get(0),
+                        )
+                        .unwrap();
+                    let mut evidence: Value = stored(&evidence).unwrap();
+                    let rows = evidence["postings"].as_array_mut().unwrap();
+                    let mut conflict = rows[0].clone();
+                    conflict["state"] = json!("refused");
+                    if conflicting_first {
+                        rows.insert(0, conflict);
+                    } else {
+                        rows.push(conflict);
+                    }
+                    // Legacy attempts have no separate producer stamps. The exact
+                    // parent UUID is still exclusive even for their valid API child.
+                    db.execute(
+                        "DELETE FROM requests WHERE id IN (?1,?2)",
+                        params![
+                            producer_key(target.operation_id, 0),
+                            producer_key(target.operation_id, 1),
+                        ],
+                    )
+                    .unwrap();
+                    db.execute(
+                        "UPDATE attempts SET evidence=?1 WHERE id=?2",
+                        params![evidence.to_string(), target.operation_id.to_string()],
+                    )
+                    .unwrap();
+                    let tx = db.transaction().unwrap();
+                    assert!(load_for_draft(&tx, &binding).is_err());
+                });
+            }
+        }
     }
 
     #[test]

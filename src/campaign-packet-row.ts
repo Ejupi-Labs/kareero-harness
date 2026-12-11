@@ -16,7 +16,7 @@ export function sameRow(view: Record<string, unknown>, row: PacketRow) {
 }
 
 export function rowPacketNavigation(host: HTMLElement, region: HTMLElement, mount?: RowPacketMount,
-  restore?: (row: PacketEntryTarget) => boolean) {
+  restore?: (row: PacketEntryTarget, ownedFocus: boolean) => boolean) {
   let child: ReturnType<RowPacketMount> | undefined;
   return {
     button(row: PacketEntryTarget, label: string, accessibleName?: string) {
@@ -32,10 +32,12 @@ export function rowPacketNavigation(host: HTMLElement, region: HTMLElement, moun
         const panel = host.ownerDocument.createElement('div');
         host.replaceChildren(panel);
         child = mount(panel, row, () => {
+          const doc = host.ownerDocument;
+          const ownedFocus = doc.hasFocus() && panel.contains(doc.activeElement);
           child?.dispose();
           child = undefined;
           host.replaceChildren(region);
-          if (!restore?.(row)) (region.contains(button) ? button : region.querySelector<HTMLElement>('h2'))?.focus();
+          if (!restore?.(row, ownedFocus)) (region.contains(button) ? button : region.querySelector<HTMLElement>('h2'))?.focus();
         });
       });
       return button;

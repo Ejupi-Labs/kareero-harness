@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { PacketContext, PacketReceipt } from './campaign-document-packet';
 import { isGoalId, type Invoke } from './local-goals';
 import { createNativeCampaignPacket } from './native-campaign-document-packet';
+import { observeReviewText } from './review-text-interaction';
 
 import { approveAdoption, object, reviewAdoption, sameIdentity, samePublication, sameRow, sameSelection,
   type PacketEntryTarget, type PacketRow, type PantaPacketRow, type PublicationIdentity } from './campaign-packet-row';
@@ -65,6 +66,7 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
   };
   const section = doc.createElement('section');
   section.className = 'detail';
+  const textInteraction = observeReviewText(section);
   const heading = doc.createElement('h1');
   heading.textContent = 'Campaign document packet';
   heading.tabIndex = -1;
@@ -230,6 +232,9 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
   }
   async function adopt(item: Candidate, control: HTMLButtonElement) {
     if (busy) return;
+    const retained = options.target && 'contextId' in options.target ? options.target : undefined;
+    const initialFocus = doc.activeElement;
+    const laterTextInteraction = textInteraction.checkpoint();
     busy = true;
     draw('Checking the selected assessment…');
     let selected: PacketContext | null = null;
@@ -245,13 +250,17 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
     } catch { /* No correlated selection was received. */ }
     if (disposed) return;
     busy = false;
+    const ownsView = !retained || (doc.hasFocus() && doc.activeElement === initialFocus && !laterTextInteraction());
     if (!selected) {
-      if (options.target) list.replaceChildren();
+      if (options.target && ownsView) list.replaceChildren();
       draw('Could not confirm this assessment. Check its current eligibility before choosing again.');
-      (options.target ? refresh : control).focus();
+      if (ownsView) (options.target ? refresh : control).focus();
       return;
     }
-    const retained = options.target && 'contextId' in options.target ? options.target : undefined;
+    if (!ownsView) {
+      draw('Current saved Panta vacancy. Choose Review documents for this vacancy to continue.');
+      return;
+    }
     packet = createNativeCampaignPacket({
       context: selected, announce: options.announce, onReviewEmail: options.onReviewEmail, call,
       publication: retained?.observation,
@@ -280,5 +289,5 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
   host.replaceChildren(section);
   heading.focus();
   void read();
-  return { dispose() { disposed = true; delivery?.dispose(); packet?.dispose(); host.replaceChildren(); } };
+  return { dispose() { disposed = true; textInteraction.dispose(); delivery?.dispose(); packet?.dispose(); host.replaceChildren(); } };
 }

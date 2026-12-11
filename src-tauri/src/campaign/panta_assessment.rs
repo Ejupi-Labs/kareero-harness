@@ -672,7 +672,8 @@ fn retained_adoption(
         review_id,
         review_digest: review.review_digest.clone(),
     };
-    if review.input.goal_id != goal
+    if value.get("version") != Some(&json!(1))
+        || review.input.goal_id != goal
         || review.input.assessment_id != assessment_id
         || *hash != digest(&(ADOPTION, &request))?
         || review.assessment_digest != digest(&assessment)?

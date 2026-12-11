@@ -10,6 +10,7 @@ use crate::{
     profile_facts::{ConfirmationInput, ConfirmationResult},
     vacancy_store::VacancyStore,
 };
+use serde_json::json;
 use std::{
     fs,
     io::{Cursor, Read},
@@ -1208,6 +1209,99 @@ fn unchanged_verification_id_with_conflicting_custody_is_unavailable_for_all_dra
             assert_eq!(before, fs::read(materials).unwrap());
             assert_eq!(adopted, fs::read(vacancy).unwrap());
             assert!(!root.join("career-documents.sqlite3").exists());
+        }
+    });
+}
+
+#[test]
+fn fresh_nondraft_panta_review_and_file_claim_hold_after_publication_changes() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::retained_panta(root, goal_id).await;
+        let Scope::Panta { context, .. } = adoption.scope else {
+            panic!("expected retained Panta context");
+        };
+        let reviews = Reviews::default();
+        let original = reviewed_synthetic_cv(root, &adoption, &reviews);
+        reviews.present(root, &original.operation).unwrap();
+        let original_file = reviews.save(root, &original.operation).unwrap();
+        let mut pending = original.draft.request.clone();
+        pending.operation_id = Some(Uuid::new_v4());
+        let pending = reviews.review(root, pending).unwrap();
+        reviews.present(root, &pending.operation).unwrap();
+        let mut fresh = original.draft.request.clone();
+        let fresh_id = Uuid::new_v4();
+        fresh.operation_id = Some(fresh_id);
+        let newer = draft_order_fixture::prepare_panta_verification(root, goal_id, context).await;
+        let result = draft_order_fixture::persist_panta_verification(root, &newer, &"b".repeat(64))
+            .await
+            .unwrap();
+        assert_eq!(result["status"], "verified");
+        let bytes = || {
+            [
+                super::super::FILE,
+                "career-documents.sqlite3",
+                "goal-vacancies.sqlite3",
+            ]
+            .map(|name| fs::read(root.join(name)).unwrap())
+        };
+        let before = bytes();
+        assert!(matches!(
+            reviews.review(root, fresh),
+            Err(Error::StaleRevision)
+        ));
+        assert!(matches!(
+            reviews.save(root, &pending.operation),
+            Err(Error::StaleRevision)
+        ));
+        assert!(
+            super::super::recorded_review(root, goal_id, fresh_id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(reviews.check(root, &pending.operation).unwrap().is_none());
+        assert_eq!(
+            encode(&reviews.save(root, &original.operation).unwrap()).unwrap(),
+            encode(&original_file).unwrap()
+        );
+        assert_eq!(before, bytes());
+    });
+}
+
+#[test]
+fn retained_panta_refuses_missing_or_unsupported_adoption_versions() {
+    tauri::async_runtime::block_on(async {
+        for version in [None, Some(2)] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal_id = goal(root);
+            let adoption = draft_order_fixture::retained_panta(root, goal_id).await;
+            let connection = rusqlite::Connection::open(root.join("campaigns.sqlite3")).unwrap();
+            let adoption_id: String = connection.query_row(
+                "SELECT id FROM requests WHERE json_extract(receipt,'$.kind')='panta_local_adoption'",
+                [],
+                |row| row.get(0),
+            ).unwrap();
+            drop(connection);
+            draft_order_fixture::edit_panta_request(root, &json!(adoption_id), |receipt| {
+                if let Some(version) = version {
+                    receipt["version"] = json!(version);
+                } else {
+                    receipt.as_object_mut().unwrap().remove("version");
+                }
+            });
+            let input = material(
+                &adoption,
+                Kind::Cv,
+                vec![fact(root, "Counted test cartons.")],
+            );
+            assert!(matches!(
+                Reviews::default().review(root, input),
+                Err(Error::ReviewUnavailable)
+            ));
+            assert!(!root.join(super::super::FILE).exists());
         }
     });
 }

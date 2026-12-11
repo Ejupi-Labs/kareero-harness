@@ -166,6 +166,8 @@ it('offers preparation only for the scoped eligible occurrence row and restores 
 
 it.each(['exact retained revision', 'stale selection lookup', 'stale selection readback',
   'other official receipt', 'changed before Materials', 'different draft publication', 'later packet focus',
+  'later picker focus', 'refusal preserves picker focus', 'later Prepare text selection',
+  'later Prepare pointer before a range', 'changed before active Open',
   'held historical row'] as const)(
   'keeps the normal goal shortlist Panta choice scoped to the %s', async fixture => {
     const contextId = id(20), assessmentId = id(21);
@@ -185,6 +187,7 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
       retainedPanta: { unavailable: false, rows: [{ contextId, assessmentId, selection, eligible,
         observation: { ...observation, title: expected.title, organization: expected.organization, location: 'Zurich' } }] } };
     const readShortlist = vi.fn(async () => currentShortlist);
+    const laterPrepareGesture = fixture === 'later Prepare text selection' || fixture === 'later Prepare pointer before a range';
     const picks: string[] = [];
     const draftReads: Array<string | undefined> = [];
     let releaseLookup: (() => void) | undefined;
@@ -206,13 +209,18 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
       if (input.action === 'get_panta') {
         expect(input).toEqual({ ...target, action: 'get_panta' });
         if (picks.length > 1 && fixture === 'changed before Materials') throw new Error('Current publication changed');
-        if (picks.length === 3 && fixture === 'later packet focus') {
+        if (picks.length === 4 && fixture === 'changed before active Open') throw new Error('Publication changed after Prepare');
+        if (picks.length === 3 && (fixture === 'later packet focus' || laterPrepareGesture)) {
           await new Promise<void>(resolve => { releaseLookup = resolve; });
         }
         return { ...expected, status: 'candidate',
           selection: fixture === 'stale selection lookup' ? { ...selection, postingIndex: 1 } : selection };
       }
       expect(input).toEqual({ ...target, action: 'adopt_panta', candidateDigest: expected.candidateDigest });
+      if (picks.length === 2 && (fixture === 'later picker focus' || fixture === 'refusal preserves picker focus')) {
+        await new Promise<void>(resolve => { releaseLookup = resolve; });
+        if (fixture === 'refusal preserves picker focus') throw new Error('Current proof not available');
+      }
       return { ...expected, status: 'adopted',
         selection: fixture === 'stale selection readback' ? { ...selection, revision: 'f'.repeat(64) } : selection,
         eligibility: fixture === 'other official receipt' ? { ...expected.eligibility,
@@ -235,9 +243,24 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
         expect(el.textContent).toContain('This saved Panta vacancy cannot be confirmed for editing');
         expect(controls(el, 'Review documents for this vacancy')).toHaveLength(0);
       } else {
-        button(el, 'Review documents for this vacancy').click(); await wait();
+        const review = button(el, 'Review documents for this vacancy');
+        review.focus(); review.click();
+        if (fixture === 'later picker focus' || fixture === 'refusal preserves picker focus') {
+          const back = button(el, 'Back to candidates');
+          back.focus();
+          expect(releaseLookup).toBeDefined();
+          releaseLookup!();
+          await wait();
+          expect(document.activeElement).toBe(back);
+          expect(el.querySelector('[data-packet-focus="heading"]')).toBeNull();
+          if (fixture === 'refusal preserves picker focus') expect(el.textContent).toContain('Could not confirm this assessment');
+          review.focus(); review.click();
+        }
+        await wait();
         if (fixture === 'exact retained revision' || fixture === 'changed before Materials' ||
-            fixture === 'different draft publication' || fixture === 'later packet focus') {
+            fixture === 'different draft publication' || fixture === 'later packet focus' ||
+            fixture === 'later picker focus' || fixture === 'refusal preserves picker focus' ||
+            laterPrepareGesture || fixture === 'changed before active Open') {
           expect(el.querySelector('[data-packet-focus="heading"]')?.textContent).toBe('Prepare documents');
           const prepare = el.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!;
           prepare.focus(); prepare.click();
@@ -251,12 +274,42 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
             expect(el.querySelector('[data-material-focus="heading"]')).toBeNull();
             prepare.focus(); prepare.click();
           }
+          if (laterPrepareGesture) {
+            const intro = el.querySelector('.campaign-document-packet .intro')!;
+            const selection = document.getSelection()!;
+            const pointer = (kind: 'pointerdown' | 'pointerup') => Object.assign(new Event(kind, { bubbles: true }),
+              { pointerId: 7, isPrimary: true, button: 0 });
+            selection.removeAllRanges();
+            if (fixture === 'later Prepare text selection') {
+              const range = document.createRange();
+              range.selectNodeContents(intro);
+              selection.addRange(range);
+              expect(selection.toString()).toBe(intro.textContent);
+            } else {
+              intro.dispatchEvent(pointer('pointerdown'));
+              expect(selection.isCollapsed).toBe(true);
+            }
+            expect(releaseLookup).toBeDefined();
+            releaseLookup!();
+            await wait();
+            expect(document.activeElement).toBe(prepare);
+            expect(intro.isConnected).toBe(true);
+            expect(selection.toString()).toBe(fixture === 'later Prepare text selection' ? intro.textContent : '');
+            selection.removeAllRanges();
+            intro.dispatchEvent(pointer('pointerup'));
+            prepare.click();
+          }
           await wait();
           if (fixture === 'changed before Materials') {
             expect(el.textContent).toContain('This saved Panta vacancy has changed or cannot be checked');
             expect(el.querySelector('[data-material-focus="heading"]')).toBeNull();
           } else {
-            if (fixture === 'exact retained revision' || fixture === 'later packet focus') {
+            if (fixture === 'changed before active Open') {
+              const openDraft = button(el, 'Open saved CV draft');
+              openDraft.focus(); openDraft.click(); await wait();
+              expect(el.textContent).toContain('This saved Panta vacancy has changed or cannot be checked');
+              expect(el.querySelector('[data-cv-focus="heading"]')).toBeNull();
+            } else if (fixture !== 'different draft publication') {
               const openDraft = button(el, 'Open saved CV draft');
               openDraft.focus(); openDraft.click(); await wait();
               expect(el.textContent).toContain('Revision 2 · Local editor');
@@ -275,7 +328,8 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
           expect(document.activeElement).toBe(button(el, 'Check selected assessment'));
         }
       }
-      const opened = fixture === 'exact retained revision' || fixture === 'later packet focus';
+      const opened = ['exact retained revision', 'later packet focus', 'later picker focus',
+        'refusal preserves picker focus'].includes(fixture) || laterPrepareGesture;
       if (!opened) readShortlist.mockResolvedValueOnce({
         ...currentShortlist, retainedPanta: { unavailable: false, rows: currentShortlist.retainedPanta!.rows.map(row => ({ ...row, eligible: false })) },
       });
@@ -289,13 +343,19 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
         expect(document.activeElement).toBe(el.querySelector('.campaign-shortlist h2'));
       }
     }
-    if (fixture !== 'exact retained revision' && fixture !== 'later packet focus') {
+    if (fixture === 'changed before active Open') {
+      expect(draftReads).toEqual([undefined, retained.binding.draftId]);
+    } else if (!['exact retained revision', 'later packet focus', 'later picker focus',
+      'refusal preserves picker focus'].includes(fixture) && !laterPrepareGesture) {
       expect(draftReads).toEqual(fixture === 'different draft publication' ? [undefined] : []);
     }
     const expectedPicks = eligible ? ['get_panta'] : [];
     if (eligible && fixture !== 'stale selection lookup') expectedPicks.push('adopt_panta');
-    if (['exact retained revision', 'changed before Materials', 'different draft publication'].includes(fixture)) expectedPicks.push('get_panta');
-    if (fixture === 'later packet focus') expectedPicks.push('get_panta', 'get_panta');
+    if (fixture === 'later picker focus' || fixture === 'refusal preserves picker focus') expectedPicks.push('adopt_panta');
+    if (['changed before Materials', 'different draft publication'].includes(fixture)) expectedPicks.push('get_panta');
+    if (['exact retained revision', 'later picker focus', 'refusal preserves picker focus',
+      'changed before active Open'].includes(fixture)) expectedPicks.push('get_panta', 'get_panta');
+    if (fixture === 'later packet focus' || laterPrepareGesture) expectedPicks.push('get_panta', 'get_panta', 'get_panta');
     expect(picks).toEqual(expectedPicks);
     app.dispose();
 });

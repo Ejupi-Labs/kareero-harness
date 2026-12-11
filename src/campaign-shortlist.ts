@@ -73,10 +73,10 @@ export function mountCampaignShortlist(
   region.className = 'campaign-shortlist vacancy-search vacancy-assessment';
   region.setAttribute('aria-label', 'Campaign shortlist');
   let live = true;
-  const navigation = rowPacketNavigation(host, region, openPacket, row => {
+  const navigation = rowPacketNavigation(host, region, openPacket, (row, ownedFocus) => {
     if (!('contextId' in row)) return false;
-    heading.focus();
-    void load(row);
+    if (ownedFocus) heading.focus();
+    void load(ownedFocus ? row : undefined);
     return true;
   });
 
@@ -179,6 +179,13 @@ export function mountCampaignShortlist(
   }
 
   async function load(returningTo?: PantaPacketRow) {
+    const focusWatch = new AbortController();
+    let focusMoved = false;
+    if (returningTo) {
+      const capture = { capture: true, signal: focusWatch.signal };
+      document.addEventListener('focusin', event => { if (event.target !== heading) focusMoved = true; }, capture);
+      document.defaultView?.addEventListener('blur', () => { focusMoved = true; }, capture);
+    }
     status.textContent = includeRetainedPanta ? 'Opening saved vacancy assessments…' : 'Opening saved campaign assessments…';
     content.replaceChildren();
     region.setAttribute('aria-busy', 'true');
@@ -216,7 +223,7 @@ export function mountCampaignShortlist(
         list.append(...pantaRows.map(pantaPosting));
         retained.append(element('h3', 'Saved Panta vacancies'), list);
         content.append(retained);
-        if (returningTo && document.activeElement === heading) {
+        if (returningTo && !focusMoved && document.hasFocus() && document.activeElement === heading) {
           const index = pantaRows.findIndex(row => row.contextId === returningTo.contextId &&
             row.assessmentId === returningTo.assessmentId && sameSelection(row.selection, returningTo.selection) &&
             samePublication(row.observation, returningTo.observation));
@@ -240,6 +247,7 @@ export function mountCampaignShortlist(
       retry.addEventListener('click', () => void load(), { once: true });
       content.replaceChildren(retry);
     } finally {
+      focusWatch.abort();
       if (live) region.removeAttribute('aria-busy');
     }
   }

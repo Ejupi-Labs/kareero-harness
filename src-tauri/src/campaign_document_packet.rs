@@ -305,6 +305,24 @@ pub(crate) fn with_draft_source<T>(
     publication: &ObservationVersion,
     action: impl FnOnce(&Eligibility, EvidenceSource, &[ProfileFact], i64) -> Result<T, Error>,
 ) -> Result<T, Error> {
+    with_verified_draft_source(
+        root,
+        scope,
+        assessment_id,
+        selection,
+        Some(publication),
+        action,
+    )
+}
+
+pub(crate) fn with_verified_draft_source<T>(
+    root: &Path,
+    scope: Scope,
+    assessment_id: Uuid,
+    selection: &Selection,
+    publication: Option<&ObservationVersion>,
+    action: impl FnOnce(&Eligibility, EvidenceSource, &[ProfileFact], i64) -> Result<T, Error>,
+) -> Result<T, Error> {
     campaign::with_draft_evidence(root, scope, assessment_id, |evidence| {
         GoalStore::new(root).with_draft_goal(
             &selection.goal_id,
@@ -342,10 +360,11 @@ pub(crate) fn with_draft_source<T>(
                             return Err(Error::StoreUnavailable);
                         }
                         let current = ObservationVersion::from(&evidence.observation);
-                        if (current.verification_id == publication.verification_id
-                            && current != *publication)
-                            || (actual.verification_id == expected.verification_id
-                                && actual != &expected)
+                        if publication.is_some_and(|expected| {
+                            current.verification_id == expected.verification_id
+                                && current != *expected
+                        }) || (actual.verification_id == expected.verification_id
+                            && actual != &expected)
                         {
                             return Err(Error::StoreUnavailable);
                         }
@@ -358,7 +377,7 @@ pub(crate) fn with_draft_source<T>(
                                         Error::StoreUnavailable
                                     }
                                 })?;
-                        if current != *publication
+                        if publication.is_some_and(|expected| current != *expected)
                             || choice.selection != *selection
                             || evidence
                                 .adopted_selection
@@ -368,24 +387,27 @@ pub(crate) fn with_draft_source<T>(
                         {
                             return Err(Error::StaleRevision);
                         }
-                        ProfileFactStore::new(root).with_existing_facts(
-                            |facts| {
-                                let eligibility = (evidence.certify)(&evidence.observation, facts)?;
-                                if eligibility.goal_id.to_string() != selection.goal_id
-                                    || eligibility.assessment_id != assessment_id
-                                    || eligibility.observation_revision != *publication
-                                {
-                                    return Err(Error::StaleRevision);
-                                }
-                                #[cfg(test)]
-                                crate::campaign_materials::draft_order::tests::pause_at(
-                                    root,
-                                    "held-adopted-read",
-                                );
-                                action(&eligibility, choice.source, facts, evidence.expires_at)
-                            },
-                            |_| Error::StoreUnavailable,
-                        )
+                        let use_facts = |facts: &[ProfileFact]| {
+                            let eligibility = (evidence.certify)(&evidence.observation, facts)?;
+                            if eligibility.goal_id.to_string() != selection.goal_id
+                                || eligibility.assessment_id != assessment_id
+                                || eligibility.observation_revision != current
+                            {
+                                return Err(Error::StaleRevision);
+                            }
+                            #[cfg(test)]
+                            crate::campaign_materials::draft_order::tests::pause_at(
+                                root,
+                                "held-adopted-read",
+                            );
+                            action(&eligibility, choice.source, facts, evidence.expires_at)
+                        };
+                        let store = ProfileFactStore::new(root);
+                        if publication.is_some() {
+                            store.with_existing_facts(use_facts, |_| Error::StoreUnavailable)
+                        } else {
+                            store.with_stable_facts(use_facts, |_| Error::StoreUnavailable)
+                        }
                     },
                     |_| Error::StoreUnavailable,
                 )

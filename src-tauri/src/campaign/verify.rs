@@ -317,6 +317,13 @@ fn legacy_producer(
         return Ok(Some(ProducerRoute::Greenhouse));
     }
     if legacy_generic_output(candidate)
+        && evidence["postings"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .filter(|row| row["sourceUrl"] == source && row["officialApi"].is_null())
+                .take(2)
+                .count()
+                == 1
+        })
         && let Ok(url) = reqwest::Url::parse(source)
         && let Some(host) = url.host_str()
         && approval == digest(&("job_posting", source, host))?
@@ -347,7 +354,8 @@ fn legacy_generic_output(candidate: &Value) -> bool {
             | State::NeedsReview
             | State::RequiresCompanion
             | State::Refused
-            | State::Unavailable,
+            | State::Unavailable
+            | State::InvalidResponse,
             None,
             None,
             None,
@@ -574,16 +582,18 @@ fn load_matching_observation(
         |row| row.get(0),
     ).optional().map_err(database_error)?;
     let raw = evidence.ok_or(Error::ReviewUnavailable)?;
-    let (evidence, selected_producer) = if superseded_error == Error::ReviewUnavailable {
-        (stored::<Evidence>(&raw)?, None)
-    } else {
-        let evidence = stored(&raw)?;
-        let producer = selected_producer(tx, &evidence, binding)?;
-        (
-            publication_evidence(evidence, &binding.verification_id.to_string())?,
-            producer,
-        )
-    };
+    let (evidence, selected_producer, strict_evidence) =
+        if superseded_error == Error::ReviewUnavailable {
+            (stored::<Evidence>(&raw)?, None, None)
+        } else {
+            let evidence = stored(&raw)?;
+            let producer = selected_producer(tx, &evidence, binding)?;
+            (
+                publication_evidence(evidence.clone(), &binding.verification_id.to_string())?,
+                producer,
+                Some(evidence),
+            )
+        };
     let mut receipts = evidence
         .postings
         .iter()
@@ -613,6 +623,27 @@ fn load_matching_observation(
             || !summary.matches_observation(&receipt.source_url, receipt.id, observation)
         {
             return Err(Error::StoreUnavailable);
+        }
+        if let Some(full) = strict_evidence {
+            let original_route = if let Some(producer) = &selected_producer {
+                producer.matches_receipt(
+                    binding.campaign_id,
+                    binding.operation_id,
+                    receipt,
+                    ProducerRoute::JobPosting,
+                )?
+            } else {
+                let id = receipt.id.to_string();
+                let original = full["postings"]
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+                    .ok_or(Error::StoreUnavailable)?;
+                legacy_producer(&full, original, None, binding.revision)?
+                    == Some(ProducerRoute::JobPosting)
+            };
+            if !original_route {
+                return Err(Error::StoreUnavailable);
+            }
         }
         return Ok(Some(observation.clone()));
     }
@@ -687,14 +718,26 @@ fn load_matching_observation(
     // output. A damaged receipt may no longer advertise that it completed.
     let mut statement = tx
         .prepare(
-            "SELECT attempts.campaign, attempts.id, attempts.revision, attempts.status,
-                attempts.evidence, receipts.value, json_extract(campaigns.plan,'$.goalId'),
+            "WITH posting_slots(attempt, position) AS (
+                SELECT attempts.id, CAST(receipts.key AS TEXT)
+                FROM attempts CROSS JOIN json_each(attempts.evidence,'$.postings') AS receipts
+                WHERE receipts.type='object'
+                UNION
+                SELECT substr(requests.id,length(?3)+2,36), substr(requests.id,length(?3)+39)
+                FROM requests WHERE requests.id GLOB (?3 || ':*:*')
+                    AND substr(requests.id,length(?3)+38,1)=':'
+             )
+             SELECT attempts.campaign, attempts.id, attempts.revision, attempts.status,
+                COALESCE(attempts.evidence,'{}'),
+                CASE WHEN receipts.type='object' THEN receipts.value ELSE 'null' END,
+                json_extract(campaigns.plan,'$.goalId'),
                 producer.digest, producer.receipt
-         FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign
-         CROSS JOIN json_each(attempts.evidence,'$.postings') AS receipts
-         LEFT JOIN requests producer ON producer.id=?3 || ':' || attempts.id || ':' || receipts.key
-         WHERE receipts.type='object'
-           AND (attempts.id IS NOT ?1 OR json_extract(receipts.value,'$.id') IS NOT ?2)",
+         FROM posting_slots slots JOIN attempts ON attempts.id=slots.attempt
+         JOIN campaigns ON campaigns.id=attempts.campaign
+         LEFT JOIN json_each(attempts.evidence,'$.postings') AS receipts ON CAST(receipts.key AS TEXT)=slots.position
+         LEFT JOIN requests producer ON producer.id=?3 || ':' || attempts.id || ':' || slots.position
+         WHERE attempts.id IS NOT ?1
+            OR json_extract(CASE WHEN receipts.type='object' THEN receipts.value ELSE 'null' END,'$.id') IS NOT ?2",
         )
         .map_err(database_error)?;
     let mut candidates = statement
@@ -1935,6 +1978,14 @@ mod tests {
             .unwrap();
             assert_eq!(saved["sourceUrl"], source);
             assert_eq!(saved["posting"]["fetchedUrl"], fetched);
+            assert_selected_generic_producer(
+                root,
+                campaign,
+                operation,
+                plan.goal_id,
+                source,
+                serde_json::from_value(verified["verificationId"].clone()).unwrap(),
+            );
             let candidates = saved["channels"]["candidates"].as_array().unwrap();
             assert_eq!(candidates.len(), 3);
             for (candidate, interpretation) in candidates.iter().zip([
@@ -1955,6 +2006,72 @@ mod tests {
             assert_eq!(saved["verificationId"], verified["verificationId"]);
             assert_eq!(reads.get(), 1);
         });
+    }
+
+    fn assert_selected_generic_producer(
+        root: &Path,
+        campaign_id: Uuid,
+        operation_id: Uuid,
+        goal_id: Uuid,
+        source: &str,
+        verification_id: Uuid,
+    ) {
+        let mut db = open(root, false).unwrap().unwrap();
+        let revision = db
+            .query_row(
+                "SELECT revision FROM attempts WHERE id=?1",
+                [operation_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let binding = AssessmentBinding {
+            campaign_id,
+            operation_id,
+            goal_id,
+            revision,
+            verification_id,
+        };
+        let tx = db.transaction().unwrap();
+        assert!(
+            load_for_draft(&tx, &binding).unwrap().is_some(),
+            "original generic stamp"
+        );
+        let key = producer_key(operation_id, 0);
+        let raw: String = tx
+            .query_row("SELECT receipt FROM requests WHERE id=?1", [&key], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let original: PublicationProducer = stored(&raw).unwrap();
+        let other_route = PublicationProducer::new(
+            campaign_id,
+            operation_id,
+            verification_id,
+            source,
+            &original.approval,
+            ProducerRoute::Greenhouse,
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE requests SET digest=?1,receipt=?2 WHERE id=?3",
+            params![
+                other_route.admission_digest,
+                wire(&other_route).unwrap(),
+                &key
+            ],
+        )
+        .unwrap();
+        assert!(
+            matches!(load_for_draft(&tx, &binding), Err(Error::StoreUnavailable)),
+            "a self-consistent stamp from a different route cannot certify generic evidence"
+        );
+        tx.execute("DELETE FROM requests WHERE id=?1", [&key])
+            .unwrap();
+        assert!(
+            load_for_draft(&tx, &binding).unwrap().is_some(),
+            "single coherent unstamped generic shape"
+        );
+        tx.rollback().unwrap();
     }
 
     #[test]
