@@ -33,6 +33,7 @@ export type OrderCheck = SaveReference & {
 };
 export type ExportReference = { binding: DraftBinding; revision: MaterialOperation };
 export type FileOrigin = { kind: 'generated'; review: MaterialOperation };
+export type ExportReceipt = ExportReference & { document: SavedDocument; origin: FileOrigin };
 export type Result<T> = { ok: true; value: T } | { ok: false; reason: string };
 export type CvDraftService = {
   read(context: PacketContext, draftId?: string, review?: MaterialOperation): Promise<Result<DraftView | null>>;
@@ -42,7 +43,7 @@ export type CvDraftService = {
   check(input: SaveReference & { history?: HistoryAnchor }): Promise<Result<OrderCheck>>;
   history(input: HistoryAnchor & { before: string | null }): Promise<Result<OrderPage>>;
   presentFile(input: ExportReference): Promise<Result<ExportReference & { review: MaterialReview }>>;
-  saveFile(input: ExportReference): Promise<Result<ExportReference & { document: SavedDocument; origin: FileOrigin }>>;
+  saveFile(input: ExportReference): Promise<Result<ExportReceipt>>;
   checkFile(input: ExportReference): Promise<Result<ExportReference & { document: SavedDocument | null; origin: FileOrigin | null }>>;
 };
 

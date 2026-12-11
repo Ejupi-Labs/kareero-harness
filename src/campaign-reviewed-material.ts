@@ -105,7 +105,7 @@ export function createCampaignReviewedMaterial(options: Options) {
   let draftEditor: ReturnType<typeof mountCampaignCvDraft> | null = null;
   let draftReadUnavailable = false, draftBusy = false, draftTicket = 0;
   const draftReviewIsValid = (value: MaterialReview) => validReview(value, context, null);
-  const say = (value: string) => { message = value; if (host && !disposed) options.announce?.(value); };
+  const say = (value: string) => { message = value; if (host && !disposed && !draftEditor) options.announce?.(value); };
   const request = (): MaterialRequest => ({ ...structuredClone(context), kind, language, facts: facts.filter(f => selected.has(f.id)).map(f => ({ id: f.id, revision: f.revision, wording: selected.get(f.id)!.wording })), narrative: structuredClone(narrative) });
   const ready = () => sourcesAvailable && !loading && !busy && !checking && !pending && !awaitingReview && validLanguage(language) && (selected.size > 0 || !!narrative) && (!narrative || (text(narrative.excerpt, 2400) && narrativePage.includes(narrative.excerpt))) && [...selected].every(([id, choice]) => { const fact = facts.find(f => f.id === id); return !!fact && fact.revision === choice.revision && choice.wording === fact.contribution && text(choice.wording, 2000); });
   function render(focus?: string, force = false) {
@@ -193,16 +193,18 @@ export function createCampaignReviewedMaterial(options: Options) {
     draftBusy = true; render();
     const result = selectedReview ? await drafts.takeover(context, selectedReview.operation)
       : await drafts.read(context, existing?.binding.draftId);
-    if (disposed || ticket !== draftTicket || host !== root) return;
+    if (disposed || ticket !== draftTicket || host !== root || !root.isConnected) return;
     draftBusy = false;
     if (!result.ok || !result.value || !validDraftView(result.value, context, draftReviewIsValid, existing?.binding) ||
         (selectedReview && !exactOperation(result.value.root, selectedReview.operation))) {
       say('The CV draft could not be opened. Check the saved draft or review its current sources.');
       render(); return;
     }
+    const active = root.ownerDocument.activeElement;
+    const ownsFocus = !active || active === root.ownerDocument.body || root.contains(active);
     savedDraft = result.value;
     draftEditor = mountCampaignCvDraft(root, {
-      initial: savedDraft, service: drafts, makeId: options.makeId ?? newGoalId,
+      initial: savedDraft, focusOnMount: ownsFocus, service: drafts, makeId: options.makeId ?? newGoalId,
       announce: options.announce, reviewIsValid: draftReviewIsValid, documentIsValid: validDocument,
       onBack() {
         draftEditor?.dispose(); draftEditor = null;

@@ -112,3 +112,85 @@ it('distinguishes absence, read failure and the original pending intent in retai
   expect(history.button('Continue this save')).toBeUndefined();
   expect(document.activeElement).toBe(check);
 });
+
+
+it.each(['edit', 'invalid submit'] as const)('leaves the newer input in control after a pending ID search and %s', async action => {
+  const history = openCatalog(); await flush();
+  const field = history.root.querySelector('input')!;
+  field.value = history.view.review.operation.operationId;
+  field.focus();
+  field.form!.requestSubmit();
+  field.value = 'incomplete new review ID';
+  field.dispatchEvent(new Event('input'));
+  if (action === 'invalid submit') field.form!.requestSubmit();
+  history.finishDetail(); await flush();
+  expect(field.value).toBe('incomplete new review ID');
+  expect(document.activeElement).toBe(field);
+  expect(history.button('Recover CV save')).toBeUndefined();
+  if (action === 'invalid submit') expect(history.root.textContent).toContain('Enter a valid review ID.');
+});
+
+it.each(['unobserved', 'unavailable'].flatMap(observation =>
+  [true, false].map(checkFirst => ({ observation: observation as OrderCheck['observation'], checkFirst })),
+))('keeps a $observation exact Check through retained paging with Check first = $checkFirst', async ({ observation, checkFirst }) => {
+  const view = draftFixture();
+  const root = document.body.appendChild(document.createElement('main'));
+  const check = deferred<OrderCheck>(), page = deferred<{ saves: OrderSave[]; nextBefore: string | null }>();
+  const row = (id: number): OrderSave => ({ request: { binding: view.binding, requestId: fixtureId(id),
+    parent: view.root, order: view.head.order, intent: { kind: 'reorder' } }, payloadDigest: 'd'.repeat(64), outcome: { state: 'pending' } });
+  const first = Array.from({ length: 12 }, (_, i) => row(380 - i));
+  const later = row(367);
+  const native = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    const input = args?.input as Record<string, unknown>;
+    if (command === 'list_campaign_materials') return { reviews: [view.review], nextBefore: null };
+    if (command === 'read_campaign_cv_save_recovery') return input.before ? page.response
+      : { saves: first, nextBefore: first.at(-1)!.request.requestId };
+    if (command === 'check_campaign_cv_order_save') return check.response;
+    throw Error('unexpected command');
+  });
+  const button = (label: string) => Array.from(root.querySelectorAll('button')).find(node => node.textContent === label)!;
+  mountGoalMaterialHistory(root, draftContext.selection.goalId, vi.fn(), native);
+  await flush(); root.querySelector<HTMLButtonElement>('ul li button')!.click(); await flush();
+  button('Recover CV save').click(); await flush();
+  button('Check this save').click();
+  button('More CV saves').click();
+  const finishCheck = () => check.complete({ binding: view.binding, requestId: first[0].request.requestId, observation, save: null, advisory: null });
+  const finishPage = () => page.complete({ saves: [later], nextBefore: null });
+  (checkFirst ? finishCheck : finishPage)(); await flush();
+  (checkFirst ? finishPage : finishCheck)(); await flush();
+  expect(native.mock.calls.map(([name]) => name).slice(-2)).toEqual(['check_campaign_cv_order_save','read_campaign_cv_save_recovery']);
+  expect(root.querySelector(`[aria-label="Check this save ${later.request.requestId}"]`)).not.toBeNull();
+  expect(root.textContent).toContain(observation === 'unobserved' ? 'No record was found for this exact save.'
+    : 'This retained save could not be read.');
+  expect(Array.from(root.querySelectorAll('button')).some(node => node.textContent === 'Continue this save')).toBe(false);
+});
+
+it('places focus in the replacement review when its previous focused Check is removed', async () => {
+  const root = document.body.appendChild(document.createElement('main')), view = draftFixture();
+  const other = draftFixture(draftContext, draftIdentity, 2).review;
+  const response = deferred<Page>();
+  const save: OrderSave = { request: { binding: view.binding, requestId: fixtureId(380), parent: view.root,
+    order: view.head.order, intent: { kind: 'reorder' } }, payloadDigest: 'd'.repeat(64), outcome: { state: 'pending' } };
+  const native = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    const input = args?.input as Record<string, unknown>;
+    if (command === 'list_campaign_materials') {
+      if (input.operationId === other.operation.operationId) return response.response;
+      return { reviews: input.operationId ? [view.review] : [view.review, other], nextBefore: null };
+    }
+    if (command === 'read_campaign_cv_save_recovery') return { saves: [save], nextBefore: null };
+    throw Error('unexpected command');
+  });
+  const button = (label: string) => Array.from(root.querySelectorAll('button')).find(node => node.textContent === label)!;
+  mountGoalMaterialHistory(root, draftContext.selection.goalId, vi.fn(), native);
+  await flush();
+  const [first, second] = root.querySelectorAll<HTMLButtonElement>('ul li button');
+  first.focus(); first.click(); await flush();
+  button('Recover CV save').click(); await flush();
+  const oldCheck = button('Check this save');
+  second.focus(); second.click();
+  oldCheck.focus();
+  expect(document.activeElement).toBe(oldCheck);
+  response.complete({ reviews:[other], nextBefore:null }); await flush();
+  expect(root.contains(oldCheck)).toBe(false);
+  expect(document.activeElement).toBe(root.querySelector('h2'));
+});

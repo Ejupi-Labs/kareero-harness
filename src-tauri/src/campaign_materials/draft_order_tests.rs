@@ -1323,6 +1323,243 @@ fn newer_panta_publication_fences_append_and_file_marker_without_changing_adopti
     });
 }
 
+fn assert_unavailable_competitor_at_every_write(
+    root: &Path,
+    reviews: &Reviews,
+    pending: &[OrderSave],
+    input: ExportInput,
+) {
+    let files = [
+        "campaigns.sqlite3",
+        "goal-vacancies.sqlite3",
+        super::super::FILE,
+    ];
+    let snapshot = || files.map(|name| fs::read(root.join(name)).unwrap());
+    let before = snapshot();
+    let custody = fs::read(root.join("career-documents.sqlite3")).ok();
+    for row in pending {
+        let read = observe(root, row, None);
+        assert!(matches!(
+            read.advisory.unwrap().evidence,
+            SourceEligibility::Unavailable
+        ));
+        assert_eq!(read.save.unwrap(), *row);
+        assert!(matches!(settle(root, row), Err(Error::StoreUnavailable)));
+    }
+    assert!(matches!(
+        save_file(reviews, root, input),
+        Err(Error::StoreUnavailable)
+    ));
+    assert_eq!(snapshot(), before);
+    assert_eq!(
+        fs::read(root.join("career-documents.sqlite3")).ok(),
+        custody
+    );
+}
+
+#[test]
+fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_draft_writes() {
+    tauri::async_runtime::block_on(async {
+        for case in [
+            "missing-id",
+            "missing-mirror-time",
+            "wrong-mirror-time-type",
+            "same-time-missing-mirror-digest",
+            "changed-mirror-posting",
+            "changed-embedded-posting",
+            "same-id-from-another-attempt",
+            "mixed-valid-and-malformed",
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal_id = goal(root);
+            let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+            let Scope::Campaign(campaign) = adoption.scope else {
+                unreachable!()
+            };
+            let reviews = Reviews::default();
+            let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let closed = stage(root, request(&view, view.head.order.clone())).unwrap();
+            let settled = settle(root, &closed).unwrap();
+            let pending = [
+                stage(root, request(&view, view.head.order.clone())).unwrap(),
+                stage(
+                    root,
+                    request(&view, view.head.order.iter().rev().cloned().collect()),
+                )
+                .unwrap(),
+            ];
+            let input = export(&view);
+            present_file(&reviews, root, input.clone()).unwrap();
+            draft_order_fixture::retain_newer_observation(root, campaign, false);
+            if case == "mixed-valid-and-malformed" {
+                draft_order_fixture::retain_newer_observation(root, campaign, false);
+                draft_order_fixture::edit_newest_campaign_publication(root, campaign, |row| {
+                    let time = row["observation"]["observedAt"].as_i64().unwrap() - 3;
+                    row["observation"]["observedAt"] = time.into();
+                    row["posting"].as_object_mut().unwrap().remove("observedAt");
+                });
+            } else {
+                draft_order_fixture::edit_newest_campaign_publication(root, campaign, |row| {
+                    match case {
+                        "missing-id" => {
+                            row.as_object_mut().unwrap().remove("id");
+                        }
+                        "missing-mirror-time" => {
+                            row["posting"].as_object_mut().unwrap().remove("observedAt");
+                        }
+                        "wrong-mirror-time-type" => row["posting"]["observedAt"] = "invalid".into(),
+                        "same-time-missing-mirror-digest" => {
+                            let old = row["observation"]["observedAt"].as_i64().unwrap() - 1;
+                            row["observation"]["observedAt"] = old.into();
+                            row["posting"]["observedAt"] = old.into();
+                            row["observation"]["responseSha256"] = "c".repeat(64).into();
+                            row["posting"]
+                                .as_object_mut()
+                                .unwrap()
+                                .remove("responseSha256");
+                        }
+                        "changed-mirror-posting" => row["posting"]["postingId"] = "43".into(),
+                        "changed-embedded-posting" => {
+                            row["observation"]["identity"]["postingId"] = "43".into()
+                        }
+                        "same-id-from-another-attempt" => {
+                            let id = view.binding.scope.publication.verification_id.to_string();
+                            row["id"] = id.clone().into();
+                            row["observation"]["verificationId"] = id.into();
+                        }
+                        _ => unreachable!(),
+                    }
+                });
+            }
+            eprintln!("checking campaign publication variant {case}");
+            assert_unavailable_competitor_at_every_write(root, &reviews, &pending, input);
+            assert_eq!(observe(root, &closed, None).save.unwrap(), settled);
+            assert_eq!(settle(root, &closed).unwrap(), settled);
+        }
+    });
+}
+
+#[test]
+fn matching_panta_candidates_require_consistent_posting_recency_and_frozen_intake_scope() {
+    tauri::async_runtime::block_on(async {
+        for case in [
+            "mirrored-posting",
+            "scope-missing",
+            "context-missing",
+            "context-invalid",
+            "context-mirrored-foreign",
+            "bad-official-operation",
+            "missing-time",
+            "missing-digest",
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal = goal(root);
+            let adoption = draft_order_fixture::retained_panta(root, goal).await;
+            let Scope::Panta { context, .. } = adoption.scope else {
+                unreachable!()
+            };
+            let reviews = Reviews::default();
+            let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let closed = stage(root, request(&view, view.head.order.clone())).unwrap();
+            let settled = settle(root, &closed).unwrap();
+            let pending = [
+                stage(root, request(&view, view.head.order.clone())).unwrap(),
+                stage(
+                    root,
+                    request(&view, view.head.order.iter().rev().cloned().collect()),
+                )
+                .unwrap(),
+            ];
+            let input = export(&view);
+            present_file(&reviews, root, input.clone()).unwrap();
+            let next = draft_order_fixture::prepare_panta_verification(root, goal, context).await;
+            let read =
+                draft_order_fixture::persist_panta_verification(root, &next, &"b".repeat(64))
+                    .await
+                    .unwrap();
+            assert_eq!(read["status"], "verified");
+            let id = if case.starts_with("scope-") || case.starts_with("context-") {
+                &next["operationId"]
+            } else {
+                &next["requestId"]
+            };
+            draft_order_fixture::edit_panta_request(root, id, |row| match case {
+                "mirrored-posting" => row["postingId"] = "not-the-embedded-posting".into(),
+                "scope-missing" => {
+                    row.as_object_mut().unwrap().remove("scope");
+                }
+                "context-missing" => {
+                    row["scope"].as_object_mut().unwrap().remove("contextId");
+                }
+                "context-invalid" => row["scope"]["contextId"] = 42.into(),
+                "context-mirrored-foreign" => {
+                    row["scope"]["contextId"] = Uuid::new_v4().to_string().into()
+                }
+                "bad-official-operation" => row["operationId"] = 42.into(),
+                "missing-time" => {
+                    row["observation"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("observedAt");
+                }
+                "missing-digest" => {
+                    row["observation"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("responseSha256");
+                }
+                _ => unreachable!(),
+            });
+            eprintln!("checking Panta publication variant {case}");
+            assert_unavailable_competitor_at_every_write(root, &reviews, &pending, input);
+            assert_eq!(observe(root, &closed, None).save.unwrap(), settled);
+            assert_eq!(settle(root, &closed).unwrap(), settled);
+        }
+    });
+}
+
+#[test]
+fn independently_verified_foreign_panta_context_and_campaign_posting_leave_draft_current() {
+    tauri::async_runtime::block_on(async {
+        for panta in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal = goal(root);
+            let adoption = if panta {
+                draft_order_fixture::retained_panta(root, goal).await
+            } else {
+                draft_order_fixture::current_campaign(root, goal, "42").await
+            };
+            let reviews = Reviews::default();
+            let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let pending = stage(root, request(&view, view.head.order.clone())).unwrap();
+            if panta {
+                let other =
+                    draft_order_fixture::new_panta_context(root, goal, campaign::now() + 600).await;
+                let next = draft_order_fixture::prepare_panta_verification(root, goal, other).await;
+                assert_eq!(
+                    draft_order_fixture::persist_panta_verification(root, &next, &"b".repeat(64))
+                        .await
+                        .unwrap()["status"],
+                    "verified"
+                );
+            } else {
+                draft_order_fixture::current_campaign(root, goal, "43").await;
+            }
+            assert!(matches!(
+                observe(root, &pending, None).advisory.unwrap().evidence,
+                SourceEligibility::Current
+            ));
+            assert!(matches!(
+                settle(root, &pending).unwrap().outcome,
+                SaveOutcome::Unchanged { .. }
+            ));
+        }
+    });
+}
+
 #[test]
 fn file_markers_and_editor_mutations_preserve_the_winner_in_both_process_orders() {
     tauri::async_runtime::block_on(async {

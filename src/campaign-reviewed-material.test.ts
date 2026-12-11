@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCampaignReviewedMaterial, type MaterialRequest, type MaterialReview, type MaterialService } from './campaign-reviewed-material';
+import type { CvDraftService } from './campaign-cv-draft';
+import { draftContext, draftFixture } from './campaign-cv-draft.test-fixture';
 import type { PacketContext } from './campaign-document-packet';
 import type { Fact } from './local-profile-facts';
 
@@ -13,9 +15,9 @@ const operation = { operationId: id(8), reviewDigest: 'e'.repeat(64) };
 const saved = { fileVersionId: id(9), filename: 'Cover letter.docx', format: 'docx' as const, interpretation: 'document' as const, contentDigest: 'f'.repeat(64), byteLength: 300, parentVersionId: null };
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 function value(input: MaterialRequest, sourceFacts: Fact[] = [fact]): MaterialReview {
-  return { operation, contentDigest: saved.contentDigest, state: 'reviewed', document: null, draft: { request: structuredClone(input), facts: sourceFacts.filter(f => input.facts.some(item => item.id === f.id)), paragraphs: [{ text: 'Synthetic opportunity', provenance: { kind: 'opportunity' } }, ...(input.narrative ? input.narrative.excerpt.split('\n').filter(Boolean).map(line => ({ text: line, provenance: { kind: 'narrative' as const, fileVersionId: input.narrative!.fileVersionId, contentDigest: input.narrative!.contentDigest } })) : []), ...input.facts.flatMap(item => item.wording.split('\n').filter(Boolean).map(line => ({ text: line, provenance: { kind: 'fact' as const, id: item.id, revision: item.revision } })))], eligibility: { goalId: context.selection.goalId, assessmentId: context.assessmentId, vacancySourceIdentity: identity, observationRevision: { identity, ...version }, selectedFacts: [] }, source: { goalId: context.selection.goalId, vacancyId: context.selection.vacancyId, listingTitle: 'Synthetic opportunity', officialSource: { ...identity, ...version } } } };
+  return { operation, contentDigest: saved.contentDigest, state: 'reviewed', document: null, draft: { request: structuredClone(input), facts: sourceFacts.filter(f => input.facts.some(item => item.id === f.id)), paragraphs: [{ text: 'Synthetic opportunity', provenance: { kind: 'opportunity' } }, ...(input.narrative ? input.narrative.excerpt.split('\n').filter(Boolean).map(line => ({ text: line, provenance: { kind: 'narrative' as const, fileVersionId: input.narrative!.fileVersionId, contentDigest: input.narrative!.contentDigest } })) : []), ...input.facts.flatMap(item => item.wording.split('\n').filter(Boolean).map(line => ({ text: line, provenance: { kind: 'fact' as const, id: item.id, revision: item.revision } })))], eligibility: { goalId: input.selection.goalId, assessmentId: input.assessmentId, vacancySourceIdentity: identity, observationRevision: { identity, ...version }, selectedFacts: [] }, source: { goalId: input.selection.goalId, vacancyId: input.selection.vacancyId, listingTitle: 'Synthetic opportunity', officialSource: { ...identity, ...version } } } };
 }
-function setup(scope: PacketContext = context) {
+function setup(scope: PacketContext = context, extra: Partial<Parameters<typeof createCampaignReviewedMaterial>[0]> = {}) {
   const service: MaterialService = {
     facts: vi.fn<MaterialService['facts']>(async () => ({ outcome: 'available', value: [fact] })),
     documents: vi.fn<MaterialService['documents']>(async () => ({ outcome: 'available', value: { documents: [], nextBefore: null } })),
@@ -27,9 +29,14 @@ function setup(scope: PacketContext = context) {
     check: vi.fn<MaterialService['check']>(async () => ({ outcome: 'not_observed', operation })),
   };
   const root = document.createElement('main'); document.body.append(root);
-  const view = createCampaignReviewedMaterial({ context: scope, service, onBack: vi.fn(), makeId: () => operation.operationId, deadlineMs: 20 }); view.mount(root);
+  const view = createCampaignReviewedMaterial({ context: scope, service, onBack: vi.fn(), makeId: () => operation.operationId, deadlineMs: 20, ...extra }); view.mount(root);
   const control = <T extends HTMLElement>(name: string) => root.querySelector<T>(`[data-material-focus="${name}"]`)!;
   return { root, service, view, control };
+}
+function draftService(read: CvDraftService['read']): CvDraftService {
+  const unavailable = async () => ({ ok: false as const, reason: 'unavailable' });
+  return { read, takeover: unavailable, stage: unavailable, save: unavailable, check: unavailable,
+    history: unavailable, presentFile: unavailable, saveFile: unavailable, checkFile: unavailable };
 }
 function setLanguage(app: ReturnType<typeof setup>) { const input = app.control<HTMLInputElement>('language'); input.value = 'en'; input.dispatchEvent(new Event('input')); }
 afterEach(() => { vi.useRealTimers(); document.body.replaceChildren(); });
@@ -93,6 +100,55 @@ describe('reviewed campaign material', () => {
     const outside = document.createElement('button'); document.body.append(outside); outside.focus(); complete({ outcome: 'unavailable' }); await flush();
     expect(document.activeElement).toBe(outside); app.view.dispose();
   });
+  it('keeps outside focus while a saved CV draft opens after an exact native read', async () => {
+    const draft = draftFixture();
+    let resolve!: (value: Awaited<ReturnType<CvDraftService['read']>>) => void;
+    const read = vi.fn<CvDraftService['read']>().mockResolvedValueOnce({ ok: true, value: draft })
+      .mockImplementationOnce(() => new Promise(complete => { resolve = complete; }));
+    const app = setup(draftContext, { cvDrafts: draftService(read) });
+    await flush();
+    const open = app.control<HTMLButtonElement>('open-cv-draft');
+    open.focus(); open.click();
+    const outside = document.body.appendChild(document.createElement('button'));
+    outside.focus();
+    resolve({ ok: true, value: draft }); await flush();
+    expect(app.root.querySelector('h1')?.textContent).toBe('Campaign CV draft');
+    expect(document.activeElement).toBe(outside);
+    app.view.dispose();
+  });
+
+  it.each([false, true])('retains the parent letter receipt across CV entry (letter first = %s)', async letterFirst => {
+    vi.useFakeTimers();
+    const draft = draftFixture(), announce = vi.fn();
+    let openCv!: (result: Awaited<ReturnType<CvDraftService['read']>>) => void;
+    let foundLetter!: (result: Awaited<ReturnType<MaterialService['check']>>) => void;
+    const read = vi.fn<CvDraftService['read']>().mockResolvedValue({ ok: true, value: draft })
+      .mockResolvedValueOnce({ ok: true, value: draft })
+      .mockImplementationOnce(() => new Promise(resolve => { openCv = resolve; }));
+    const app = setup(draftContext, { cvDrafts: draftService(read), announce });
+    vi.mocked(app.service.save).mockResolvedValueOnce({ outcome: 'unavailable' });
+    vi.mocked(app.service.check).mockImplementationOnce(() => new Promise(resolve => { foundLetter = resolve; }));
+    await flush();
+    setLanguage(app); app.control<HTMLInputElement>(`fact-${fact.id}`).click();
+    app.control<HTMLButtonElement>('review').click(); await flush();
+    app.control<HTMLButtonElement>('save').click(); await flush();
+    app.control<HTMLButtonElement>('open-cv-draft').click();
+    app.control<HTMLButtonElement>('check').click();
+    const showCv = () => openCv({ ok: true, value: draft });
+    const settleLetter = () => foundLetter({ outcome: 'saved', operation, document: saved });
+    (letterFirst ? settleLetter : showCv)(); await flush();
+    const before = announce.mock.calls.length;
+    (letterFirst ? showCv : settleLetter)(); await flush();
+    expect(app.root.querySelector('h1')?.textContent).toBe('Campaign CV draft');
+    expect(announce.mock.calls.slice(before)).toEqual([]);
+    app.root.querySelector<HTMLButtonElement>('[data-cv-focus="back"]')!.click(); await flush();
+    expect(app.root.textContent).toContain(saved.fileVersionId);
+    expect(app.root.textContent).toContain('Document saved on this device. Nothing was sent.');
+    expect(app.service.check).toHaveBeenCalledExactlyOnceWith(operation);
+    expect(app.service.save).toHaveBeenCalledExactlyOnceWith(operation);
+    app.view.dispose();
+  });
+
   it('refuses a response for another opportunity', async () => {
     const app = setup(); vi.mocked(app.service.review).mockImplementation(async input => { const changed = value(input); changed.draft.source.officialSource.postingId = 'other'; return { outcome: 'available', value: changed }; });
     await flush(); setLanguage(app); app.control<HTMLInputElement>(`fact-${fact.id}`).click(); app.control<HTMLButtonElement>('review').click(); await flush();

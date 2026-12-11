@@ -408,33 +408,59 @@ fn load_matching_observation(
             Ok(Some(observation.clone()))
         };
     }
-    type CompetingReceipt = (String, String, i64, String, String);
-    let competing: Option<CompetingReceipt> = tx
-        .query_row(
-            &format!(
-                "SELECT attempts.campaign, attempts.id, attempts.revision,
-            json_extract(receipts.value, '$.id'), attempts.evidence {COMPETING}
-            ORDER BY json_extract(receipts.value, '$.posting.observedAt') DESC LIMIT 1"
-            ),
-            args,
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            },
+    // A row can identify the publication in either projection. Keep malformed
+    // competition in the draft-only read until native validation can rule it out.
+    let mut statement = tx.prepare(
+        "WITH candidates AS (
+            SELECT attempts.campaign, attempts.id AS attempt, attempts.revision, attempts.evidence,
+              json_extract(receipts.value, '$.id') AS receipt,
+              json_extract(receipts.value, '$.posting.observedAt') AS mirror_time,
+              json_extract(receipts.value, '$.observation.observedAt') AS observed_time,
+              json_extract(receipts.value, '$.posting.responseSha256') AS mirror_digest,
+              json_extract(receipts.value, '$.observation.responseSha256') AS observed_digest
+            FROM attempts, json_each(attempts.evidence, '$.postings') AS receipts
+            WHERE attempts.status='completed' AND json_extract(receipts.value, '$.state')='verified'
+              AND ((COALESCE(json_extract(receipts.value, '$.officialApi.authority'), 'greenhouse')=?6
+                    AND json_extract(receipts.value, '$.posting.tenant')=?2
+                    AND json_extract(receipts.value, '$.posting.postingId')=?3)
+                OR (json_extract(receipts.value, '$.observation.identity.authority')=?6
+                    AND json_extract(receipts.value, '$.observation.identity.tenant')=?2
+                    AND json_extract(receipts.value, '$.observation.identity.postingId')=?3))
         )
-        .optional()
+        SELECT campaign, attempt, revision, receipt, evidence FROM candidates
+         WHERE (attempt IS NOT ?7 OR receipt IS NOT ?1)
+           AND (typeof(mirror_time)<>'integer' OR typeof(observed_time)<>'integer'
+             OR receipt=?1 OR mirror_time>?4 OR observed_time>?4 OR mirror_time IS NOT observed_time
+             OR typeof(mirror_digest)<>'text' OR typeof(observed_digest)<>'text'
+             OR length(mirror_digest)<>64 OR length(observed_digest)<>64
+             OR mirror_digest GLOB '*[^0-9a-f]*' OR observed_digest GLOB '*[^0-9a-f]*'
+             OR mirror_digest IS NOT observed_digest
+             OR (observed_time=?4 AND observed_digest IS NOT ?5))"
+    ).map_err(database_error)?;
+    let mut candidates = statement
+        .query(params![
+            binding.verification_id.to_string(),
+            posting.tenant,
+            posting.posting_id,
+            posting.observed_at,
+            posting.response_sha256,
+            authority,
+            binding.operation_id.to_string(),
+        ])
         .map_err(database_error)?;
-    if let Some((campaign, operation, revision, receipt_id, raw)) = competing {
+    let mut superseded = false;
+    while let Some(row) = candidates.next().map_err(database_error)? {
+        let campaign: String = row.get(0).map_err(database_error)?;
+        let operation: String = row.get(1).map_err(database_error)?;
+        let revision = row.get(2).map_err(database_error)?;
+        let receipt_id: String = row.get(3).map_err(database_error)?;
+        let raw: String = row.get(4).map_err(database_error)?;
         let evidence: Evidence = stored(&raw)?;
         let id = Uuid::parse_str(&receipt_id).map_err(|_| Error::StoreUnavailable)?;
         let mut rows = evidence.postings.iter().filter(|row| row.id == id);
         let competing = rows.next().ok_or(Error::StoreUnavailable)?;
-        if rows.next().is_some()
+        if id == binding.verification_id
+            || rows.next().is_some()
             || competing.state != State::Verified
             || evidence.prior_response_rejection().is_some()
             || !evidence
@@ -452,7 +478,8 @@ fn load_matching_observation(
                 Uuid::parse_str(&operation).map_err(|_| Error::StoreUnavailable)?,
                 revision,
                 None,
-            )?;
+            )
+            .map_err(|_| Error::StoreUnavailable)?;
         }
         let changed_posting = competing.posting.as_ref().ok_or(Error::StoreUnavailable)?;
         let changed = competing
@@ -467,6 +494,9 @@ fn load_matching_observation(
         {
             return Err(Error::StoreUnavailable);
         }
+        superseded = true;
+    }
+    if superseded {
         return Err(Error::StaleRevision);
     }
     Ok(Some(observation.clone()))

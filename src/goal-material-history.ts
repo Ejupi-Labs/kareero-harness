@@ -16,6 +16,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   const rows = new Map<string, MaterialReview>();
   const drafts = createNativeCvDraftService(call);
   let disposed = false, catalogRead = 0, reviewRead = 0, displayedReview = 0, cursor: string | null = null;
+  let lookupVersion = 0, requestedLookup: number | undefined;
   let displayed: { review: MaterialReview; title: HTMLElement } | null = null;
   function button(label: string, action: () => void) {
     const control = doc.createElement('button');
@@ -37,12 +38,23 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   const find = doc.createElement('button');
   find.className = 'button button-secondary'; find.type = 'submit'; find.textContent = 'Find review';
   lookup.append(label, find);
+  idField.oninput = () => {
+    lookupVersion++;
+    if (requestedLookup !== undefined) reviewMessage.textContent = '';
+    requestedLookup = undefined;
+  };
   lookup.onsubmit = event => {
     event.preventDefault();
-    const id = idField.value.trim();
+    const id = idField.value.trim(), version = ++lookupVersion;
     const trigger = doc.activeElement === idField ? idField : find;
-    if (isGoalId(id)) void open(id, trigger, rows.get(id));
-    else { reviewMessage.textContent = 'Enter a valid review ID.'; idField.focus(); }
+    if (isGoalId(id)) void open(id, trigger, rows.get(id), version);
+    else {
+      requestedLookup = undefined;
+      // This submit owns the next validation and focus even if an earlier read is waiting.
+      reviewRead++;
+      reviewMessage.textContent = 'Enter a valid review ID.';
+      idField.focus();
+    }
   };
   const section = doc.createElement('section');
   section.append(heading, exit, lookup, catalogMessage, list, more, refresh, reviewMessage, detail);
@@ -76,13 +88,14 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           control.dataset.reviewId = id;
           item.append(control); list.append(item);
         }
+        const moreHadFocus = doc.activeElement === more;
         cursor = nextBefore;
         more.hidden = cursor === null;
         catalogMessage.textContent = rows.size ? `${rows.size} document reviews shown.` : 'No document reviews have been recorded for this goal.';
         if (focusedReview) {
           const restored = Array.from(list.querySelectorAll('button')).find(control => control.dataset.reviewId === focusedReview);
           (restored ?? refresh).focus();
-        } else if (doc.activeElement === more && more.hidden) refresh.focus();
+        } else if (moreHadFocus && more.hidden) refresh.focus();
         return;
       }
     }
@@ -91,11 +104,13 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       : 'Document review history is unavailable. You can refresh to try again.';
   }
 
-  async function open(id: string, trigger: HTMLElement, row?: MaterialReview) {
+  async function open(id: string, trigger: HTMLElement, row?: MaterialReview, lookup?: number) {
     const current = ++reviewRead;
+    requestedLookup = lookup;
     reviewMessage.textContent = 'Reading the recorded review…';
     const result = await readMaterialPage(call, goalId, null, id);
-    if (disposed || current !== reviewRead) return;
+    if (disposed || current !== reviewRead || (lookup !== undefined && (lookup !== lookupVersion || idField.value.trim() !== id))) return;
+    requestedLookup = undefined;
     const page = result.outcome === 'available' ? result.value : null;
     const found = page?.nextBefore === null && page.reviews.length === 1 ? page.reviews[0] : null;
     if (!found || !validHistoricalMaterial(found, goalId) || found.operation.operationId !== id
@@ -111,6 +126,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       if (ownsFocus) displayed.title.focus();
       return;
     }
+    const replacesFocusedDetail = focus !== null && detail.contains(focus);
     displayedReview = current;
     detail.replaceChildren();
     const title = doc.createElement('h2'); title.tabIndex = -1;
@@ -126,7 +142,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       detail.append(...recoveryControls(found, anchor, current));
     }
     reviewMessage.textContent = '';
-    if (ownsFocus) title.focus();
+    if (ownsFocus || replacesFocusedDetail) title.focus();
   }
 
   function recoveryControls(review: MaterialReview, anchor: HistoryAnchor, current: number) {
@@ -137,7 +153,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     heading.textContent = 'Retained CV saves';
     heading.tabIndex = -1;
     const seen = new Set<string>();
-    let generation = 0, statusTicket = 0, paging = false;
+    let generation = 0, paging = false;
     let cursor: string | null = null;
     let binding: DraftBinding | undefined;
     const active = (expected: number) => !disposed && current === displayedReview && expected === generation;
@@ -160,31 +176,36 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         order.append(item);
       }
       const status = doc.createElement('p'); status.textContent = recoveryStatus(save);
-      let checking = false;
+      const checkMessage = doc.createElement('p');
+      checkMessage.setAttribute('role', 'status');
+      let recorded = save, checking = false;
       const check = button('Check this save', () => {
         if (checking || !active(expected)) return;
-        const statusAt = ++statusTicket;
         checking = true; check.setAttribute('aria-disabled', 'true');
-        message.textContent = 'Checking the retained save…';
+        checkMessage.textContent = 'Checking the retained save…';
         void drafts.check({ binding: save.request.binding, requestId: save.request.requestId, history: anchor }).then(reply => {
           if (!active(expected)) return;
           checking = false; check.removeAttribute('aria-disabled');
           const result = reply.ok && validOrderCheck(reply.value, save.request, save.payloadDigest, true) ? reply.value : null;
-          if (result?.save) status.textContent = recoveryStatus(result.save);
-          if (statusAt !== statusTicket) return;
-          message.textContent = result?.save ? status.textContent
-            : result?.observation === 'unobserved' ? 'No record was found for this exact save. You can check again.'
+          if (result?.save && (recorded.outcome.state === 'pending' || sameValue(recorded.outcome, result.save.outcome))) {
+            recorded = result.save;
+            status.textContent = recoveryStatus(recorded);
+            checkMessage.textContent = status.textContent;
+          } else {
+            checkMessage.textContent = result?.observation === 'unobserved'
+              ? 'No record was found for this exact save. You can check again.'
               : 'This retained save could not be read. You can check it again.';
+          }
         });
       });
       check.setAttribute('aria-label', `Check this save ${save.request.requestId}`);
-      panel.append(status, order, check);
+      panel.append(status, order, check, checkMessage);
       return check;
     }
 
     async function readRecovery(before: string | null, trigger: HTMLButtonElement) {
       if (paging || before !== cursor) return;
-      const expected = generation, statusAt = ++statusTicket;
+      const expected = generation;
       paging = true;
       if (before) trigger.setAttribute('aria-disabled', 'true');
       message.textContent = 'Reading retained CV saves…';
@@ -194,10 +215,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       trigger.removeAttribute('aria-disabled');
       if (!result.ok || !validOrderPage(result.value, bindingForReview(review), binding)
           || result.value.saves.some(save => seen.has(save.request.requestId))) {
-        if (statusAt === statusTicket) {
-          message.textContent = before ? 'Older CV saves are unavailable. Try More CV saves again.'
-            : 'Retained CV saves could not be read. Try Recover CV save again.';
-        }
+        message.textContent = before ? 'Older CV saves are unavailable. Try More CV saves again.'
+          : 'Retained CV saves could not be read. Try Recover CV save again.';
         return;
       }
       const ownsFocus = doc.activeElement === trigger;
@@ -216,9 +235,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         const more = button('More CV saves', () => void readRecovery(next, more));
         panel.append(more);
       }
-      if (statusAt === statusTicket) {
-        message.textContent = seen.size ? 'Read retained CV saves.' : 'There are no retained CV saves for this review.';
-      }
+      message.textContent = seen.size ? 'Read retained CV saves.' : 'There are no retained CV saves for this review.';
       if (ownsFocus) (before ? first ?? heading : heading).focus();
     }
 

@@ -2,12 +2,13 @@ import type { MaterialReview } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
 import {
   exactOperation, sameValue, sameOrder, sameGroups, validDraftView, validOrderCheck, validOrderPage, validOrderSave,
-  type DraftView, type CvDraftService, type ExportReference, type FactReference, type OrderAdvisory,
+  type DraftView, type CvDraftService, type ExportReceipt, type ExportReference, type FactReference, type OrderAdvisory,
   type OrderIntent, type OrderRequest, type OrderRevision, type OrderSave,
 } from './campaign-cv-draft';
 
 type Options = {
   initial: DraftView;
+  focusOnMount?: boolean;
   service: CvDraftService;
   onBack: () => void;
   makeId: () => string;
@@ -36,6 +37,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   let fileReview: MaterialReview | null = null, filePending: ExportReference | null = null;
   let checkedReceipt = last && last.outcome.state !== 'pending' ? last : null;
   let savedFile: SavedDocument | null = view.review.document;
+  let confirmedFile: ExportReceipt | null = null;
+  const terminalSaves = new Map<string, OrderSave>();
   let message = pending ? 'An order save is unconfirmed. Check this save to recover its result.' : '';
   const say = (text: string) => {
     operationMessage++;
@@ -50,9 +53,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const [first, ...later] = fact.contribution.split('\n').map(line => line.trim()).filter(Boolean);
     return { ...fact, primary: brief(first ?? 'Confirmed fact'), later: later.map(brief) };
   });
-  const labelFor = ({ id, revision }: FactReference) => {
-    const fact = labels.find(value => value.id === id && value.revision === revision);
-    if (!fact) return 'Confirmed fact';
+  const composed = labels.map(fact => {
     const similar = labels.filter(value => value.primary === fact.primary);
     if (similar.length === 1) return fact.primary;
     const differentPassage = fact.later.find(line => similar.every(other => other === fact || !other.later.includes(line)));
@@ -61,7 +62,14 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (similar.every(other => other === fact || source !== `${other.source} · Revision ${other.revision}`)) {
       return `${fact.primary} · ${source}`;
     }
-    return `${fact.primary} · Section ${labels.indexOf(fact) + 1}`;
+    return fact.primary;
+  });
+  const collide = new Set(composed).size !== composed.length;
+  const stableIds = collide ? labels.map(fact => fact.id).sort() : [];
+  const labelFor = ({ id, revision }: FactReference) => {
+    const index = labels.findIndex(fact => fact.id === id && fact.revision === revision);
+    if (index < 0) return 'Confirmed fact';
+    return collide ? `Section ${stableIds.indexOf(id) + 1} · ${composed[index]}` : composed[index];
   };
   const dirty = () => !sameOrder(order, view.head.order);
   const conflict = () => pending && advisory?.head && !exactOperation(advisory.head.operation, pending.request.parent) ? advisory.head : null;
@@ -97,7 +105,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       control.textContent = label; control.dataset.cvFocus = key;
       if (disabled) control.setAttribute('aria-disabled', 'true');
       if (name) control.setAttribute('aria-label', name);
-      control.onclick = () => { if (!disabled && !disposed) action(); };
+      control.onclick = () => {
+        if (!disabled && !disposed && section.contains(control) && host.contains(section)) action();
+      };
       return control;
     };
     const source = view.review.draft.source, publication = binding.scope.publication.identity;
@@ -139,8 +149,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       item.append(text('small', `Confirmed source · ${fact.source} · Revision ${fact.revision}`));
       const controls = doc.createElement('div'); controls.className = 'campaign-cv-actions';
       controls.append(
-        button('Move up', `up-${fact.id}`, () => move(index, -1), editHeld || index === 0, `Move up ${label}`),
-        button('Move down', `down-${fact.id}`, () => move(index, 1), editHeld || index === order.length - 1, `Move down ${label}`),
+        button('Move up', `up-${fact.id}`, () => move(reference, -1), editHeld || index === 0, `Move up ${label}`),
+        button('Move down', `down-${fact.id}`, () => move(reference, 1), editHeld || index === order.length - 1, `Move down ${label}`),
       );
       item.append(controls); groups.append(item);
     });
@@ -241,8 +251,24 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     return list;
   }
 
-  function selectSave(save: OrderSave) {
-    if (selectingHeld()) return;
+  function matchesConfirmedSave(save: OrderSave) {
+    const terminal = terminalSaves.get(save.request.requestId);
+    return !terminal || (terminal.payloadDigest === save.payloadDigest && sameValue(terminal.request, save.request)
+      && (save.outcome.state === 'pending' || sameValue(terminal.outcome, save.outcome)));
+  }
+
+  function reconcileSave(save: OrderSave) {
+    const known = terminalSaves.get(save.request.requestId);
+    if (known) return known;
+    if (save.outcome.state !== 'pending') terminalSaves.set(save.request.requestId, save);
+    return save;
+  }
+
+  retainedSaves = retainedSaves.map(reconcileSave);
+
+  function selectSave(projection: OrderSave) {
+    if (selectingHeld() || !matchesConfirmedSave(projection)) return;
+    const save = reconcileSave(projection);
     advisory = null;
     if (save.outcome.state === 'pending') {
       pending = { request: save.request, digest: save.payloadDigest };
@@ -271,14 +297,15 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     readingSaves = false;
     const known = new Set(retainedSaves.map(save => save.request.requestId));
     if (!response.ok || !validOrderPage(response.value, binding.scope, binding) ||
-        response.value.saves.some(save => known.has(save.request.requestId))) {
+        response.value.saves.some(save => known.has(save.request.requestId) || !matchesConfirmedSave(save))) {
       pageMessage = 'Older CV saves are unavailable. Try More CV saves again.';
       if (previousMessage === operationMessage) options.announce?.(pageMessage);
       render();
       return;
     }
-    const first = response.value.saves[0];
-    retainedSaves.push(...response.value.saves);
+    const page = response.value.saves.map(reconcileSave);
+    const first = page[0];
+    retainedSaves.push(...page);
     nextSave = response.value.nextBefore;
     if (previousMessage === operationMessage) {
       pageMessage = first ? 'Older CV saves are ready to review.' : 'There are no older CV saves.';
@@ -287,7 +314,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     render(first ? `select-${first.request.requestId}` : 'show-saves', 'more-saves');
   }
 
-  function move(index: number, step: -1 | 1) {
+  function move(reference: FactReference, step: -1 | 1) {
+    const index = order.findIndex(item => item.id === reference.id && item.revision === reference.revision);
     const destination = index + step, item = order[index];
     if (!item || pending || busy || destination < 0 || destination >= order.length) return;
     moves.push({ id: item.id, order: [...order] });
@@ -310,11 +338,12 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (disposed) return false;
     if (!result.ok || !result.value || !validDraftView(result.value, binding.scope.context, options.reviewIsValid, binding) ||
         !exactOperation(result.value.root, view.root) || result.value.head.ordinal < view.head.ordinal ||
+        result.value.requests.saves.some(save => !matchesConfirmedSave(save)) ||
         (minimum && (result.value.head.ordinal < minimum.ordinal ||
           (result.value.head.ordinal === minimum.ordinal && !exactOperation(result.value.head.operation, minimum.operation))))) return false;
     unsettledHeadReceipt = null;
     view = result.value; order = [...view.head.order]; moves = [];
-    retainedSaves = [...view.requests.saves]; nextSave = view.requests.nextBefore;
+    retainedSaves = view.requests.saves.map(reconcileSave); nextSave = view.requests.nextBefore;
     savesGeneration++; readingSaves = false;
     fileReview = null; savedFile = view.review.document;
     return true;
@@ -332,6 +361,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
 
   async function settled(result: OrderSave, origin: string, keepCheck = false) {
     if (result.outcome.state === 'pending') return;
+    reconcileSave(result);
+    retainedSaves = retainedSaves.map(reconcileSave);
     if (result.outcome.state === 'refused') {
       pending = null; advisory = null; busy = false;
       checkedReceipt = keepCheck ? result : null;
@@ -461,7 +492,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     busy = false;
     if (result.ok && exactExport(result.value, input) && result.value.origin?.kind === 'generated' &&
         exactOperation(result.value.origin.review, input.revision) && options.documentIsValid(result.value.document, view.review)) {
-      savedFile = result.value.document; filePending = null; say('CV file saved on this device.'); render('result', 'file-check');
+      confirmedFile = structuredClone(result.value);
+      savedFile = confirmedFile.document; filePending = null; say('CV file saved on this device.'); render('result', 'file-check');
     } else { say('This file save is unconfirmed. Check this file save for its receipt.'); render(); }
   }
 
@@ -473,10 +505,16 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     busy = false;
     if (result.ok && exactExport(result.value, input) && result.value.origin?.kind === 'generated' &&
         exactOperation(result.value.origin.review, input.revision) && result.value.document && options.documentIsValid(result.value.document, view.review)) {
-      savedFile = result.value.document; filePending = null; say('CV file saved on this device.'); render('result', 'file-check');
+      confirmedFile = structuredClone({ ...result.value, document: result.value.document, origin: result.value.origin });
+      savedFile = confirmedFile.document; filePending = null; say('CV file saved on this device.'); render('result', 'file-check');
     } else { say('This file save is unconfirmed. You can check it again.'); render(); }
   }
 
-  render('heading', undefined, true);
-  return { dispose() { disposed = true; } };
+  render('heading', undefined, options.focusOnMount !== false);
+  return {
+    confirmedFileReceipt() {
+      return !disposed && exactExport(confirmedFile, exportReference()) ? structuredClone(confirmedFile) : null;
+    },
+    dispose() { disposed = true; },
+  };
 }

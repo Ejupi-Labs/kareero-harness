@@ -141,8 +141,18 @@ pub(super) fn load(
     verification_id: Uuid,
 ) -> Result<Receipt> {
     let occurrence = panta_intake::load(tx, goal_id, operation_id)?;
-    let target = target(&occurrence)?;
-    let digest = review_digest(&occurrence, &target)?;
+    load_from_intake(tx, &occurrence, verification_id)
+}
+
+fn load_from_intake(
+    tx: &Transaction<'_>,
+    occurrence: &panta_intake::Occurrence,
+    verification_id: Uuid,
+) -> Result<Receipt> {
+    let goal_id = occurrence.goal_id;
+    let operation_id = occurrence.operation_id;
+    let target = target(occurrence)?;
+    let digest = review_digest(occurrence, &target)?;
     let request = ReadInput {
         version: 1,
         request_id: verification_id,
@@ -204,54 +214,78 @@ pub(super) fn require_current_for_draft(
     context_id: Uuid,
     current: &OfficialObservation,
 ) -> Result<()> {
-    let candidate: Option<(String, String)> = tx.query_row(
-        "SELECT official.id, json_extract(official.receipt,'$.operationId')
-           FROM requests AS official LEFT JOIN requests AS intake
-             ON intake.id=json_extract(official.receipt,'$.operationId')
-          WHERE official.id<>?1 AND json_extract(official.receipt,'$.kind')=?2
-            AND json_extract(official.receipt,'$.goalId')=?3 AND json_extract(official.receipt,'$.status')='verified'
-            AND json_extract(official.receipt,'$.authority')=?4
-            AND json_extract(official.receipt,'$.tenant')=?5
-            AND json_extract(official.receipt,'$.postingId')=?6
-            AND (intake.id IS NULL OR json_extract(intake.receipt,'$.scope.contextId')=?9)
-            AND (json_type(official.receipt,'$.observation.observedAt') IS NOT 'integer'
-              OR json_extract(official.receipt,'$.observation.observedAt')>?7
-              OR (json_extract(official.receipt,'$.observation.observedAt')=?7
-                AND json_extract(official.receipt,'$.observation.responseSha256') IS NOT ?8))
-          ORDER BY json_extract(official.receipt,'$.observation.observedAt') DESC, official.id LIMIT 1",
-        params![
-            current.verification_id.to_string(), KIND, goal_id.to_string(), current.identity.authority,
-            current.identity.tenant, current.identity.posting_id, current.observed_at, current.response_sha256,
-            context_id.to_string(),
-        ],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).optional().map_err(database_error)?;
-    let Some((verification_id, operation_id)) = candidate else {
-        return Ok(());
-    };
+    // Retain a row with either matching identity. The persisted intake and its
+    // frozen review establish foreign scope, rather than a mutable SQL field.
+    let mut statement = tx.prepare(
+        "WITH candidates AS (
+            SELECT official.id AS verification, json_extract(official.receipt,'$.operationId') AS operation,
+                   json_extract(official.receipt,'$.observation.observedAt') AS observed_time,
+                   json_extract(official.receipt,'$.observation.responseSha256') AS observed_digest
+            FROM requests AS official LEFT JOIN requests AS intake
+              ON intake.id=json_extract(official.receipt,'$.operationId')
+            LEFT JOIN requests AS reviewed ON reviewed.id=json_extract(intake.receipt,'$.reviewId')
+            WHERE official.id IS NOT ?1 AND json_extract(official.receipt,'$.kind')=?2
+              AND json_extract(official.receipt,'$.status')='verified'
+              AND (json_extract(official.receipt,'$.goalId')=?3
+                OR json_extract(intake.receipt,'$.goalId')=?3
+                OR json_extract(reviewed.receipt,'$.input.goalId')=?3)
+              AND ((json_extract(official.receipt,'$.authority')=?4
+                    AND json_extract(official.receipt,'$.tenant')=?5
+                    AND json_extract(official.receipt,'$.postingId')=?6)
+                OR (json_extract(official.receipt,'$.observation.identity.authority')=?4
+                    AND json_extract(official.receipt,'$.observation.identity.tenant')=?5
+                    AND json_extract(official.receipt,'$.observation.identity.postingId')=?6))
+        )
+        SELECT verification, operation FROM candidates
+         WHERE typeof(observed_time)<>'integer' OR observed_time>?7
+            OR typeof(observed_digest)<>'text' OR length(observed_digest)<>64
+            OR observed_digest GLOB '*[^0-9a-f]*'
+            OR (observed_time=?7 AND observed_digest IS NOT ?8)"
+    ).map_err(database_error)?;
+    let mut candidates = statement
+        .query(params![
+            current.verification_id.to_string(),
+            KIND,
+            goal_id.to_string(),
+            current.identity.authority,
+            current.identity.tenant,
+            current.identity.posting_id,
+            current.observed_at,
+            current.response_sha256,
+        ])
+        .map_err(database_error)?;
     let parse = |value: &str| {
         Uuid::parse_str(value)
             .ok()
             .filter(|id| id.get_version_num() == 4 && id.to_string() == value)
             .ok_or(Error::StoreUnavailable)
     };
-    let operation = parse(&operation_id)?;
-    let intake = panta_intake::load(tx, goal_id, operation).map_err(|_| Error::StoreUnavailable)?;
-    if !matches!(intake.scope, panta_intake::Scope::Local { context_id: id, .. } if id == context_id)
-    {
-        return Err(Error::StoreUnavailable);
+    let mut superseded = false;
+    while let Some(row) = candidates.next().map_err(database_error)? {
+        let verification: String = row.get(0).map_err(database_error)?;
+        let operation: String = row.get(1).map_err(database_error)?;
+        let intake = panta_intake::load(tx, goal_id, parse(&operation)?)
+            .map_err(|_| Error::StoreUnavailable)?;
+        let receipt = load_from_intake(tx, &intake, parse(&verification)?)
+            .map_err(|_| Error::StoreUnavailable)?;
+        if !matches!(intake.scope, panta_intake::Scope::Local { context_id: id, .. } if id == context_id)
+        {
+            continue;
+        }
+        let changed = observation(&receipt).ok_or(Error::StoreUnavailable)?;
+        if changed.identity != current.identity
+            || changed.observed_at < current.observed_at
+            || (changed.observed_at == current.observed_at
+                && changed.response_sha256 == current.response_sha256)
+        {
+            return Err(Error::StoreUnavailable);
+        }
+        superseded = true;
     }
-    let receipt = load(tx, goal_id, operation, parse(&verification_id)?)
-        .map_err(|_| Error::StoreUnavailable)?;
-    let changed = observation(&receipt).ok_or(Error::StoreUnavailable)?;
-    if changed.identity != current.identity
-        || changed.observed_at < current.observed_at
-        || (changed.observed_at == current.observed_at
-            && changed.response_sha256 == current.response_sha256)
-    {
-        return Err(Error::StoreUnavailable);
+    if superseded {
+        return Err(Error::StaleRevision);
     }
-    Err(Error::StaleRevision)
+    Ok(())
 }
 
 pub(super) fn observation(receipt: &Receipt) -> Option<&OfficialObservation> {

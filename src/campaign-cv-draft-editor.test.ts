@@ -4,7 +4,7 @@ import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
 import { mountGoalMaterialHistory } from './goal-material-history';
 import { validHistoricalMaterial } from './campaign-reviewed-material';
 import { draftContext, draftFixture, draftIdentity, fixtureId } from './campaign-cv-draft.test-fixture';
-import type { CvDraftService, OrderCheck, OrderPage, OrderSave, Result } from './campaign-cv-draft';
+import type { CvDraftService, ExportReceipt, OrderCheck, OrderPage, OrderSave, Result } from './campaign-cv-draft';
 
 const ready = <T>(value: T): Result<T> => ({ ok: true, value });
 const unknown = (): Result<never> => ({ ok: false, reason: 'unavailable' });
@@ -301,6 +301,91 @@ describe('shared campaign CV order editor', () => {
     expect(focus()).toBe('more-saves');
     expect(root.textContent).toContain('Order unchanged.');
     expect(fixture.service.save).not.toHaveBeenCalled();
+  });
+
+  it('keeps a confirmed terminal receipt when its older row is selected after a failed head refresh', async () => {
+    const root = panel(), fixture = nativeFixture(), view = draftFixture();
+    const pending: OrderSave = { request: { binding: view.binding, requestId: fixtureId(289), parent: view.root,
+      order: [...view.head.order], intent: { kind: 'reorder' } }, payloadDigest: 'd'.repeat(64), outcome: { state: 'pending' } };
+    fixture.deferCheck(async () => ready({ binding: view.binding, requestId: pending.request.requestId,
+      observation: 'observed', advisory: null, save: { ...pending, outcome: { state: 'unchanged', revision: view.head } } }));
+    vi.mocked(fixture.service.read).mockResolvedValueOnce(unknown());
+    fixture.mount(root, { ...view, requests: { saves:[pending], nextBefore:null } });
+    activate(root,'show-saves'); activate(root,'order-check'); await wait();
+    expect(root.textContent).toContain('Saved revision 1 confirmed.');
+    activate(root,`select-${pending.request.requestId}`);
+    expect(root.textContent).toContain('Saved revision 1 confirmed.');
+    expect(root.textContent).not.toContain('Pending order selected.');
+  });
+
+  it('binds an enabled Move to its exact fact and ignores an older detached control', async () => {
+    const root = panel(), fixture = nativeFixture();
+    fixture.mount(root);
+    const key = `down-${fixtureId(220)}`;
+    const earlier = control(root, key);
+    activate(root, key);
+    const order = () => [...root.querySelectorAll('.campaign-cv-sections h3')].map(node => node.textContent);
+    const expected = order();
+    const announcements = fixture.announce.mock.calls.length;
+    expect(root.contains(earlier)).toBe(false);
+    earlier.click();
+    expect(order()).toEqual(expected);
+    expect(focus()).toBe(key);
+    expect(fixture.announce).toHaveBeenCalledTimes(announcements);
+    expect(fixture.service.stage).not.toHaveBeenCalled();
+    activate(root, key);
+    expect(focus()).toBe(`section-${fixtureId(220)}`);
+  });
+
+  it('gives composed delimiter collisions unique labels across directions and both orders', async () => {
+    const root = panel(), fixture = nativeFixture(), view = structuredClone(draftFixture());
+    const words = ['Warehouse intake.\nNight audit.', 'Warehouse intake.\nDay audit.', 'Warehouse intake. · Night audit.'];
+    view.review.draft.facts.forEach((fact, index) => { fact.contribution = words[index]; });
+    const request: OrderSave = { request: { binding: view.binding, requestId: fixtureId(289), parent: view.root,
+      order: [...view.head.order].reverse(), intent: { kind: 'reorder' } },
+      payloadDigest: 'd'.repeat(64), outcome: { state: 'pending' } };
+    view.requests.saves.push(request);
+    fixture.mount(root, view);
+    const changed = draftFixture(draftContext, draftIdentity, 2, view.head.order, view.head);
+    fixture.deferCheck(async () => ready({ binding: view.binding, requestId: request.request.requestId,
+      observation: 'observed', save: request, advisory: { head: changed.head, evidence: 'current' } }));
+    activate(root, 'order-check'); await wait();
+    const comparison = (title: string) => {
+      const heading = Array.from(root.querySelectorAll('h2')).find(node => node.textContent === title)!;
+      return [...heading.nextElementSibling!.children].map(node => node.textContent);
+    };
+    const saved = comparison('Current saved order'), intended = comparison('Your unsaved order');
+    expect(new Set(saved).size).toBe(words.length);
+    expect(intended).toEqual([...saved].reverse());
+    expect(saved[0]).toContain('Warehouse intake. · Night audit.');
+    expect(saved[2]).toContain('Warehouse intake. · Night audit.');
+    expect(view.head.order.map(ref => control(root, `down-${ref.id}`).getAttribute('aria-label')))
+      .toEqual(saved.map(label => `Move down ${label}`));
+  });
+
+  it.each([false, true])('retains the exact file receipt after Save or passive recovery (recover = %s)', async recover => {
+    const root = panel(), fixture = nativeFixture(), view = draftFixture();
+    const document = { fileVersionId: fixtureId(287), filename: 'CV variant.docx', format: 'docx' as const,
+      interpretation: 'document' as const, contentDigest: view.review.contentDigest, byteLength: 15, parentVersionId: null };
+    const receipt: ExportReceipt = { binding: view.binding, revision: view.head.operation,
+      document, origin: { kind: 'generated', review: view.head.operation } };
+    const editor = fixture.mount(root, view);
+    expect(editor.confirmedFileReceipt()).toBeNull();
+    vi.mocked(fixture.service.presentFile).mockResolvedValueOnce(ready({ binding: view.binding, revision: view.head.operation, review: view.review }));
+    vi.mocked(fixture.service.saveFile).mockResolvedValueOnce(recover ? unknown() : ready(receipt));
+    activate(root, 'present-file'); await wait();
+    expect(editor.confirmedFileReceipt()).toBeNull();
+    activate(root, 'save-file'); await wait();
+    if (recover) {
+      expect(editor.confirmedFileReceipt()).toBeNull();
+      vi.mocked(fixture.service.checkFile).mockResolvedValueOnce(ready(receipt));
+      activate(root, 'file-check'); await wait();
+    }
+    const verified = editor.confirmedFileReceipt();
+    expect(verified).toEqual(receipt);
+    verified!.document.filename = 'Another fixture.docx';
+    expect(editor.confirmedFileReceipt()).toEqual(receipt);
+    expect(fixture.service.saveFile).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a confirmed receipt and a usable warning until the active head refreshes', async () => {

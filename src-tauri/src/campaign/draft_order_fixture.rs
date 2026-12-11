@@ -75,6 +75,51 @@ pub(crate) fn retain_newer_observation(root: &Path, campaign: Uuid, malformed: b
     .unwrap();
 }
 
+pub(crate) fn edit_newest_campaign_publication(
+    root: &Path,
+    campaign: Uuid,
+    edit: impl FnOnce(&mut Value),
+) {
+    let db = open(root, false).unwrap().unwrap();
+    let (id, raw): (String, String) = db
+        .query_row(
+            "SELECT id,evidence FROM attempts WHERE campaign=? ORDER BY due DESC LIMIT 1",
+            [campaign.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let mut evidence: Value = stored(&raw).unwrap();
+    edit(&mut evidence["postings"][0]);
+    assert_eq!(
+        db.execute(
+            "UPDATE attempts SET evidence=? WHERE id=?",
+            params![evidence.to_string(), id]
+        )
+        .unwrap(),
+        1
+    );
+}
+
+pub(crate) fn edit_panta_request(root: &Path, id: &Value, edit: impl FnOnce(&mut Value)) {
+    let db = open(root, false).unwrap().unwrap();
+    let id = id.as_str().unwrap();
+    let raw: String = db
+        .query_row("SELECT receipt FROM requests WHERE id=?", [id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let mut receipt: Value = stored(&raw).unwrap();
+    edit(&mut receipt);
+    assert_eq!(
+        db.execute(
+            "UPDATE requests SET receipt=? WHERE id=?",
+            params![receipt.to_string(), id]
+        )
+        .unwrap(),
+        1
+    );
+}
+
 pub(crate) fn retain_newer_observation_with_integer_id(root: &Path, campaign: Uuid, goal: Uuid) {
     retain_newer_observation(root, campaign, false);
     let db = open(root, false).unwrap().unwrap();
@@ -316,10 +361,9 @@ pub(crate) fn saved_panta_anchor(root: &Path, goal: Uuid) -> panta_source::Ancho
     .unwrap()
 }
 
-pub(crate) async fn retained_panta(root: &Path, goal: Uuid) -> Adoption {
+pub(crate) async fn new_panta_context(root: &Path, goal: Uuid, expires: i64) -> Uuid {
     let context = Uuid::new_v4();
     let title = "Synthetic warehouse role";
-    let expires = now() + 600;
     let context_review = local(
         root,
         Command::ReviewLocalContext,
@@ -332,6 +376,12 @@ pub(crate) async fn retained_panta(root: &Path, goal: Uuid) -> Adoption {
     local(root, Command::AuthorizeLocalContext, json!({"version":1,"requestId":Uuid::new_v4(),"goalId":goal,
         "contextId":context,"expectedRevision":0,"reviewId":context_review["reviewId"],"reviewDigest":context_review["reviewDigest"]
     })).await;
+    context
+}
+
+pub(crate) async fn retained_panta(root: &Path, goal: Uuid) -> Adoption {
+    let expires = now() + 600;
+    let context = new_panta_context(root, goal, expires).await;
     let read = prepare_panta_verification(root, goal, context).await;
     let operation = read["operationId"].clone();
     let verification = read["requestId"].clone();
