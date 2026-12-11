@@ -23,7 +23,7 @@ EVENT_FIELDS = {
 }
 EVENTS = tuple(EVENT_FIELDS)
 MIN_CHILD_DELAY_US = 8_200_000
-DELAY_CLOCK_ROUNDING_US = 2
+CLOCK_ROUNDING_US = 2
 FIXTURE_NATURAL_EXIT_US = {"short_timeout": 10_000_000, "lookup_stall": 60_000_000}
 # These exit codes belong to the scripted fallback and the native fixture stop.
 SCRIPTED_EXIT_CODE = 29
@@ -58,7 +58,10 @@ def fields(value, length):
 
 def phase(value, spawned, cutoff):
     observed, elapsed = fields(value, 2)
-    return (observed, elapsed) if ordered(spawned, observed) and before(observed, cutoff) and clock(elapsed) else None
+    if (ordered(spawned, observed) and before(observed, cutoff) and clock(elapsed)
+            and elapsed <= observed - spawned + CLOCK_ROUNDING_US):
+        return observed, elapsed
+    return None
 
 
 def null_fields(record, *names):
@@ -71,6 +74,7 @@ def cleanup_observation(record, classified, minimum_natural_exit):
     if isinstance(stop, list) and len(stop) == 2:
         stop = [*stop, LEGACY_STOP_WRAPPER]
     returned, stopped, source = fields(stop, 3)
+    source = source if source in (NATIVE_STOP, LEGACY_STOP_WRAPPER) else None
     native_acceptance = stopped if source == NATIVE_STOP and type(stopped) is bool else None
     reap = record.get("reap")
     # The older capture still describes the wait result, without an exit code.
@@ -80,7 +84,7 @@ def cleanup_observation(record, classified, minimum_natural_exit):
     stop_and_reap_ordered = (type(stopped) is bool and waited is True
                              and ordered(classified, requested, returned, reaped))
     reason = "unavailable"
-    if stop_and_reap_ordered and type(code) is int:
+    if source is not None and stop_and_reap_ordered and type(code) is int:
         if native_acceptance is True and code == WINDOWS_KILL_EXIT_CODE and reaped < minimum_natural_exit:
             reason = "forced_cutoff_stop"
         elif native_acceptance is not True and code == SCRIPTED_EXIT_CODE and reaped >= minimum_natural_exit:
@@ -88,7 +92,7 @@ def cleanup_observation(record, classified, minimum_natural_exit):
     return {
         "stop_requested_us": requested if clock(requested) else None,
         "stop_returned_us": returned if clock(returned) else None,
-        "stop_source": source if source in (NATIVE_STOP, LEGACY_STOP_WRAPPER) else None,
+        "stop_source": source,
         "stop_succeeded": stopped if type(stopped) is bool else None,
         "native_stop_accepted": native_acceptance,
         "reaped_us": reaped if clock(reaped) else None,
@@ -123,8 +127,9 @@ def assess_case(case, records, identity, runner, checkout):
     if not ordered(*positions):
         conflicts.append("publisher_order")
     runner_row = get("runner")
+    case_count = runner_row.get("case_count")
     if not checkout or not runner or not (
-        runner_row.get("case_count") == len(CASES) and runner_row.get("arch") == "aarch64"
+        type(case_count) is int and case_count == len(CASES) and runner_row.get("arch") == "aarch64"
         and runner_row.get("version") == runner[1]
         and runner_row.get("image") in (runner[0], runner[0].replace("windows-11-", "win11-", 1))
     ):
@@ -175,10 +180,10 @@ def assess_case(case, records, identity, runner, checkout):
                 missing.append("delay_and_emission")
             else:
                 child_delay = phases[2][1] - phases[1][1]
-                # Both rates are Windows QPC; the timestamps have unrelated
-                # origins. The parent offsets start at the spawn request.
-                if not (clock(exit_at) and MIN_CHILD_DELAY_US <= child_delay
-                        <= min(exit_at, phases[2][0]) + DELAY_CLOCK_ROUNDING_US):
+                # The child starts its clock only after reading validated input.
+                # The parent can supply that input only after spawn returns.
+                if not (ordered(spawned, exit_at) and MIN_CHILD_DELAY_US <= child_delay
+                        <= min(exit_at, phases[2][0]) - spawned + CLOCK_ROUNDING_US):
                     missing.append("delay_within_process_lifetime")
             decoded, captured, valid = fields(observed_exit.get("reply"), 3)
             if not (captured is True and valid is True and ordered(exit_at, decoded) and before(decoded, cutoff)):

@@ -249,9 +249,13 @@ class CapturedLauncherTiming(unittest.TestCase):
         case = "delayed_owned_reply"
         phases = event(rows, case, "child_phases")["phases"]
         child_delay = phases[2][1] - phases[1][1]
-        phases[2][0] = child_delay - 2
+        spawned = event(rows, case, "native_input")["spawn_returned_us"]
+        # Packets can arrive after the poll. Their own elapsed readings remain
+        # physically possible while the terminal observation limits the delay.
+        exit_record = event(rows, case, "native_exit")
+        exit_record["exit"][0] = spawned + child_delay - 2
         self.assertTrue(reconcile(capture(rows), IDENTITY)["all_cases_verified"])
-        phases[2][0] -= 1
+        exit_record["exit"][0] -= 1
         result = reconcile(capture(rows), IDENTITY)["cases"][case]
         self.assertIn("delay_within_process_lifetime", result["missing"])
         self.assertEqual(result["actual"], "owned")
@@ -281,6 +285,82 @@ class CapturedLauncherTiming(unittest.TestCase):
         self.assertIs(result["cleanup"]["native_stop_accepted"], True)
         self.assertEqual(result["cleanup"]["reaped_exit_code"], 29)
         self.assertEqual(result["cleanup"]["termination"], "unavailable")
+
+    def test_delay_cannot_consume_time_before_spawn_return(self):
+        rows = list(capture_rows())
+        case = "delayed_owned_reply"
+        native = event(rows, case, "native_input")
+        native.update(spawn_returned_us=7_000_000, input=[True, 7_000_010, 37_000_010],
+                      image=[7_000_012, 7_000_015, True])
+        phases = event(rows, case, "child_phases")["phases"]
+        phases[0][0] = 7_000_080
+        phases[1][0] = 7_000_100
+        result = reconcile(capture(rows), IDENTITY)["cases"][case]
+        self.assertEqual(result["classification"], "unqualified")
+        self.assertEqual(result["actual"], "owned")
+
+    def test_inflated_child_epoch_cannot_hide_behind_a_plausible_delay_difference(self):
+        rows = list(capture_rows())
+        case = "delayed_owned_reply"
+        phases = event(rows, case, "child_phases")["phases"]
+        for phase in phases:
+            phase[1] += 1_000_000_000
+        result = reconcile(capture(rows), IDENTITY)["cases"][case]
+        self.assertEqual(result["classification"], "unqualified")
+        self.assertEqual(result["actual"], "owned")
+
+    def test_every_ready_sample_must_fit_its_matching_parent_receipt(self):
+        for case in ("nonzero_exit", "lookup_stall"):
+            with self.subTest(case=case):
+                rows = list(capture_rows())
+                event(rows, case, "child_phases")["phases"][0][1] = 1_000_000_000
+                result = reconcile(capture(rows), IDENTITY)["cases"][case]
+                self.assertEqual(result["classification"], "unqualified")
+                self.assertEqual(result["actual"], CASES[case][1])
+
+    def test_early_readiness_allows_only_the_child_sample_rounding(self):
+        rows = list(capture_rows())
+        case = "nonzero_exit"
+        native = event(rows, case, "native_input")
+        # Readiness is still observed before the parent input-close timestamp.
+        ready = event(rows, case, "child_phases")["phases"][0]
+        ready[0] = 45
+        ready[1] = ready[0] - native["spawn_returned_us"] + 2
+        self.assertTrue(reconcile(capture(rows), IDENTITY)["all_cases_verified"])
+        ready[1] += 1
+        result = reconcile(capture(rows), IDENTITY)["cases"][case]
+        self.assertEqual(result["classification"], "unqualified")
+        self.assertEqual(result["actual"], CASES[case][1])
+
+    def test_runner_case_count_must_be_an_integer(self):
+        rows = list(capture_rows())
+        event(rows, "short_timeout", "runner")["case_count"] = 4.0
+        result = reconcile(capture(rows), IDENTITY)["cases"]["short_timeout"]
+        self.assertEqual(result["classification"], "unqualified")
+        self.assertEqual(result["actual"], {"failed": "scheduler_timeout"})
+
+    def test_unknown_stop_source_does_not_assign_scripted_exit_cause(self):
+        rows = list(capture_rows())
+        cleanup = event(rows, "short_timeout", "native_exit")
+        cleanup["kill"] = [50_055, False, "unattributed"]
+        cleanup["reap"] = [10_000_010, True, 29]
+        result = reconcile(capture(rows), IDENTITY)["cases"]["short_timeout"]
+        self.assertEqual(result["classification"], "unqualified")
+        self.assertEqual(result["actual"], {"failed": "scheduler_timeout"})
+        self.assertIsNone(result["cleanup"]["stop_source"])
+        self.assertEqual(result["cleanup"]["reaped_exit_code"], 29)
+        self.assertEqual(result["cleanup"]["termination"], "unavailable")
+
+    def test_explicit_legacy_wrapper_preserves_known_scripted_exit_scope(self):
+        rows = list(capture_rows())
+        cleanup = event(rows, "short_timeout", "native_exit")
+        cleanup["kill"] = [50_055, True]
+        cleanup["reap"] = [10_000_010, True, 29]
+        result = reconcile(capture(rows), IDENTITY)["cases"]["short_timeout"]
+        self.assertEqual(result["classification"], "unqualified")
+        self.assertIsNone(result["cleanup"]["native_stop_accepted"])
+        self.assertEqual(result["cleanup"]["stop_source"], "child_kill_wrapper")
+        self.assertEqual(result["cleanup"]["termination"], "scripted_natural_exit")
 
     def test_a_bad_record_preserves_other_facts_and_never_earns_capture_credit(self):
         rows = list(capture_rows())

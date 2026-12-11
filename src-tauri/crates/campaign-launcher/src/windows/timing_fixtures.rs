@@ -4,8 +4,9 @@
 use super::*;
 use crate::launcher_timing_evidence::{
     Case, Disposition, EXPECTED, MAX_RECORD_BYTES, MAX_RECORDS, NATIVE_STOP_EXIT_CODE, Phase,
-    ReplyAtDecision, compare, cutoff_stop_confirmed, delay_fits_process_lifetime, phase_record,
-    reply_at_decision, sample_live_process, timeout_expected, write_record,
+    ReplyAtDecision, child_elapsed_fits_parent, compare, cutoff_stop_confirmed,
+    delay_fits_process_lifetime, phase_record, reply_at_decision, sample_live_process,
+    timeout_expected, write_record,
 };
 use serde_json::{Value, json};
 use std::{
@@ -355,11 +356,17 @@ fn evidence_expected(
     } else {
         observed.lookup.is_none()
     };
+    let spawned = trace.spawn_returned;
     let phases_match = !observed.invalid_phases
         && lookup_matches
-        && observed.phases[..phase_count]
-            .iter()
-            .all(|phase| phase.is_some_and(|(at, _)| at < deadline))
+        && observed.phases[..phase_count].iter().all(|phase| {
+            phase.is_some_and(|(received, elapsed)| {
+                received < deadline
+                    && spawned
+                        .and_then(|origin| after(origin, received))
+                        .is_some_and(|upper| child_elapsed_fits_parent(elapsed, upper))
+            })
+        })
         && observed.phases[phase_count..].iter().all(Option::is_none);
     let expected = match case {
         Case::NonzeroExit if image_matches && phases_match => trace
@@ -372,14 +379,11 @@ fn evidence_expected(
                 Some((exit, _)),
                 Some((_, start)),
                 Some((finish_seen, finish)),
-            ) = (
-                trace.spawn_requested,
-                trace.exit,
-                observed.phases[1],
-                observed.phases[2],
-            ) {
-                // Both observations are causal upper bounds on the child delay,
-                // unlike the gap between delivery of its two phase packets.
+            ) =
+                (spawned, trace.exit, observed.phases[1], observed.phases[2])
+            {
+                // The validated input is written after spawn returns. Both the
+                // exit observation and finish receipt bound the child delay.
                 after(spawn, exit.min(finish_seen))
                     .is_some_and(|upper| delay_fits_process_lifetime(start, finish, upper))
             } else {

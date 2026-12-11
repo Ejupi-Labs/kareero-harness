@@ -40,12 +40,16 @@ pub(super) fn write_record(writer: &mut impl Write, record: &impl Serialize) -> 
 }
 
 /// Windows Instant and Stopwatch use QPC but have independent origins. Allow
-/// two microseconds for truncation of the parent offset and child endpoints.
+/// two microseconds for truncation of the reported parent and child offsets.
+pub(super) fn child_elapsed_fits_parent(child: u64, parent_upper: u64) -> bool {
+    const CLOCK_ROUNDING_US: u64 = 2;
+    child <= parent_upper.saturating_add(CLOCK_ROUNDING_US)
+}
+
 pub(super) fn delay_fits_process_lifetime(start: u64, finish: u64, parent_upper: u64) -> bool {
     const MIN_CHILD_DELAY_US: u64 = 8_200_000;
-    const CLOCK_ROUNDING_US: u64 = 2;
     finish.checked_sub(start).is_some_and(|delay| {
-        delay >= MIN_CHILD_DELAY_US && delay <= parent_upper.saturating_add(CLOCK_ROUNDING_US)
+        delay >= MIN_CHILD_DELAY_US && child_elapsed_fits_parent(delay, parent_upper)
     })
 }
 
@@ -258,6 +262,13 @@ mod tests {
             };
             assert_eq!(compare(in_budget_exit, SchedulerTimeout), disposition);
         }
+    }
+
+    #[test]
+    fn child_sample_fits_its_parent_receipt_with_rounding_allowance() {
+        assert!(child_elapsed_fits_parent(37, 35));
+        assert!(!child_elapsed_fits_parent(38, 35));
+        assert!(!child_elapsed_fits_parent(1_000_000_025, 9_000_000));
     }
 
     #[test]
