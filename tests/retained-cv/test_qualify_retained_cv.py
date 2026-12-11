@@ -1,12 +1,14 @@
 """Portable tests of the retained CV driver using synthetic bytes and real PDFs."""
 
 import ctypes as C
-from contextlib import contextmanager, nullcontext, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 from datetime import datetime, timezone
 import io
 import json
+import os
 from pathlib import Path
 import shutil
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -121,6 +123,18 @@ def portable_fault(case, deadline):
 
 def portable_guard(path):
     return path.open("rb")
+
+
+@contextmanager
+def replaced_file(path, data, original=None):
+    original = original or path.with_name(path.name + ".original")
+    path.rename(original)
+    try:
+        if data is not None:
+            cv.write_new(path, data)
+        yield
+    finally:
+        original.replace(path)
 
 
 class PdfiumTextTests(unittest.TestCase):
@@ -524,17 +538,54 @@ class ConversionBoundaryTests(unittest.TestCase):
             self.stage("conversion-failed", self.launch_fault("conversion-failed"), session=session)
         cv.SessionConversion(self.root, {"syntheticLogon": 1}).require_released()
 
+    def test_prelaunch_refusals_are_recorded_and_release_the_session(self):
+        for reason in ("existing_writer_process", "conversion_job_unavailable",
+                       "conversion_job_launch_attributes_unavailable"):
+            with self.subTest(reason=reason):
+                self.journal = cv.Journal(self.root / reason, {})
+                session = cv.SessionConversion(self.root, {"syntheticLogon": 1})
+                job = SimulatedWindowsJob(prelaunch_refusal=reason)
+
+                def launch(_path, profile, _out, deadline):
+                    return job.run_job([Path(sys.executable)], profile, deadline, lambda row: row, is_writer=True)
+
+                with self.assertRaisesRegex(cv.NoConversionLaunch, f"^{reason}$"):
+                    self.stage(None, launch, session=session)
+                self.assertNotIn("CreateProcessW", job.log)
+                self.assertEqual(cv.event_facts(self.journal.observations, "conversion-not-launched"),
+                                 [{"reason": reason, "processCreationReached": False}])
+                self.assertFalse(self.journal.session_blocked)
+                session.require_released()
+
+    def test_uncertain_process_creation_without_a_root_handle_keeps_the_session_blocked(self):
+        session = cv.SessionConversion(self.root, {"syntheticLogon": 1})
+        job = SimulatedWindowsJob(creation_unobserved=True)
+
+        def launch(_path, profile, _out, deadline):
+            return job.run_job([Path(sys.executable)], profile, deadline, lambda row: row, is_writer=False)
+
+        with self.assertRaisesRegex(cv.Hold, "^conversion_cleanup_unconfirmed$"):
+            self.stage(None, launch, session=session)
+        self.assertIn("CreateProcessW", job.log)
+        self.assertEqual(cv.event_facts(self.journal.observations, "conversion-not-launched"), [])
+        self.assertTrue(self.journal.session_blocked)
+        with self.assertRaisesRegex(cv.Hold, "^conversion_session_cleanup_unconfirmed$"):
+            session.require_released()
+
 
 class SimulatedWindowsJob(cv.Windows):
     """Portable Win32 boundary double. The driver's creation and cleanup code runs unchanged."""
 
     started = 116444736000000100
 
-    def __init__(self, *, interrupt_creation=False, confirmed_exit=True, exit_before_cutoff=False, owned_child=False):
+    def __init__(self, *, interrupt_creation=False, confirmed_exit=True, exit_before_cutoff=False, owned_child=False,
+                 prelaunch_refusal=None, creation_unobserved=False):
         self.interrupt_creation = interrupt_creation
         self.confirmed_exit = confirmed_exit
         self.exit_before_cutoff = exit_before_cutoff
         self.owned_child = owned_child
+        self.prelaunch_refusal = prelaunch_refusal
+        self.creation_unobserved = creation_unobserved
         self.log = []
         self.clock = 1.0
         self.active = self.total = self.exit = 0
@@ -544,7 +595,7 @@ class SimulatedWindowsJob(cv.Windows):
         def invoke(*args):
             self.log.append(name)
             if name == "CreateJobObjectW":
-                return 11
+                return None if self.prelaunch_refusal == "conversion_job_unavailable" else 11
             if name == "CreateIoCompletionPort":
                 return 12
             if name == "SetInformationJobObject":
@@ -552,7 +603,7 @@ class SimulatedWindowsJob(cv.Windows):
                     assert args[2]._obj.basic.flags == 0x2000
                 return True
             if name == "InitializeProcThreadAttributeList":
-                args[3]._obj.value = 128
+                args[3]._obj.value = 0 if self.prelaunch_refusal == "conversion_job_launch_attributes_unavailable" else 128
                 return args[0] is not None
             if name == "UpdateProcThreadAttribute":
                 assert args[2] == 0x0002000D and args[3]._obj[0] == 11
@@ -561,6 +612,8 @@ class SimulatedWindowsJob(cv.Windows):
             if name == "CreateProcessW":
                 assert self.attached and args[5] & 4 and args[5] & 0x00080000
                 assert args[-2]._obj.attributes
+                if self.creation_unobserved:
+                    raise OSError("synthetic process creation uncertainty")
                 info = args[-1]._obj
                 info.process, info.thread, info.pid = 21, 22, 23
                 self.active = self.total = 1
@@ -615,7 +668,9 @@ class SimulatedWindowsJob(cv.Windows):
         return {"pid": pid, "started": self.started if handle == 21 else self.started + 4}
 
     def processes(self):
-        return {24: {"parent": 23}}
+        if self.prelaunch_refusal == "existing_writer_process":
+            return {24: {"image": "soffice.bin"}}
+        return {24: {"parent": 23, "image": "synthetic-child"}}
 
     def open(self, _access, _inherit, pid):
         assert pid == 24
@@ -788,30 +843,43 @@ class EffectiveFontTests(unittest.TestCase):
         self.assertEqual(cv.reconcile_fonts([page], inventory, declared, evidence), declared)
         self.assertEqual([record["faceIndex"] for record in evidence], [1, 0])
 
-    def test_enabled_catalog_face_must_match_registered_file_and_collection_index(self):
+    def test_catalog_only_same_family_face_can_prevent_unique_attribution(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root).resolve()
-            pinned, visible = (root / name for name in ("registered.ttc", "visible.ttc"))
-            pinned.write_bytes(b"synthetic pinned collection")
-            visible.write_bytes(b"different file with the same face names")
+            pinned, visible = (root / name for name in ("registered.ttf", "catalog-only.ttf"))
+            outlines = [(500, 60), (501, 70), (502, 80)]
+            pinned.write_bytes(small_truetype([*outlines, (800, 70)]))
+            visible.write_bytes(small_truetype([*outlines, (850, 90)]))
             registry = SimpleNamespace(HKEY_LOCAL_MACHINE=1, HKEY_CURRENT_USER=2, REG_SZ=1, REG_EXPAND_SZ=2,
                                        OpenKey=lambda *_: nullcontext(), QueryInfoKey=lambda _: (0, 1, 0),
                                        EnumValue=lambda *_: ("Synthetic Regular", str(pinned), 1))
-            pin = {"sha256": cv.sha(pinned.read_bytes()), "faceIndex": 1, "postscript": "Synthetic-Regular"}
-            names = {"family": "Synthetic", "style": "Regular", **{k: pin[k] for k in ("faceIndex", "postscript")}}
-            roles = SimpleNamespace(declared={"regular": pin, "bold": pin})
+            listing = {(file, 0, cv.sha(file.read_bytes())) for file in (pinned, visible)}
+
+            def measure(fonts):
+                (face,) = fonts
+                unit, glyphs = face.signatures()
+                return [(unit, glyphs, {"family": "Synthetic", "style": "Regular", "faceIndex": 0,
+                                        "postscript": "Synthetic-regular"})]
+
+            page, inventory, declared = self.font_runs()
             with (patch.dict(sys.modules, {"winreg": registry}),
-                  patch.object(cv, "measured_font_faces", return_value=[(1000, {}, names)]),
-                  patch.object(cv, "enabled_font_files", return_value={
-                      (visible, 1, pin["sha256"]), (pinned, 0, pin["sha256"]),
-                      (pinned, 1, cv.sha(visible.read_bytes()))}) as catalog):
-                inventory, _ = cv.font_inventory({})
-                self.assertFalse(inventory[0]["enabled"])
-                with self.assertRaisesRegex(cv.Hold, "^configured_enabled_font_missing$"):
-                    cv.Tools.font_roles(roles, inventory)
-                catalog.return_value.add((pinned, 1, pin["sha256"]))
-                inventory, _ = cv.font_inventory({})
-                self.assertTrue(inventory[0]["enabled"])
+                  patch.object(cv, "measured_font_faces", side_effect=measure),
+                  patch.object(cv, "enabled_font_files", return_value=listing) as catalog):
+                measured, private = cv.font_inventory({})
+                self.assertEqual(len(measured), 2)
+                self.assertTrue(all(face["enabled"] for face in measured))
+                self.assertNotIn(str(visible), {row[-1] for row in private["registered"]})
+                with self.assertRaisesRegex(cv.Hold, "^effective_font_attribution_unresolved$"):
+                    cv.reconcile_fonts([page], [inventory[1], *measured], declared, [])
+                catalog.return_value = {(file, index, digest) for file, index, digest in listing if file == pinned}
+                measured, _ = cv.font_inventory({})
+                selected = cv.reconcile_fonts([page], [inventory[1], *measured], declared, [])
+                self.assertEqual({role: cv.font_face_identity(pin) for role, pin in selected.items()},
+                                 {role: cv.font_face_identity(pin) for role, pin in declared.items()})
+                for wrong_index, wrong_digest in ((1, declared["regular"]["sha256"]), (0, "0" * 64)):
+                    catalog.return_value = {(pinned, wrong_index, wrong_digest)}
+                    with self.assertRaisesRegex(cv.Hold, "^enabled_font_inventory_unresolved$"):
+                        cv.font_inventory({})
 
 
 class InstalledVersionTests(unittest.TestCase):
@@ -888,16 +956,44 @@ class EvidenceTests(unittest.TestCase):
                      "witness": "synthetic restricted preparer", "checks": {}, "findings": [],
                      "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                      "evidenceSha256": cv.sha(original)}
-            cv.prerequisite_review(journal, value, value["role"], subject, str(evidence))
+            witness = cv.prerequisite_review(journal, value, value["role"], subject, str(evidence))
             result = journal.finish("reference-captured", "independent_review_pending")
             cv.check_journal(journal.root, result)
             evidence.write_bytes(original + b" altered")
             with self.assertRaisesRegex(cv.Hold, "^review_evidence_digest_mismatch$"):
                 cv.check_journal(journal.root, result)
             evidence.write_bytes(original)
-            (journal.root / "restricted" / "writer-preparer-prerequisite.evidence").unlink()
+            (journal.root / cv.prerequisite_copy(witness)).unlink()
             with self.assertRaises(FileNotFoundError):
                 cv.check_journal(journal.root, result)
+
+    def test_same_role_prerequisite_subjects_each_require_both_evidence_copies(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root).resolve()
+            journal = cv.Journal(root / "observed", {})
+            copies = {}
+            for purpose in ("specification", "substitution"):
+                external = root / f"{purpose}.json"
+                cv.write_new(external, purpose.encode())
+                subject = cv.sha(purpose.encode())
+                value = {"role": "independent-qa", "subject": subject, "outcome": "met",
+                         "witness": "synthetic restricted witness", "checks": {}, "findings": [],
+                         "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                         "evidenceSha256": cv.sha(external.read_bytes())}
+                witness = cv.prerequisite_review(journal, value, value["role"], subject, str(external))
+                copies[purpose] = (external, journal.root / cv.prerequisite_copy(witness))
+            result = journal.finish("reference-captured", "independent_review_pending")
+            self.assertEqual(len(cv.event_facts(cv.check_journal(journal.root, result),
+                                                "prerequisite-evidence-retained")), 2)
+            self.assertNotEqual(copies["specification"][1], copies["substitution"][1])
+            for purpose, pair in copies.items():
+                for path in pair:
+                    other = "substitution" if purpose == "specification" else "specification"
+                    with self.subTest(purpose=purpose, leaf=path.name):
+                        with replaced_file(path, None), self.assertRaises(FileNotFoundError):
+                            cv.check_journal(journal.root, result)
+                        with replaced_file(path, copies[other][0].read_bytes()), self.assertRaises(cv.Hold):
+                            cv.check_journal(journal.root, result)
 
     def test_reference_rectangles_cover_fixed_landmarks_and_hold_bad_clip(self):
         good = {"1": regions("short")[1]}
@@ -996,6 +1092,15 @@ class ReviewChainTests(unittest.TestCase):
                          "desktop": {"synthetic": True}}
         cls.input = cls.root / "input.json"
         cv.save_json(cls.input, cls.candidate)
+        cls.font_paths = {}
+        for role, advance in (("regular", 500), ("bold", 600)):
+            path = cls.root / f"{role}.ttf"
+            cv.write_new(path, small_truetype([(advance, 60), (advance + 1, 70), (advance + 2, 80), (800, 70)]))
+            cls.font_paths[role] = path
+        cls.writer_path = cls.root / "soffice.com"
+        cv.write_new(cls.writer_path, b"synthetic Writer executable")
+        cls.writer_pin = cv.snapshot(cls.writer_path, 65536).facts | {
+            "path": str(cls.writer_path), "machine": "ARM64", "versions": [[26, 8, 3, 0]] * 2}
         cls.docs = {name: synthetic_docx(EXPECTATIONS[name]["ledger"]) for name in cv.SPECIMENS}
         cls.pdfs = {}
         for name in cv.SPECIMENS:
@@ -1068,25 +1173,50 @@ class ReviewChainTests(unittest.TestCase):
         return evidence
 
     @classmethod
-    def synthetic_live_phase(cls, phase, label, cases, session, observe_fonts=None, effective=None):
+    def synthetic_live_phase(cls, phase, label, cases, session, observe_fonts=None, effective=None,
+                             substitute=False, render_override=None):
         windows = SimpleNamespace(session_identity=lambda _: session,
-                                  conversion_session=lambda identity: cv.SessionConversion(cls.session_state, identity))
-        decoder = Poppler()
-        decoder.validate = cv.ClassicPdf
+                                  conversion_session=lambda identity: cv.SessionConversion(cls.session_state, identity),
+                                  no_existing_writer=lambda: None)
+        font_page, _, pins = EffectiveFontTests().font_runs()
+
+        class Decoder(Poppler):
+            validate = cv.ClassicPdf
+
+            def pages(self, data):
+                for number, page in enumerate(super().pages(data), 1):
+                    fonts = font_page.fonts if number == 1 else font_page.fonts[1:]
+                    yield cv.Page(page.geometry, page.text, page.rgb, fonts)
+
+        decoder = Decoder()
+
+        def measure_fonts():
+            faces, files, catalog = [], [], []
+            for role, path in cls.font_paths.items():
+                opened = cv.snapshot(path, 65536)
+                (face,) = cv.sfnt_faces(opened.data)
+                unit, outlines = face.signatures()
+                public = opened.public | pins[role] | {
+                    "family": "Synthetic Serif" if substitute else "Times New Roman",
+                    "style": role.capitalize(), "version": "Synthetic 1"}
+                faces.append({"public": public, "identity": opened.facts["identity"], "enabled": True,
+                              "unit": unit, "outlines": outlines})
+                files.append({"path": str(path), **opened.facts})
+                catalog.append([str(path), 0, opened.public["sha256"]])
+            return faces, {"registered": [], "files": files, "enabled": catalog}
 
         def render(path, _profile, out, deadline):
-            start = time.time_ns()
+            start = time.time_ns() - 10**6
             cv.write_new(out / cv.PDF_NAME, cls.pdfs[cv.sha(path.read_bytes())])
+            exited = time.time_ns()
+            process = {**session, "pid": 21, "parent": 20, "started": cv.FILETIME_EPOCH + start // 100,
+                       "image": str(cls.writer_path), "integrity": 8192, "elevated": False, "activeAdmin": False,
+                       "binary": cls.writer_pin}
             return {"launched": True, "timeout": False, "cleanup": True, "terminatedOwnedTree": False,
                     "exit": 0, "treeExitCodes": [0], "deadlineSeconds": deadline, "issue": None,
-                    "launchNs": start, "exitNs": time.time_ns(), "processes": []}
-
-        tools = SimpleNamespace(preflight={"candidate": cv.key(cls.candidate), "fontConfiguration": "times-new-roman",
-                                           "enabledFonts": {}},
-                                decoder=decoder, verify_decoder=lambda: None, render=render,
-                                observe_fonts=observe_fonts or (lambda: ([], {"syntheticCatalog": True})),
-                                font_roles=lambda _: {},
-                                effective=effective or (lambda *_: cv.sha(b"portable font measurement double")))
+                    "launchNs": start, "exitNs": exited, "observedNs": time.time_ns(), "processes": [process],
+                    "rootPid": 21, "controllerPid": 20, "processExitNs": {21: exited}, "processExitCodes": {21: 0},
+                    "finalAccounting": {"active": 0, "total": 1}}
 
         def run_fixture(_store, test, log, **settings):
             cv.write_new(log, b"synthetic native fixture double\n")
@@ -1094,27 +1224,71 @@ class ReviewChainTests(unittest.TestCase):
             goal = settings["KAREERO_MATERIALS_PREP_GOAL"]
             if test == cv.WRITER_TEST:
                 store_root = settings["KAREERO_MATERIALS_PREP_ROOT"]
-                for name, doc in cls.docs.items():
-                    cv.write_new(store_root / f"{name}.docx", doc)
-                cv.save_json(saved, [{"specimen": name, "goal": goal, "fileVersionId": str(uuid.uuid4()),
-                                      "operation": {"operationId": str(uuid.uuid4()), "reviewDigest": cv.key(name)},
-                                      "filename": cv.FILENAME, "format": "docx", "byteCount": len(doc),
-                                      "sha256": cv.sha(doc), "paragraphs": EXPECTATIONS[name]["ledger"]}
-                                     for name, doc in cls.docs.items()])
+                rows = [{"specimen": name, "goal": goal, "fileVersionId": str(uuid.uuid4()),
+                         "operation": {"operationId": str(uuid.uuid4()), "reviewDigest": cv.key(name)},
+                         "filename": cv.FILENAME, "format": "docx", "byteCount": len(doc),
+                         "sha256": cv.sha(doc), "paragraphs": EXPECTATIONS[name]["ledger"]}
+                        for name, doc in cls.docs.items()]
+                for leaf, values in ((cv.NATIVE_DATABASES[0], [(row["specimen"], cv.json_bytes(row)) for row in rows]),
+                                     (cv.NATIVE_DATABASES[1], list(cls.docs.items()))):
+                    with sqlite3.connect(store_root / leaf) as db:
+                        db.execute("CREATE TABLE fixture (specimen TEXT PRIMARY KEY, content BLOB)")
+                        db.executemany("INSERT INTO fixture VALUES (?, ?)", values)
+                    db.close()
+                cv.save_json(saved, rows)
             else:
                 name = settings["KAREERO_RETAINED_CV_READ_SPECIMEN"]
-                row = next(item for item in cv.read_json(saved) if item["specimen"] == name)
+                store_root = settings["KAREERO_RETAINED_CV_READ_ROOT"]
+                data = []
+                for leaf in cv.NATIVE_DATABASES:
+                    with sqlite3.connect((store_root / leaf).as_uri() + "?mode=ro", uri=True) as db:
+                        data.append(db.execute("SELECT content FROM fixture WHERE specimen = ?", (name,)).fetchone()[0])
+                    db.close()
                 out = settings["KAREERO_RETAINED_CV_READ_OUTPUT"]
-                cv.save_json(out / "cold-read.json", row)
-                cv.write_new(out / cv.FILENAME, (settings["KAREERO_RETAINED_CV_READ_ROOT"] / f"{name}.docx").read_bytes())
+                cv.write_new(out / "cold-read.json", data[0])
+                cv.write_new(out / cv.FILENAME, data[1])
+
+        def approval(journal, subject, role, purpose):
+            stamp = time.time_ns()
+            submitted = cls.review_inputs(label + "-" + purpose, subject, {role: ()}, stamp)
+            return cv.prerequisite_review(journal, submitted["decisions"][role], role, subject,
+                                          submitted["decisionEvidence"][role])
 
         def candidate(_record, _executable, _windows, journal):
-            journal.complete("candidate", cls.candidate)
+            specification = approval(journal, cv.SPECIFICATION, "independent-qa", "specification")
+            journal.complete("candidate", cls.candidate | {"specApproval": specification})
             journal.complete("desktop", {"synthetic": True})
             return cls.candidate, session, ["synthetic author"]
 
+        tools_class = cv.Tools
+
         def toolchain(_record, _candidate, _seat, _windows, journal):
-            journal.complete("tools", tools.preflight)
+            tools = tools_class.__new__(tools_class)
+            tools.observe_fonts = measure_fonts
+            tools.load_decoder = lambda _: (decoder, {}, {})
+            faces, _ = measure_fonts()
+            enabled = {role: face["public"] for role, face in zip(pins, faces, strict=True)}
+            msi = cv.snapshot(cls.input, 65536).public
+            writer = {"soffice.com": cv.public_binary(cls.writer_pin)}
+            preparation_subject = cv.key({"msi": msi, "images": writer})
+            prepared = cls.review_inputs(label + "-writer", preparation_subject, {"writer-preparer": ()}, time.time_ns())
+            record = {"soffice": str(cls.writer_path), "msi": str(cls.input), "renderers": [],
+                      "fontRoles": pins, "preparation": prepared["decisions"]["writer-preparer"],
+                      "decisionEvidence": {"preparation": prepared["decisionEvidence"]["writer-preparer"]}}
+            if substitute:
+                subject = cv.key({"candidate": cv.key(cls.candidate), "enabledFonts": enabled,
+                                  "fontConfiguration": "substitution"})
+                approved = cls.review_inputs(label + "-substitute", subject, {"independent-qa": ()}, time.time_ns())
+                record["substitution"] = approved["decisions"]["independent-qa"]
+                record["decisionEvidence"]["substitution"] = approved["decisionEvidence"]["independent-qa"]
+            with patch.object(cv, "WRITER_MSI", msi["sha256"]), patch.object(cv, "binary", return_value=cls.writer_pin):
+                tools.__init__(record, cls.candidate, session, windows, journal)
+            tools.verify_decoder = lambda: None
+            tools.render = (lambda *args: render_override(render, *args)) if render_override else render
+            if observe_fonts:
+                tools.observe_fonts = lambda: observe_fonts(measure_fonts)
+            if effective:
+                tools.effective = effective
             return tools
 
         with (patch.object(cv, "Windows", return_value=windows),
@@ -1151,6 +1325,40 @@ class ReviewChainTests(unittest.TestCase):
             self.assertIn(control["inspection"], ("failed", "withheld"))
         self.assertEqual(score["reviewerExclusionsSha256"],
                          cv.sha((self.score / "restricted" / "reviewer-exclusions.json").read_bytes()))
+
+    def test_approved_substitute_qualifies_without_closing_times_new_roman(self):
+        capture, status, result = self.synthetic_live_phase("reference", "substitute-capture", {}, self.session,
+                                                          substitute=True)
+        self.assertEqual((status, result["outcome"]), (0, "reference-captured"))
+        prereqs = [event for event in cv.check_journal(capture, result)
+                   if event["event"] == "prerequisite-evidence-retained" and event["facts"]["role"] == "independent-qa"]
+        self.assertEqual(len(prereqs), 2)
+        self.assertEqual(prereqs[0]["restricted"]["subject"], cv.SPECIFICATION)
+        self.assertNotEqual(prereqs[0]["restricted"]["subject"], prereqs[1]["restricted"]["subject"])
+        self.assertEqual(len({event["restricted"]["artifact"]["path"] for event in prereqs}), 2)
+        proposal = self.expect_phase("propose", "substitute-proposal", self.proposal_input(capture),
+                                     "reference-proposed")
+        proposed = cv.read_json(proposal / "result.json")
+        freeze = self.expect_phase("freeze", "substitute-freeze",
+                                   {"proposal": str(proposal), "proposalSha256": self.digest(proposal),
+                                    "referenceRun": str(capture)} | self.review_inputs(
+                                       "substitute-reference-review", self.digest(proposal), cv.REFERENCE_CHECKS,
+                                       proposed["createdAtNs"]), "reference-frozen")
+        scored, status, report = self.synthetic_live_phase("score", "substitute-score",
+                                                           {"referenceRun": str(capture), "frozen": str(freeze),
+                                                            "frozenSha256": self.digest(freeze)}, self.session,
+                                                           substitute=True)
+        self.assertEqual((status, report["outcome"], report["timesNewRoman"]), (0, "review-ready", "open"))
+        _, status, final = self.phase("review", "substitute-final",
+                                      {"scoredRun": str(scored), "scoredRunSha256": self.digest(scored)} |
+                                      self.review_inputs("substitute-candidate-review", self.digest(scored),
+                                                         report["reviewChecks"], report["createdAtNs"]))
+        self.assertEqual((status, final["outcome"], final["scope"], final["timesNewRoman"]),
+                         (0, "qualified", "substitution", "open"))
+
+    def proposal_input(self, capture):
+        return {"referenceRun": str(capture), "referenceRunSha256": self.digest(capture),
+                "regions": {name: {str(page): row for page, row in regions(name).items()} for name in cv.SPECIMENS}}
 
     def test_blank_page_control_retains_empty_text_through_page_evidence_readback(self):
         score = cv.read_json(self.score / "result.json")
@@ -1226,14 +1434,18 @@ class ReviewChainTests(unittest.TestCase):
         self.assertNotIn("reviewChecks", score)
 
     def test_font_file_or_registration_drift_across_owned_conversion_withholds_attribution(self):
-        initial = {"registered": ["synthetic registration"], "files": [{"sha256": "1" * 64}]}
         followups = {
-            "file": initial | {"files": [{"sha256": "2" * 64}]},
-            "registration": initial | {"registered": ["changed synthetic registration"]},
+            "file": {"files": [{"sha256": "2" * 64}]},
+            "registration": {"registered": ["changed synthetic registration"]},
         }
         for cause, changed in followups.items():
             with self.subTest(cause=cause):
-                observe = Mock(side_effect=[([], initial), ([], changed), *([([], initial)] * 4)])
+                def drift(measure, change):
+                    inventory, raw = measure()
+                    return inventory, raw | change
+
+                observations = iter([{}, changed, {}, {}, {}, {}])
+                observe = lambda measure: drift(measure, next(observations))
                 root, status, result = self.synthetic_live_phase("reference", "font-drift-" + cause, {}, self.session,
                                                                 observe_fonts=observe)
                 short, events = cv.read_attempt(root, result["attempts"]["short"])
@@ -1242,6 +1454,71 @@ class ReviewChainTests(unittest.TestCase):
                 self.assertEqual(short["lastCompletedStage"], "fresh_pdf")
                 self.assertNotIn("configuration", short)
                 self.assertEqual(cv.event_facts(events, "font-runs-measured"), [])
+
+    def test_identical_selected_font_replacement_between_capture_and_score_is_refused(self):
+        font = self.font_paths["regular"]
+        before = cv.snapshot(font, 65536)
+        with replaced_file(font, before.data):
+            after = cv.snapshot(font, 65536)
+            self.assertEqual(before.public, after.public)
+            self.assertNotEqual(before.facts["identity"], after.facts["identity"])
+            _, status, result = self.synthetic_live_phase("score", "replaced-font", self.score_inputs, self.session)
+        self.assertEqual((status, result["outcome"], result["reason"]),
+                         (2, "incomplete", "frozen_tool_configuration_changed"))
+        self.assertEqual(result["attempts"], {})
+        self.assertNotIn(str(font), json.dumps(result))
+
+    def test_identical_selected_font_replacement_before_repeat_cannot_reuse_preflight(self):
+        font = self.font_paths["regular"]
+        data = font.read_bytes()
+        calls = 0
+        swap = None
+
+        def observe(measure):
+            nonlocal calls, swap
+            calls += 1
+            if calls == 9:  # After both replacement renders and before retrying the original short CV.
+                swap = replaced_file(font, data)
+                swap.__enter__()
+            return measure()
+
+        try:
+            root, status, result = self.synthetic_live_phase("score", "repeat-replaced-font", self.score_inputs,
+                                                            self.session, observe_fonts=observe)
+        finally:
+            if swap:
+                swap.__exit__(None, None, None)
+        self.assertEqual((status, result["outcome"]), (2, "incomplete"))
+        first, _ = cv.read_attempt(root, result["attempts"]["short-1"])
+        repeat, _ = cv.read_attempt(root, result["attempts"]["short-2"])
+        self.assertEqual(first["outcome"], "automated-checks-met")
+        self.assertEqual(repeat["reason"], "attempt_font_files_changed")
+        self.assertNotIn("short", result["repeats"])
+
+    def test_operator_stop_with_clean_exit_and_changed_source_never_starts_another_case(self):
+        def interrupt_after_exit(render, path, profile, output, deadline):
+            observed = render(path, profile, output, deadline)
+            (profile.parent / "before" / cv.FILENAME).write_bytes(b"synthetic source integrity failure")
+            return observed | {"issue": cv.Hold("conversion_interrupted"), "interrupted": True}
+
+        root, status, result = self.synthetic_live_phase("reference", "stop-with-changed-source", {}, self.session,
+                                                        render_override=interrupt_after_exit)
+        self.assertEqual((status, result["outcome"]), (2, "failed"))
+        self.assertEqual(list(result["attempts"]), ["short"])
+        self.assertEqual(result["withheldAttempts"], ["flowing", "replacement"])
+        self.assertFalse((root / "flowing").exists())
+        self.assertFalse((root / "replacement").exists())
+        stopped = cv.read_json(root / "short" / "result.json")
+        self.assertTrue(stopped["operatorStopped"])
+        self.assertFalse(stopped["sessionBlocked"])
+        observations = [cv.read_json(root / "short" / entry["path"]) for entry in stopped["journal"]]
+        self.assertEqual(cv.event_facts(observations, "operator-stop-observed"), [{"stage": "conversion"}])
+        self.assertEqual(cv.event_facts(observations, "source-recheck-failed"),
+                         [{"outcome": "failed", "reason": "source_changed_after_attempt"}])
+        (conversion,) = cv.event_facts(observations, "conversion-observed")
+        self.assertTrue(conversion["cleanup"])
+        self.assertEqual(conversion["exit"], 0)
+        cv.SessionConversion(self.session_state, self.session).require_released()
 
     def test_undeclared_fallback_retains_page_run_and_file_evidence_and_withholds_times_new_roman(self):
         face_page, inventory, declared = EffectiveFontTests().font_runs()
@@ -1269,7 +1546,7 @@ class ReviewChainTests(unittest.TestCase):
 
     def altered_score(self, label, mutate):
         root = self.root / (label + "-score")
-        shutil.copytree(self.score, root)
+        shutil.copytree(self.score, root, copy_function=self.copy_attempt_evidence)
         manifest = root / "result.json"
         scored = cv.read_json(manifest)
         mutate(root, scored)
@@ -1279,7 +1556,14 @@ class ReviewChainTests(unittest.TestCase):
             label, digest, scored["reviewChecks"], scored["createdAtNs"])
         return self.phase("review", label, cases)
 
-    def replace_scored_attempt(self, root, scored, label, mutate):
+    @staticmethod
+    def copy_attempt_evidence(source, destination):
+        source = Path(source)
+        if source.name in (cv.PDF_NAME, cv.FILENAME, "inspection.pdf"):
+            return os.link(source, destination)
+        return shutil.copy2(source, destination)
+
+    def replace_attempt(self, root, scored, label, mutate):
         attempt_path = root / scored["attempts"][label]["path"]
         attempt = cv.read_json(attempt_path)
         mutate(attempt_path.parent, attempt)
@@ -1295,6 +1579,105 @@ class ReviewChainTests(unittest.TestCase):
                 return
         self.fail(f"missing synthetic closure for {label}")
 
+    def remove_observation(self, root, attempt, name):
+        matching = [entry for entry in attempt["journal"] if cv.read_json(root / entry["path"])["event"] == name]
+        self.assertEqual(len(matching), 1)
+        attempt["journal"].remove(matching[0])
+
+    def change_observation(self, root, attempt, name, changes, stage=None, restricted=False):
+        for index, entry in enumerate(attempt["journal"]):
+            event = cv.read_json(root / entry["path"])
+            if event["event"] == name and (stage is None or event["facts"]["stage"] == stage):
+                if restricted:
+                    path = root / "restricted" / Path(entry["path"]).name
+                    proof = cv.read_json(path) | changes
+                    path.write_bytes(cv.json_bytes(proof))
+                    entry["restrictedSha256"] = cv.sha(path.read_bytes())
+                else:
+                    path = root / entry["path"]
+                    event["facts"].update(changes)
+                    path.write_bytes(cv.json_bytes(event))
+                    attempt["journal"][index] = cv.artifact(root, path) | {
+                        field: entry[field] for field in ("restrictedSha256",) if field in entry}
+                return
+        self.fail(f"missing synthetic observation {name}")
+
+    def test_reference_freeze_refuses_missing_owned_process_observation_in_repinned_capture(self):
+        capture = self.expect_phase("reference", "capture-missing-process", {}, "reference-captured", live_double=True)
+        report = cv.read_json(capture / "result.json")
+        self.replace_attempt(capture, report, "short", lambda root, attempt:
+                             self.remove_observation(root, attempt, "conversion-observed"))
+        (capture / "result.json").write_bytes(cv.json_bytes(report))
+        short = cv.read_json(capture / report["attempts"]["short"]["path"])
+        self.assertIn("conversion", short["completed"])
+        self.assertIn("fresh_pdf", short["completed"])
+        proposal = self.expect_phase("propose", "proposal-missing-process", self.proposal_input(capture),
+                                     "reference-proposed")
+        cases = {"referenceRun": str(capture), "proposal": str(proposal), "proposalSha256": self.digest(proposal)}
+        submission = self.review_inputs("missing-process-review", self.digest(proposal), cv.REFERENCE_CHECKS,
+                                        cv.read_json(proposal / "result.json")["createdAtNs"])
+        _, status, result = self.phase("freeze", "freeze-missing-process", cases | submission)
+        self.assertEqual((status, result["outcome"], result["reason"]),
+                         (2, "incomplete", "clean_attempt_observation_missing"))
+        self.assertNotIn("references", result)
+
+    def test_score_and_final_review_reopen_the_fresh_output_in_the_original_capture(self):
+        output = self.capture / "short" / "restricted" / "output" / cv.PDF_NAME
+        original = output.parent.parent / "held-output.pdf"
+        data = output.read_bytes()
+        with replaced_file(output, data, original):
+            _, status, score = self.synthetic_live_phase("score", "score-replaced-reference-output",
+                                                         self.score_inputs, self.session)
+            self.assertEqual((status, score["outcome"], score["reason"]),
+                             (2, "failed", "clean_attempt_file_changed"))
+            self.assertNotIn("attempts", score)
+            _, status, final = self.phase("review", "review-replaced-reference-output", self.final_inputs)
+            self.assertEqual((status, final["outcome"], final["reason"]),
+                             (2, "failed", "clean_attempt_file_changed"))
+
+    def test_final_review_requires_positive_conversion_records_even_with_complete_stage_labels(self):
+        def altered_cleanup(root, attempt):
+            self.change_observation(root, attempt, "conversion-observed", {"cleanup": False})
+            checkpoint = next(entry for entry in attempt["journal"] if entry["path"].endswith("-completed.json")
+                              and cv.read_json(root / entry["path"])["facts"]["stage"] == "conversion")
+            observation = cv.read_json(root / checkpoint["path"])["facts"]["observation"]
+            self.change_observation(root, attempt, "completed", {"observation": observation | {"cleanup": False}},
+                                    stage="conversion")
+
+        mutations = (
+            ("no-process", lambda root, attempt: self.remove_observation(root, attempt, "conversion-observed"),
+             "clean_attempt_observation_missing"),
+            ("no-native-reopen", lambda root, attempt: self.remove_observation(root, attempt, "source-reopened-after"),
+             "clean_attempt_observation_missing"),
+            ("no-pdf-snapshot", lambda root, attempt: self.remove_observation(root, attempt, "pdf-snapshot-opened"),
+             "clean_attempt_observation_missing"),
+            ("guard-released", lambda root, attempt: self.change_observation(
+                root, attempt, "source-rechecked", {"stagedGuardHeld": False}), "clean_guarded_input_changed"),
+            ("wrong-exit-time", lambda root, attempt: self.change_observation(
+                root, attempt, "conversion-observed", {"exitNs": 1}, restricted=True),
+             "clean_conversion_exit_unproved"),
+            ("unconfirmed-cleanup", altered_cleanup, "clean_conversion_exit_unproved"),
+            ("wrong-fresh-checkpoint", lambda root, attempt: self.change_observation(
+                root, attempt, "completed", {"observation": {"bytes": 1, "sha256": "0" * 64}}, stage="fresh_pdf"),
+             "clean_fresh_pdf_binding_changed"),
+        )
+        for label, mutate, reason in mutations:
+            with self.subTest(evidence=label):
+                _, status, result = self.altered_score(label, lambda root, scored:
+                                                       self.replace_attempt(root, scored, "short-1", mutate))
+                self.assertEqual((status, result["reason"]), (2, reason))
+
+    def test_final_review_refuses_replaced_fresh_output_with_original_decoded_artifacts(self):
+        def change_output(root, _scored):
+            output = root / "short-1" / "restricted" / "output" / cv.PDF_NAME
+            data = output.read_bytes()
+            output.rename(root / "held-output.pdf")
+            cv.write_new(output, data)
+
+        _, status, result = self.altered_score("replaced-fresh-output", change_output)
+        self.assertEqual((status, result["outcome"], result["reason"]),
+                         (2, "failed", "clean_attempt_file_changed"))
+
     def test_final_review_rejects_repeated_attempts_with_two_empty_page_evidence_sets(self):
         def drop_pages(_root, attempt):
             attempt["pageArtifacts"] = []
@@ -1302,7 +1685,7 @@ class ReviewChainTests(unittest.TestCase):
 
         def edit(root, scored):
             for case in ("short-1", "short-2"):
-                self.replace_scored_attempt(root, scored, case, drop_pages)
+                self.replace_attempt(root, scored, case, drop_pages)
 
         _, status, result = self.altered_score("empty-repeat-pages", edit)
         self.assertEqual((status, result["outcome"], result["reason"]), (2, "incomplete", "scored_attempt_ineligible"))
@@ -1315,7 +1698,7 @@ class ReviewChainTests(unittest.TestCase):
             attempt["journal"][0] = cv.artifact(root, event)
 
         _, status, result = self.altered_score("different-attempt-run", lambda root, scored:
-                                             self.replace_scored_attempt(root, scored, "short-1", change_run))
+                                             self.replace_attempt(root, scored, "short-1", change_run))
         self.assertEqual((status, result["outcome"], result["reason"]), (2, "failed", "scored_attempt_binding_changed"))
 
     def test_final_review_requires_named_stage_proof_in_the_reopened_attempt(self):
@@ -1324,7 +1707,7 @@ class ReviewChainTests(unittest.TestCase):
                                   if cv.read_json(root / entry["path"])["event"] != "occupied-output"]
 
         _, status, result = self.altered_score("missing-stage-proof", lambda root, scored:
-                                             self.replace_scored_attempt(root, scored, "output-occupied", remove_refusal))
+                                             self.replace_attempt(root, scored, "output-occupied", remove_refusal))
         self.assertEqual((status, result["outcome"], result["reason"]), (2, "incomplete", "scored_stage_control_unproved"))
 
     def test_final_review_derives_required_checks_from_verified_pages_and_controls(self):
@@ -1379,6 +1762,45 @@ class ReviewChainTests(unittest.TestCase):
         self.assertEqual(result["stoppedStage"], "review")
         self.assertEqual(cv.strict_json(cv.artifact_read(root, result["decisionRecord"])), submission["decisions"])
         self.assertEqual(result["reviewDispositions"]["independent-qa"]["outcome"], "failed")
+        self.assertIn("referenceInputs", result)
+
+    def test_stopped_reference_reviews_reopen_original_proposal_capture_and_full_pages(self):
+        created = cv.read_json(self.proposal / "result.json")["createdAtNs"]
+        for verdict in ("failed", "unobserved"):
+            with self.subTest(verdict=verdict):
+                label = f"stopped-locator-{verdict}"
+                submission = self.review_inputs(label, self.digest(self.proposal), cv.REFERENCE_CHECKS, created,
+                                                {"independent-qa": verdict})
+                root, status, report = self.phase("freeze", label, self.reference_inputs | submission)
+                self.assertEqual(status, 2)
+                self.assertNotIn(str(self.root), json.dumps(report))
+                self.assertNotIn("references", report)
+                recorded = cv.read_json(root / "result.json")
+                cv.check_journal(root, recorded)
+                original, _, proposal, capture, refs = cv.reopen_reference_subject(root, recorded, EXPECTATIONS)
+                self.assertEqual(original, self.capture)
+                self.assertEqual(proposal, cv.read_json(self.proposal / "result.json"))
+                self.assertEqual(capture, cv.read_json(self.capture / "result.json"))
+                self.assertEqual([len(refs[name]["pages"]) for name in cv.SPECIMENS], [1, 2, 1])
+                self.assertEqual(refs["short"]["pages"][0].pixel_digest, refs["short"]["measurements"][0]["pixelSha256"])
+                locator = cv.strict_json(cv.artifact_read(root, report["referenceInputs"]))
+                clip_page = proposal["references"]["short"]["pages"][0]
+                artifacts = {
+                    "locator": (root / report["referenceInputs"]["path"], cv.json_bytes(locator | {"proposal": ""})),
+                    "proposal": (Path(locator["proposal"]) / "result.json",
+                                 cv.json_bytes(proposal | {"reason": "synthetic unrelated proposal"})),
+                    "capture": (Path(locator["referenceRun"]) / "result.json",
+                                cv.json_bytes(capture | {"reason": "synthetic unrelated capture"})),
+                    "page": (original / clip_page["image"]["path"],
+                             cv.artifact_read(original, proposal["references"]["flowing"]["pages"][0]["image"])),
+                }
+                for kind, (path, substitute) in artifacts.items():
+                    with self.subTest(verdict=verdict, artifact=kind):
+                        with replaced_file(path, None), self.assertRaises(FileNotFoundError):
+                            cv.reopen_reference_subject(root, report, EXPECTATIONS)
+                        with replaced_file(path, substitute), self.assertRaises(cv.Hold):
+                            cv.reopen_reference_subject(root, report, EXPECTATIONS)
+                self.assertEqual(cv.read_json(root / "result.json"), recorded)
 
     def test_same_sid_and_session_number_with_different_logon_cannot_score(self):
         _, status, result = self.synthetic_live_phase("score", "changed-logon", self.score_inputs,
@@ -1394,12 +1816,63 @@ class ReviewChainTests(unittest.TestCase):
         try:
             shutil.copytree(original, store)
             _, status, result = self.synthetic_live_phase("score", "changed-store", self.score_inputs, self.session)
+            _, review_status, final = self.phase("review", "review-changed-store", self.final_inputs)
         finally:
             shutil.rmtree(store)
             original.rename(store)
         self.assertEqual(status, 2)
         self.assertEqual((result["outcome"], result["reason"]), ("failed", "original_native_store_changed"))
         self.assertNotIn("attempts", result)
+        self.assertEqual((review_status, final["outcome"], final["reason"]),
+                         (2, "failed", "original_native_store_changed"))
+
+    def test_same_directory_identical_database_replacements_are_refused_at_cold_read_boundaries(self):
+        native = self.capture / "restricted" / "native"
+        store = cv.NativeStore(native, Path(sys.executable), self.candidate["fixture"], EXPECTATIONS)
+        store.initialize(initialize_new=False)
+        for index, leaf in enumerate(cv.NATIVE_DATABASES):
+            db_path = native / "store" / leaf
+            data = db_path.read_bytes()
+            with self.subTest(database=leaf):
+                with (replaced_file(db_path, data), patch.object(store, "run_fixture") as reader,
+                      self.assertRaisesRegex(cv.Hold, "^native_backing_files_changed_before_read$")):
+                    store.reopen("short", self.root / f"database-{index}-before")
+                reader.assert_not_called()
+
+                def read_and_replace(_test, log, **settings):
+                    output = settings["KAREERO_RETAINED_CV_READ_OUTPUT"]
+                    for db_leaf, name in zip(cv.NATIVE_DATABASES, ("cold-read.json", cv.FILENAME), strict=True):
+                        with sqlite3.connect((native / "store" / db_leaf).as_uri() + "?mode=ro", uri=True) as db:
+                            content = db.execute("SELECT content FROM fixture WHERE specimen = 'short'").fetchone()[0]
+                        db.close()
+                        cv.write_new(output / name, content)
+                    cv.write_new(log, b"synthetic successful cold read")
+                    swap.enter_context(replaced_file(db_path, data))
+
+                with ExitStack() as swap:
+                    with (patch.object(store, "run_fixture", side_effect=read_and_replace),
+                          self.assertRaisesRegex(cv.Hold, "^native_backing_files_changed_after_read$")):
+                        store.reopen("short", self.root / f"database-{index}-after")
+                self.assertEqual(db_path.read_bytes(), data)
+
+    def test_score_and_final_review_reject_each_identical_backing_database_replacement(self):
+        store = self.capture / "restricted" / "native" / "store"
+        original_dir = cv.directory_identity(store)
+        for index, leaf in enumerate(cv.NATIVE_DATABASES):
+            with self.subTest(database=leaf):
+                db_path = store / leaf
+                original = cv.snapshot(db_path, 65536)
+                with replaced_file(db_path, original.data):
+                    self.assertEqual(cv.directory_identity(store), original_dir)
+                    self.assertEqual(cv.snapshot(db_path, 65536).public, original.public)
+                    _, status, scored = self.synthetic_live_phase("score", f"score-changed-database-{index}",
+                                                                 self.score_inputs, self.session)
+                    _, final_status, final = self.phase("review", f"review-changed-database-{index}", self.final_inputs)
+                    self.assertEqual((status, scored["outcome"], scored["reason"]),
+                                     (2, "failed", "original_native_backing_files_changed"))
+                    self.assertNotIn("attempts", scored)
+                    self.assertEqual((final_status, final["outcome"], final["reason"]),
+                                     (2, "failed", "original_native_backing_files_changed"))
 
     def test_final_review_reopens_reference_proposal_freeze_and_private_artifacts(self):
         frozen = cv.read_json(self.freeze / "result.json")
