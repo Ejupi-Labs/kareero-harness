@@ -1,6 +1,7 @@
 use crate::{
     BootstrapFailure, BootstrapStage, Error, Registration, RegistrationState, Result, Scheduler,
     WORKER_ARGUMENT,
+    powershell_wait::{PollDecision, decode_reply, poll_decision},
     scheduler_progress::{TimeoutInput, UnavailableSnapshot},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -120,15 +121,18 @@ fn powershell_reply<T: serde::de::DeserializeOwned>(
             let status = child.try_wait();
             #[cfg(test)]
             let observed = trace.as_ref().map(|_| Instant::now());
-            match status {
-                Ok(Some(status)) => {
-                    #[cfg(test)]
-                    if let Some(trace) = trace.as_deref_mut() {
-                        trace.exit = observed.map(|at| (at, status.code()));
-                    }
-                    if !status.success() {
-                        return Err(BootstrapStage::SchedulerExit);
-                    }
+            #[cfg(test)]
+            if let (Some(trace), Some(at), Ok(Some(status))) =
+                (trace.as_deref_mut(), observed, &status)
+            {
+                trace.exit = Some((at, status.code()));
+            }
+            match poll_decision(
+                status.map(|status| status.map(|value| value.success())),
+                deadline,
+                Instant::now,
+            ) {
+                PollDecision::ReadReply => {
                     // The writer has exited. Inspect its reply without waiting for
                     // any inherited write handle to close in another process.
                     let mut reply = [0; 512];
@@ -136,35 +140,43 @@ fn powershell_reply<T: serde::de::DeserializeOwned>(
                     #[cfg(test)]
                     let stdout = trace.as_ref().and_then(|trace| trace.stdout()).or(stdout);
                     let reply = stdout.and_then(|pipe| pipe_snapshot(pipe, &mut reply).ok());
-                    let outcome = reply
-                        .and_then(|bytes| serde_json::from_slice(bytes).ok())
-                        .ok_or(BootstrapStage::SchedulerReply);
+                    let outcome = decode_reply(reply);
                     #[cfg(test)]
                     if let Some(trace) = trace.as_deref_mut() {
                         trace.reply = Some((Instant::now(), reply.is_some(), outcome.is_ok()));
                     }
                     return outcome;
                 }
-                Ok(None) => {
-                    let now = Instant::now();
-                    if now < deadline {
-                        thread::sleep(Duration::from_millis(25));
-                        continue;
-                    }
+                PollDecision::Sleep => thread::sleep(Duration::from_millis(25)),
+                PollDecision::ClassifyTimeout {
+                    threshold: _threshold,
+                } => {
                     #[cfg(test)]
                     if let Some(trace) = trace.as_deref_mut() {
                         let input = timeout_input(trace.progress().or(child.stderr.as_ref()));
-                        trace.timeout = observed.map(|at| (at, now, input));
+                        if let Some(pending) = observed {
+                            trace.timeout = Some(timing_fixtures::TimeoutObservation {
+                                pending,
+                                threshold: _threshold,
+                                classified: Instant::now(),
+                                input,
+                            });
+                        }
                         break input.stage();
                     }
                     break timeout_input(child.stderr.as_ref()).stage();
                 }
-                Err(_) => break BootstrapStage::SchedulerWait,
+                PollDecision::NonzeroExit => return Err(BootstrapStage::SchedulerExit),
+                PollDecision::WaitFailed => break BootstrapStage::SchedulerWait,
             }
         }
     } else {
         BootstrapStage::SchedulerInput
     };
+    #[cfg(test)]
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.kill_requested = Some(Instant::now());
+    }
     let kill = child.kill();
     #[cfg(test)]
     if let Some(trace) = trace.as_deref_mut() {

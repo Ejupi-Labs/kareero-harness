@@ -2,10 +2,12 @@
 
 use crate::BootstrapStage;
 use serde::Serialize;
+use std::io::{self, Write};
 
 pub(super) const MAX_RECORD_BYTES: usize = 256;
 pub(super) const MAX_RECORDS: usize = 16;
 
+#[cfg(windows)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Case {
@@ -15,6 +17,7 @@ pub(super) enum Case {
     LookupStall,
 }
 
+#[cfg(windows)]
 pub(super) const EXPECTED: [Case; 4] = [
     Case::NonzeroExit,
     Case::DelayedOwnedReply,
@@ -22,44 +25,31 @@ pub(super) const EXPECTED: [Case; 4] = [
     Case::LookupStall,
 ];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Receipt {
-    Started,
-    Terminal { phases_complete: bool },
+/// A diagnostic is published locally only if its full encoded line was written.
+/// Captured log coverage is reconciled independently.
+pub(super) fn write_record(writer: &mut impl Write, record: &impl Serialize) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
+    if bytes.len() >= MAX_RECORD_BYTES {
+        return Err(io::Error::other("timing record exceeds limit"));
+    }
+    bytes.push(b'\n');
+    writer.write_all(&bytes)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Inventory {
-    NoAttributableStart,
-    StartedWithoutTerminal,
-    TerminalWithMissingPhase,
-    Terminal,
-    ConflictingReceipts,
-}
-
-pub(super) fn inventory(receipts: &[(Case, Receipt)]) -> [(Case, Inventory); 4] {
-    EXPECTED.map(|case| {
-        let mut start = false;
-        let mut terminal = None;
-        for (_, receipt) in receipts.iter().filter(|(observed, _)| *observed == case) {
-            match *receipt {
-                Receipt::Started if !start => start = true,
-                Receipt::Terminal { phases_complete } if terminal.is_none() => {
-                    terminal = Some(phases_complete);
-                }
-                _ => return (case, Inventory::ConflictingReceipts),
-            }
-        }
-        let state = match (start, terminal) {
-            (_, Some(true)) => Inventory::Terminal,
-            (_, Some(false)) => Inventory::TerminalWithMissingPhase,
-            (true, None) => Inventory::StartedWithoutTerminal,
-            (false, None) => Inventory::NoAttributableStart,
-        };
-        (case, state)
-    })
+/// The same stable handle must be positively pending on both sides of the query.
+pub(super) fn sample_live_process<H, T, V>(
+    handle: &H,
+    mut pending: impl FnMut(&H) -> bool,
+    query: impl FnOnce(&H) -> Option<V>,
+    mut now: impl FnMut() -> T,
+) -> Option<(T, T, V)> {
+    if !pending(handle) {
+        return None;
+    }
+    let before = now();
+    let value = query(handle)?;
+    let after = now();
+    pending(handle).then_some((before, after, value))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -229,75 +219,94 @@ mod tests {
     }
 
     #[test]
-    fn evidence_qualifies_contradictions_only_with_attributable_inputs() {
+    fn late_terminal_observation_gives_no_in_budget_evidence() {
         let cutoff = 8_000_000;
         for terminal_at in [cutoff - 1, cutoff, cutoff + 1] {
-            // Native terminal-first polling accepts all three; the in-budget
-            // positive fixture earns evidence credit only in the first case.
             let in_budget_exit = (terminal_at < cutoff).then_some(SchedulerExit);
-            let in_budget_reply = (terminal_at < cutoff).then_some(Ok(()));
             let disposition = if terminal_at < cutoff {
                 Disposition::Discrepancy
             } else {
                 Disposition::Unqualified
             };
             assert_eq!(compare(in_budget_exit, SchedulerTimeout), disposition);
-            assert_eq!(compare(in_budget_reply, Err(SchedulerTimeout)), disposition);
         }
     }
 
     #[test]
-    fn fixed_inventory_accounts_for_every_case_without_capture() {
-        assert!(
-            inventory(&[])
-                .iter()
-                .all(|(_, state)| *state == Inventory::NoAttributableStart)
-        );
-        let unique = inventory(&[
-            (Case::NonzeroExit, Receipt::Started),
-            (
-                Case::DelayedOwnedReply,
-                Receipt::Terminal {
-                    phases_complete: false,
-                },
-            ),
-            (Case::LookupStall, Receipt::Started),
-            (
-                Case::LookupStall,
-                Receipt::Terminal {
-                    phases_complete: true,
-                },
-            ),
-        ]);
+    fn local_publication_refuses_oversize_and_failed_writes() {
+        struct RefusingWriter;
+        impl Write for RefusingWriter {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("synthetic writer failure"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut captured = Vec::new();
+        write_record(&mut captured, &"ready").unwrap();
+        assert_eq!(captured, b"\"ready\"\n");
+        assert!(write_record(&mut captured, &"a".repeat(MAX_RECORD_BYTES)).is_err());
+        assert_eq!(captured, b"\"ready\"\n");
+        assert!(write_record(&mut RefusingWriter, &"ready").is_err());
+    }
+
+    #[test]
+    fn image_query_refuses_exited_handle_even_with_a_live_replacement() {
+        let original = 7;
+        let replacement = 8;
+        let pending = |handle: &i32| *handle == replacement;
+        assert!(pending(&replacement));
         assert_eq!(
-            unique.map(|(_, state)| state),
-            [
-                Inventory::StartedWithoutTerminal,
-                Inventory::TerminalWithMissingPhase,
-                Inventory::NoAttributableStart,
-                Inventory::Terminal,
-            ]
+            sample_live_process(
+                &original,
+                pending,
+                |_| panic!("exited handle must never reach image query"),
+                || 0
+            ),
+            None::<(_, _, bool)>
         );
+
+        let mut observations = [true, false].into_iter();
         assert_eq!(
-            inventory(&[(Case::NonzeroExit, Receipt::Started); 2])[0].1,
-            Inventory::ConflictingReceipts
+            sample_live_process(
+                &original,
+                |_| observations.next().unwrap(),
+                |_| Some(true),
+                || 0
+            ),
+            None
+        );
+
+        let mut ticks = [1, 2].into_iter();
+        assert_eq!(
+            sample_live_process(
+                &original,
+                |_| true,
+                |handle| Some(*handle == original),
+                || ticks.next().unwrap()
+            ),
+            Some((1, 2, true))
         );
     }
 
     #[test]
     fn private_phase_records_are_bounded_and_call_scoped() {
+        let key = uuid::Uuid::new_v4().simple().to_string();
+        let foreign_key = uuid::Uuid::new_v4().simple().to_string();
+        assert_ne!(key, foreign_key);
         assert_eq!(
-            phase_record("call", b"call|ready|17"),
+            phase_record(&key, format!("{key}|ready|17").as_bytes()),
             Some((Phase::Ready, 17))
         );
         for invalid in [
-            b"another|ready|17".as_slice(),
-            b"call|unknown|17",
-            b"call|delay_start|",
-            b"call|ready|17|extra",
-            &[b'x'; MAX_RECORD_BYTES + 1],
+            format!("{foreign_key}|ready|17"),
+            format!("{key}|unknown|17"),
+            format!("{key}|delay_start|"),
+            format!("{key}|ready|17|extra"),
+            "x".repeat(MAX_RECORD_BYTES + 1),
         ] {
-            assert!(phase_record("call", invalid).is_none());
+            assert!(phase_record(&key, invalid.as_bytes()).is_none());
         }
         assert_eq!(Phase::ORDER.len(), 4);
         assert_eq!(MAX_RECORDS * MAX_RECORD_BYTES, 4096);

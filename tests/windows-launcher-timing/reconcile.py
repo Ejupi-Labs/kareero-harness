@@ -1,0 +1,212 @@
+"""Reconcile the fixed fixture matrix from one retained GitHub job log, offline."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+
+CASES = {
+    "nonzero_exit": (8_000_000, {"failed": "scheduler_exit"}),
+    "delayed_owned_reply": (30_000_000, "owned"),
+    "short_timeout": (50_000, {"failed": "scheduler_timeout"}),
+    "lookup_stall": (8_000_000, {"failed": "scheduler_lookup_timeout"}),
+}
+EVENTS = ("start", "runner", "native_input", "child_phases", "native_timeout", "native_exit", "terminal")
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ")
+STAGES = {
+    "scheduler_launch", "scheduler_input", "scheduler_exit", "scheduler_wait", "scheduler_reply",
+    "scheduler_timeout", "scheduler_lookup_timeout", "scheduler_ownership_timeout",
+    "scheduler_request", "scheduler_unavailable", "scheduler_access_denied", "scheduler_input_timeout",
+    "scheduler_account_timeout", "scheduler_connect_timeout",
+}
+
+
+def clock(value):
+    return type(value) is int and value >= 0
+
+
+def ordered(*values):
+    return all(map(clock, values)) and all(a <= b for a, b in zip(values, values[1:]))
+
+
+def before(stamp, cutoff):
+    return ordered(stamp, cutoff) and stamp < cutoff
+
+
+def fields(value, length):
+    return value if isinstance(value, list) and len(value) == length else [None] * length
+
+
+def phase(value, cutoff):
+    observed, elapsed = fields(value, 2)
+    return (observed, elapsed) if before(observed, cutoff) and clock(elapsed) else None
+
+
+def outcome(value):
+    if value in ("owned", "other_reply"):
+        return value
+    if isinstance(value, dict) and set(value) == {"failed"} and isinstance(value["failed"], str) and value["failed"] in STAGES:
+        return value
+    return None
+
+
+def assess_case(case, records, identity, runner, checkout):
+    get = lambda event: records[event][0][1] if len(records[event]) == 1 else {}
+    start = get("start") == identity
+    terminal = get("terminal")
+    missing = [event for event in EVENTS if len(records[event]) == 0]
+    conflicts = [event for event in EVENTS if len(records[event]) > 1]
+    if records["start"] and not start:
+        conflicts.append("start_identity")
+    if any(start and events and events[0][0] < records["start"][0][0]
+           for event, events in records.items() if event != "start"):
+        conflicts.append("before_start")
+    runner_row = get("runner")
+    if not checkout or not runner or not (
+        runner_row.get("case_count") == len(CASES) and runner_row.get("arch") == "aarch64"
+        and runner_row.get("version") == runner[1]
+        and runner_row.get("image") in (runner[0], runner[0].replace("windows-11-", "win11-", 1))
+    ):
+        missing.append("checkout_or_runner_identity")
+
+    budget, declared = CASES[case]
+    native = get("native_input")
+    wrote, origin, cutoff = fields(native.get("input"), 3)
+    spawned = native.get("spawn_returned_us")
+    if not (native.get("spawn_requested") is True and wrote is True and ordered(spawned, origin, cutoff) and cutoff - origin == budget):
+        missing.append("post_input_deadline")
+    image_before, image_after, matched = fields(native.get("image"), 3)
+    if not (matched is True and ordered(spawned, image_before, image_after) and before(image_after, cutoff)):
+        missing.append("live_child_image")
+
+    child = get("child_phases")
+    phases = [phase(row, cutoff) for row in fields(child.get("phases"), 4)]
+    if case != "short_timeout" and not (phases[0] and child.get("invalid") is False):
+        missing.append("after_read_readiness")
+    observed_exit = get("native_exit")
+    exit_at, code = fields(observed_exit.get("exit"), 2)
+    if case in ("nonzero_exit", "delayed_owned_reply"):
+        if not (before(exit_at, cutoff) and type(code) is int and code == (7 if case == "nonzero_exit" else 0)):
+            missing.append("terminal_exit")
+        if case == "delayed_owned_reply":
+            if not (all(phases) and ordered(*(row[1] for row in phases)) and phases[2][1] - phases[1][1] >= 8_200_000):
+                missing.append("delay_and_emission")
+            decoded, captured, valid = fields(observed_exit.get("reply"), 3)
+            if not (captured is True and valid is True and ordered(exit_at, decoded) and before(decoded, cutoff)):
+                missing.append("production_reply_decode")
+    else:
+        timeout = get("native_timeout")
+        pending, threshold, classified, consumed = fields(timeout.get("decision"), 4)
+        if not (ordered(origin, pending, threshold, classified) and ordered(cutoff, threshold)):
+            missing.append("separate_pending_threshold_and_classifier_completion")
+        expected_input = ["disabled", None] if case == "short_timeout" else ["complete", "scheduler_lookup_timeout"]
+        if consumed != expected_input:
+            missing.append("consumed_classifier_input")
+        if timeout.get("reply") != "absent" or "reply_seen_us" not in timeout or timeout["reply_seen_us"] is not None:
+            missing.append("reply_absence")
+        if case == "lookup_stall" and not before(child.get("early_lookup_us"), cutoff):
+            missing.append("early_lookup")
+        kill_at, killed = fields(observed_exit.get("kill"), 2)
+        reap_at, reaped = fields(observed_exit.get("reap"), 2)
+        if not (type(killed) is bool and reaped is True and ordered(classified, observed_exit.get("kill_requested"), kill_at, reap_at)):
+            missing.append("ordered_stop_and_reap")
+
+    actual = outcome(terminal.get("actual"))
+    if not terminal or actual is None:
+        missing.append("runtime_outcome")
+    disposition = "unqualified"
+    if start and not missing and not conflicts:
+        expected_disposition = "verified" if actual == declared else "discrepancy"
+        if terminal.get("expected") == declared and terminal.get("disposition") == expected_disposition:
+            disposition = expected_disposition
+        else:
+            conflicts.append("terminal_comparison")
+    inventory = "terminal" if disposition != "unqualified" else "terminal_with_missing_or_conflicting_evidence"
+    if not start:
+        inventory = "no_attributable_start"
+    elif not terminal:
+        inventory = "started_without_unique_terminal"
+    return {
+        "inventory": inventory, "classification": disposition, "actual": actual,
+        "missing": missing, "conflicts": conflicts,
+        "lines": {event: [line for line, _ in rows] for event, rows in records.items()},
+    }
+
+
+def unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate timing field")
+    return obj
+
+
+def reconcile(capture, identity):
+    scope = f"{identity['run']}.{identity['attempt']}"
+    cases = {case: {event: [] for event in EVENTS} for case in CASES}
+    ignored, malformed = [], []
+    runner_image = runner_version = None
+    checkouts = []
+    previous_checkout = False
+    for number, line in enumerate(capture.splitlines(), 1):
+        text = TIMESTAMP.sub("", ANSI.sub("", line.decode("utf-8", errors="replace")), count=1)
+        if re.fullmatch(r"Image: windows-[0-9]+-[A-Za-z0-9-]+", text):
+            runner_image = text.removeprefix("Image: ")
+        if re.fullmatch(r"Version: \d{8}\.\d+\.\d+", text):
+            runner_version = text.removeprefix("Version: ")
+        if previous_checkout and re.fullmatch(r"[0-9a-f]{40}", text):
+            checkouts.append(text)
+        previous_checkout = text.startswith("[command]") and text.endswith(" log -1 --format=%H")
+        if not text.startswith("{") or '"launcher_timing"' not in text:
+            continue
+        if len(text.encode()) >= 256:
+            malformed.append(number)
+            continue
+        try:
+            row = json.loads(text, object_pairs_hook=unique_fields)
+        except (ValueError, RecursionError):
+            malformed.append(number)
+            continue
+        if not isinstance(row, dict) or set(row) != {"launcher_timing", "scope", "case", "evidence"}:
+            malformed.append(number)
+            continue
+        case, event = row["case"], row["launcher_timing"]
+        if row["scope"] != scope or not isinstance(case, str) or case not in CASES:
+            ignored.append(number)
+            continue
+        if not isinstance(event, str) or event not in EVENTS or not isinstance(row["evidence"], dict):
+            malformed.append(number)
+            continue
+        cases[case][event].append((number, row["evidence"]))
+    runner = (runner_image, runner_version) if runner_image and runner_version else None
+    checkout = checkouts == [identity["revision"]]
+    matrix = {case: assess_case(case, records, identity, runner, checkout) for case, records in cases.items()}
+    return {
+        "capture_sha256": hashlib.sha256(capture).hexdigest(), "identity": identity,
+        "checkout_observed": checkout, "runner": runner, "cases": matrix,
+        "unattributed_lines": ignored, "malformed_lines": malformed,
+        "all_cases_verified": not malformed and all(row["classification"] == "verified" for row in matrix.values()),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("capture", nargs="?", type=Path, help="original plain-text job log; omit if unavailable")
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--attempt", required=True)
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--job", default="windows-arm64")
+    args = parser.parse_args()
+    identity = {field: getattr(args, field) for field in ("run", "attempt", "revision", "job")}
+    if not all(re.fullmatch(pattern, identity[field]) for field, pattern in (
+        ("run", r"[0-9]{1,16}"), ("attempt", r"[0-9]{1,8}"), ("revision", r"[0-9a-f]{40}"), ("job", r"[A-Za-z0-9_.-]{1,24}"),
+    )):
+        parser.error("expected an exact run, attempt, checked revision and job name")
+    report = reconcile(args.capture.read_bytes() if args.capture else b"", identity)
+    print(json.dumps(report, indent=2))
+    return 0 if report["all_cases_verified"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

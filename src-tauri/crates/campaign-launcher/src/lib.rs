@@ -12,6 +12,8 @@ mod bootstrap;
 #[cfg(test)]
 mod launcher_timing_evidence;
 #[cfg(any(test, windows))]
+mod powershell_wait;
+#[cfg(any(test, windows))]
 mod scheduler_progress;
 #[cfg(windows)]
 pub mod windows;

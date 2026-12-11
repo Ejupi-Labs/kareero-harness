@@ -3,17 +3,18 @@
 
 use super::*;
 use crate::launcher_timing_evidence::{
-    Case, Disposition, EXPECTED, MAX_RECORD_BYTES, MAX_RECORDS, Phase, Receipt, ReplyAtDecision,
-    compare, inventory, phase_record, reply_at_decision, timeout_expected,
+    Case, Disposition, EXPECTED, MAX_RECORD_BYTES, MAX_RECORDS, Phase, ReplyAtDecision, compare,
+    phase_record, reply_at_decision, sample_live_process, timeout_expected, write_record,
 };
 use serde_json::{Value, json};
 use std::{
+    io,
     net::{Ipv4Addr, SocketAddrV4, UdpSocket},
-    os::windows::io::{FromRawHandle, OwnedHandle},
+    os::windows::io::{AsHandle, OwnedHandle},
     process::{Child, ChildStderr, ChildStdout},
     sync::{
-        Arc, OnceLock,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
 };
@@ -22,13 +23,23 @@ const SHORT_TIMEOUT: Duration = Duration::from_millis(50);
 const COLLECTOR_BOUND: Duration = Duration::from_secs(36);
 const READBACK_BOUND: Duration = Duration::from_secs(1);
 const REQUEST: &[u8] = br#"{"action":"observe_worker"}"#;
+// Limit only these synthetic PowerShell tests to one fixture invocation lane.
+// This is outside the measured native call and all diagnostic workers.
+static FIXTURE_LANE: Mutex<()> = Mutex::new(());
 
 #[derive(Default)]
 struct HeldChild {
-    pid: AtomicU32,
+    process: OnceLock<OwnedHandle>,
     progress: OnceLock<ChildStderr>,
     stdout: OnceLock<ChildStdout>,
     finished: AtomicBool,
+}
+
+pub(super) struct TimeoutObservation {
+    pub(super) pending: Instant,
+    pub(super) threshold: Instant,
+    pub(super) classified: Instant,
+    pub(super) input: TimeoutInput,
 }
 
 #[derive(Default)]
@@ -39,7 +50,8 @@ pub(super) struct NativeTrace {
     pub(super) input: Option<(bool, Instant, Instant)>,
     pub(super) exit: Option<(Instant, Option<i32>)>,
     pub(super) reply: Option<(Instant, bool, bool)>,
-    pub(super) timeout: Option<(Instant, Instant, TimeoutInput)>,
+    pub(super) timeout: Option<TimeoutObservation>,
+    pub(super) kill_requested: Option<Instant>,
     pub(super) kill: Option<(Instant, bool)>,
     pub(super) reap: Option<(Instant, bool)>,
 }
@@ -54,7 +66,11 @@ impl NativeTrace {
         if let Some(pipe) = child.stdout.take() {
             let _ = self.held.stdout.set(pipe);
         }
-        self.held.pid.store(child.id(), Ordering::Release);
+        // One non-waiting duplication of the already-owned kernel object.
+        // Never reopen a numeric PID or wait for the worker to acquire it.
+        if let Ok(process) = child.as_handle().try_clone_to_owned() {
+            let _ = self.held.process.set(process);
+        }
     }
 
     pub(super) fn progress(&self) -> Option<&ChildStderr> {
@@ -68,7 +84,7 @@ impl NativeTrace {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+    fn WaitForSingleObject(handle: *mut std::ffi::c_void, millis: u32) -> u32;
     fn QueryFullProcessImageNameW(
         handle: *mut std::ffi::c_void,
         flags: u32,
@@ -78,17 +94,14 @@ unsafe extern "system" {
     fn IsWow64Process2(handle: *mut std::ffi::c_void, process: *mut u16, native: *mut u16) -> i32;
 }
 
-fn matches_native_image(pid: u32, expected: &Path) -> Option<bool> {
-    const QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+fn process_is_pending(handle: &OwnedHandle) -> bool {
+    const WAIT_TIMEOUT: u32 = 0x0000_0102;
+    // Zero timeout checks this exact kernel object without waiting.
+    (unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) }) == WAIT_TIMEOUT
+}
+
+fn matches_native_image(handle: &OwnedHandle, expected: &Path) -> Option<bool> {
     const ARM64: u16 = 0xaa64;
-    // Open only the child ID supplied by the actual Command. This takes no
-    // write/terminate access. The observer discards unproved child identity.
-    let handle = unsafe { OpenProcess(QUERY_LIMITED_INFORMATION, 0, pid) };
-    if handle.is_null() {
-        return None;
-    }
-    // OpenProcess returned an owned process handle.
-    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
     let mut name = [0; 32768];
     let mut size = name.len() as u32;
     let mut process = 0;
@@ -110,7 +123,7 @@ fn matches_native_image(pid: u32, expected: &Path) -> Option<bool> {
 
 #[derive(Default)]
 struct ChildEvidence {
-    image: Option<(Instant, bool)>,
+    image: Option<(Instant, Instant, bool)>,
     lookup: Option<Instant>,
     phases: [Option<(Instant, u64)>; 4],
     invalid_phases: bool,
@@ -129,13 +142,16 @@ fn collect(
     let mut next = 0;
     let end = Instant::now() + COLLECTOR_BOUND;
     loop {
-        let pid = held.pid.load(Ordering::Acquire);
-        if pid != 0
-            && evidence.image.is_none()
-            && let Some(expected) = expected
+        if evidence.image.is_none()
+            && !held.finished.load(Ordering::Acquire)
+            && let (Some(process), Some(expected)) = (held.process.get(), expected)
         {
-            evidence.image =
-                matches_native_image(pid, expected).map(|value| (Instant::now(), value));
+            evidence.image = sample_live_process(
+                process,
+                process_is_pending,
+                |held| matches_native_image(held, expected),
+                Instant::now,
+            );
         }
         // This is an independent early observation. The final classifier
         // records its own read on the native path and does not consult this.
@@ -200,8 +216,8 @@ fn fixture(case: Case, port: u16, nonce: &str) -> String {
     // The test-owned socket has no blocking send, flush, handshake or retry.
     // This uses only loopback, an unpredictable per-call key, and fixed fields.
     let setup = r#"
-$request = [Console]::In.ReadLine() | ConvertFrom-Json
-if ($request.action -cne 'observe_worker') { exit 19 }
+$request = [Console]::In.ReadLine()
+if ($request -cne 'TIMING_REQUEST') { exit 19 }
 $timingSocket = $null
 try {
     if (TIMING_PORT -ne 0) {
@@ -239,6 +255,10 @@ Send-TimingPhase 'reply_emitted' (TimingMicros)
     setup
         .replace("TIMING_PORT", &port.to_string())
         .replace("TIMING_NONCE", nonce)
+        .replace(
+            "TIMING_REQUEST",
+            str::from_utf8(REQUEST).expect("fixed ASCII request"),
+        )
         + body
 }
 
@@ -262,19 +282,16 @@ fn evidence_expected(
     let Some((true, _, deadline)) = trace.input else {
         return (None, ReplyAtDecision::Unavailable);
     };
-    if !observed
+    let image_matches = observed
         .image
-        .is_some_and(|(at, matched)| matched && at < deadline)
-    {
-        return (None, ReplyAtDecision::Unavailable);
-    }
+        .is_some_and(|(before, after, matched)| matched && before <= after && after < deadline);
     let ready = observed.phases[0].is_some_and(|(at, _)| at < deadline);
     let expected = match case {
-        Case::NonzeroExit if ready && !observed.invalid_phases => trace
+        Case::NonzeroExit if image_matches && ready && !observed.invalid_phases => trace
             .exit
             .filter(|(at, code)| *at < deadline && *code == Some(7))
             .map(|_| Outcome::Failed(BootstrapStage::SchedulerExit)),
-        Case::DelayedOwnedReply if ready && !observed.invalid_phases => {
+        Case::DelayedOwnedReply if image_matches && ready && !observed.invalid_phases => {
             let measured_delay = observed.phases[1].zip(observed.phases[2]).is_some_and(
                 |((_, start), (at, end))| at < deadline && end.saturating_sub(start) >= 8_200_000,
             );
@@ -288,13 +305,13 @@ fn evidence_expected(
             (measured_delay && emitted && exited && decoded).then_some(Outcome::Owned)
         }
         Case::LookupStall | Case::ShortTimeout => {
-            let Some((pending, decision, input)) = trace.timeout else {
+            let Some(timeout) = &trace.timeout else {
                 return (None, ReplyAtDecision::Unavailable);
             };
             // These fixed scripts have no stdout reply operation on any path.
             // A positively observed reply defeats that source-based proof.
-            let reply = reply_at_decision(observed.reply_seen, decision, true);
-            let phase_matches = match (case, input) {
+            let reply = reply_at_decision(observed.reply_seen, timeout.classified, true);
+            let phase_matches = match (case, timeout.input) {
                 (Case::ShortTimeout, TimeoutInput::Disabled) => true,
                 (
                     Case::LookupStall,
@@ -307,15 +324,23 @@ fn evidence_expected(
                 _ => false,
             };
             let reaped = trace
-                .kill
+                .kill_requested
+                .zip(trace.kill)
                 .zip(trace.reap)
-                .is_some_and(|((kill, _), (reap, ok))| decision <= kill && kill <= reap && ok);
+                .is_some_and(|((requested, (returned, _)), (reap, ok))| {
+                    timeout.classified <= requested
+                        && requested <= returned
+                        && returned <= reap
+                        && ok
+                });
             return (
                 timeout_expected(
-                    pending <= decision && deadline <= decision,
+                    timeout.pending <= timeout.threshold
+                        && deadline <= timeout.threshold
+                        && timeout.threshold <= timeout.classified,
                     reply,
                     reaped,
-                    phase_matches.then_some(input.stage()),
+                    (phase_matches && image_matches).then_some(timeout.input.stage()),
                 )
                 .map(Outcome::Failed),
                 reply,
@@ -340,106 +365,116 @@ fn allowed_environment(name: &str, max: usize, allowed: impl Fn(u8) -> bool) -> 
     (!value.is_empty() && value.len() <= max && value.bytes().all(allowed)).then_some(value)
 }
 
-fn publish(case: Case, event: &'static str, values: Value) {
-    let record = json!({"launcher_timing":event, "case":case, "evidence":values});
-    if let Ok(mut bytes) = serde_json::to_vec(&record)
-        && bytes.len() < MAX_RECORD_BYTES
-    {
-        bytes.push(b'\n');
-        let _ = std::io::stderr().lock().write_all(&bytes);
+type Event = (&'static str, Value);
+type TerminalEvents = [Event; 5];
+
+struct Publication {
+    events: mpsc::SyncSender<TerminalEvents>,
+    result: mpsc::Receiver<bool>,
+}
+
+impl Publication {
+    fn start(case: Case, mut writer: impl Write + Send + 'static) -> Self {
+        let (events, pending) = mpsc::sync_channel::<TerminalEvents>(1);
+        let (done, result) = mpsc::sync_channel(1);
+        let _ = thread::Builder::new().spawn(move || {
+            let start = start_events();
+            let scope = (&start[0].1["run"], &start[0].1["attempt"]);
+            let scope = scope.0.as_str().zip(scope.1.as_str()).map(|(run, attempt)| format!("{run}.{attempt}"));
+            let mut written = true;
+            let mut write = |(event, evidence): Event| {
+                let record = json!({"launcher_timing":event, "case":case, "scope":scope, "evidence":evidence});
+                // Attempt later records even if a previous record failed.
+                written &= write_record(&mut writer, &record).is_ok();
+            };
+            start.into_iter().for_each(&mut write);
+            if let Ok(events) = pending.recv_timeout(COLLECTOR_BOUND) {
+                events.into_iter().for_each(&mut write);
+                let _ = done.try_send(written);
+            }
+        });
+        Self { events, result }
+    }
+
+    fn finish(self, events: TerminalEvents) -> bool {
+        self.events.try_send(events).is_ok()
+            && self.result.recv_timeout(READBACK_BOUND).unwrap_or(false)
     }
 }
 
-fn publish_start(case: Case) {
+fn start_events() -> [Event; 2] {
     let token = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.');
-    publish(
-        case,
-        "start",
-        json!({
-            "run": allowed_environment("GITHUB_RUN_ID", 16, |b| b.is_ascii_digit()),
-            "attempt": allowed_environment("GITHUB_RUN_ATTEMPT", 8, |b| b.is_ascii_digit()),
-            "revision": allowed_environment("GITHUB_SHA", 40, |b| b.is_ascii_hexdigit()),
-            "job": allowed_environment("GITHUB_JOB", 24, token),
-        }),
-    );
-    publish(
-        case,
-        "runner",
-        json!({
-            "image": allowed_environment("ImageOS", 32, token),
-            "version": allowed_environment("ImageVersion", 24, token),
-            "arch": std::env::consts::ARCH,
-            "expected": EXPECTED,
-        }),
-    );
+    [
+        (
+            "start",
+            json!({
+                "run": allowed_environment("GITHUB_RUN_ID", 16, |b| b.is_ascii_digit()),
+                "attempt": allowed_environment("GITHUB_RUN_ATTEMPT", 8, |b| b.is_ascii_digit()),
+                "revision": allowed_environment("GITHUB_SHA", 40, |b| b.is_ascii_hexdigit()),
+                "job": allowed_environment("GITHUB_JOB", 24, token),
+            }),
+        ),
+        (
+            "runner",
+            json!({
+                "image": allowed_environment("ImageOS", 32, token),
+                "version": allowed_environment("ImageVersion", 24, token),
+                "arch": std::env::consts::ARCH,
+                "case_count": EXPECTED.len(),
+            }),
+        ),
+    ]
 }
 
-fn publish_terminal(
-    case: Case,
-    trace: NativeTrace,
-    observed: ChildEvidence,
+fn terminal_events(
+    trace: &NativeTrace,
+    observed: &ChildEvidence,
     actual: Outcome,
     expected: Option<Outcome>,
     reply: ReplyAtDecision,
-) {
+) -> TerminalEvents {
     let offset = |value| {
         trace
             .spawn_requested
             .and_then(|origin| after(origin, value))
     };
-    publish(
-        case,
-        "native_input",
-        json!({
-            "spawn_requested": trace.spawn_requested.is_some(), "spawn_returned_us": trace.spawn_returned.and_then(offset),
-            "input": trace.input.map(|(wrote, origin, deadline)| (wrote, offset(origin), offset(deadline))),
-            "image": observed.image.map(|(at, matches)| (offset(at), matches)),
-        }),
-    );
-    publish(
-        case,
-        "child_phases",
-        json!({
-            "phases": observed.phases.map(|phase| phase.map(|(at, child)| (offset(at), child))),
-            "invalid": observed.invalid_phases, "early_lookup_us": observed.lookup.and_then(offset),
-        }),
-    );
-    publish(
-        case,
-        "native_timeout",
-        json!({
-            "decision": trace.timeout.map(|(pending, decision, input)| (offset(pending), offset(decision), capture_label(input))),
-            "reply": reply, "reply_seen_us": observed.reply_seen.and_then(offset),
-            "absence_basis": (reply == ReplyAtDecision::Absent).then_some("fixed_no_reply_fixture"),
-        }),
-    );
-    publish(
-        case,
-        "native_exit",
-        json!({
-            "exit": trace.exit.map(|(at, code)| (offset(at), code)),
-            "reply": trace.reply.map(|(at, available, decoded)| (offset(at), available, decoded)),
-            "kill": trace.kill.map(|(at, ok)| (offset(at), ok)), "reap": trace.reap.map(|(at, ok)| (offset(at), ok)),
-        }),
-    );
-    let disposition = compare(expected, actual);
-    let (_, state) = inventory(&[
-        (case, Receipt::Started),
+    [
         (
-            case,
-            Receipt::Terminal {
-                phases_complete: expected.is_some(),
-            },
+            "native_input",
+            json!({
+                "spawn_requested": trace.spawn_requested.is_some(), "spawn_returned_us": trace.spawn_returned.and_then(offset),
+                "input": trace.input.map(|(wrote, origin, deadline)| (wrote, offset(origin), offset(deadline))),
+                "image": observed.image.map(|(before, after, matches)| (offset(before), offset(after), matches)),
+            }),
         ),
-    ])
-    .into_iter()
-    .find(|(entry, _)| *entry == case)
-    .expect("fixed timing case");
-    publish(
-        case,
-        "terminal",
-        json!({"actual":actual, "expected":expected,"disposition":disposition,"inventory":state}),
-    );
+        (
+            "child_phases",
+            json!({
+                "phases": observed.phases.map(|phase| phase.map(|(at, child)| (offset(at), child))),
+                "invalid": observed.invalid_phases, "early_lookup_us": observed.lookup.and_then(offset),
+            }),
+        ),
+        (
+            "native_timeout",
+            json!({
+                "decision": trace.timeout.as_ref().map(|t| (offset(t.pending), offset(t.threshold), offset(t.classified), capture_label(t.input))),
+                "reply": reply, "reply_seen_us": observed.reply_seen.and_then(offset),
+            }),
+        ),
+        (
+            "native_exit",
+            json!({
+                "exit": trace.exit.map(|(at, code)| (offset(at), code)),
+                "reply": trace.reply.map(|(at, available, decoded)| (offset(at), available, decoded)),
+                "kill_requested": trace.kill_requested.and_then(offset),
+                "kill": trace.kill.map(|(at, ok)| (offset(at), ok)), "reap": trace.reap.map(|(at, ok)| (offset(at), ok)),
+            }),
+        ),
+        (
+            "terminal",
+            json!({"actual":actual, "expected":expected,"disposition":compare(expected, actual)}),
+        ),
+    ]
 }
 
 fn normalized_result(result: std::result::Result<Observation, BootstrapStage>) -> Outcome {
@@ -450,7 +485,20 @@ fn normalized_result(result: std::result::Result<Observation, BootstrapStage>) -
     }
 }
 
-fn run(case: Case) {
+struct FixtureResult {
+    trace: NativeTrace,
+    observed: bool,
+    logged: bool,
+    actual: Outcome,
+    expected: Option<Outcome>,
+}
+
+fn run_fixture(
+    case: Case,
+    writer: impl Write + Send + 'static,
+    before_observing: impl FnOnce() + Send + 'static,
+    after_arming: impl FnOnce(),
+) -> FixtureResult {
     let socket = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
         .and_then(|socket| {
             socket.set_nonblocking(true)?;
@@ -466,12 +514,14 @@ fn run(case: Case) {
     let script = fixture(case, port, &nonce);
     let mut trace = NativeTrace::default();
     let held = Arc::clone(&trace.held);
+    let publication = Publication::start(case, writer);
     let (observed, readback) = mpsc::sync_channel(1);
     let _ = thread::Builder::new().spawn(move || {
-        publish_start(case);
+        before_observing();
         let phases = collect(case, &held, socket, &nonce, expected_image.as_deref());
         let _ = observed.try_send(phases);
     });
+    after_arming();
     let (budget, tracked) = match case {
         Case::NonzeroExit => (COMMAND_TIMEOUT, false),
         Case::DelayedOwnedReply => (ENTRY_TIMEOUT, true),
@@ -486,90 +536,188 @@ fn run(case: Case) {
         Some(&mut trace),
     ));
     trace.held.finished.store(true, Ordering::Release);
-    let phases = readback.recv_timeout(READBACK_BOUND).unwrap_or_default();
+    let phases = readback.recv_timeout(READBACK_BOUND);
+    let observed = phases.is_ok();
+    let phases = phases.unwrap_or_default();
     let (expected, reply) = evidence_expected(case, &trace, &phases);
-    let disposition = compare(expected, actual);
-    let (published, publication) = mpsc::sync_channel(1);
-    let _ = thread::Builder::new().spawn(move || {
-        publish_terminal(case, trace, phases, actual, expected, reply);
-        let _ = published.try_send(());
-    });
-    let logged = publication.recv_timeout(READBACK_BOUND).is_ok();
-    assert!(
-        logged && disposition == Disposition::Verified,
-        "{case:?} evidence: {disposition:?}; actual: {actual:?}"
-    );
+    let logged = publication.finish(terminal_events(&trace, &phases, actual, expected, reply));
+    FixtureResult {
+        trace,
+        observed,
+        logged,
+        actual,
+        expected,
+    }
 }
 
 #[test]
-fn powershell_exit_has_attributed_readiness_and_terminal_code() {
-    run(Case::NonzeroExit);
-}
-
-#[test]
-fn powershell_delayed_owned_reply_decodes_within_the_entry_budget() {
-    run(Case::DelayedOwnedReply);
-}
-
-#[test]
-fn powershell_short_timeout_has_no_required_readiness() {
-    run(Case::ShortTimeout);
-}
-
-#[test]
-fn powershell_lookup_stall_uses_the_exact_final_progress_snapshot() {
-    run(Case::LookupStall);
+fn automatic_windows_launcher_records_every_case_and_reports_all_failures() {
+    let _lane = FIXTURE_LANE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    // These newly introduced cold PowerShell fixtures do not compete with one
+    // another. Each still starts a fresh process with its original budget.
+    let mut failures = Vec::new();
+    for case in EXPECTED {
+        let result = run_fixture(case, io::stderr(), || {}, || {});
+        let disposition = compare(result.expected, result.actual);
+        if !result.logged || disposition != Disposition::Verified {
+            failures.push((case, result.logged, disposition, result.actual));
+        }
+    }
     let code = BootstrapStage::SchedulerLookupTimeout.exit_code(COMMAND_TIMEOUT);
     let failure = crate::from_task_result(code as u32).unwrap();
     assert_eq!(failure.stage, BootstrapStage::SchedulerLookupTimeout);
     assert_eq!(failure.elapsed_ms, 8000);
+    assert!(
+        failures.is_empty(),
+        "(case, published, evidence, actual): {failures:?}"
+    );
+}
+
+struct Gate {
+    entered: mpsc::SyncSender<()>,
+    release: mpsc::Receiver<()>,
+    waiting: Arc<AtomicBool>,
+}
+
+impl Gate {
+    fn hold(&self) {
+        self.waiting.store(true, Ordering::Release);
+        let _ = self.entered.try_send(());
+        let _ = self.release.recv_timeout(COLLECTOR_BOUND);
+        self.waiting.store(false, Ordering::Release);
+    }
+}
+
+struct GatedWriter(Option<Gate>);
+
+impl Write for GatedWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Some(gate) = self.0.take() {
+            gate.hold();
+        }
+        io::sink().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn gate() -> (Gate, mpsc::Receiver<()>, mpsc::SyncSender<()>) {
+    let (entered, ready) = mpsc::sync_channel(1);
+    let (release, blocked) = mpsc::sync_channel(1);
+    (
+        Gate {
+            entered,
+            release: blocked,
+            waiting: Arc::default(),
+        },
+        ready,
+        release,
+    )
 }
 
 #[test]
-fn powershell_reaps_at_timeout_while_diagnostic_observer_is_held() {
-    let (release, blocked) = mpsc::sync_channel(1);
-    let (observer_started, ready) = mpsc::sync_channel(1);
-    let mut trace = NativeTrace::default();
-    let held = Arc::clone(&trace.held);
-    let observer = thread::spawn(move || {
-        let _ = observer_started.try_send(());
-        blocked.recv_timeout(COLLECTOR_BOUND).ok()?;
-        Some(collect(Case::ShortTimeout, &held, None, "", None))
-    });
-    ready
-        .recv_timeout(READBACK_BOUND)
-        .expect("the independent observer reached its hold");
-    let result = powershell_reply::<Observation>(
-        "Start-Sleep -Seconds 10",
-        REQUEST,
-        SHORT_TIMEOUT,
-        false,
-        Some(&mut trace),
+fn powershell_reaps_at_timeout_while_observer_and_log_write_are_held() {
+    let _lane = FIXTURE_LANE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let (observer, observer_ready, release_observer) = gate();
+    let (writer, writer_ready, release_writer) = gate();
+    let observer_waiting = Arc::clone(&observer.waiting);
+    let writer_waiting = Arc::clone(&writer.waiting);
+    let result = run_fixture(
+        Case::ShortTimeout,
+        GatedWriter(Some(writer)),
+        move || observer.hold(),
+        || {
+            observer_ready
+                .recv_timeout(READBACK_BOUND)
+                .expect("the collector reached its hold");
+            writer_ready
+                .recv_timeout(READBACK_BOUND)
+                .expect("the publisher reached its actual write");
+        },
     );
-    let kept_held = !observer.is_finished();
-    trace.held.finished.store(true, Ordering::Release);
-    let _ = release.try_send(());
-    assert!(kept_held && observer.join().unwrap().is_some());
-    assert_eq!(result.err(), Some(BootstrapStage::SchedulerTimeout));
+    // Both gates stayed held through native return and bounded readback.
+    let kept_held =
+        observer_waiting.load(Ordering::Acquire) && writer_waiting.load(Ordering::Acquire);
+    let _ = release_observer.try_send(());
+    let _ = release_writer.try_send(());
+    assert!(kept_held && !result.observed && !result.logged);
+    assert_eq!(
+        result.actual,
+        Outcome::Failed(BootstrapStage::SchedulerTimeout)
+    );
+    assert_eq!(result.expected, None);
+    let trace = result.trace;
     let (input_ok, origin, deadline) = trace.input.unwrap();
-    let (pending, decision, _) = trace.timeout.unwrap();
+    let timeout = trace.timeout.unwrap();
+    let requested = trace.kill_requested.unwrap();
     let (kill, _) = trace.kill.unwrap();
     let (reap, reaped) = trace.reap.unwrap();
     assert!(
         input_ok
             && reaped
-            && trace.spawn_requested.zip(trace.spawn_returned).is_some_and(
-                |(requested, returned)| { requested <= returned && returned <= origin }
-            )
-            && origin < pending
-            && pending <= decision
-            && deadline <= decision
-            && decision <= kill
+            && trace
+                .spawn_requested
+                .zip(trace.spawn_returned)
+                .is_some_and(|(requested, returned)| requested <= returned && returned <= origin)
+            && origin <= timeout.pending
+            && timeout.pending <= timeout.threshold
+            && deadline <= timeout.threshold
+            && timeout.threshold <= timeout.classified
+            && timeout.classified <= requested
+            && requested <= kill
             && kill <= reap
     );
     assert_eq!(deadline - origin, SHORT_TIMEOUT);
-    assert_eq!(
-        evidence_expected(Case::ShortTimeout, &trace, &ChildEvidence::default()).0,
-        None
-    );
+}
+
+#[test]
+fn process_image_refuses_an_exited_held_handle_and_uses_a_live_handle() {
+    let _lane = FIXTURE_LANE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let path = system_powershell().unwrap();
+    let mut exited = Command::new(&path)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 30",
+        ])
+        .creation_flags(NO_WINDOW)
+        .spawn()
+        .unwrap();
+    let old_handle = exited.as_handle().try_clone_to_owned().unwrap();
+    exited.kill().unwrap();
+    exited.wait().unwrap();
+    let mut live = Command::new(&path)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 30",
+        ])
+        .creation_flags(NO_WINDOW)
+        .spawn()
+        .unwrap();
+    let live_handle = live.as_handle().try_clone_to_owned().unwrap();
+    let sample = |handle| {
+        sample_live_process(
+            handle,
+            process_is_pending,
+            |held| matches_native_image(held, &path),
+            Instant::now,
+        )
+    };
+    let old_sample = sample(&old_handle);
+    let live_sample = sample(&live_handle);
+    let _ = live.kill();
+    live.wait().unwrap();
+    assert!(old_sample.is_none());
+    assert!(live_sample.is_some_and(|(before, after, matched)| matched && before <= after));
 }
