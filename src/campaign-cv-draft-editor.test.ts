@@ -303,7 +303,8 @@ describe('shared campaign CV order editor', () => {
     expect(fixture.service.save).not.toHaveBeenCalled();
   });
 
-  it.each(['removed Check', 'surviving Back'])('keeps focus local after Save when focus is on %s', async target => {
+  it.each(['removed Check', 'surviving Back', 'blur before readback', 'blur after readback'])(
+    'settles one Save with the right focus ownership for %s', async target => {
     const root = panel(), fixture = nativeFixture();
     fixture.mount(root);
     let releaseSave!: () => void, releaseHead!: () => void;
@@ -327,15 +328,24 @@ describe('shared campaign CV order editor', () => {
     await wait();
     expect(read).toHaveBeenCalledTimes(1);
     if (target === 'surviving Back') control(root, 'back').focus();
+    const inactive = target.startsWith('blur');
+    const documentFocus = inactive ? vi.spyOn(document, 'hasFocus').mockReturnValue(false) : undefined;
+    const focusDuringSettlement = vi.spyOn(HTMLElement.prototype, 'focus');
+    if (target === 'blur before readback') window.dispatchEvent(new Event('blur'));
     releaseHead();
     await wait();
+    const scriptedFocus = focusDuringSettlement.mock.calls.length;
+    focusDuringSettlement.mockRestore();
+    documentFocus?.mockRestore();
+    if (target === 'blur after readback') window.dispatchEvent(new Event('blur'));
 
     expect(control(root, 'order-check')).toBeNull();
     expect(fixture.announce).toHaveBeenLastCalledWith('Saved revision 2.');
     expect(save).toHaveBeenCalledTimes(1);
     expect(fixture.service.check).not.toHaveBeenCalled();
     expect(fixture.service.saveFile).not.toHaveBeenCalled();
-    expect(focus()).toBe(target === 'removed Check' ? 'result' : 'back');
+    if (inactive) expect(scriptedFocus).toBe(0);
+    else expect(focus()).toBe(target === 'removed Check' ? 'result' : 'back');
     expect(control(root, 'result').compareDocumentPosition(control(root, 'order-save')))
       .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });

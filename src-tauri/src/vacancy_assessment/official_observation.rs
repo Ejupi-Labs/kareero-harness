@@ -393,6 +393,21 @@ impl OfficialObservation {
                 .all(|pair| pair[0].end < pair[1].start)
     }
 
+    /// Call after validating both receipts for the same posting. Receipt IDs
+    /// and source URL aliases can differ for repeated reads of the same response.
+    pub(crate) fn conflicts_for_same_response(&self, other: &Self) -> bool {
+        self.response_sha256 == other.response_sha256
+            && (self.content_sha256 != other.content_sha256
+                || self.text_sha256 != other.text_sha256
+                || self.text_complete != other.text_complete
+                || self.heading_spans != other.heading_spans
+                || self.title != other.title
+                || self.organization != other.organization
+                || self.location != other.location
+                || self.transport != other.transport
+                || self.application_email != other.application_email)
+    }
+
     pub(crate) fn application_email_digest(&self) -> Option<String> {
         let proof = self.application_email.as_ref()?;
         let bytes = serde_json::to_vec(&(

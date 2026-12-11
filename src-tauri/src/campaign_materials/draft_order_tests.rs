@@ -1359,10 +1359,24 @@ fn assert_unavailable_competitor_at_every_write(
     );
 }
 
+fn replace_with_conflicting_projected_text(observation: &mut serde_json::Value) {
+    use sha2::{Digest, Sha256};
+
+    let text = "This differs from the original projection but has a valid text digest.";
+    observation["text"] = text.into();
+    observation["textSha256"] = format!("{:x}", Sha256::digest(text)).into();
+    observation["headingSpans"] = serde_json::json!([]);
+}
+
 #[test]
 fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_draft_writes() {
     tauri::async_runtime::block_on(async {
         for case in [
+            "equal-time-conflicting-content",
+            "equal-time-conflicting-projected-text",
+            "status-and-digest-missing",
+            "pending-status-and-damaged-digest",
+            "pending-status-with-posting-custody",
             "missing-id",
             "missing-status",
             "pending-status-with-completed-observation",
@@ -1413,6 +1427,29 @@ fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_dra
                         row["observation"]["observedAt"] = time.into();
                     }
                     match case {
+                        "equal-time-conflicting-content" => {
+                            let digest = "e".repeat(64);
+                            row["posting"]["contentSha256"] = digest.clone().into();
+                            row["observation"]["contentSha256"] = digest.into();
+                        }
+                        "equal-time-conflicting-projected-text" => {
+                            replace_with_conflicting_projected_text(&mut row["observation"]);
+                        }
+                        "status-and-digest-missing" => {
+                            row.as_object_mut().unwrap().remove("state");
+                            row["observation"]
+                                .as_object_mut()
+                                .unwrap()
+                                .remove("responseSha256");
+                        }
+                        "pending-status-and-damaged-digest" => {
+                            row["state"] = "pending".into();
+                            row["observation"]["responseSha256"] = "damaged".into();
+                        }
+                        "pending-status-with-posting-custody" => {
+                            row["state"] = "pending".into();
+                            row["observation"] = serde_json::Value::Null;
+                        }
                         "missing-id" | "equal-time-missing-id" => {
                             row.as_object_mut().unwrap().remove("id");
                         }
@@ -1463,6 +1500,11 @@ fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_dra
 fn matching_panta_candidates_require_consistent_posting_recency_and_frozen_intake_scope() {
     tauri::async_runtime::block_on(async {
         for case in [
+            "missing-kind-with-frozen-intake",
+            "equal-time-conflicting-content",
+            "equal-time-conflicting-projected-text",
+            "status-and-digest-missing",
+            "pending-status-and-damaged-digest",
             "mirrored-posting",
             "missing-status",
             "pending-status-with-completed-observation",
@@ -1518,6 +1560,26 @@ fn matching_panta_candidates_require_consistent_posting_recency_and_frozen_intak
                         view.binding.scope.publication.observed_at.into();
                 }
                 match case {
+                    "missing-kind-with-frozen-intake" => {
+                        row.as_object_mut().unwrap().remove("kind");
+                    }
+                    "equal-time-conflicting-content" => {
+                        row["observation"]["contentSha256"] = "e".repeat(64).into();
+                    }
+                    "equal-time-conflicting-projected-text" => {
+                        replace_with_conflicting_projected_text(&mut row["observation"]);
+                    }
+                    "status-and-digest-missing" => {
+                        row.as_object_mut().unwrap().remove("status");
+                        row["observation"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("responseSha256");
+                    }
+                    "pending-status-and-damaged-digest" => {
+                        row["status"] = "pending".into();
+                        row["observation"]["responseSha256"] = "damaged".into();
+                    }
                     "mirrored-posting" | "equal-time-conflicting-posting" => {
                         row["postingId"] = "not-the-embedded-posting".into()
                     }
@@ -1597,10 +1659,7 @@ fn equivalent_verified_and_unfinished_publications_leave_draft_current() {
                     draft_order_fixture::edit_newest_campaign_publication(root, campaign, |row| {
                         row["state"] = "pending".into();
                         row["observation"] = serde_json::Value::Null;
-                        row["posting"]
-                            .as_object_mut()
-                            .unwrap()
-                            .remove("responseSha256");
+                        row["posting"] = serde_json::Value::Null;
                     });
                 }
                 Scope::Panta { context, .. } => {

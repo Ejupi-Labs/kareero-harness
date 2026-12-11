@@ -214,17 +214,22 @@ pub(super) fn require_current_for_draft(
     context_id: Uuid,
     current: &OfficialObservation,
 ) -> Result<()> {
-    // Retain completed observation evidence despite a damaged outer status.
-    // Only the typed receipt and frozen intake can establish age or foreign scope.
-    let mut statement = tx.prepare(
-        "SELECT official.id, json_extract(official.receipt,'$.operationId')
+    // A linked intake and a verification ID matching this request also
+    // attribute official custody if the outer kind is damaged. An assessment
+    // can reference that verification but has its own request ID.
+    let mut statement = tx
+        .prepare(
+            "SELECT official.id, json_extract(official.receipt,'$.operationId')
          FROM requests AS official LEFT JOIN requests AS intake
            ON intake.id=json_extract(official.receipt,'$.operationId')
          LEFT JOIN requests AS reviewed ON reviewed.id=json_extract(intake.receipt,'$.reviewId')
-         WHERE official.id IS NOT ?1 AND json_extract(official.receipt,'$.kind')=?2
+         WHERE official.id IS NOT ?1
+           AND (json_extract(official.receipt,'$.kind')=?2
+             OR (json_extract(intake.receipt,'$.kind')=?7
+               AND (json_extract(official.receipt,'$.verificationId') IS official.id
+                 OR json_extract(official.receipt,'$.observation.verificationId') IS official.id)))
            AND (json_extract(official.receipt,'$.status')='verified'
-             OR (length(json_extract(official.receipt,'$.observation.responseSha256'))=64
-               AND json_extract(official.receipt,'$.observation.responseSha256') NOT GLOB '*[^0-9a-f]*'))
+             OR json_type(official.receipt,'$.observation')='object')
            AND (json_extract(official.receipt,'$.goalId')=?3
              OR json_extract(intake.receipt,'$.goalId')=?3
              OR json_extract(reviewed.receipt,'$.input.goalId')=?3)
@@ -233,8 +238,9 @@ pub(super) fn require_current_for_draft(
                  AND json_extract(official.receipt,'$.postingId')=?6)
              OR (json_extract(official.receipt,'$.observation.identity.authority')=?4
                  AND json_extract(official.receipt,'$.observation.identity.tenant')=?5
-                 AND json_extract(official.receipt,'$.observation.identity.postingId')=?6))"
-    ).map_err(database_error)?;
+                 AND json_extract(official.receipt,'$.observation.identity.postingId')=?6))",
+        )
+        .map_err(database_error)?;
     let mut candidates = statement
         .query(params![
             current.verification_id.to_string(),
@@ -243,6 +249,7 @@ pub(super) fn require_current_for_draft(
             current.identity.authority,
             current.identity.tenant,
             current.identity.posting_id,
+            panta_intake::INTAKE,
         ])
         .map_err(database_error)?;
     let parse = |value: &str| {
@@ -264,7 +271,7 @@ pub(super) fn require_current_for_draft(
             continue;
         }
         let changed = observation(&receipt).ok_or(Error::StoreUnavailable)?;
-        if changed.identity != current.identity {
+        if changed.identity != current.identity || changed.conflicts_for_same_response(current) {
             return Err(Error::StoreUnavailable);
         }
         if changed.observed_at > current.observed_at

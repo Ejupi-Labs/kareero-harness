@@ -408,25 +408,27 @@ fn load_matching_observation(
             Ok(Some(observation.clone()))
         };
     }
-    // Either identity projection can attribute a publication. Keep observation
-    // evidence even when its outer status is damaged. Only validated evidence
-    // can be treated as an older or equivalent publication.
-    let mut statement = tx.prepare(
-        "SELECT attempts.campaign, attempts.id, attempts.revision,
+    // Either identity projection can attribute a publication. A posting or
+    // observation output marks an attempted completion even if its status and
+    // digests are damaged. A pending verifier has neither output.
+    let mut statement = tx
+        .prepare(
+            "SELECT attempts.campaign, attempts.id, attempts.revision,
                 json_extract(receipts.value, '$.id'), attempts.evidence
          FROM attempts, json_each(attempts.evidence, '$.postings') AS receipts
          WHERE attempts.status='completed'
            AND (attempts.id IS NOT ?1 OR json_extract(receipts.value, '$.id') IS NOT ?2)
            AND (json_extract(receipts.value, '$.state')='verified'
-             OR (length(json_extract(receipts.value, '$.observation.responseSha256'))=64
-               AND json_extract(receipts.value, '$.observation.responseSha256') NOT GLOB '*[^0-9a-f]*'))
+             OR json_type(receipts.value, '$.posting')='object'
+             OR json_type(receipts.value, '$.observation')='object')
            AND ((COALESCE(json_extract(receipts.value, '$.officialApi.authority'), 'greenhouse')=?3
                  AND json_extract(receipts.value, '$.posting.tenant')=?4
                  AND json_extract(receipts.value, '$.posting.postingId')=?5)
              OR (json_extract(receipts.value, '$.observation.identity.authority')=?3
                  AND json_extract(receipts.value, '$.observation.identity.tenant')=?4
-                 AND json_extract(receipts.value, '$.observation.identity.postingId')=?5))"
-    ).map_err(database_error)?;
+                 AND json_extract(receipts.value, '$.observation.identity.postingId')=?5))",
+        )
+        .map_err(database_error)?;
     let mut candidates = statement
         .query(params![
             binding.operation_id.to_string(),
@@ -476,6 +478,7 @@ fn load_matching_observation(
             .ok_or(Error::StoreUnavailable)?;
         if !changed_posting.agrees_with(changed, competing, authority)
             || changed.identity != observation.identity
+            || changed.conflicts_for_same_response(observation)
         {
             return Err(Error::StoreUnavailable);
         }

@@ -19,6 +19,7 @@ type Options = {
 
 export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   const doc = host.ownerDocument, service = options.service, binding = options.initial.binding;
+  let mountedSection: HTMLElement | null = null;
   let view = options.initial, order = [...view.head.order];
   let retainedSaves = [...view.requests.saves], nextSave = view.requests.nextBefore;
   let savesOpen = false, readingSaves = false, savesGeneration = 0;
@@ -46,7 +47,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     pageMessage = '';
     options.announce?.(text);
   };
-  const focused = () => doc.activeElement instanceof HTMLElement && host.contains(doc.activeElement)
+  const focused = () => doc.activeElement instanceof HTMLElement && mountedSection?.contains(doc.activeElement)
     ? doc.activeElement.dataset.cvFocus : undefined;
   const brief = (text: string) => text.length > 88 ? `${text.slice(0, 85)}…` : text;
   const labels = view.review.draft.facts.map(fact => {
@@ -86,8 +87,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   }
 
   function render(target?: string, onlyFrom?: string, initialFocus = false) {
-    if (disposed) return;
-    const old = focused();
+    if (disposed || (mountedSection && mountedSection.parentElement !== host)) return;
+    const old = doc.hasFocus() ? focused() : undefined;
     const focus = initialFocus || old && (onlyFrom === undefined || old === onlyFrom) ? target ?? old : old;
     const section = doc.createElement('section');
     section.className = 'profile campaign-cv-draft';
@@ -234,7 +235,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
     section.append(files);
     host.replaceChildren(section);
-    if (focus) {
+    mountedSection = section;
+    if (focus && section.isConnected) {
       const targets = Array.from(section.querySelectorAll<HTMLElement>('[data-cv-focus]'));
       const byKey = (key: string) => targets.find(node => node.dataset.cvFocus === key);
       const retainedFallback = focus.startsWith('select-') && savesOpen
