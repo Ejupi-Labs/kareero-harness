@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -340,6 +341,16 @@ class ConversionBoundaryTests(unittest.TestCase):
             self.stage("conversion-failed", self.launch_fault("conversion-failed"))
         self.assert_no_pdf_admission("conversion_nonzero", "conversion")
 
+    def test_unconfirmed_cleanup_withholds_postrun_stale_readback(self):
+        session = cv.SessionConversion(self.root, {"syntheticLogon": 1})
+        launch = self.launch_fault("conversion-failed")
+        with patch.object(cv, "recheck_stale_output", wraps=cv.recheck_stale_output) as recheck:
+            with self.assertRaisesRegex(cv.Hold, "^conversion_cleanup_unconfirmed$"):
+                self.stage("conversion-failed", lambda *args: launch(*args) | {"cleanup": False}, session=session)
+        recheck.assert_not_called()
+        self.assertTrue(session.marker.is_file())
+        self.assert_no_pdf_admission("conversion_cleanup_unconfirmed", "conversion")
+
     def test_timeout_excludes_valid_stale_pdf_after_owned_child_is_reaped(self):
         with self.assertRaisesRegex(cv.Hold, "^conversion_timeout$"):
             self.stage("conversion-timeout", self.launch_fault("conversion-timeout"), deadline=.1)
@@ -618,6 +629,163 @@ class ConversionBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(cv.Hold, "^conversion_session_cleanup_unconfirmed$"):
             session.require_released()
 
+    def run_controlled_job(self, job, deadline):
+        session = cv.SessionConversion(self.root, {"syntheticLogon": self.journal.root.name})
+        results, reports, errors, old_reads = [], [], [], []
+        controllers = []
+        read = cv.snapshot
+
+        def watch_snapshot(path, *args, **kwargs):
+            if path.name == cv.PDF_NAME:
+                old_reads.append(path)
+            return read(path, *args, **kwargs)
+
+        def start_watchdog(**options):
+            worker = threading.Thread(**options, name="controlled-watchdog")
+            controllers.append(worker)
+            return worker
+
+        def launch(_path, profile, _out, deadline):
+            result = job.run_job([Path(sys.executable)], profile, deadline, lambda row: row, is_writer=False)
+            results.append(result)
+            return result
+
+        def run():
+            try:
+                with (patch.object(cv, "snapshot", watch_snapshot),
+                      patch.object(cv, "win_error", side_effect=OSError("synthetic native refusal")),
+                      patch.object(cv, "threading", SimpleNamespace(
+                          Thread=start_watchdog, Event=threading.Event, Lock=threading.Lock))):
+                    try:
+                        self.stage("conversion-timeout", launch, deadline=deadline, session=session)
+                    except cv.Hold as issue:
+                        reports.append(self.journal.finish(
+                            issue.outcome, issue.reason, sessionBlocked=self.journal.session_blocked,
+                            controlDetected=False, inspection="unobserved"))
+            except BaseException as error:
+                errors.append(error)
+
+        coordinator = threading.Thread(target=run, daemon=True, name="controlled-coordinator")
+
+        def release_workers():
+            job.release_query.set()
+            job.release_termination.set()
+            coordinator.join(3)
+            for worker in controllers:
+                worker.join(3)
+            if job.termination_worker is not None and job.termination_worker is not coordinator:
+                job.termination_worker.join(3)
+            self.assertFalse(coordinator.is_alive())
+            self.assertTrue(job.primary_closed.wait(1) and job.reader_closed.wait(1))
+
+        coordinator.start()
+        self.addCleanup(release_workers)
+        return SimpleNamespace(coordinator=coordinator, controllers=controllers, results=results, reports=reports,
+                               errors=errors, old_reads=old_reads, session=session, release=release_workers)
+
+    def assert_held_job_record(self, attempt):
+        self.assertEqual(attempt.errors, [])
+        result, = attempt.results
+        report, = attempt.reports
+        self.assertEqual((report["outcome"], report["reason"], report["stoppedStage"], report["lastCompletedStage"]),
+                         ("incomplete", "conversion_cleanup_unconfirmed", "conversion", "ready"))
+        self.assertEqual((report["sessionBlocked"], report["controlDetected"], report["inspection"]),
+                         (True, False, "unobserved"))
+        self.assertTrue(attempt.session.marker.is_file())
+        self.assertFalse((self.journal.root / "inspection.pdf").exists())
+        self.assertEqual(len(attempt.old_reads), 1, "only the stale injection may be read")
+        for event in ("stale-output-rechecked", "conversion-session-release-observed"):
+            self.assertEqual(cv.event_facts(self.journal.observations, event), [])
+        observed = cv.single_observation(cv.check_journal(self.journal.root, report),
+                                         "conversion-observed", restricted=True)
+        for key in ("timeout", "cleanup", "deadlineProof", "exit", "treeExitCodes", "terminatedOwnedTree"):
+            self.assertEqual(observed["facts"][key], result[key])
+        self.assertEqual(observed["restricted"]["termination"], result["termination"])
+        self.assertEqual((result["timeout"], result["cleanup"], result["deadlineProof"], result["exit"],
+                          result["exitNs"], result["treeExitCodes"], result["cleanupObservedNs"]),
+                         (False, False, None, None, None, [], None))
+        terminal = self.journal.root / "result.json"
+        self.assertEqual(cv.read_json(terminal), report)
+        return result, terminal.read_bytes()
+
+    def assert_late_job_release(self, job, attempt, terminal):
+        attempt.release()
+        self.assertEqual(job.requests, [(11, 124)])
+        self.assertEqual(job.job_handles, set())
+        self.assertEqual(job.effects.count(("close", 11)), 1)
+        self.assertEqual(job.effects.count(("close", 13)), 1)
+        self.assertEqual(job.effects.count(("last-job-close", 11)) + job.effects.count(("last-job-close", 13)), 1)
+        self.assertNotIn("WaitForSingleObject", job.log)
+        self.assertTrue(attempt.session.marker.is_file())
+        self.assertEqual((self.journal.root / "result.json").read_bytes(), terminal)
+        self.assertEqual(len(attempt.old_reads), 1)
+
+    def test_stalled_accounting_preserves_duplicate_through_primary_close_and_terminal_hold(self):
+        for accepted in (True, False):
+            with self.subTest(accepted=accepted):
+                self.journal = cv.Journal(self.root / f"stalled-accounting-{accepted}", {})
+                self.journal.complete("source")
+                self.journal.complete("tools")
+                job = ControlledWindowsJob(stall_query=True, accept_termination=accepted)
+                attempt = self.run_controlled_job(job, .15)
+                self.assertTrue(job.query_entered.wait(2), attempt.errors)
+                attempt.coordinator.join(.9)
+                self.assertFalse(attempt.coordinator.is_alive(), "terminal record waited for blocked accounting")
+                result, terminal = self.assert_held_job_record(attempt)
+                self.assertEqual(job.effects, [("query-entered", 13), ("termination-entered", 11),
+                                               ("termination-returned", 11), ("close", 11)])
+                self.assertEqual(job.job_handles, {13})
+                self.assertEqual(job.requests, [(11, 124)])
+                self.assertIs(result["terminatedOwnedTree"], accepted)
+                term = result["termination"]
+                self.assertIs(term["terminationAccepted"], accepted)
+                self.assertIsInstance(term.get("returnedMonotonicNs"), int, "native return was not retained")
+                self.assertLessEqual(term["requestedMonotonicNs"], term["returnedMonotonicNs"])
+                self.assertEqual(term["acceptedMonotonicNs"], term["returnedMonotonicNs"] if accepted else None)
+                self.assert_late_job_release(job, attempt, terminal)
+                self.assertEqual(job.effects[-3:], [("query-returned", 13), ("close", 13), ("last-job-close", 13)])
+
+    def assert_stalled_termination(self, *, watchdog):
+        job = ControlledWindowsJob(stall_termination=True, watchdog=watchdog)
+        attempt = self.run_controlled_job(job, .10 if watchdog else 10)
+        self.assertTrue(job.termination_entered.wait(1), "native termination request was never entered")
+        attempt.coordinator.join(4.35)
+        self.assertFalse(attempt.coordinator.is_alive(), "native termination occupied the coordinator past cleanup budget")
+        (deadline_worker,) = attempt.controllers
+        self.assertIs(job.termination_worker is deadline_worker, watchdog)
+        self.assertIsNot(job.termination_worker, attempt.coordinator)
+        self.assertFalse(job.termination_returned.is_set())
+        self.assertFalse(job.primary_closed.is_set())
+        self.assertTrue(job.reader_closed.wait(1))
+        self.assertEqual(job.job_handles, {11})
+        self.assertEqual(job.requests, [(11, 124)])
+        self.assertIn(("close", 13), job.effects)
+        self.assertNotIn(("last-job-close", 13), job.effects)
+        result, terminal = self.assert_held_job_record(attempt)
+        self.assertFalse(result["terminatedOwnedTree"])
+        self.assertEqual(result["issue"].reason, "conversion_cutoff_unobserved" if watchdog
+                         else "conversion_job_observation_unavailable")
+        term = result["termination"]
+        self.assertGreater(term["requestedMonotonicNs"], 0)
+        self.assertIsNone(term["terminationAccepted"], "a pending call has no observed acceptance or refusal")
+        self.assertEqual(term["origin"], "watchdog" if watchdog else "coordinator")
+        self.assertEqual((term["terminationAccepted"], term["returnedNs"], term["returnedMonotonicNs"],
+                          term["acceptedNs"], term["acceptedMonotonicNs"]), (None, None, None, None, None))
+        if watchdog:
+            self.assertEqual((term["active"], term["total"]), (1, 1))
+            self.assertLessEqual(term["liveObservedMonotonicNs"], term["requestedMonotonicNs"])
+        else:
+            self.assertEqual((term["active"], term["total"], term["liveObservedMonotonicNs"]), (None, None, None))
+        self.assert_late_job_release(job, attempt, terminal)
+        self.assertEqual(job.effects[-3:], [("termination-returned", 11), ("close", 11), ("last-job-close", 11)])
+        self.assertIsNone(term["terminationAccepted"], "late native return rewrote observed evidence")
+
+    def test_coordinator_fallback_returns_held_while_native_termination_is_stalled(self):
+        self.assert_stalled_termination(watchdog=False)
+
+    def test_watchdog_request_returns_held_while_native_termination_is_stalled(self):
+        self.assert_stalled_termination(watchdog=True)
+
 
 class SimulatedWindowsJob(cv.Windows):
     """Portable Win32 boundary double. The driver's creation and cleanup code runs unchanged."""
@@ -642,6 +810,12 @@ class SimulatedWindowsJob(cv.Windows):
             self.log.append(name)
             if name == "CreateJobObjectW":
                 return None if self.prelaunch_refusal == "conversion_job_unavailable" else 11
+            if name == "GetCurrentProcess":
+                return 10
+            if name == "DuplicateHandle":
+                assert args[:3] == (10, 11, 10)
+                args[3]._obj.value = 13
+                return True
             if name == "CreateIoCompletionPort":
                 return 12
             if name == "SetInformationJobObject":
@@ -722,6 +896,77 @@ class SimulatedWindowsJob(cv.Windows):
     def open(self, _access, _inherit, pid):
         assert pid == 24
         return 31
+
+
+class ControlledWindowsJob(SimulatedWindowsJob):
+    """Track native entry, return, and physical job-handle custody independently."""
+
+    def __init__(self, *, stall_query=False, stall_termination=False, accept_termination=True, watchdog=False):
+        super().__init__()
+        self.stall_query = stall_query
+        self.stall_termination = stall_termination
+        self.accept_termination = accept_termination
+        self.watchdog = watchdog
+        self.query_entered = threading.Event()
+        self.release_query = threading.Event()
+        self.termination_entered = threading.Event()
+        self.termination_returned = threading.Event()
+        self.release_termination = threading.Event()
+        self.primary_closed = threading.Event()
+        self.reader_closed = threading.Event()
+        self.termination_worker = None
+        self.effects = []
+        self.requests = []
+        self.job_handles = {11, 13}
+
+    def call(self, name, *_signature):
+        invoke = super().call(name, *_signature)
+        if name == "QueryInformationJobObject":
+            def query(handle, *args):
+                self.effects.append(("query-entered", handle))
+                self.query_entered.set()
+                if self.stall_query:
+                    assert self.release_query.wait(8), "accounting fixture did not release its query"
+                assert handle == 13 and handle in self.job_handles
+                observation = invoke(handle, *args)
+                self.effects.append(("query-returned", handle))
+                return observation
+            return query
+        if name == "GetQueuedCompletionStatus":
+            def completion(*_args):
+                if self.watchdog:
+                    assert self.termination_entered.wait(2), "watchdog never reached native termination"
+                    return True
+                raise cv.Hold("conversion_job_observation_unavailable")
+            return completion
+        if name == "TerminateJobObject":
+            def terminate(handle, code):
+                self.requests.append((handle, code))
+                self.effects.append(("termination-entered", handle))
+                self.termination_worker = threading.current_thread()
+                self.termination_entered.set()
+                if self.stall_termination:
+                    assert self.release_termination.wait(8), "termination fixture did not release its request"
+                assert handle == 11 and handle in self.job_handles
+                accepted = invoke(handle, code) if self.accept_termination else False
+                self.effects.append(("termination-returned", handle))
+                self.termination_returned.set()
+                return accepted
+            return terminate
+        return invoke
+
+    def close(self, handle):
+        super().close(handle)
+        if handle in (11, 13):
+            self.job_handles.remove(handle)
+            self.effects.append(("close", handle))
+            if not self.job_handles:
+                self.effects.append(("last-job-close", handle))
+            (self.primary_closed if handle == 11 else self.reader_closed).set()
+
+    def inspect(self, pid, handle, parent):
+        return super().inspect(pid, handle, parent) | {
+            "binary": {"bytes": 15, "sha256": "c" * 64, "machine": "ARM64", "versions": {}}}
 
 
 class OwnedJobTests(unittest.TestCase):
@@ -859,11 +1104,150 @@ class OwnedJobTests(unittest.TestCase):
         self.assertIsNone(result["deadlineProof"])
 
     def test_owned_tree_freshness_uses_latest_reaped_child_exit(self):
-        result = self.observe_job(SimulatedWindowsJob(owned_child=True))
+        job = SimulatedWindowsJob(owned_child=True)
+        result = self.observe_job(job)
         self.assertIsNone(result["issue"])
         self.assertTrue(result["cleanup"])
         self.assertEqual(result["processExitNs"], {23: 10_100, 24: 10_500})
         self.assertEqual(result["exitNs"], 10_500)
+        self.assertIsNone(result["termination"])
+        self.assertNotIn("TerminateJobObject", job.log)
+
+    def assert_reader_start_interrupted(self, job):
+        with self.assertRaisesRegex(cv.NoConversionLaunch, "^conversion_interrupted$"):
+            job.run_job([Path(sys.executable)], Path.cwd(), .1, lambda row: row, is_writer=False)
+        self.assertEqual(job.log.count("DuplicateHandle"), 1)
+        self.assertEqual(job.log.count(("close", 11)), 1)
+        self.assertEqual(job.log.count(("close", 12)), 1)
+        self.assertNotIn("CreateProcessW", job.log)
+        self.assertNotIn("QueryInformationJobObject", job.log)
+        self.assertNotIn("TerminateJobObject", job.log)
+
+    def test_reader_start_interruption_before_thread_creation_closes_duplicate_from_caller(self):
+        job = SimulatedWindowsJob()
+        with patch.object(cv, "Thread", side_effect=KeyboardInterrupt):
+            self.assert_reader_start_interrupted(job)
+        self.assertEqual(job.log.count(("close", 13)), 1)
+        self.assertLess(job.log.index(("close", 13)), job.log.index(("close", 11)))
+
+    def test_reader_start_interruption_before_ownership_cancels_late_worker_without_double_close(self):
+        job = SimulatedWindowsJob()
+        enter_worker = threading.Event()
+        queue = cv.SimpleQueue()
+        workers = []
+
+        def interrupted_start(target, daemon):
+            def enter():
+                if enter_worker.wait(2):
+                    target()
+
+            def start():
+                worker = threading.Thread(target=enter, daemon=daemon)
+                workers.append(worker)
+                worker.start()
+                raise KeyboardInterrupt
+            return SimpleNamespace(start=start)
+
+        try:
+            with (patch.object(cv, "Thread", interrupted_start),
+                  patch.object(cv, "SimpleQueue", return_value=queue)):
+                self.assert_reader_start_interrupted(job)
+            self.assertEqual(job.log.count(("close", 13)), 1)
+        finally:
+            queue.put(None)
+            enter_worker.set()
+            for worker in workers:
+                worker.join(1)
+                self.assertFalse(worker.is_alive())
+        self.assertEqual(job.log.count(("close", 13)), 1)
+        self.assertNotIn("QueryInformationJobObject", job.log)
+
+    def test_reader_start_interruption_after_ownership_leaves_close_to_worker(self):
+        job = SimulatedWindowsJob()
+        query_queue = cv.SimpleQueue()
+        worker_ready = threading.Event()
+        release_worker = threading.Event()
+        workers = []
+
+        def get():
+            worker_ready.set()
+            self.assertTrue(release_worker.wait(2))
+            return query_queue.get()
+
+        def interrupted_start(target, daemon):
+            def start():
+                worker = threading.Thread(target=target, daemon=daemon)
+                workers.append(worker)
+                worker.start()
+                self.assertTrue(worker_ready.wait(1))
+                raise KeyboardInterrupt
+            return SimpleNamespace(start=start)
+
+        with patch.object(cv, "SimpleQueue", return_value=SimpleNamespace(get=get, put=query_queue.put)):
+            try:
+                with patch.object(cv, "Thread", interrupted_start):
+                    self.assert_reader_start_interrupted(job)
+                self.assertNotIn(("close", 13), job.log)
+            finally:
+                release_worker.set()
+                for worker in workers:
+                    worker.join(.5)
+                    closed_after_handoff = not worker.is_alive()
+                    if not closed_after_handoff:
+                        query_queue.put(None)
+                        worker.join(1)
+                    self.assertTrue(closed_after_handoff, "the owner did not receive a stop after startup interruption")
+        self.assertEqual(job.log.count(("close", 13)), 1)
+        self.assertLess(job.log.index(("close", 11)), job.log.index(("close", 13)))
+
+    def test_stalled_job_accounting_cannot_delay_cleanup_or_prove_timeout(self):
+        class StalledAccountingJob(SimulatedWindowsJob):
+            def __init__(self):
+                super().__init__()
+                self.query_started = threading.Event()
+                self.release_query = threading.Event()
+                self.termination_requested = threading.Event()
+
+            def call(self, name, *_signature):
+                observe = super().call(name, *_signature)
+                if name == "QueryInformationJobObject":
+                    def blocked_query(*args):
+                        self.query_started.set()
+                        self.release_query.wait(2)
+                        return observe(*args)
+                    return blocked_query
+                if name == "TerminateJobObject":
+                    def terminate(*args):
+                        self.termination_requested.set()
+                        return observe(*args)
+                    return terminate
+                return observe
+
+        job = StalledAccountingJob()
+        results, errors = [], []
+
+        def run():
+            try:
+                results.append(job.run_job([Path(sys.executable)], Path.cwd(), .05, lambda row: row, is_writer=False))
+            except BaseException as error:
+                errors.append(error)
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        try:
+            self.assertTrue(job.query_started.wait(1))
+            self.assertTrue(job.termination_requested.wait(.5), "cleanup waited for native accounting")
+            worker.join(.5)
+            self.assertFalse(worker.is_alive(), "handoff waited for native accounting")
+        finally:
+            job.release_query.set()
+            worker.join(2)
+        self.assertEqual(errors, [])
+        result, = results
+        self.assertEqual(job.log.count("TerminateJobObject"), 1)
+        self.assertTrue(result["terminatedOwnedTree"] and result["termination"]["terminationAccepted"])
+        self.assertFalse(result["timeout"] or result["cleanup"])
+        self.assertIsNone(result["deadlineProof"])
 
 
 class StageControlTests(unittest.TestCase):
@@ -3197,10 +3581,221 @@ class ReviewChainTests(unittest.TestCase):
                 root, _, report = self.phase("review", label + "-review", inputs)
                 _, _, attempts, coverage = cv.reopen_scored_subject(root, report, EXPECTATIONS)
                 self.assertEqual((status, scored["outcome"], coverage), (2, "incomplete", []))
-                self.assertEqual(set(attempts), {"short-1"} if boundary == "before-child-write" else {"short-1", "flowing-1"})
-                self.assertEqual(scored["stoppedCase"]["stage"], "fonts" if boundary == "after-child-write" else "tools")
+                self.assertEqual(set(attempts), {"short-1", "flowing-1"})
+                child = attempts["flowing-1"]
+                self.assertEqual(child["lastCompletedStage"], "fonts")
+                self.assertEqual(len(child["pageArtifacts"]), 2)
+                self.assertEqual(scored["stoppedCase"]["stage"], "tools" if boundary == "after-parent-close" else "fonts")
                 self.assertEqual(set(scored["attempts"]), {"short-1", "flowing-1"} if boundary == "after-parent-close"
                                  else {"short-1"})
+                self.assertFalse(report.get("decisions"))
+                if boundary == "before-child-write":
+                    self.assertFalse((score / "flowing-1" / "result.json").exists())
+                    self.assertEqual((child["outcome"], child["controlDetected"]), ("incomplete", False))
+                    page = score / child["pageArtifacts"][0]["image"]["path"]
+                    width, height = child["evaluation"]["pages"][0]["geometry"]["raster"]
+                    pixels = cv.read_png(page.read_bytes(), width, height)
+                    compress = cv.zlib.compress
+                    with patch.object(cv.zlib, "compress", lambda data: compress(data, 1)):
+                        alternate = cv.png(pixels, width, height)
+                    self.assertNotEqual(alternate, page.read_bytes())
+                    self.assertEqual(cv.read_png(alternate, width, height), pixels)
+                    event = score / "flowing-1" / child["journal"][-1]["path"]
+                    for path, content in ((page, None), (page, alternate), (event, None), (event, b"{}")):
+                        with self.subTest(deleted=content is None, leaf=path.suffix), replaced_file(path, content):
+                            with self.assertRaises((cv.Hold, OSError)):
+                                cv.reopen_scored_subject(root, report, EXPECTATIONS)
+
+    def test_terminal_score_publication_reuses_one_close_and_exact_result_across_interruptions(self):
+        record, save = cv.Journal.record, cv.save_json
+
+        def fail_flowing(render, path, profile, output, deadline):
+            result = render(path, profile, output, deadline)
+            if profile.parent.parent.name == "flowing-1":
+                return result | {"issue": cv.Hold("synthetic_conversion_failure", "failed")}
+            return result
+
+        for boundary in ("after-close", "during-result-write", "after-result-write"):
+            with self.subTest(boundary=boundary):
+                label = "terminal-score-" + boundary
+                destination = self.root / label / "result.json"
+                stopped = False
+                published = []
+
+                def stop_at_close(journal, name, data=None, restricted=None):
+                    nonlocal stopped
+                    record(journal, name, data, restricted)
+                    if journal.phase == "score" and name == "score-closed" and boundary == "after-close" and not stopped:
+                        stopped = True
+                        raise KeyboardInterrupt
+
+                def stop_at_result(path, data):
+                    nonlocal stopped
+                    if path == destination and not stopped:
+                        stopped = True
+                        if boundary == "during-result-write":
+                            cv.write_new(path, cv.json_bytes(data)[:31])
+                        else:
+                            save(path, data)
+                            published.append(path.read_bytes())
+                        raise KeyboardInterrupt
+                    return save(path, data)
+
+                with (patch.object(cv.Journal, "record", stop_at_close), patch.object(cv, "save_json", stop_at_result)):
+                    score, status, scored = self.synthetic_live_phase(
+                        "score", label, self.score_inputs, self.session, render_override=fail_flowing)
+                self.assertEqual((status, scored["outcome"], scored["failed"]), (2, "failed", ["flowing-1"]))
+                if published:
+                    self.assertEqual(destination.read_bytes(), published[0])
+                terminal = cv.event_facts(cv.check_journal(score, scored), "score-closed")
+                self.assertEqual(len(terminal), 1)
+                inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+                root, status, report = self.phase("review", label + "-review", inputs)
+                _, _, attempts, coverage = cv.reopen_scored_subject(root, report, EXPECTATIONS)
+                self.assertEqual((status, report["outcome"], coverage), (2, "failed", []))
+                self.assertEqual(attempts["flowing-1"]["reason"], "synthetic_conversion_failure")
+                self.assertTrue(cv.artifact_read(score, attempts["short-1"]["pageArtifacts"][0]["image"]))
+                self.assertFalse(report.get("decisions"))
+
+    def test_stop_after_conversion_observation_preserves_nonzero_exit_with_marker_and_stale_readback_on_hold(self):
+        record = cv.Journal.record
+
+        def stop_after_exit(journal, name, data=None, restricted=None):
+            record(journal, name, data, restricted)
+            if journal.root.name == "conversion-failed" and name == "conversion-observed":
+                self.assertEqual((data["exit"], data["cleanup"]), (19, True))
+                raise KeyboardInterrupt
+
+        # A held marker is scoped to this disposable session directory.
+        with tempfile.TemporaryDirectory(dir=self.root) as session_root:
+            with (patch.object(type(self), "session_state", Path(session_root)),
+                  patch.object(cv.Journal, "record", stop_after_exit)):
+                score, status, scored = self.synthetic_live_phase(
+                    "score", "stop-after-conversion-observed", self.score_inputs, self.session)
+            self.assertTrue(cv.SessionConversion(Path(session_root), self.session).marker.is_file())
+        self.assertEqual((status, scored["outcome"], scored["failed"]), (2, "failed", ["conversion-failed"]))
+        inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+        root, status, report = self.phase("review", "stop-after-conversion-observed-review", inputs)
+        _, _, attempts, coverage = cv.reopen_scored_subject(root, report, EXPECTATIONS)
+        self.assertEqual((status, report["outcome"], coverage), (2, "failed", []))
+        child, events = cv.read_attempt(score, scored["attempts"]["conversion-failed"])
+        self.assertEqual((child["reason"], child["operatorStopped"], child["sessionBlocked"], child["controlDetected"]),
+                         ("conversion_nonzero", True, True, False))
+        self.assertEqual(cv.event_facts(events, "conversion-observed")[0]["exit"], 19)
+        for name in ("conversion-session-release-observed", "stale-output-rechecked"):
+            self.assertFalse(cv.event_facts(events, name))
+        self.assertTrue(cv.artifact_read(score, attempts["short-1"]["pageArtifacts"][0]["image"]))
+        self.assertFalse(report.get("decisions"))
+
+    def test_stopped_source_postflight_reopens_original_staged_docx_by_identity_and_digest(self):
+        record = cv.Journal.record
+
+        def stop_before_source_rechecked(journal, name, data=None, restricted=None):
+            if journal.root.name == "flowing-1" and name == "source-rechecked":
+                raise KeyboardInterrupt
+            return record(journal, name, data, restricted)
+
+        with patch.object(cv.Journal, "record", stop_before_source_rechecked):
+            score, status, scored = self.synthetic_live_phase(
+                "score", "stop-before-source-rechecked", self.score_inputs, self.session)
+        self.assertEqual((status, scored["outcome"]), (2, "incomplete"))
+        inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+        root, status, report = self.phase("review", "stopped-source-with-intact-input", inputs)
+        _, _, attempts, coverage = cv.reopen_scored_subject(root, report, EXPECTATIONS)
+        child, events = cv.read_attempt(score, scored["attempts"]["flowing-1"])
+        self.assertEqual((status, coverage, child["lastCompletedStage"]), (2, [], "fresh_pdf"))
+        self.assertFalse(cv.event_facts(events, "source-rechecked"))
+        self.assertTrue(cv.event_facts(events, "pdf-parse-decoder-observed"))
+        self.assertNotIn("pageArtifacts", attempts["flowing-1"])
+        self.assertFalse(report.get("decisions"))
+        attempt_root = score / "flowing-1"
+        retained = attempt_root / "restricted" / "before" / cv.FILENAME
+        staged = attempt_root / "restricted" / "staged" / cv.FILENAME
+        original = cv.snapshot(retained, 512 * 1024)
+        staged_input = cv.snapshot(staged, 512 * 1024)
+        prior_entry = scored["attempts"]["short-1"]
+        prior = cv.artifact_read(score, prior_entry)
+        self.assertEqual(staged_input.public, original.public)
+        self.assertNotEqual(staged_input.facts["identity"], original.facts["identity"])
+        for change, content in (("missing", None), ("changed", b"changed synthetic DOCX"),
+                                ("same-bytes-new-file", original.data)):
+            with self.subTest(change=change), replaced_file(staged, content):
+                with self.assertRaises((cv.Hold, OSError)):
+                    cv.reopen_scored_subject(root, report, EXPECTATIONS)
+                other, status, refused = self.phase("review", f"stopped-source-{change}", inputs)
+                self.assertEqual(status, 2)
+                self.assertTrue(cv.event_facts(cv.check_journal(other, refused), "review-subject-unverified"))
+                self.assertFalse(refused.get("decisions"))
+                self.assertEqual(cv.snapshot(retained, 512 * 1024).facts, original.facts)
+                self.assertEqual(cv.artifact_read(score, prior_entry), prior)
+                self.assertEqual(cv.read_attempt(score, scored["attempts"]["flowing-1"]), (child, events))
+        cv.verify_opened_file(staged, staged_input.facts, 512 * 1024)
+        self.assertEqual(cv.reopen_scored_subject(root, report, EXPECTATIONS)[2], attempts)
+
+    def test_stopped_writer_lifecycle_is_verified_before_pdf_snapshot(self):
+        record = cv.Journal.record
+        for altered in (False, True):
+            with self.subTest(altered=altered):
+                def stop_after_writer(journal, name, data=None, restricted=None):
+                    if journal.root.name == "flowing-1":
+                        if altered and name == "conversion-observed":
+                            invocation = restricted["invocation"] | {"commandLine": "synthetic substituted invocation"}
+                            restricted = restricted | {"invocation": invocation}
+                        if name == "began" and data["stage"] == "fresh_pdf":
+                            raise KeyboardInterrupt
+                    return record(journal, name, data, restricted)
+
+                label = "stop-before-pdf-snapshot-" + ("altered" if altered else "exact")
+                with patch.object(cv.Journal, "record", stop_after_writer):
+                    score, status, scored = self.synthetic_live_phase("score", label, self.score_inputs, self.session)
+                self.assertEqual((status, scored["outcome"]), (2, "incomplete"))
+                inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+                root, status, report = self.phase("review", label + "-review", inputs)
+                self.assertEqual(status, 2)
+                if altered:
+                    with self.assertRaisesRegex(cv.Hold, "^writer_invocation_changed$"):
+                        cv.reopen_scored_subject(root, report, EXPECTATIONS)
+                else:
+                    _, _, attempts, coverage = cv.reopen_scored_subject(root, report, EXPECTATIONS)
+                    self.assertEqual((attempts["flowing-1"]["lastCompletedStage"], coverage), ("conversion", []))
+                    self.assertNotIn("pdf", attempts["flowing-1"])
+                self.assertFalse(report.get("decisions"))
+
+    def test_stopped_first_parse_distinguishes_decoder_entry_from_attributed_pdfium_failure(self):
+        record, stage = cv.Journal.record, cv.stage_output
+        for boundary in ("before-decoder", "observed-failure", "failure-missing-decoder"):
+            with self.subTest(boundary=boundary):
+                def stop_or_omit_decoder(journal, name, data=None, restricted=None):
+                    if journal.root.name == "flowing-1" and boundary == "failure-missing-decoder":
+                        if name == "pdf-parse-decoder-observed":
+                            return
+                    record(journal, name, data, restricted)
+                    if (journal.root.name == "flowing-1" and boundary == "before-decoder" and
+                            name == "pdf-snapshot-opened"):
+                        raise KeyboardInterrupt
+
+                def fail_pdfium(journal, case, *args, **kwargs):
+                    if journal.root.name == "flowing-1":
+                        kwargs["parse"] = cv.Pdfium(SimpleNamespace(FPDF_LoadMemDocument64=lambda *_: None)).validate
+                    return stage(journal, case, *args, **kwargs)
+
+                label = "first-pdfium-parse-" + boundary
+                with (patch.object(cv.Journal, "record", stop_or_omit_decoder),
+                      patch.object(cv, "stage_output", fail_pdfium)):
+                    score, status, scored = self.synthetic_live_phase("score", label, self.score_inputs, self.session)
+                outcome = "incomplete" if boundary == "before-decoder" else "failed"
+                self.assertEqual((status, scored["outcome"]), (2, outcome))
+                inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+                root, status, report = self.phase("review", label + "-review", inputs)
+                self.assertEqual((status, report["outcome"]), (2, outcome))
+                if boundary == "failure-missing-decoder":
+                    with self.assertRaises(cv.Hold):
+                        cv.reopen_scored_subject(root, report, EXPECTATIONS)
+                else:
+                    _, _, attempts, coverage = cv.reopen_scored_subject(root, report, EXPECTATIONS)
+                    self.assertEqual((attempts["flowing-1"]["lastCompletedStage"], coverage), ("conversion", []))
+                    self.assertNotIn("pageArtifacts", attempts["flowing-1"])
+                self.assertFalse(report.get("decisions"))
 
     def test_interrupted_stale_readback_reopens_failure_and_prior_pages_without_control_credit(self):
         label = "stop-during-stale-readback"
