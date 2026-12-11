@@ -225,6 +225,28 @@ impl ProfileFactStore {
         result
     }
 
+    /// Draft eligibility reads an initialized facts snapshot without running recovery.
+    pub(crate) fn with_existing_facts<T, E>(
+        &self,
+        action: impl FnOnce(&[ProfileFact]) -> Result<T, E>,
+        map_error: impl Fn(ProfileError) -> E,
+    ) -> Result<T, E> {
+        use crate::career_document_db::{check_read_snapshot, open_initialized_read};
+        let leaf = "career-profile.sqlite3";
+        let (mut db, witness) =
+            open_initialized_read(&self.directory, leaf).map_err(|_| map_error(unavailable()))?;
+        let tx = db.transaction().map_err(|_| map_error(unavailable()))?;
+        validate_schema(&tx).map_err(&map_error)?;
+        let facts: Vec<_> = read_snapshot(&tx)
+            .map_err(&map_error)?
+            .facts
+            .into_values()
+            .collect();
+        check_read_snapshot(&witness, &self.directory, leaf)
+            .map_err(|_| map_error(unavailable()))?;
+        action(&facts)
+    }
+
     pub fn list(&self) -> Result<Vec<ProfileFact>, ProfileError> {
         let mut facts: Vec<_> = self.snapshot()?.facts.into_values().collect();
         facts.sort_by(|a, b| {

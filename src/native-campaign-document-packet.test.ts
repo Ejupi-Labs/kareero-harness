@@ -47,6 +47,7 @@ describe('native campaign packet adapter', () => {
       if (command === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
       if (command === 'list_profile_facts') return { facts: [] };
       if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (command === 'read_campaign_cv_draft') return null;
       throw new Error('unexpected command');
     });
     const root = document.createElement('main'); document.body.append(root);
@@ -68,6 +69,7 @@ describe('native campaign packet adapter', () => {
       if (command === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
       if (command === 'list_profile_facts') return { facts: [fact] };
       if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (command === 'read_campaign_cv_draft') return null;
       if (command === 'review_campaign_material') { const input = args.input as { operationId: string }; operation = { operationId: input.operationId, reviewDigest: '1'.repeat(64) }; return { operation, contentDigest: created.contentDigest, state: 'reviewed', document: null, draft: { request: input, facts: [fact], paragraphs: [{ text: 'Synthetic opportunity', provenance: { kind: 'opportunity' } }, { text: fact.contribution, provenance: { kind: 'fact', id: fact.id, revision: fact.revision } }], eligibility: review.binding.eligibility, source: review.binding.source } }; }
       if (command === 'save_campaign_material') { expect(args.input).toEqual({ operation }); hasCreated = true; return { operation, document: created }; }
       if (command === 'review_campaign_document_packet') return { ...review, binding: { ...review.binding, members: (args.input as { members: unknown }).members } };

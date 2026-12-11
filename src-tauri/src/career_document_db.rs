@@ -52,6 +52,48 @@ pub(crate) fn check_binding(
     }
     witness.recheck().map_err(|_| VacancyError::store())
 }
+
+/// Open an already initialized rollback-mode database without recovery or creation.
+pub(crate) fn open_initialized_read(
+    root: &Path,
+    leaf: &str,
+) -> Result<(Connection, StoreFile), VacancyError> {
+    let witness = StoreFile::bind(root, leaf, true).map_err(|_| VacancyError::store())?;
+    check_read_snapshot(&witness, root, leaf)?;
+    #[cfg(not(unix))]
+    witness
+        .rollback_header(false)
+        .map_err(|_| VacancyError::store())?;
+    let db = Connection::open_with_flags(
+        root.join(leaf),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    #[cfg(unix)]
+    witness
+        .rollback_header(&db, false)
+        .map_err(|_| VacancyError::store())?;
+    db.busy_timeout(std::time::Duration::from_millis(500))?;
+    db.execute_batch("PRAGMA query_only=ON;PRAGMA trusted_schema=OFF;")?;
+    let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("delete") {
+        return Err(VacancyError::store());
+    }
+    check_read_snapshot(&witness, root, leaf)?;
+    Ok((db, witness))
+}
+
+pub(crate) fn check_read_snapshot(
+    witness: &StoreFile,
+    root: &Path,
+    leaf: &str,
+) -> Result<(), VacancyError> {
+    if !matches!(fs::symlink_metadata(root.join(format!("{leaf}-journal"))),
+        Err(error) if error.kind() == ErrorKind::NotFound)
+    {
+        return Err(VacancyError::store());
+    }
+    check_binding(witness, root, leaf)
+}
 pub(crate) fn open(
     root: &Path,
     leaf: &'static str,

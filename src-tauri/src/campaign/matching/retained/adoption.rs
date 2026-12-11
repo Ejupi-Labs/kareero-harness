@@ -65,6 +65,44 @@ struct SavedAdoption {
     selection: Selection,
 }
 
+struct Certification {
+    evaluation_review_id: Uuid,
+    binding: AssessmentBinding,
+    matching: MatchingPlan,
+    expires_at: i64,
+    at: i64,
+}
+
+impl Certification {
+    fn evaluate(
+        &self,
+        assessment: &Receipt,
+        observation: &OfficialObservation,
+        facts: &[ProfileFact],
+        changed: Error,
+    ) -> Result<(Evidence, Eligibility)> {
+        let eligibility = assessment
+            .assessment
+            .eligible(
+                &self.binding,
+                self.expires_at,
+                self.at,
+                &self.matching,
+                observation,
+                facts,
+            )
+            .ok_or(changed)?;
+        let evidence = Evidence {
+            evaluation_review_id: self.evaluation_review_id,
+            assessment_digest: digest(&assessment.assessment)?,
+            binding: self.binding.clone(),
+            observation: eligibility.observation_revision.clone(),
+            selected_facts: eligibility.selected_facts.clone(),
+        };
+        Ok((evidence, eligibility))
+    }
+}
+
 fn certify(
     root: &Path,
     tx: &Transaction<'_>,
@@ -72,13 +110,31 @@ fn certify(
     assessment: &Receipt,
     at: i64,
 ) -> Result<(Evidence, Eligibility, OfficialObservation)> {
+    let (certification, observation) =
+        certification_inputs(root, tx, scope, assessment, at, Error::ReviewUnavailable)?;
+    let (evidence, eligibility) = certification.evaluate(
+        assessment,
+        &observation,
+        &selected_snapshot(root)?,
+        Error::ReviewUnavailable,
+    )?;
+    Ok((evidence, eligibility, observation))
+}
+
+fn certification_inputs(
+    root: &Path,
+    tx: &Transaction<'_>,
+    scope: &AdoptionScope,
+    assessment: &Receipt,
+    at: i64,
+    changed: Error,
+) -> Result<(Certification, OfficialObservation)> {
     let evaluation_review_id = assessment
         .assessment_only_review_id
         .ok_or(Error::ReviewUnavailable)?;
     let evaluation = read_review(tx, evaluation_review_id)?;
     let evaluated = &evaluation.assessment_only;
-    if scope.expires_at <= at
-        || scope.goal_id != evaluated.goal_id
+    if scope.goal_id != evaluated.goal_id
         || scope.campaign_id != evaluated.campaign_id
         || scope.assessment_id != assessment.assessment.assessment_id
         || assessment.semantic_state.is_some()
@@ -86,30 +142,21 @@ fn certify(
     {
         return Err(Error::ReviewUnavailable);
     }
+    if scope.expires_at <= at {
+        return Err(changed);
+    }
     let observation = evaluated.observation(root, tx)?;
     if ObservationVersion::from(&observation) != evaluation.observation {
-        return Err(Error::ReviewUnavailable);
+        return Err(changed);
     }
-    let binding = evaluated.binding();
-    let eligibility = assessment
-        .assessment
-        .eligible(
-            &binding,
-            scope.expires_at,
-            at,
-            &evaluated.matching,
-            &observation,
-            &selected_snapshot(root)?,
-        )
-        .ok_or(Error::ReviewUnavailable)?;
-    let evidence = Evidence {
+    let certification = Certification {
         evaluation_review_id,
-        assessment_digest: digest(&assessment.assessment)?,
-        binding,
-        observation: eligibility.observation_revision.clone(),
-        selected_facts: eligibility.selected_facts.clone(),
+        binding: evaluated.binding(),
+        matching: evaluated.matching.clone(),
+        expires_at: scope.expires_at,
+        at,
     };
-    Ok((evidence, eligibility, observation))
+    Ok((certification, observation))
 }
 
 /// Check whether the existing assessment can be presented for a separate adoption review.
@@ -263,36 +310,7 @@ pub(in crate::campaign::matching) fn approved(
     assessment: &Receipt,
     at: i64,
 ) -> Result<(AdoptedVacancy, OfficialObservation)> {
-    let decision = &assessment.assessment;
-    let raw: Option<(String, String)> = tx
-        .query_row(
-            "SELECT id,receipt FROM requests WHERE json_extract(receipt,'$.kind')=?1
-             AND json_extract(receipt,'$.adoptAssessmentOnly.goalId')=?2
-             AND json_extract(receipt,'$.adoptAssessmentOnly.campaignId')=?3
-             AND json_extract(receipt,'$.adoptAssessmentOnly.assessmentId')=?4
-             ORDER BY rowid DESC LIMIT 1",
-            params![
-                ADOPTION_KIND,
-                decision.binding.goal_id.to_string(),
-                decision.binding.campaign_id.to_string(),
-                decision.assessment_id.to_string()
-            ],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(database_error)?;
-    let (id, raw) = raw.ok_or(Error::ReviewUnavailable)?;
-    let saved: SavedAdoption = stored(&raw)?;
-    let reviewed = read_adoption_review(tx, saved.review_id)?;
-    if saved.version != 1
-        || saved.status != "adopted"
-        || saved.adoption_id.to_string() != id
-        || saved.review_digest != reviewed.review_digest
-        || saved.selection.vacancy_id != saved.vacancy_id
-        || saved.selection.goal_id != decision.binding.goal_id.to_string()
-    {
-        return Err(Error::ReviewUnavailable);
-    }
+    let (saved, reviewed, _) = retained_adoption(tx, assessment)?;
     let (evidence, eligibility, observation) =
         certify(root, tx, &reviewed.adopt_assessment_only, assessment, at)?;
     if evidence != reviewed.evidence {
@@ -331,4 +349,78 @@ pub(in crate::campaign::matching) fn approved(
         },
         observation,
     ))
+}
+
+fn retained_adoption(
+    tx: &Transaction<'_>,
+    assessment: &Receipt,
+) -> Result<(SavedAdoption, AdoptionReview, String)> {
+    let decision = &assessment.assessment;
+    let raw: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT id,receipt,digest FROM requests WHERE json_extract(receipt,'$.kind')=?1
+             AND json_extract(receipt,'$.adoptAssessmentOnly.goalId')=?2
+             AND json_extract(receipt,'$.adoptAssessmentOnly.campaignId')=?3
+             AND json_extract(receipt,'$.adoptAssessmentOnly.assessmentId')=?4
+             ORDER BY rowid DESC LIMIT 1",
+            params![
+                ADOPTION_KIND,
+                decision.binding.goal_id.to_string(),
+                decision.binding.campaign_id.to_string(),
+                decision.assessment_id.to_string()
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(database_error)?;
+    let (id, raw, hash) = raw.ok_or(Error::ReviewUnavailable)?;
+    let saved: SavedAdoption = stored(&raw)?;
+    let reviewed = read_adoption_review(tx, saved.review_id)?;
+    if saved.version != 1
+        || saved.status != "adopted"
+        || saved.adoption_id.to_string() != id
+        || saved.review_digest != reviewed.review_digest
+        || saved.selection.vacancy_id != saved.vacancy_id
+        || saved.selection.goal_id != decision.binding.goal_id.to_string()
+    {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok((saved, reviewed, hash))
+}
+
+pub(in crate::campaign::matching) fn draft_evidence(
+    root: &Path,
+    tx: &Transaction<'_>,
+    assessment: Receipt,
+    at: i64,
+) -> Result<DraftEvidence> {
+    let (saved, reviewed, hash) = retained_adoption(tx, &assessment)?;
+    let approval = Approval {
+        goal_id: assessment.assessment.binding.goal_id,
+        review_id: saved.review_id,
+        review_digest: saved.review_digest,
+    };
+    if hash != digest(&("authorize_retained_vacancy_adoption", &approval))? {
+        return Err(Error::StoreUnavailable);
+    }
+    let (certification, observation) = certification_inputs(
+        root,
+        tx,
+        &reviewed.adopt_assessment_only,
+        &assessment,
+        at,
+        Error::StaleRevision,
+    )?;
+    Ok(DraftEvidence {
+        observation,
+        adopted_selection: Some(saved.selection),
+        certify: Box::new(move |source, facts| {
+            let (evidence, eligibility) =
+                certification.evaluate(&assessment, source, facts, Error::StaleRevision)?;
+            if evidence != reviewed.evidence {
+                return Err(Error::StaleRevision);
+            }
+            Ok(eligibility)
+        }),
+    })
 }

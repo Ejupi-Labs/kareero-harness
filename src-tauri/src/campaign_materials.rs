@@ -20,6 +20,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) mod draft_order;
+
 const FILE: &str = "campaign-reviewed-materials.sqlite3";
 const APP: i64 = 0x4b434d54;
 const SCHEMA: &str = "CREATE TABLE material_reviews(operation TEXT PRIMARY KEY NOT NULL,goal TEXT NOT NULL,review_digest TEXT NOT NULL,draft_digest TEXT NOT NULL,token TEXT NOT NULL,record TEXT NOT NULL,docx BLOB NOT NULL,content_digest TEXT NOT NULL,save_attempted INTEGER NOT NULL CHECK(save_attempted IN (0,1))) STRICT";
@@ -232,6 +234,7 @@ pub(crate) fn narrative_page(
 #[derive(Default)]
 pub(crate) struct Reviews {
     presented: Mutex<VecDeque<(PathBuf, Operation)>>,
+    draft_presented: Mutex<VecDeque<(PathBuf, draft_order::ExportInput)>>,
 }
 
 fn text(value: &str, max: usize) -> bool {
@@ -282,6 +285,24 @@ fn materialize_with_facts(
     observation: &crate::vacancy_assessment::official_observation::OfficialObservation,
     all: &[ProfileFact],
 ) -> Result<Draft, Error> {
+    materialize_from_source(
+        root,
+        request,
+        eligibility,
+        all,
+        Error::ReviewUnavailable,
+        || selection_source(root, eligibility, observation, &request.selection),
+    )
+}
+
+fn materialize_from_source(
+    root: &Path,
+    request: &Request,
+    eligibility: &crate::vacancy_assessment::matching::Eligibility,
+    all: &[ProfileFact],
+    changed: Error,
+    source: impl FnOnce() -> Result<crate::vacancy_assessment::EvidenceSource, Error>,
+) -> Result<Draft, Error> {
     if !valid_language(&request.language)
         || request.facts.len() > 32
         || (request.facts.is_empty() && request.narrative.is_none())
@@ -294,9 +315,9 @@ fn materialize_with_facts(
         all.iter()
             .any(|fact| fact.id == selected.id && fact.revision == selected.revision)
     }) {
-        return Err(Error::ReviewUnavailable);
+        return Err(changed);
     }
-    let source = selection_source(root, eligibility, observation, &request.selection)?;
+    let source = source()?;
     if !text(&source.listing_title, 2000) {
         return Err(Error::ReviewUnavailable);
     }
@@ -312,10 +333,16 @@ fn materialize_with_facts(
         }
         let original = DocumentStore::new(root)
             .read_narrative_source(&narrative.file_version_id, &narrative.content_digest)
-            .map_err(|_| Error::ReviewUnavailable)?;
+            .map_err(|error| {
+                if changed == Error::StaleRevision && error.code != "document_conflict" {
+                    Error::StoreUnavailable
+                } else {
+                    changed
+                }
+            })?;
         let normalized = original.replace("\r\n", "\n").replace('\r', "\n");
         if !normalized.contains(&narrative.excerpt) {
-            return Err(Error::ReviewUnavailable);
+            return Err(changed);
         }
         for line in narrative
             .excerpt
@@ -339,9 +366,9 @@ fn materialize_with_facts(
             .iter()
             .find(|f| f.id == choice.id && f.revision == choice.revision)
             .cloned()
-            .ok_or(Error::ReviewUnavailable)?;
+            .ok_or(changed)?;
         if choice.wording != fact.contribution {
-            return Err(Error::ReviewUnavailable);
+            return Err(changed);
         }
         for line in choice
             .wording
@@ -413,7 +440,7 @@ fn store(root: &Path, write: bool) -> Result<Option<BoundDatabase>, Error> {
             TransactionBehavior::Deferred
         })
         .map_err(|_| Error::StoreUnavailable)?;
-    let (app, version, count): (i64, i64, i64) = tx.query_row("SELECT application_id,user_version,(SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL) FROM pragma_application_id,pragma_user_version", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_| Error::StoreUnavailable)?;
+    let (app, version, count) = schema_version(&tx)?;
     if write && (app, version, count) == (0, 0, 0) {
         tx.execute(SCHEMA, [])
             .map_err(|_| Error::StoreUnavailable)?;
@@ -421,24 +448,23 @@ fn store(root: &Path, write: bool) -> Result<Option<BoundDatabase>, Error> {
             .map_err(|_| Error::StoreUnavailable)?;
         tx.pragma_update(None, "user_version", 1)
             .map_err(|_| Error::StoreUnavailable)?;
-    } else {
-        let schema: Option<String> = tx
-            .query_row(
-                "SELECT sql FROM sqlite_schema WHERE name='material_reviews'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| Error::StoreUnavailable)?;
-        if (app, version, count) != (APP, 1, 1) || schema.as_deref() != Some(SCHEMA) {
-            return Err(Error::StoreUnavailable);
-        }
+    } else if app != APP || !draft_order::matches_schema(&tx, version, count)? {
+        return Err(Error::StoreUnavailable);
     }
     career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
         .map_err(|_| Error::StoreUnavailable)?;
     tx.commit().map_err(|_| Error::StoreUnavailable)?;
     bound.recheck().map_err(|_| Error::StoreUnavailable)?;
     Ok(Some(bound))
+}
+
+fn schema_version(db: &rusqlite::Connection) -> Result<(i64, i64, i64), Error> {
+    db.query_row(
+        "SELECT application_id,user_version,(SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL) FROM pragma_application_id,pragma_user_version",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .map_err(|_| Error::StoreUnavailable)
 }
 
 struct Stored {
@@ -566,6 +592,16 @@ fn history_view(root: &Path, operation: Operation, stored: Stored) -> Review {
 }
 
 fn lookup(root: &Path, operation: &Operation) -> Result<Option<Stored>, Error> {
+    validate_operation(operation)?;
+    let Some(bound) = store(root, false)? else {
+        return Ok(None);
+    };
+    let result = lookup_in(&bound.db, operation)?;
+    bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+    Ok(result)
+}
+
+fn validate_operation(operation: &Operation) -> Result<(), Error> {
     if !valid_id(operation.operation_id)
         || operation.review_digest.len() != 64
         || !operation
@@ -575,11 +611,12 @@ fn lookup(root: &Path, operation: &Operation) -> Result<Option<Stored>, Error> {
     {
         return Err(Error::ReviewUnavailable);
     }
-    let Some(bound) = store(root, false)? else {
-        return Ok(None);
-    };
-    let row: Option<(String,String,String,Vec<u8>,String,i64)> = bound.db.query_row("SELECT goal,token,record,docx,content_digest,save_attempted FROM material_reviews WHERE operation=? AND review_digest=? AND length(CAST(goal AS BLOB))=36 AND length(CAST(token AS BLOB))=36 AND length(CAST(content_digest AS BLOB))=64 AND length(CAST(draft_digest AS BLOB))=64 AND length(CAST(record AS BLOB))<=? AND length(docx)<=?", params![operation.operation_id.to_string(),operation.review_digest,RECORD_LIMIT as u32,DOCX_LIMIT as u32], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_| Error::StoreUnavailable)?;
-    bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+    Ok(())
+}
+
+fn lookup_in(db: &rusqlite::Connection, operation: &Operation) -> Result<Option<Stored>, Error> {
+    validate_operation(operation)?;
+    let row: Option<(String,String,String,Vec<u8>,String,i64)> = db.query_row("SELECT goal,token,record,docx,content_digest,save_attempted FROM material_reviews WHERE operation=? AND review_digest=? AND length(CAST(goal AS BLOB))=36 AND length(CAST(token AS BLOB))=36 AND length(CAST(content_digest AS BLOB))=64 AND length(CAST(draft_digest AS BLOB))=64 AND length(CAST(record AS BLOB))<=? AND length(docx)<=?", params![operation.operation_id.to_string(),operation.review_digest,RECORD_LIMIT as u32,DOCX_LIMIT as u32], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_| Error::StoreUnavailable)?;
     let Some((goal, token, record, bytes, expected_digest, save_attempted)) = row else {
         return Ok(None);
     };
@@ -895,40 +932,49 @@ impl Reviews {
         {
             return Err(Error::ReviewUnavailable);
         }
-        let request = &stored.draft.request;
+        let request = stored.draft.request.clone();
         with_scope(
             root,
             request.scope()?,
             request.assessment_id,
             |eligibility, observation| {
                 ProfileFactStore::new(root).with_stable_facts(|facts| {
-                if materialize_with_facts(root, request, eligibility, observation, facts)? != stored.draft {
+                if materialize_with_facts(root, &request, eligibility, observation, facts)? != stored.draft {
                     return Err(Error::ReviewUnavailable);
                 }
                 let mut marker = store(root, true)?.ok_or(Error::StoreUnavailable)?;
                 let tx = marker.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| Error::StoreUnavailable)?;
+                draft_order::require_legacy_file_claim(&tx, operation)?;
                 let changed = tx.execute("UPDATE material_reviews SET save_attempted=1 WHERE operation=? AND review_digest=? AND save_attempted=0", params![operation.operation_id.to_string(), operation.review_digest]).map_err(|_| Error::StoreUnavailable)?;
                 if changed != 1 { return Err(Error::ReviewUnavailable); }
                 career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf).map_err(|_| Error::StoreUnavailable)?;
                 tx.commit().map_err(|_| Error::StoreUnavailable)?;
-                marker.recheck().map_err(|_| Error::StoreUnavailable)?;
+                career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf).map_err(|_| Error::StoreUnavailable)?;
                 drop(marker);
-                let inspected = career_documents::inspect(filename(&request.kind), stored.bytes)
-                    .and_then(|v| v.bind_inspection(&stored.token, &stored.digest))
-                    .map_err(|_| Error::StoreUnavailable)?;
-                DocumentStore::new(root)
-                    .import_generated(
-                        &inspected,
-                        &stored.token,
-                        &stored.digest,
-                        &operation.operation_id.to_string(),
-                        &operation.review_digest,
-                    )
-                    .map_err(|_| Error::StoreUnavailable)
+                import_frozen(root, operation, stored)
             }, |_| Error::StoreUnavailable)
             },
         )
     }
+}
+
+fn import_frozen(
+    root: &Path,
+    operation: &Operation,
+    stored: Stored,
+) -> Result<StoredDocument, Error> {
+    let inspected = career_documents::inspect(filename(&stored.draft.request.kind), stored.bytes)
+        .and_then(|v| v.bind_inspection(&stored.token, &stored.digest))
+        .map_err(|_| Error::StoreUnavailable)?;
+    DocumentStore::new(root)
+        .import_generated(
+            &inspected,
+            &stored.token,
+            &stored.digest,
+            &operation.operation_id.to_string(),
+            &operation.review_digest,
+        )
+        .map_err(|_| Error::StoreUnavailable)
 }
 
 #[cfg(test)]

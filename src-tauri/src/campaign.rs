@@ -21,6 +21,7 @@ mod advance;
 mod verify;
 pub(crate) mod worker;
 
+use crate::vacancy_assessment;
 use provider_connections::{
     config::{CatalogState, ProviderStore},
     discovery::{
@@ -64,6 +65,8 @@ pub enum Error {
     ConnectionUnavailable,
     StaleRevision,
     RequestConflict,
+    StaleEvidence,
+    StaleParent,
     ReviewUnavailable,
     PostingUnavailable,
     PacketUnavailable,
@@ -618,6 +621,11 @@ fn open(root: &Path, create: bool) -> Result<Option<Connection>> {
     connection
         .execute_batch("PRAGMA foreign_keys=ON;PRAGMA synchronous=EXTRA;PRAGMA trusted_schema=OFF;")
         .map_err(database_error)?;
+    validate_campaign_store(&connection)?;
+    Ok(Some(connection))
+}
+
+fn validate_campaign_store(connection: &Connection) -> Result<()> {
     let (application_id, version, mode): (i64, i64, String) = connection.query_row(
         "SELECT application_id,user_version,journal_mode FROM pragma_application_id,pragma_user_version,pragma_journal_mode",
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -643,9 +651,9 @@ fn open(root: &Path, create: bool) -> Result<Option<Connection>> {
         || mode != "delete"
         || actual != expected
     {
-        return Err(unavailable);
+        return Err(Error::StoreUnavailable);
     }
-    Ok(Some(connection))
+    Ok(())
 }
 
 fn ids(version: u8, ids: &[Uuid]) -> Result<()> {
@@ -1675,6 +1683,40 @@ pub(crate) fn with_eligible_panta<T>(
     use_eligibility(&eligibility, &observation)
 }
 
+type CertifyDraft = dyn FnOnce(
+    &vacancy_assessment::official_observation::OfficialObservation,
+    &[crate::profile_facts::ProfileFact],
+) -> Result<vacancy_assessment::matching::Eligibility>;
+
+pub(crate) struct DraftEvidence {
+    pub observation: vacancy_assessment::official_observation::OfficialObservation,
+    pub adopted_selection: Option<vacancy_assessment::Selection>,
+    pub certify: Box<CertifyDraft>,
+}
+
+pub(crate) fn with_draft_evidence<T>(
+    root: &Path,
+    scope: crate::campaign_document_packet::Scope,
+    assessment_id: Uuid,
+    action: impl FnOnce(DraftEvidence) -> Result<T>,
+) -> Result<T> {
+    use crate::career_document_db::{check_read_snapshot, open_initialized_read};
+    let (mut db, witness) =
+        open_initialized_read(root, FILE).map_err(|_| Error::StoreUnavailable)?;
+    let tx = db.transaction().map_err(database_error)?;
+    validate_campaign_store(&tx)?;
+    let evidence = match scope {
+        crate::campaign_document_packet::Scope::Campaign(id) => {
+            matching::draft_evidence(root, &tx, id, assessment_id, now())?
+        }
+        crate::campaign_document_packet::Scope::Panta { goal, context } => {
+            panta_assessment::draft_evidence(root, &tx, goal, context, assessment_id, now())?
+        }
+    };
+    check_read_snapshot(&witness, root, FILE).map_err(|_| Error::StoreUnavailable)?;
+    action(evidence)
+}
+
 /// Hold campaign revisions stable while the application store commits its
 /// durable claim. The callback completes locally before returning an envelope.
 pub(crate) fn with_application_claim<T>(root: &Path, commit: impl FnOnce() -> T) -> Result<T> {
@@ -1829,5 +1871,7 @@ where
     }
 }
 
+#[cfg(test)]
+pub(crate) mod draft_order_fixture;
 #[cfg(test)]
 mod tests;

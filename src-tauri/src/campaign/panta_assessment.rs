@@ -349,20 +349,36 @@ fn eligible(
     crate::vacancy_assessment::matching::Eligibility,
     crate::vacancy_assessment::official_observation::OfficialObservation,
 )> {
-    let review = read_review(tx, assessment.review_id)?;
-    let (_, binding, plan, source) = evidence(root, tx, &review.input, at)?;
-    if binding != review.binding
-        || plan != review.matching
-        || ObservationVersion::from(&source) != review.observation
-    {
-        return Err(Error::ReviewUnavailable);
-    }
+    let (binding, plan, source) =
+        eligibility_inputs(root, tx, assessment, at, Error::ReviewUnavailable)?;
     let facts = matching::selected_snapshot(root)?;
     let eligible = assessment
         .assessment
         .eligible_local(&binding, expires_at, at, &plan, &source, &facts)
         .ok_or(Error::ReviewUnavailable)?;
     Ok((eligible, source))
+}
+
+fn eligibility_inputs(
+    root: &Path,
+    tx: &Transaction<'_>,
+    assessment: &AssessmentReceipt,
+    at: i64,
+    changed: Error,
+) -> Result<(
+    LocalAssessmentBinding,
+    MatchingPlan,
+    vacancy_assessment::official_observation::OfficialObservation,
+)> {
+    let review = read_review(tx, assessment.review_id)?;
+    let (_, binding, plan, source) = evidence(root, tx, &review.input, at)?;
+    if binding != review.binding
+        || plan != review.matching
+        || ObservationVersion::from(&source) != review.observation
+    {
+        return Err(changed);
+    }
+    Ok((binding, plan, source))
 }
 
 fn adoption_digest(
@@ -553,6 +569,43 @@ pub(super) fn eligible_source(
     crate::vacancy_assessment::official_observation::OfficialObservation,
     crate::vacancy_assessment::Selection,
 )> {
+    let (assessment, expires_at, selection) = retained_adoption(tx, goal, context, assessment_id)?;
+    if !expires(expires_at, at) {
+        return Err(Error::ReviewUnavailable);
+    }
+    let (eligibility, source) = eligible(root, tx, &assessment, expires_at, at)?;
+    let choices = crate::assessment_store::choices(
+        root,
+        crate::vacancies::GetInput {
+            goal_id: goal.to_string(),
+            vacancy_id: selection.vacancy_id.clone(),
+        },
+    )
+    .map_err(|_| Error::ReviewUnavailable)?;
+    let [choice] = choices.as_slice() else {
+        return Err(Error::ReviewUnavailable);
+    };
+    let expected = crate::vacancies::OfficialVacancySource {
+        authority: source.identity.authority.clone(),
+        tenant: source.identity.tenant.clone(),
+        posting_id: source.identity.posting_id.clone(),
+        verification_id: source.verification_id,
+        response_sha256: source.response_sha256.clone(),
+        content_sha256: source.content_sha256.clone(),
+        text_sha256: source.text_sha256.clone(),
+    };
+    if choice.selection != selection || choice.source.official_source.as_ref() != Some(&expected) {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok((eligibility, source, selection))
+}
+
+fn retained_adoption(
+    tx: &Transaction<'_>,
+    goal: Uuid,
+    context: Uuid,
+    assessment_id: Uuid,
+) -> Result<(AssessmentReceipt, i64, vacancy_assessment::Selection)> {
     let assessment = load(tx, goal, assessment_id)?;
     if assessment.assessment.binding.context_id != context {
         return Err(Error::ReviewUnavailable);
@@ -581,7 +634,6 @@ pub(super) fn eligible_source(
     };
     if review.input.goal_id != goal
         || review.input.assessment_id != assessment_id
-        || !expires(review.input.expires_at, at)
         || *hash != digest(&(ADOPTION, &request))?
         || review.assessment_digest != digest(&assessment)?
         || value.get("status") != Some(&json!("adopted"))
@@ -591,7 +643,6 @@ pub(super) fn eligible_source(
     {
         return Err(Error::ReviewUnavailable);
     }
-    let (eligibility, source) = eligible(root, tx, &assessment, review.input.expires_at, at)?;
     let selection: crate::vacancy_assessment::Selection = serde_json::from_value(
         value
             .get("selection")
@@ -606,30 +657,36 @@ pub(super) fn eligible_source(
     if selection.goal_id != goal.to_string() || selection.vacancy_id != vacancy_id {
         return Err(Error::ReviewUnavailable);
     }
-    let choices = crate::assessment_store::choices(
-        root,
-        crate::vacancies::GetInput {
-            goal_id: goal.to_string(),
-            vacancy_id: vacancy_id.to_owned(),
-        },
-    )
-    .map_err(|_| Error::ReviewUnavailable)?;
-    let [choice] = choices.as_slice() else {
-        return Err(Error::ReviewUnavailable);
-    };
-    let expected = crate::vacancies::OfficialVacancySource {
-        authority: source.identity.authority.clone(),
-        tenant: source.identity.tenant.clone(),
-        posting_id: source.identity.posting_id.clone(),
-        verification_id: source.verification_id,
-        response_sha256: source.response_sha256.clone(),
-        content_sha256: source.content_sha256.clone(),
-        text_sha256: source.text_sha256.clone(),
-    };
-    if choice.selection != selection || choice.source.official_source.as_ref() != Some(&expected) {
-        return Err(Error::ReviewUnavailable);
+    Ok((assessment, review.input.expires_at, selection))
+}
+
+pub(super) fn draft_evidence(
+    root: &Path,
+    tx: &Transaction<'_>,
+    goal: Uuid,
+    context: Uuid,
+    assessment_id: Uuid,
+    at: i64,
+) -> Result<DraftEvidence> {
+    let (assessment, expires_at, selection) = retained_adoption(tx, goal, context, assessment_id)?;
+    if expires_at <= at {
+        return Err(Error::StaleRevision);
     }
-    Ok((eligibility, source, selection))
+    if !expires(expires_at, at) {
+        return Err(Error::StoreUnavailable);
+    }
+    let (binding, plan, observation) =
+        eligibility_inputs(root, tx, &assessment, at, Error::StaleRevision)?;
+    Ok(DraftEvidence {
+        observation,
+        adopted_selection: Some(selection),
+        certify: Box::new(move |source, facts| {
+            assessment
+                .assessment
+                .eligible_local(&binding, expires_at, at, &plan, source, facts)
+                .ok_or(Error::StaleRevision)
+        }),
+    })
 }
 
 #[cfg(test)]

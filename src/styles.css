@@ -128,6 +128,13 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .profile-fact .button { margin-top: 1rem; }
 .profile-text { margin-top: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .profile-source { margin-top: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.campaign-cv-draft { overflow-wrap: anywhere; }
+.campaign-cv-sections { padding-inline-start: 1.5rem; }
+.campaign-cv-sections .profile-fact { padding-block: 1rem; }
+.campaign-cv-sections .profile-fact .button { margin-top: 0; }
+.campaign-cv-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem; margin-block: .8rem; }
+.campaign-cv-actions .button { max-width: 100%; }
+.campaign-cv-actions > p { flex-basis: 100%; margin: 0; }
 .profile-discard { margin-top: 1rem; }
 .profile select { width: 100%; max-width: 100%; border: 1px solid #85756b; border-radius: .4rem; padding: .7rem .8rem; background: var(--surface); color: var(--ink); font: inherit; }
 .profile select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }

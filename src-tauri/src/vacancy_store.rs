@@ -162,29 +162,35 @@ impl VacancyStore {
             tx.commit()?;
         }
         let inspection = db.transaction()?;
-        let header: (i64, i64) = inspection.query_row(
+        Self::validate_schema(&inspection)?;
+        inspection.commit()?;
+        Ok(Some(db))
+    }
+
+    fn validate_schema(db: &Connection) -> Result<(), VacancyError> {
+        let header: (i64, i64) = db.query_row(
             "SELECT application_id,user_version FROM pragma_application_id,pragma_user_version",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let valid: i64 = inspection.query_row(
+        let valid: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_schema
              WHERE (name='vacancies' AND sql=?1) OR (name='goal_vacancies_by_check' AND sql=?2)",
             [SCHEMA, INDEX],
             |r| r.get(0),
         )?;
-        let extras: i64 = inspection.query_row(
+        let extras: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_schema
              WHERE sql IS NOT NULL AND name NOT IN ('vacancies','goal_vacancies_by_check')",
             [],
             |r| r.get(0),
         )?;
-        let snapshots: i64 = inspection.query_row(
+        let snapshots: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE name='vacancy_assessments' AND sql=?1",
             [ASSESSMENTS],
             |r| r.get(0),
         )?;
-        let browser_snapshots: i64 = inspection.query_row(
+        let browser_snapshots: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE name='browser_assessments' AND sql=?1",
             [BROWSER_ASSESSMENTS],
             |r| r.get(0),
@@ -199,8 +205,27 @@ impl VacancyStore {
         {
             return Err(VacancyError::store());
         }
-        inspection.commit()?;
-        Ok(Some(db))
+        Ok(())
+    }
+
+    /// Retain the SELECT's shared rollback-mode lock until the local callback finishes.
+    pub(crate) fn with_existing_adopted<T, E>(
+        &self,
+        goal: &str,
+        id: &str,
+        action: impl FnOnce(SavedVacancy) -> Result<T, E>,
+        map_error: impl Fn(VacancyError) -> E,
+    ) -> Result<T, E> {
+        use crate::career_document_db::{check_read_snapshot, open_initialized_read};
+        let leaf = "goal-vacancies.sqlite3";
+        let (mut db, witness) = open_initialized_read(&self.dir, leaf).map_err(&map_error)?;
+        let tx = db.transaction().map_err(|error| map_error(error.into()))?;
+        Self::validate_schema(&tx).map_err(&map_error)?;
+        let saved = Self::get_in(&tx, goal, id)
+            .map_err(&map_error)?
+            .ok_or_else(|| map_error(VacancyError::store()))?;
+        check_read_snapshot(&witness, &self.dir, leaf).map_err(&map_error)?;
+        action(saved)
     }
     pub fn id(goal: &str, listing: &str) -> String {
         Self::typed_id(goal, panta_source::INDEX_NAME, listing)

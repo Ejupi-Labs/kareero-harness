@@ -6,6 +6,7 @@ import type { CampaignShortlist } from './campaign-shortlist';
 import type { CandidateState } from './local-online-discovery';
 import { mountApp } from './main';
 import type { Goal, GoalAdapter, Invoke } from './local-goals';
+import { draftFixture } from './campaign-cv-draft.test-fixture';
 
 const id = (n: number) => 'aa010000-0000-4000-8000-' + String(n).padStart(12, '0');
 const row = { goalId: id(1), campaignId: id(2), assessmentId: id(3) };
@@ -31,7 +32,11 @@ afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
 it('opens the selected one of two equal titles from the saved goal and rechecks its current packet after reopening', async () => {
   const candidateActions: unknown[] = [];
   let lookup: unknown = { ...selected, goalId: id(7) };
-  const selection = { goalId: row.goalId, vacancyId: 'official-42', revision: 'b'.repeat(64), postingIndex: null };
+  const selection = { goalId: row.goalId, vacancyId: '4'.repeat(64), revision: 'b'.repeat(64), postingIndex: null };
+  const draftScope = { campaignId: row.campaignId, assessmentId: row.assessmentId, selection };
+  const rootDraft = draftFixture(draftScope, publication);
+  const retained = draftFixture(draftScope, publication, 2, [...rootDraft.head.order].reverse(), rootDraft.head);
+  const readDraftIds: (string | undefined)[] = [];
   const operation = { packetVersionId: id(12), reviewDigest: 'f'.repeat(64) };
   const observation = { verificationId: id(9), responseSha256: 'c'.repeat(64), contentSha256: 'd'.repeat(64), textSha256: 'e'.repeat(64) };
   const saved = { operation, state: 'saved', binding: {
@@ -45,6 +50,12 @@ it('opens the selected one of two equal titles from the saved goal and rechecks 
     if (name === 'list_campaign_document_packets') return { packets: [saved], nextBefore: null };
     if (name === 'present_campaign_document_packet') { expect(args).toEqual({ input: { operation } }); return saved; }
     if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+    if (name === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+    if (name === 'list_profile_facts') return { facts: retained.review.draft.facts };
+    if (name === 'read_campaign_cv_draft') {
+      const input = args?.input as { context: typeof draftScope; draftId?: string };
+      expect(input.context).toEqual(draftScope); readDraftIds.push(input.draftId); return retained;
+    }
     expect(name).toBe('manage_goal_packet_candidate');
     const input = args?.input as Record<string, unknown>;
     candidateActions.push(input.action);
@@ -52,8 +63,8 @@ it('opens the selected one of two equal titles from the saved goal and rechecks 
       expect(input).toEqual({ version: 1, action: 'get', ...row }); return lookup;
     }
     expect(input).toEqual({ version: 1, action: 'adopt', ...row, candidateDigest: selected.candidateDigest });
-    return { version: 1, ...row, status: 'adopted', candidateDigest: selected.candidateDigest, vacancyId: 'official-42',
-      eligibility: { vacancySourceIdentity: publication }, selection: { goalId: row.goalId, vacancyId: 'official-42', revision: 'b'.repeat(64), postingIndex: null } };
+    return { version: 1, ...row, status: 'adopted', candidateDigest: selected.candidateDigest, vacancyId: selection.vacancyId,
+      eligibility: { vacancySourceIdentity: publication }, selection };
   };
   const el = host();
   for (let cycle = 0; cycle < 2; cycle++) {
@@ -79,6 +90,12 @@ it('opens the selected one of two equal titles from the saved goal and rechecks 
     expect(el.textContent).toContain('greenhouse / sample / 42');
     button(el, 'Review documents for this vacancy').click(); await wait();
     expect(el.querySelector('[data-packet-focus="heading"]')?.textContent).toBe('Prepare documents');
+    el.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await wait();
+    button(el, 'Open saved CV draft').click(); await wait();
+    expect(el.textContent).toContain('Revision 2 · Local editor');
+    expect(el.querySelector('.campaign-cv-sections li')?.textContent).toContain('Loaded the van.');
+    button(el, 'Back to document preparation').click(); await wait();
+    button(el, 'Back to packet').click(); await wait();
     button(el, 'Open review').click(); await wait();
     expect(el.textContent).toContain('This packet is saved.');
     button(el, 'Review application channels').click(); await wait();
@@ -92,6 +109,7 @@ it('opens the selected one of two equal titles from the saved goal and rechecks 
     app.dispose();
   }
   expect(candidateActions).toEqual(['get', 'get', 'adopt', 'get', 'adopt']);
+  expect(readDraftIds.filter(Boolean)).toEqual([retained.binding.draftId, retained.binding.draftId]);
 });
 
 it('offers preparation only for the scoped eligible occurrence row and restores its focus', async () => {

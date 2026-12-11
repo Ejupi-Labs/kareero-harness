@@ -86,7 +86,7 @@ fn browser_choice(
     };
     Ok(Some(PostingChoice { source, selection }))
 }
-fn choice(
+pub(crate) fn choice(
     goal_title: &str,
     saved: &SavedVacancy,
     index: Option<usize>,

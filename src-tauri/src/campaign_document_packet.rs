@@ -7,10 +7,15 @@ use crate::{
     career_document_db::{self, BoundDatabase, StoreKind},
     career_documents::{DocumentMember, DocumentStore, VerifiedMember},
     goal_store::GoalStore,
-    vacancies::{GetInput, OfficialVacancySource},
+    profile_fact_store::ProfileFactStore,
+    profile_facts::ProfileFact,
+    vacancies::{GetInput, ObservationState, OfficialVacancySource},
     vacancy_assessment::{
-        EvidenceSource, Selection, matching::Eligibility, official_observation::OfficialObservation,
+        EvidenceSource, Selection,
+        matching::{Eligibility, ObservationVersion},
+        official_observation::OfficialObservation,
     },
+    vacancy_store::VacancyStore,
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -273,7 +278,15 @@ pub(crate) fn selection_source(
     let [choice] = choices.as_slice() else {
         return Err(Error::ReviewUnavailable);
     };
-    let expected = OfficialVacancySource {
+    let expected = official_source(observation);
+    if choice.selection != *selection || choice.source.official_source.as_ref() != Some(&expected) {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok(choice.source.clone())
+}
+
+fn official_source(observation: &OfficialObservation) -> OfficialVacancySource {
+    OfficialVacancySource {
         authority: observation.identity.authority.clone(),
         tenant: observation.identity.tenant.clone(),
         posting_id: observation.identity.posting_id.clone(),
@@ -281,11 +294,83 @@ pub(crate) fn selection_source(
         response_sha256: observation.response_sha256.clone(),
         content_sha256: observation.content_sha256.clone(),
         text_sha256: observation.text_sha256.clone(),
-    };
-    if choice.selection != *selection || choice.source.official_source.as_ref() != Some(&expected) {
-        return Err(Error::ReviewUnavailable);
     }
-    Ok(choice.source.clone())
+}
+
+pub(crate) fn with_draft_source<T>(
+    root: &Path,
+    scope: Scope,
+    assessment_id: Uuid,
+    selection: &Selection,
+    publication: &ObservationVersion,
+    action: impl FnOnce(&Eligibility, EvidenceSource, &[ProfileFact]) -> Result<T, Error>,
+) -> Result<T, Error> {
+    campaign::with_draft_evidence(root, scope, assessment_id, |evidence| {
+        let goal = GoalStore::new(root)
+            .get_existing_goal(&selection.goal_id)
+            .map_err(|_| Error::GoalUnavailable)?;
+        VacancyStore::new(root).with_existing_adopted(
+            &selection.goal_id,
+            &selection.vacancy_id,
+            |saved| {
+                let expected = official_source(&evidence.observation);
+                let actual = saved
+                    .official_source
+                    .as_ref()
+                    .ok_or(Error::StoreUnavailable)?;
+                if saved.lead.sources.len() != 1
+                    || saved.state == ObservationState::Unavailable
+                    || actual.verification_id.get_version_num() != 4
+                    || [
+                        &actual.response_sha256,
+                        &actual.content_sha256,
+                        &actual.text_sha256,
+                    ]
+                    .into_iter()
+                    .any(|digest| {
+                        digest.len() != 64
+                            || !digest
+                                .bytes()
+                                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                    })
+                {
+                    return Err(Error::StoreUnavailable);
+                }
+                let choice = assessment_store::choice(&goal.title, &saved, selection.posting_index)
+                    .map_err(|error| {
+                        if error.code == "stale_evidence" {
+                            Error::StaleRevision
+                        } else {
+                            Error::StoreUnavailable
+                        }
+                    })?;
+                if ObservationVersion::from(&evidence.observation) != *publication
+                    || choice.selection != *selection
+                    || evidence
+                        .adopted_selection
+                        .as_ref()
+                        .is_some_and(|receipt| receipt != &choice.selection)
+                    || actual != &expected
+                {
+                    return Err(Error::StaleRevision);
+                }
+                ProfileFactStore::new(root).with_existing_facts(
+                    |facts| {
+                        let eligibility = (evidence.certify)(&evidence.observation, facts)?;
+                        if eligibility.goal_id.to_string() != selection.goal_id
+                            || eligibility.assessment_id != assessment_id
+                            || eligibility.observation_revision != *publication
+                        {
+                            return Err(Error::StaleRevision);
+                        }
+                        action(&eligibility, choice.source, facts)
+                    },
+                    |_| Error::StoreUnavailable,
+                )
+            },
+            |_| Error::StoreUnavailable,
+        )
+    })
 }
 
 fn with_packet_facts<T>(

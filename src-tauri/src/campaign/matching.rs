@@ -87,6 +87,16 @@ struct Work {
 }
 
 fn active_plan(tx: &Transaction<'_>, campaign_id: Uuid, revision: i64, at: i64) -> Result<Plan> {
+    read_active_plan(tx, campaign_id, revision, at, Error::ReviewUnavailable)
+}
+
+fn read_active_plan(
+    tx: &Transaction<'_>,
+    campaign_id: Uuid,
+    revision: i64,
+    at: i64,
+    ineligible: Error,
+) -> Result<Plan> {
     let active: Option<(i64, String)> = tx
         .query_row(
             "SELECT revision,plan FROM campaigns WHERE id=?1",
@@ -101,7 +111,7 @@ fn active_plan(tx: &Transaction<'_>, campaign_id: Uuid, revision: i64, at: i64) 
     }
     let plan: Plan = stored(&json)?;
     if plan.expires_at <= at || plan.matching.is_none() {
-        return Err(Error::ReviewUnavailable);
+        return Err(ineligible);
     }
     Ok(plan)
 }
@@ -563,6 +573,78 @@ pub(super) fn eligible_source(
         return Ok((adopted.eligibility, observation));
     }
     eligible_campaign_assessment(root, tx, campaign_id, receipt, at)
+}
+
+pub(super) fn draft_evidence(
+    root: &Path,
+    tx: &Transaction<'_>,
+    campaign_id: Uuid,
+    assessment_id: Uuid,
+    at: i64,
+) -> Result<DraftEvidence> {
+    let receipt = read_receipt(tx, campaign_id, assessment_id)?;
+    if receipt.assessment_only_review_id.is_some() {
+        return retained::adoption::draft_evidence(root, tx, receipt, at);
+    }
+    let saved = receipt.assessment;
+    let active = read_active_plan(
+        tx,
+        campaign_id,
+        saved.binding.revision,
+        at,
+        Error::StaleRevision,
+    )?;
+    if active.goal_id != saved.binding.goal_id {
+        return Err(Error::ReviewUnavailable);
+    }
+    GoalStore::new(root)
+        .get_existing_goal(&active.goal_id.to_string())
+        .map_err(|_| Error::GoalUnavailable)?;
+    let plan = active.matching.ok_or(Error::StaleRevision)?;
+    match (receipt.semantic_state, &saved.interpretation) {
+        (None, None) => (),
+        (Some(SemanticState::Completed), Some(_)) => {
+            let policy = plan.semantic.as_ref().ok_or(Error::ReviewUnavailable)?;
+            check_draft_model(root, policy)?;
+        }
+        _ => return Err(Error::ReviewUnavailable),
+    }
+    let observation =
+        verify::load_for_matching(tx, &saved.binding)?.ok_or(Error::ReviewUnavailable)?;
+    Ok(DraftEvidence {
+        observation,
+        adopted_selection: None,
+        certify: Box::new(move |source, facts| {
+            saved
+                .eligible(&saved.binding, active.expires_at, at, &plan, source, facts)
+                .ok_or(Error::StaleRevision)
+        }),
+    })
+}
+
+fn check_draft_model(root: &Path, policy: &Policy) -> Result<()> {
+    use crate::career_document_db::check_read_snapshot;
+    let path = root.join(CATALOG);
+    let witness = StoreFile::bind(root, CATALOG, true).map_err(|_| Error::ConnectionUnavailable)?;
+    let check =
+        || check_read_snapshot(&witness, root, CATALOG).map_err(|_| Error::ConnectionUnavailable);
+    check()?;
+    if ProviderStore::read_catalog_state(&path).map_err(|_| Error::ConnectionUnavailable)?
+        != CatalogState::CurrentOrAbsent
+    {
+        return Err(Error::ConnectionUnavailable);
+    }
+    let statuses = ProviderStore::read_snapshot(&path).map_err(|_| Error::ConnectionUnavailable)?;
+    check()?;
+    statuses
+        .iter()
+        .any(|status| {
+            status.id == policy.connection_id
+                && status.generation == policy.connection_generation
+                && matches!(status.kind, "apiKey" | "localServer")
+        })
+        .then_some(())
+        .ok_or(Error::ConnectionUnavailable)
 }
 
 pub(super) fn assessment_reference(

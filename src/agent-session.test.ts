@@ -6,6 +6,7 @@ import type { BrowserListing } from './browser-listings';
 import type { Goal } from './local-goals';
 import { createOnlineDiscovery, type Campaign, type ReviewRequest } from './local-online-discovery';
 import { createVacancyAdapter, type SavedVacancy, type Vacancy, type VacancyResult } from './vacancy-reads';
+import { draftFixture } from './campaign-cv-draft.test-fixture';
 
 const goalId = '123e4567-e89b-42d3-a456-426614174000';
 const laterId = '123e4567-e89b-42d3-a456-426614174001';
@@ -114,7 +115,10 @@ describe('goal agent session through the normal desktop shell', () => {
     const other = { ...candidate, assessmentId: mandateId, candidateDigest: 'd'.repeat(64),
       officialIdentity: { ...candidate.officialIdentity, postingId: '43' } };
     const label = (id: string) => 'Bread production · Example bakery · Publication greenhouse / example-bakery / ' + id;
-    const selection = { goalId, vacancyId: 'native-vacancy', postingIndex: 2, revision: 'b'.repeat(64) };
+    const selection = { goalId, vacancyId: '4'.repeat(64), postingIndex: 2, revision: 'b'.repeat(64) };
+    const draftScope = { campaignId: candidate.campaignId, assessmentId: candidate.assessmentId, selection };
+    const rootDraft = draftFixture(draftScope, candidate.officialIdentity);
+    const retained = draftFixture(draftScope, candidate.officialIdentity, 2, [...rootDraft.head.order].reverse(), rootDraft.head);
     const file = { fileVersionId: operationId, filename: 'original.pdf', format: 'pdf', interpretation: 'document',
       byteLength: 18, contentDigest: 'c'.repeat(64), parentVersionId: null };
     let responseGoal = laterId;
@@ -122,6 +126,11 @@ describe('goal agent session through the normal desktop shell', () => {
     const call = vi.fn<Call>(async (name, args) => {
       if (name === 'list_career_documents') return { documents: [file], nextBefore: null };
       if (name === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
+      if (name === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (name === 'list_profile_facts') return { facts: retained.review.draft.facts };
+      if (name === 'read_campaign_cv_draft') {
+        expect((args?.input as { context: unknown }).context).toEqual(draftScope); return retained;
+      }
       if (name === 'review_campaign_document_packet') return null;
       if (name !== 'manage_goal_packet_candidate') throw new Error('Unexpected native call');
       const input = args?.input as { action: string; goalId: string };
@@ -156,6 +165,13 @@ describe('goal agent session through the normal desktop shell', () => {
     view.button(label('42')).click();
     await flush();
     expect(document.activeElement?.textContent).toBe('Prepare documents');
+    view.root.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await flush();
+    view.button('Open saved CV draft').click(); await flush();
+    expect(view.root.textContent).toContain('Revision 2 · Local editor');
+    expect(view.root.querySelector('.campaign-cv-sections li')?.textContent).toContain('Loaded the van.');
+    expect(call).toHaveBeenLastCalledWith('read_campaign_cv_draft', { input: { context: draftScope, draftId: retained.binding.draftId } });
+    view.button('Back to document preparation').click(); await flush();
+    view.button('Back to packet').click(); await flush();
     view.root.querySelector<HTMLInputElement>('[data-packet-focus^="doc-"]')!.click();
     const role = view.root.querySelector<HTMLSelectElement>('[data-packet-focus^="role-"]')!;
     role.value = 'cv';

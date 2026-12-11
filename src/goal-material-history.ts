@@ -1,7 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { appendMaterialText, validHistoricalMaterial, type MaterialReview } from './campaign-reviewed-material';
 import { isGoalId, type Invoke } from './local-goals';
-import { readMaterialPage } from './native-campaign-reviewed-material';
+import { createNativeCvDraftService, readMaterialPage } from './native-campaign-reviewed-material';
+import { bindingForReview, validOrderCheck, validOrderPage, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
 
 export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke) {
   const doc = host.ownerDocument;
@@ -12,6 +13,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   message.setAttribute('role', 'status');
   const list = doc.createElement('ul'), detail = doc.createElement('section');
   const rows = new Map<string, MaterialReview>();
+  const drafts = createNativeCvDraftService(call);
   let disposed = false, ticket = 0, cursor: string | null = null;
   function button(label: string, action: () => void) {
     const control = doc.createElement('button');
@@ -94,8 +96,70 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       : found.state === 'save_pending' ? 'Document save unconfirmed.' : 'Reviewed draft.';
     detail.append(title, status);
     appendMaterialText(detail, found);
+    if (found.draft.request.kind === 'cv') {
+      const anchor = { goalId, review: found.operation };
+      const recover = button('Recover CV save', () => void readRecovery(found, anchor, current, recovery, null));
+      const recovery = doc.createElement('section');
+      detail.append(recover, recovery);
+    }
     message.textContent = '';
     if (section.contains(doc.activeElement)) title.focus();
+  }
+
+  async function readRecovery(review: MaterialReview, anchor: HistoryAnchor, current: number, panel: HTMLElement, before: string | null) {
+    message.textContent = 'Reading retained CV saves…';
+    const result = await drafts.history({ ...anchor, before });
+    if (disposed || current !== ticket) return;
+    if (!result.ok || !validOrderPage(result.value, bindingForReview(review))) {
+      message.textContent = 'Retained CV saves could not be read. Try Recover CV save again.';
+      return;
+    }
+    const heading = doc.createElement('h3'); heading.textContent = 'Retained CV saves'; heading.tabIndex = -1;
+    if (before === null) panel.replaceChildren(heading);
+    for (const save of result.value.saves) {
+      const order = doc.createElement('ol');
+      for (const reference of save.request.order) {
+        const item = doc.createElement('li');
+        const fact = review.draft.facts.find(value => value.id === reference.id && value.revision === reference.revision);
+        item.textContent = fact?.contribution ?? `Fact ${reference.id} · Revision ${reference.revision}`;
+        order.append(item);
+      }
+      const status = doc.createElement('p'); status.textContent = recoveryStatus(save);
+      let checking = false;
+      const check = button('Check this save', () => {
+        if (checking) return;
+        checking = true; check.setAttribute('aria-disabled', 'true');
+        message.textContent = 'Checking the retained save…';
+        void drafts.check({ binding: save.request.binding, requestId: save.request.requestId, history: anchor }).then(reply => {
+          if (disposed || current !== ticket) return;
+          checking = false; check.removeAttribute('aria-disabled');
+          if (reply.ok && validOrderCheck(reply.value, save.request, save.payloadDigest, true) && reply.value.save) {
+            status.textContent = recoveryStatus(reply.value.save);
+            message.textContent = status.textContent;
+          } else message.textContent = 'This retained save could not be confirmed. You can check it again.';
+        });
+      });
+      check.setAttribute('aria-label', `Check this save ${save.request.requestId}`);
+      panel.append(status, order, check);
+    }
+    if (result.value.nextBefore) {
+      const cursor = result.value.nextBefore;
+      const control = button('More CV saves', () => {
+        control.remove(); void readRecovery(review, anchor, current, panel, cursor);
+      });
+      panel.append(control);
+    }
+    message.textContent = result.value.saves.length ? 'Read retained CV saves.' : 'There are no retained CV saves for this review.';
+    if (before === null && detail.contains(doc.activeElement)) heading.focus();
+  }
+
+  function recoveryStatus(save: OrderSave): string {
+    switch (save.outcome.state) {
+      case 'pending': return 'This save is pending. The intended order is retained.';
+      case 'committed': return `Saved revision ${save.outcome.revision.ordinal}.`;
+      case 'unchanged': return `Order unchanged at revision ${save.outcome.revision.ordinal}.`;
+      case 'refused': return 'The order was refused.';
+    }
   }
 
   void loadPage(null);

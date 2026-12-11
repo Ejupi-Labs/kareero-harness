@@ -2,6 +2,8 @@ import { newGoalId } from './local-goals';
 import { validPacketScope, type PacketContext, type PacketReceipt } from './campaign-document-packet';
 import type { SavedDocument } from './career-documents';
 import { parseFact, type Fact } from './local-profile-facts';
+import { exactOperation, validDraftView, type CvDraftService, type DraftView } from './campaign-cv-draft';
+import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
 
 type Available<T> = { outcome: 'available'; value: T } | { outcome: 'unavailable' };
 export type MaterialOperation = { operationId: string; reviewDigest: string };
@@ -18,7 +20,7 @@ export type MaterialService = {
   save(operation: MaterialOperation): Promise<Available<{ operation: MaterialOperation; document: SavedDocument }>>;
   check(operation: MaterialOperation): Promise<{ outcome: 'saved'; operation: MaterialOperation; document: SavedDocument } | { outcome: 'not_observed'; operation: MaterialOperation } | { outcome: 'unavailable' }>;
 };
-type Options = { context: PacketContext; service: MaterialService; onBack: () => void; announce?: (text: string) => void; deadlineMs?: number; makeId?: () => string };
+type Options = { context: PacketContext; service: MaterialService; cvDrafts?: CvDraftService; onBack: () => void; announce?: (text: string) => void; deadlineMs?: number; makeId?: () => string };
 const uuid = (value: string) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 const hash = (value: string) => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
 const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
@@ -98,11 +100,15 @@ export function createCampaignReviewedMaterial(options: Options) {
   let selected = new Map<string, { revision: string; wording: string }>(), narrative: MaterialRequest['narrative'] = null;
   let narrativePage = '', narrativeOffset = 0, narrativeNext: number | null = null;
   let kind: MaterialRequest['kind'] = 'letter', language = '', review: MaterialReview | null = null, pending: MaterialReview | null = null, message = '';
+  let savedDraft: DraftView | null = null;
+  let draftEditor: ReturnType<typeof mountCampaignCvDraft> | null = null;
+  let draftReadUnavailable = false, draftBusy = false, draftTicket = 0;
+  const draftReviewIsValid = (value: MaterialReview) => validReview(value, context, null);
   const say = (value: string) => { message = value; if (host && !disposed) options.announce?.(value); };
   const request = (): MaterialRequest => ({ ...structuredClone(context), kind, language, facts: facts.filter(f => selected.has(f.id)).map(f => ({ id: f.id, revision: f.revision, wording: selected.get(f.id)!.wording })), narrative: structuredClone(narrative) });
   const ready = () => sourcesAvailable && !loading && !busy && !checking && !pending && !awaitingReview && validLanguage(language) && (selected.size > 0 || !!narrative) && (!narrative || (text(narrative.excerpt, 2400) && narrativePage.includes(narrative.excerpt))) && [...selected].every(([id, choice]) => { const fact = facts.find(f => f.id === id); return !!fact && fact.revision === choice.revision && choice.wording === fact.contribution && text(choice.wording, 2000); });
   function render(focus?: string, force = false) {
-    if (!host || disposed) return; const root = host, doc = root.ownerDocument;
+    if (!host || disposed || draftEditor) return; const root = host, doc = root.ownerDocument;
     const active = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null;
     const old = active?.dataset.materialFocus;
     const caret = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement && active.type === 'text' ? { start: active.selectionStart, end: active.selectionEnd } : null;
@@ -111,6 +117,8 @@ export function createCampaignReviewedMaterial(options: Options) {
     const heading = doc.createElement('h1'); heading.textContent = 'Prepare a document'; heading.tabIndex = -1; heading.dataset.materialFocus = 'heading'; section.append(heading);
     const intro = doc.createElement('p'); intro.textContent = 'Kareero assembles this starting draft on this device from the facts and narrative you choose. It does not use a model or send a document. The draft can be incomplete.'; section.append(intro);
     section.append(button('Back to packet', 'back', options.onBack, busy || checking || !!pending));
+    if (savedDraft) section.append(button('Open saved CV draft', 'open-cv-draft', () => void openDraft(), draftBusy || busy || checking));
+    else if (draftReadUnavailable) section.append(button('Check for saved CV draft', 'read-cv-draft', () => void probeDraft(true), draftBusy));
     if (message) { const status = doc.createElement('p'); status.className = 'feedback'; status.textContent = message; section.append(status); }
     if (awaitingReview) section.append(button('Check this review', 'check-review', () => void checkReview(), loading || busy || checking));
     if (pending && !busy) section.append(button(checking ? 'Checking save…' : 'Check this save', 'check', () => void check(), checking));
@@ -136,7 +144,11 @@ export function createCampaignReviewedMaterial(options: Options) {
       appendMaterialText(area, review, narratives);
       const note = doc.createElement('p'); note.textContent = 'Check the wording and sources. This text review does not preview the Word document layout.'; area.append(note);
       if (review.state === 'save_pending' && !passiveReview) { pending = review; const note = doc.createElement('p'); note.textContent = 'This save remains unconfirmed. Check the same save.'; area.append(note); }
-      if (review.state === 'reviewed' && !passiveReview) area.append(button('Save this document', 'save', () => void save(), loading || busy || !!pending));
+      const currentDraftReview = savedDraft && (exactOperation(review.operation, savedDraft.root) || exactOperation(review.operation, savedDraft.head.operation));
+      if (options.cvDrafts && review.draft.request.kind === 'cv' && !savedDraft) {
+        area.append(button('Take over editing', 'take-over-cv', () => void openDraft(review!), draftBusy || loading || busy || checking));
+      }
+      if (review.state === 'reviewed' && !passiveReview && !currentDraftReview) area.append(button('Save this document', 'save', () => void save(), loading || busy || !!pending));
       else if (review.document) { const version = doc.createElement('p'); version.textContent = `Saved version: ${review.document.fileVersionId}`; area.append(version); }
       section.append(area);
     }
@@ -146,6 +158,48 @@ export function createCampaignReviewedMaterial(options: Options) {
     history.append(button('Refresh saved drafts', 'refresh', () => void load(), busy || checking || !!pending || loading));
     section.append(history); root.append(section);
     const target = old || force ? focus ?? old : undefined; if (target) { const node = Array.from(root.querySelectorAll<HTMLElement>('[data-material-focus]')).find(el => el.dataset.materialFocus === target); node?.focus(); if ((node instanceof HTMLTextAreaElement || node instanceof HTMLInputElement && node.type === 'text') && caret && target === old) node.setSelectionRange(caret.start, caret.end); }
+  }
+  async function probeDraft(explicit = false) {
+    const drafts = options.cvDrafts;
+    if (!drafts || disposed || draftEditor || draftBusy) return;
+    const ticket = ++draftTicket;
+    draftBusy = true;
+    if (explicit) render();
+    const result = await drafts.read(context);
+    if (disposed || ticket !== draftTicket) return;
+    draftBusy = false;
+    draftReadUnavailable = !result.ok || (result.value !== null && !validDraftView(result.value, context, draftReviewIsValid));
+    if (result.ok && !draftReadUnavailable) savedDraft = result.value;
+    if (explicit) say(draftReadUnavailable ? 'The saved CV draft is unavailable. Try checking again.'
+      : savedDraft ? 'The saved CV draft is available.' : 'There is no saved CV draft for this selection.');
+    const origin = host?.ownerDocument.activeElement as HTMLElement | null;
+    const focused = explicit && origin?.dataset.materialFocus === 'read-cv-draft' && host?.contains(origin);
+    render(focused && !draftReadUnavailable ? savedDraft ? 'open-cv-draft' : 'heading' : undefined);
+  }
+
+  async function openDraft(selectedReview?: MaterialReview) {
+    const drafts = options.cvDrafts, root = host;
+    if (!drafts || !root || disposed || draftEditor || draftBusy || busy || checking) return;
+    const ticket = ++draftTicket, existing = savedDraft;
+    draftBusy = true; render();
+    const result = selectedReview ? await drafts.takeover(context, selectedReview.operation)
+      : await drafts.read(context, existing?.binding.draftId);
+    if (disposed || ticket !== draftTicket || host !== root) return;
+    draftBusy = false;
+    if (!result.ok || !result.value || !validDraftView(result.value, context, draftReviewIsValid, existing?.binding) ||
+        (selectedReview && !exactOperation(result.value.root, selectedReview.operation))) {
+      say('The CV draft could not be opened. Check the saved draft or review its current sources.');
+      render(); return;
+    }
+    savedDraft = result.value;
+    draftEditor = mountCampaignCvDraft(root, {
+      initial: savedDraft, service: drafts, makeId: options.makeId ?? newGoalId,
+      announce: options.announce, reviewIsValid: draftReviewIsValid, documentIsValid: validDocument,
+      onBack() {
+        draftEditor?.dispose(); draftEditor = null;
+        render('open-cv-draft', true); void probeDraft();
+      },
+    });
   }
   async function load() {
     const ticket = ++epoch; loading = true; sourcesAvailable = false; render();
@@ -193,5 +247,9 @@ export function createCampaignReviewedMaterial(options: Options) {
   async function open(item: MaterialReview) { if (busy || pending) return; const ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['present']>>; try { r = await bounded(service.present(structuredClone(item.operation)), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && validReview(r.value, context, facts) && sameOperation(r.value.operation, item.operation) && same(r.value.draft, item.draft) && r.value.contentDigest === item.contentDigest) { passiveReview = false; review = structuredClone(r.value); if (review.state === 'save_pending') pending = review; render('review-heading'); } else { say('The saved review is unavailable or its sources changed.'); render(); } }
   async function save() { if (passiveReview || !review || review.state !== 'reviewed' || loading || busy || pending) return; const item = structuredClone(review), ticket = ++epoch; pending = item; busy = true; say('Saving the document…'); render(); const timer = setTimeout(() => { if (pending === item && ticket === epoch && busy) { busy = false; epoch++; say('The save is not confirmed. Check this same save.'); render('check'); } }, options.deadlineMs ?? 10_000); let r: Awaited<ReturnType<MaterialService['save']>>; try { r = await service.save(item.operation); } catch { r = { outcome: 'unavailable' }; } clearTimeout(timer); if (disposed || ticket !== epoch || pending !== item) return; busy = false; if (r.outcome === 'available' && r.value && sameOperation(r.value.operation, item.operation) && validDocument(r.value.document, item)) { pending = null; review = { ...item, state: 'saved', document: structuredClone(r.value.document) }; say('Document saved on this device. Nothing was sent.'); render('review-heading'); } else { say('The save is not confirmed. Check this same save.'); render('check'); } }
   async function check() { if (!pending || busy || checking) return; const item = pending, ticket = ++epoch; checking = true; render(); let r: Awaited<ReturnType<MaterialService['check']>>; try { r = await bounded(service.check(item.operation), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch || pending !== item) return; checking = false; if (r.outcome === 'saved' && sameOperation(r.operation, item.operation) && validDocument(r.document, item)) { pending = null; review = { ...item, state: 'saved', document: structuredClone(r.document) }; say('Document saved on this device. Nothing was sent.'); render('review-heading'); } else { say('The save is not confirmed. Check again before starting another.'); render('check'); } }
-  return { mount(target: HTMLElement) { if (disposed) return; host = target; render('heading', true); if (!pending && !busy && !checking) void load(); }, unmount() { host?.replaceChildren(); host = null; }, dispose() { disposed = true; epoch++; host?.replaceChildren(); host = null; } };
+  return {
+    mount(target: HTMLElement) { if (disposed) return; host = target; render('heading', true); if (!pending && !busy && !checking) void load(); void probeDraft(); },
+    unmount() { draftTicket++; draftBusy = false; draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null; },
+    dispose() { disposed = true; epoch++; draftTicket++; draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null; },
+  };
 }
