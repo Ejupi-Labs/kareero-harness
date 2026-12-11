@@ -1409,17 +1409,14 @@ fn campaign_draft_rejects_missing_unknown_or_other_lead_approval_on_the_same_nat
                 root,
                 goal_id,
                 current.binding.scope.publication.observed_at,
+                case == "copied foreign producer stamp",
                 |same, foreign| match case {
                     "missing approval" => {
                         same.as_object_mut().unwrap().remove("approval");
                     }
                     "unknown approval" => same["approval"] = "9".repeat(64).into(),
-                    "real approval for the other lead" => {
+                    "real approval for the other lead" | "copied foreign producer stamp" => {
                         same["approval"] = foreign["approval"].clone()
-                    }
-                    "copied foreign producer stamp" => {
-                        same["approval"] = foreign["approval"].clone();
-                        same["producer"] = foreign["producer"].clone();
                     }
                     _ => unreachable!(),
                 },

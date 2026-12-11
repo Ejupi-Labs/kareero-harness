@@ -519,6 +519,45 @@ describe('delayed CV entry keeps later local interaction', () => {
     } finally { selection.removeAllRanges(); hasFocus.mockRestore(); app.view.dispose(); }
   });
 
+  it.each((['open', 'takeover'] as const).flatMap(entry =>
+    (['moves', 'stays still', 'moves then cancels', 'moves while another pointer releases'] as const)
+      .map(gesture => ({ entry, gesture })),
+  ))('resolves $entry when an already pressed pointer $gesture', async ({ entry, gesture }) => {
+    const { app, draft, complete, initiator, read } = await prepare(entry);
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const selection = document.getSelection()!;
+    const pointer = (target: EventTarget, name: string, id: number, buttons: number) => {
+      const event = new MouseEvent(name, { bubbles: true, button: name === 'pointermove' ? -1 : 0, buttons });
+      Object.defineProperty(event, 'pointerId', { value: id });
+      target.dispatchEvent(event);
+    };
+    try {
+      const paragraph = [...app.root.querySelectorAll('p')].find(p => p.textContent?.includes('Check the wording and sources'))!;
+      initiator.focus();
+      pointer(paragraph, 'pointerdown', 5, 1);
+      const anchor = document.createRange();
+      anchor.selectNodeContents(paragraph); anchor.collapse(true);
+      selection.removeAllRanges(); selection.addRange(anchor);
+      initiator.click();
+      if (gesture !== 'stays still') pointer(paragraph, 'pointermove', 5, 1);
+      if (gesture === 'moves then cancels') pointer(document, 'pointercancel', 5, 0);
+      if (gesture === 'moves while another pointer releases') pointer(document, 'pointerup', 19, 0);
+      expect(selection.isCollapsed).toBe(true);
+      complete(); await flush();
+      if (gesture === 'stays still' || gesture === 'moves then cancels') {
+        expect(app.root.querySelector('h1')?.textContent).toBe('Campaign CV draft');
+      } else {
+        expect(paragraph.isConnected).toBe(true);
+        expect(selection.anchorNode).toBe(paragraph);
+        pointer(document, 'pointerup', 5, 0);
+        const open = app.control<HTMLButtonElement>('open-cv-draft');
+        open.focus(); open.click(); await flush();
+        expect(read).toHaveBeenLastCalledWith(draftContext, draft.binding.draftId);
+        expect(app.root.querySelector('h1')?.textContent).toBe('Campaign CV draft');
+      }
+    } finally { selection.removeAllRanges(); hasFocus.mockRestore(); app.view.dispose(); }
+  });
+
   it.each(['open', 'takeover'] as const)('keeps the existing panel when a shell control gains focus during %s', async entry => {
     const { app, draft, read, complete, initiator } = await prepare(entry);
     const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);

@@ -3,6 +3,7 @@ import { appendMaterialText, validHistoricalMaterial, type MaterialReview } from
 import { isGoalId, type Invoke } from './local-goals';
 import { createNativeCvDraftService, readMaterialPage } from './native-campaign-reviewed-material';
 import { bindingForReview, sameValue, validOrderCheck, validOrderPage, type DraftBinding, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
+import { observeReviewText } from './review-text-interaction';
 
 export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke) {
   const doc = host.ownerDocument;
@@ -13,6 +14,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   catalogMessage.setAttribute('role', 'status');
   reviewMessage.setAttribute('role', 'status');
   const list = doc.createElement('ul'), detail = doc.createElement('section');
+  const textInteraction = observeReviewText(detail);
   const rows = new Map<string, MaterialReview>();
   const drafts = createNativeCvDraftService(call);
   let disposed = false, catalogRead = 0, reviewRead = 0, displayedReview = 0, cursor: string | null = null;
@@ -117,11 +119,16 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
 
   async function open(id: string, trigger: HTMLElement, row?: MaterialReview, lookup?: number) {
     const current = ++reviewRead;
+    const laterTextInteraction = textInteraction.checkpoint();
     requestedLookup = lookup;
     reviewMessage.textContent = 'Reading the recorded review…';
     const result = await readMaterialPage(call, goalId, null, id);
     if (!currentHost() || current !== reviewRead || (lookup !== undefined && (lookup !== lookupVersion || idField.value.trim() !== id))) return;
     requestedLookup = undefined;
+    if (laterTextInteraction()) {
+      reviewMessage.textContent = '';
+      return;
+    }
     const page = result.outcome === 'available' ? result.value : null;
     const found = page?.nextBefore === null && page.reviews.length === 1 ? page.reviews[0] : null;
     const listed = rows.get(id);
@@ -268,5 +275,5 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   }
 
   void loadPage(null);
-  return { dispose() { disposed = true; section.remove(); } };
+  return { dispose() { disposed = true; textInteraction.dispose(); section.remove(); } };
 }

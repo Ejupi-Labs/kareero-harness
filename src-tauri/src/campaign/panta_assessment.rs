@@ -573,21 +573,57 @@ pub(super) fn eligible_source(
     crate::vacancy_assessment::official_observation::OfficialObservation,
     crate::vacancy_assessment::Selection,
 )> {
+    packet_source(root, tx, goal, context, assessment_id, at, false)
+}
+
+pub(super) fn current_packet_source(
+    root: &Path,
+    tx: &Transaction<'_>,
+    goal: Uuid,
+    context: Uuid,
+    assessment_id: Uuid,
+    at: i64,
+) -> Result<(
+    crate::vacancy_assessment::matching::Eligibility,
+    crate::vacancy_assessment::official_observation::OfficialObservation,
+    crate::vacancy_assessment::Selection,
+)> {
+    packet_source(root, tx, goal, context, assessment_id, at, true)
+}
+
+fn packet_source(
+    root: &Path,
+    tx: &Transaction<'_>,
+    goal: Uuid,
+    context: Uuid,
+    assessment_id: Uuid,
+    at: i64,
+    require_current: bool,
+) -> Result<(
+    crate::vacancy_assessment::matching::Eligibility,
+    crate::vacancy_assessment::official_observation::OfficialObservation,
+    crate::vacancy_assessment::Selection,
+)> {
     let (assessment, expires_at, selection) = retained_adoption(tx, goal, context, assessment_id)?;
     if !expires(expires_at, at) {
         return Err(Error::ReviewUnavailable);
     }
     let (eligibility, source) = eligible(root, tx, &assessment, expires_at, at)?;
-    let choices = crate::assessment_store::choices(
-        root,
-        crate::vacancies::GetInput {
-            goal_id: goal.to_string(),
-            vacancy_id: selection.vacancy_id.clone(),
-        },
-    )
-    .map_err(|_| Error::ReviewUnavailable)?;
-    let [choice] = choices.as_slice() else {
-        return Err(Error::ReviewUnavailable);
+    let choice = if require_current {
+        panta_official::require_current_for_draft(tx, goal, context, &source)?;
+        crate::assessment_store::existing_adopted_choice(root, &selection)
+            .map_err(|_| Error::ReviewUnavailable)?
+    } else {
+        let choices = crate::assessment_store::choices(
+            root,
+            crate::vacancies::GetInput {
+                goal_id: goal.to_string(),
+                vacancy_id: selection.vacancy_id.clone(),
+            },
+        )
+        .map_err(|_| Error::ReviewUnavailable)?;
+        let [choice] = <[_; 1]>::try_from(choices).map_err(|_| Error::ReviewUnavailable)?;
+        choice
     };
     let expected = crate::vacancies::OfficialVacancySource {
         authority: source.identity.authority.clone(),
@@ -662,6 +698,91 @@ fn retained_adoption(
         return Err(Error::ReviewUnavailable);
     }
     Ok((assessment, review.input.expires_at, selection))
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RetainedShortlist {
+    rows: Vec<RetainedShortlistRow>,
+    unavailable: bool,
+}
+
+impl RetainedShortlist {
+    pub(super) fn unavailable() -> Self {
+        Self {
+            unavailable: true,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RetainedShortlistRow {
+    context_id: Uuid,
+    assessment_id: Uuid,
+    observation: ObservationVersion,
+    selection: vacancy_assessment::Selection,
+    eligible: bool,
+}
+
+pub(super) fn retained_shortlist(
+    root: &Path,
+    tx: &Transaction<'_>,
+    goal: Uuid,
+    at: i64,
+) -> Result<RetainedShortlist> {
+    let rows = tx
+        .prepare(
+            "SELECT DISTINCT json_extract(adoption.receipt,'$.assessmentId'),
+            json_extract(assessment.receipt,'$.assessment.binding.contextId')
+         FROM requests adoption LEFT JOIN requests assessment
+            ON assessment.id=json_extract(adoption.receipt,'$.assessmentId')
+         WHERE json_extract(adoption.receipt,'$.kind')=?1
+           AND json_extract(adoption.receipt,'$.goalId')=?2 ORDER BY 1",
+        )
+        .and_then(|mut query| {
+            query
+                .query_map(params![ADOPTION, goal.to_string()], |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(database_error)?;
+    let mut list = RetainedShortlist::default();
+    for (assessment, context) in rows {
+        let parse = |value: Option<String>| value.and_then(|id| Uuid::parse_str(&id).ok());
+        let (Some(assessment_id), Some(context_id)) = (parse(assessment), parse(context)) else {
+            list.unavailable = true;
+            continue;
+        };
+        let row = match current_packet_source(root, tx, goal, context_id, assessment_id, at) {
+            Ok((eligible, _, selection)) => Some((eligible.observation_revision, selection, true)),
+            Err(_) => retained_adoption(tx, goal, context_id, assessment_id)
+                .ok()
+                .and_then(|(receipt, _, selection)| {
+                    receipt
+                        .assessment
+                        .observation
+                        .map(|observation| (observation, selection, false))
+                }),
+        };
+        if let Some((observation, selection, eligible)) = row {
+            list.rows.push(RetainedShortlistRow {
+                context_id,
+                assessment_id,
+                observation,
+                selection,
+                eligible,
+            });
+        } else {
+            list.unavailable = true;
+        }
+    }
+    Ok(list)
 }
 
 pub(super) fn draft_evidence(

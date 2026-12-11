@@ -152,6 +152,19 @@ pub fn choices(dir: &Path, input: GetInput) -> Result<Vec<PostingChoice>, Vacanc
         .map(|i| choice(&goal, &saved, Some(i)))
         .collect()
 }
+
+pub(crate) fn existing_adopted_choice(
+    dir: &Path,
+    selection: &Selection,
+) -> Result<PostingChoice, VacancyError> {
+    let title = goal_title(dir, &selection.goal_id)?;
+    VacancyStore::new(dir).with_existing_adopted(
+        &selection.goal_id,
+        &selection.vacancy_id,
+        |saved| choice(&title, &saved, selection.posting_index),
+        |error| error,
+    )
+}
 fn review(
     picked: PostingChoice,
     draft: &AssessmentDraft,

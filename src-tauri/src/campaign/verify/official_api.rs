@@ -300,16 +300,17 @@ where
             return Err(Error::ReviewUnavailable);
         }
         let id = Uuid::new_v4();
+        PublicationProducer::new(
+            reference.campaign_id,
+            reference.operation_id,
+            id,
+            &review.target.source_url,
+            &review.digest,
+            ProducerRoute::OfficialApi,
+        )?
+        .record(&tx, reference.operation_id, evidence.postings.len())?;
         evidence.postings.push(Receipt {
             id,
-            producer: Some(PublicationProducer::new(
-                reference.campaign_id,
-                reference.operation_id,
-                id,
-                &review.target.source_url,
-                &review.digest,
-                ProducerRoute::OfficialApi,
-            )?),
             approval: review.digest,
             source_url: review.target.source_url.clone(),
             state: State::Pending,
@@ -520,49 +521,215 @@ mod tests {
         }
     }
 
+    async fn publish_fixture_api(root: &Path) -> (Reference, Uuid) {
+        let reference = seed(root, SOURCE).await;
+        let review = call(
+            root,
+            "review-official-source",
+            review_body(reference),
+            offline,
+        )
+        .await
+        .unwrap();
+        let saved = read_official(
+            root,
+            ReadInput {
+                version: 1,
+                reference,
+                review_digest: review["reviewDigest"].as_str().unwrap().into(),
+            },
+            || 11,
+            |route| {
+                let RouteRequest::OfficialApi(target) = route else {
+                    unreachable!()
+                };
+                ready(RouteOutcome::OfficialApi(Outcome::Verified(Box::new(
+                    response(target),
+                ))))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["status"], "verified");
+        let child = serde_json::from_value(saved["verificationId"].clone()).unwrap();
+        assert_ne!(reference.verification_id, child);
+        (reference, child)
+    }
+
+    #[test]
+    fn selected_api_child_requires_its_own_admission_stamp_and_keeps_legacy_parent_evidence() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        tauri::async_runtime::block_on(async {
+            let (original, verification_id) = publish_fixture_api(root).await;
+            let (other, _) = publish_fixture_api(root).await;
+            let binding = AssessmentBinding {
+                campaign_id: original.campaign_id,
+                revision: 1,
+                goal_id: original.goal_id,
+                operation_id: original.operation_id,
+                verification_id,
+            };
+            let mut db = open(root, false).unwrap().unwrap();
+            let selected_key = producer_key(original.operation_id, 1);
+            let other_key = producer_key(other.operation_id, 1);
+            let current = {
+                let tx = db.transaction().unwrap();
+                load_for_draft(&tx, &binding).unwrap().unwrap()
+            };
+            assert_eq!(current.verification_id, verification_id);
+            assert_eq!(db.execute(
+                "UPDATE requests SET (digest,receipt)=(SELECT digest,receipt FROM requests WHERE id=?2) WHERE id=?1",
+                params![selected_key,other_key],
+            ).unwrap(), 1);
+            {
+                let tx = db.transaction().unwrap();
+                assert!(matches!(
+                    load_for_draft(&tx, &binding),
+                    Err(Error::StoreUnavailable)
+                ));
+            }
+            assert_eq!(
+                db.execute("DELETE FROM requests WHERE id=?1", [&selected_key])
+                    .unwrap(),
+                1
+            );
+            let tx = db.transaction().unwrap();
+            assert_eq!(
+                wire(&load_for_draft(&tx, &binding).unwrap().unwrap()).unwrap(),
+                wire(&current).unwrap()
+            );
+        });
+    }
+
+    #[test]
+    fn verified_legacy_api_child_cannot_disappear_into_its_unfinished_html_parent() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        tauri::async_runtime::block_on(async {
+            let (original, verification_id) = publish_fixture_api(root).await;
+            let (other, child) = publish_fixture_api(root).await;
+            let mut db = open(root, false).unwrap().unwrap();
+            let binding = AssessmentBinding {
+                campaign_id: original.campaign_id,
+                revision: 1,
+                goal_id: original.goal_id,
+                operation_id: original.operation_id,
+                verification_id,
+            };
+            assert_eq!(
+                db.execute(
+                    "DELETE FROM requests WHERE id=?1",
+                    [producer_key(other.operation_id, 1)]
+                )
+                .unwrap(),
+                1
+            );
+            {
+                let tx = db.transaction().unwrap();
+                assert!(load_for_draft(&tx, &binding).unwrap().is_some());
+            }
+            assert_eq!(db.execute(
+                "UPDATE attempts SET evidence=json_remove(json_set(evidence,'$.postings[1].approval',
+                 json_extract(evidence,'$.postings[0].approval')), '$.postings[1].officialApi',
+                 '$.postings[1].posting','$.postings[1].observation')
+                 WHERE id=?1 AND json_extract(evidence,'$.postings[1].id')=?2",
+                params![other.operation_id.to_string(),child.to_string()],
+            ).unwrap(),1);
+            let tx = db.transaction().unwrap();
+            assert!(matches!(
+                load_for_draft(&tx, &binding),
+                Err(Error::StoreUnavailable)
+            ));
+        });
+    }
+
+    #[test]
+    fn ordinary_campaign_receipts_keep_a_compatible_pending_and_completed_projection() {
+        let directory = tempfile::tempdir().unwrap();
+        let external = std::env::var_os("KAREERO_CAMPAIGN_RECEIPT_COMPATIBILITY_ROOT");
+        let root = external
+            .as_deref()
+            .map(Path::new)
+            .unwrap_or(directory.path());
+        assert!(std::fs::read_dir(root).unwrap().next().is_none());
+        tauri::async_runtime::block_on(async {
+            let reference = seed(root, SOURCE).await;
+            let source = call(
+                root,
+                "posting",
+                posting_body(reference, &json!(reference.verification_id)),
+                offline,
+            )
+            .await
+            .unwrap();
+            let review = call(
+                root,
+                "review-official-source",
+                review_body(reference),
+                offline,
+            )
+            .await
+            .unwrap();
+            let request = read_body(reference, &review);
+            let snapshots = |phase: &str, result: &Value| {
+                let folder = root.join(phase);
+                std::fs::create_dir(&folder).unwrap();
+                std::fs::copy(root.join(FILE), folder.join(FILE)).unwrap();
+                std::fs::write(
+                    folder.join("reopen.json"),
+                    json!({"request":request,"reference":reference,"saved":result,"source":source})
+                        .to_string(),
+                )
+                .unwrap();
+            };
+            let completed = read_official(
+                root,
+                ReadInput {
+                    version: 1,
+                    reference,
+                    review_digest: review["reviewDigest"].as_str().unwrap().into(),
+                },
+                || 11,
+                |route| async {
+                    let RouteRequest::OfficialApi(target) = route else {
+                        unreachable!()
+                    };
+                    let pending = call(root, "read-official-source", request.clone(), offline)
+                        .await
+                        .unwrap();
+                    assert_eq!(pending["status"], "pending");
+                    snapshots("pending", &pending);
+                    RouteOutcome::OfficialApi(Outcome::Verified(Box::new(response(target))))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(completed["status"], "verified");
+            snapshots("completed", &completed);
+            let db = open(root, false).unwrap().unwrap();
+            assert_eq!(
+                db.execute(
+                    "DELETE FROM requests WHERE id LIKE 'campaign-publication-producer:%'",
+                    []
+                )
+                .unwrap(),
+                2
+            );
+            drop(db);
+            snapshots("legacy", &completed);
+            assert!(!root.join("campaign-reviewed-materials.sqlite3").exists());
+        });
+    }
+
     #[test]
     fn a_retained_html_parent_approval_cannot_exclude_its_official_api_child_from_draft_protection()
     {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         tauri::async_runtime::block_on(async {
-            async fn publish(root: &Path) -> (Reference, Uuid) {
-                let reference = seed(root, SOURCE).await;
-                let review = call(
-                    root,
-                    "review-official-source",
-                    review_body(reference),
-                    offline,
-                )
-                .await
-                .unwrap();
-                let saved = read_official(
-                    root,
-                    ReadInput {
-                        version: 1,
-                        reference,
-                        review_digest: review["reviewDigest"].as_str().unwrap().into(),
-                    },
-                    || 11,
-                    |route| {
-                        let RouteRequest::OfficialApi(target) = route else {
-                            unreachable!()
-                        };
-                        ready(RouteOutcome::OfficialApi(Outcome::Verified(Box::new(
-                            response(target),
-                        ))))
-                    },
-                )
-                .await
-                .unwrap();
-                assert_eq!(saved["status"], "verified");
-                let child = serde_json::from_value(saved["verificationId"].clone()).unwrap();
-                assert_ne!(reference.verification_id, child);
-                (reference, child)
-            }
-
-            let (original, verification_id) = publish(root).await;
-            let (competing, substitute) = publish(root).await;
+            let (original, verification_id) = publish_fixture_api(root).await;
+            let (competing, substitute) = publish_fixture_api(root).await;
             let binding = AssessmentBinding {
                 campaign_id: original.campaign_id,
                 revision: 1,

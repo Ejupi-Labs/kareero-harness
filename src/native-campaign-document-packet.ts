@@ -2,9 +2,10 @@ import { invoke } from '@tauri-apps/api/core';
 import { createCampaignPacket, type CampaignPacketService, type PacketContext, type PacketReceipt } from './campaign-document-packet';
 import type { SavedDocument } from './career-documents';
 import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed-material';
+import type { PacketPublication } from './campaign-packet-row';
 
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
-type Options = { context: PacketContext; onBack: () => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; announce?: (message: string) => void; call?: Call };
+type Options = { context: PacketContext; onBack: () => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; announce?: (message: string) => void; call?: Call; publication?: PacketPublication; checkPrepareMaterial?: () => Promise<boolean> };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const receipt = (value: unknown): value is PacketReceipt => object(value) && object(value.operation) && object(value.binding);
 
@@ -49,20 +50,33 @@ export function createNativeCampaignPacket(options: Options) {
     },
   };
   let host: HTMLElement | null = null, disposed = false;
+  let preparing = false, mounted = 0;
   let material: ReturnType<typeof createNativeCampaignReviewedMaterial> | null = null;
   const packet = createCampaignPacket({ context: options.context, service, onBack: options.onBack,
-    onPrepareMaterial() {
-      if (!host || disposed || material) return;
+    async onPrepareMaterial(refuse) {
+      if (!host || disposed || material || preparing) return;
+      if (options.checkPrepareMaterial) {
+        const origin = mounted;
+        const entry = host.querySelector('[data-packet-focus="prepare-material"]');
+        preparing = true;
+        const current = await options.checkPrepareMaterial().catch(() => false);
+        preparing = false;
+        if (!host || disposed || mounted !== origin || !entry?.isConnected) return;
+        if (!current) {
+          refuse('This saved Panta vacancy has changed or cannot be checked. Return to the shortlist or open Document review history.');
+          return;
+        }
+      }
       packet.unmount();
-      material = createNativeCampaignReviewedMaterial({ context: options.context, call: (command, args) => call(command, args ?? {}), announce: options.announce, onBack() {
+      material = createNativeCampaignReviewedMaterial({ context: options.context, publication: options.publication, call: (command, args) => call(command, args ?? {}), announce: options.announce, onBack() {
         material?.dispose(); material = null; if (host && !disposed) packet.mount(host, 'prepare-material');
       } });
       material.mount(host);
     },
     onReviewEmail: options.onReviewEmail, onReviewDelivery: options.onReviewDelivery, announce: options.announce });
   return {
-    mount(target: HTMLElement) { if (disposed) return; host = target; if (material) material.mount(target); else packet.mount(target); },
-    unmount() { if (material) material.unmount(); else packet.unmount(); host = null; },
+    mount(target: HTMLElement) { if (disposed) return; mounted++; host = target; if (material) material.mount(target); else packet.mount(target); },
+    unmount() { mounted++; if (material) material.unmount(); else packet.unmount(); host = null; },
     dispose() { if (disposed) return; disposed = true; material?.dispose(); packet.dispose(); host = null; },
   };
 }

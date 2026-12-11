@@ -1,23 +1,32 @@
 import { isGoalId, newGoalId, type Invoke } from './local-goals';
+import type { PacketSelection } from './campaign-document-packet';
 
 export type PacketRow = { goalId: string; campaignId: string; assessmentId: string };
+export type PantaPacketRow = {
+  sourceKind: 'panta_local'; goalId: string; contextId: string; assessmentId: string;
+  observation: PacketPublication; selection: PacketSelection;
+};
+export type PacketEntryTarget = PacketRow | PantaPacketRow;
 export type RowPacketMount = (
-  host: HTMLElement, reference: PacketRow, back: () => void,
+  host: HTMLElement, reference: PacketEntryTarget, back: () => void,
 ) => { dispose(): void };
 
 export function sameRow(view: Record<string, unknown>, row: PacketRow) {
   return view.goalId === row.goalId && view.campaignId === row.campaignId && view.assessmentId === row.assessmentId;
 }
 
-export function rowPacketNavigation(host: HTMLElement, region: HTMLElement, mount?: RowPacketMount) {
+export function rowPacketNavigation(host: HTMLElement, region: HTMLElement, mount?: RowPacketMount,
+  restore?: (row: PacketEntryTarget) => boolean) {
   let child: ReturnType<RowPacketMount> | undefined;
   return {
-    button(row: PacketRow, label: string) {
-      if (!mount || ![row.goalId, row.campaignId, row.assessmentId].every(isGoalId)) return undefined;
+    button(row: PacketEntryTarget, label: string, accessibleName?: string) {
+      const source = 'contextId' in row ? row.contextId : row.campaignId;
+      if (!mount || ![row.goalId, source, row.assessmentId].every(isGoalId)) return undefined;
       const button = host.ownerDocument.createElement('button');
       button.type = 'button';
       button.className = 'button button-secondary';
       button.textContent = label;
+      if (accessibleName) button.setAttribute('aria-label', accessibleName);
       button.addEventListener('click', () => {
         if (child || !region.contains(button)) return;
         const panel = host.ownerDocument.createElement('div');
@@ -26,7 +35,7 @@ export function rowPacketNavigation(host: HTMLElement, region: HTMLElement, moun
           child?.dispose();
           child = undefined;
           host.replaceChildren(region);
-          button.focus();
+          if (!restore?.(row)) (region.contains(button) ? button : region.querySelector<HTMLElement>('h2'))?.focus();
         });
       });
       return button;
@@ -40,9 +49,24 @@ export function object(value: unknown): value is Record<string, unknown> {
 }
 
 export type PublicationIdentity = { authority: string; tenant: string; postingId: string };
+export type PacketPublication = {
+  identity: PublicationIdentity; verificationId: string; responseSha256: string;
+  contentSha256: string; textSha256: string;
+};
 export function sameIdentity(value: unknown, expected: PublicationIdentity) {
   return object(value) && value.authority === expected.authority && value.tenant === expected.tenant
     && value.postingId === expected.postingId;
+}
+
+export function sameSelection(value: unknown, expected: PacketSelection) {
+  return object(value) && value.goalId === expected.goalId && value.vacancyId === expected.vacancyId
+    && value.postingIndex === expected.postingIndex && value.revision === expected.revision;
+}
+
+export function samePublication(value: unknown, expected: PacketPublication) {
+  return object(value) && sameIdentity(value.identity, expected.identity) && value.verificationId === expected.verificationId
+    && value.responseSha256 === expected.responseSha256 && value.contentSha256 === expected.contentSha256
+    && value.textSha256 === expected.textSha256;
 }
 
 export async function reviewAdoption(call: Invoke, row: PacketRow, identity: PublicationIdentity) {

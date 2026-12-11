@@ -2,11 +2,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { createProfileAdapter } from './local-profile-facts';
 import { createCampaignReviewedMaterial, type MaterialOperation, type MaterialRequest, type MaterialReview, type MaterialService } from './campaign-reviewed-material';
 import type { PacketContext } from './campaign-document-packet';
+import type { PacketPublication } from './campaign-packet-row';
 import type { SavedDocument } from './career-documents';
 import type { CvDraftService, ExportReference, Result } from './campaign-cv-draft';
 
 type Call = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-type Options = { context: PacketContext; onBack: () => void; announce?: (text: string) => void; call?: Call; makeId?: () => string };
+type Options = { context: PacketContext; publication?: PacketPublication; onBack: () => void; announce?: (text: string) => void; call?: Call; makeId?: () => string };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvDraftService {
@@ -57,5 +58,5 @@ export function createNativeCampaignReviewedMaterial(options: Options) {
     async save(operation: MaterialOperation) { try { const r = await call('save_campaign_material', { input: { operation } }); return object(r) && object(r.operation) && object(r.document) ? { outcome: 'available', value: { operation: r.operation as MaterialOperation, document: r.document as SavedDocument } } : { outcome: 'unavailable' }; } catch (reason) { return { outcome: reason === 'draft_owns_review' ? 'draft_owned' : 'unavailable' }; } },
     async check(operation: MaterialOperation) { try { const r = await call('check_campaign_material', { input: { operation } }); if (object(r) && object(r.operation) && r.outcome === 'saved' && object(r.document)) return { outcome: 'saved', operation: r.operation as MaterialOperation, document: r.document as SavedDocument }; if (object(r) && object(r.operation) && r.outcome === 'not_observed' && r.document === null) return { outcome: 'not_observed', operation: r.operation as MaterialOperation }; return { outcome: 'unavailable' }; } catch { return { outcome: 'unavailable' }; } },
   };
-  return createCampaignReviewedMaterial({ context: options.context, service, cvDrafts: createNativeCvDraftService(call), onBack: options.onBack, announce: options.announce, makeId: options.makeId });
+  return createCampaignReviewedMaterial({ context: options.context, publication: options.publication, service, cvDrafts: createNativeCvDraftService(call), onBack: options.onBack, announce: options.announce, makeId: options.makeId });
 }

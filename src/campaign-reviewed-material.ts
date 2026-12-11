@@ -4,6 +4,8 @@ import type { SavedDocument } from './career-documents';
 import { parseFact, type Fact } from './local-profile-facts';
 import { bindingForReview, exactOperation, validDraftView, type CvDraftService, type DraftView } from './campaign-cv-draft';
 import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
+import { observeReviewText } from './review-text-interaction';
+import { samePublication, type PacketPublication } from './campaign-packet-row';
 
 type Available<T> = { outcome: 'available'; value: T } | { outcome: 'unavailable' };
 export type MaterialOperation = { operationId: string; reviewDigest: string };
@@ -20,7 +22,7 @@ export type MaterialService = {
   save(operation: MaterialOperation): Promise<Available<{ operation: MaterialOperation; document: SavedDocument }> | { outcome: 'draft_owned' }>;
   check(operation: MaterialOperation): Promise<{ outcome: 'saved'; operation: MaterialOperation; document: SavedDocument } | { outcome: 'not_observed'; operation: MaterialOperation } | { outcome: 'unavailable' }>;
 };
-type Options = { context: PacketContext; service: MaterialService; cvDrafts?: CvDraftService; onBack: () => void; announce?: (text: string) => void; deadlineMs?: number; makeId?: () => string };
+type Options = { context: PacketContext; publication?: PacketPublication; service: MaterialService; cvDrafts?: CvDraftService; onBack: () => void; announce?: (text: string) => void; deadlineMs?: number; makeId?: () => string };
 const uuid = (value: string) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 const hash = (value: string) => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
 const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
@@ -103,9 +105,13 @@ export function createCampaignReviewedMaterial(options: Options) {
   let savedDraft: DraftView | null = null;
   let reviewMembership: 'member' | 'nonmember' | 'unavailable' = 'nonmember';
   let draftEditor: ReturnType<typeof mountCampaignCvDraft> | null = null;
-  let draftPointerObservation: AbortController | undefined;
+  let textInteraction: ReturnType<typeof observeReviewText> | undefined;
   let draftReadUnavailable = false, draftBusy = false, draftTicket = 0, viewIntent = 0;
-  const draftReviewIsValid = (value: MaterialReview) => validReview(value, context, null);
+  const expectedPublication = structuredClone(options.publication);
+  const validCurrentReview = (value: MaterialReview, facts: Fact[] | null, input?: MaterialRequest) =>
+    validReview(value, context, facts, input) &&
+    (!expectedPublication || samePublication(value.draft.eligibility.observationRevision, expectedPublication));
+  const draftReviewIsValid = (value: MaterialReview) => validCurrentReview(value, null);
   const draftOwnsReview = (item: MaterialReview) => !!savedDraft &&
     (exactOperation(item.operation, savedDraft.root) || exactOperation(item.operation, savedDraft.head.operation));
   const say = (value: string) => { message = value; if (host && !disposed && !draftEditor) options.announce?.(value); };
@@ -234,36 +240,14 @@ export function createCampaignReviewedMaterial(options: Options) {
     const ticket = ++draftTicket, existing = savedDraft, requestedView = viewIntent;
     const doc = root.ownerDocument;
     const action = selectedReview ? 'take-over-cv' : 'open-cv-draft';
-    const selectedRange = () => {
-      const selection = doc.getSelection();
-      if (!selection || selection.isCollapsed || !selection.rangeCount ||
-          !selection.getRangeAt(0).intersectsNode(root)) return null;
-      return [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const;
-    };
     const initialFocus = doc.activeElement;
-    const initialRange = selectedRange();
-    const pointerObservation = new AbortController();
-    const pointerOptions = { capture: true, signal: pointerObservation.signal };
-    const pointers = new Set<number>();
-    root.addEventListener('pointerdown', event => {
-      if (event.button === 0) pointers.add(event.pointerId);
-    }, pointerOptions);
-    const releasePointer = (event: PointerEvent) => { pointers.delete(event.pointerId); };
-    doc.addEventListener('pointerup', releasePointer, pointerOptions);
-    doc.addEventListener('pointercancel', releasePointer, pointerOptions);
-    draftPointerObservation = pointerObservation;
+    const laterTextInteraction = textInteraction?.checkpoint();
     draftBusy = true; draftEntry(root);
-    const reading = selectedReview ? drafts.takeover(context, selectedReview.operation)
-      : drafts.read(context, existing?.binding.draftId);
-    const result = await reading.finally(() => {
-      pointerObservation.abort();
-      if (draftPointerObservation === pointerObservation) draftPointerObservation = undefined;
-    });
+    const result = selectedReview ? await drafts.takeover(context, selectedReview.operation)
+      : await drafts.read(context, existing?.binding.draftId);
     if (disposed || ticket !== draftTicket || host !== root || !root.isConnected) return;
     draftBusy = false;
-    const currentRange = selectedRange();
-    const laterSelection = currentRange?.some((part, index) => part !== initialRange?.[index]);
-    const ownsView = doc.hasFocus() && doc.activeElement === initialFocus && !laterSelection && pointers.size === 0 &&
+    const ownsView = doc.hasFocus() && doc.activeElement === initialFocus && !laterTextInteraction?.() &&
       requestedView === viewIntent &&
       (!selectedReview || review !== null && exactOperation(review.operation, selectedReview.operation));
     if (!result.ok || !result.value || !validDraftView(result.value, context, draftReviewIsValid, existing?.binding) ||
@@ -298,15 +282,15 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (disposed || ticket !== epoch) return; loading = false;
     if (f.outcome !== 'available' || !Array.isArray(f.value) || f.value.some(item => !parseFact(item)) || new Set(f.value.map(item => item.id)).size !== f.value.length) { say('Confirmed facts or saved sources could not be loaded. Refresh and try again.'); render(); return; }
     facts = structuredClone(f.value);
-    if (!pending && !passiveReview && review?.state === 'reviewed' && !validReview(review, context, facts)) {
+    if (!pending && !passiveReview && review?.state === 'reviewed' && !validCurrentReview(review, facts)) {
       review = null;
       say('A fact in this draft has changed. Choose the current facts and review the draft again.');
     }
     if (d.outcome !== 'available' || !d.value || !Array.isArray(d.value.documents) || d.value.documents.length > 100 || d.value.documents.some(item => !item || !uuid(item.fileVersionId)) || (d.value.nextBefore !== null && (!uuid(d.value.nextBefore) || d.value.documents.length !== 100 || d.value.documents.at(-1)?.fileVersionId !== d.value.nextBefore)) || h.outcome !== 'available' || !h.value || !Array.isArray(h.value.reviews) || h.value.reviews.length > 20 || (h.value.nextBefore !== null && (!uuid(h.value.nextBefore) || h.value.reviews.length !== 20 || h.value.reviews.at(-1)?.operation?.operationId !== h.value.nextBefore))) { say('Confirmed facts or saved sources could not be loaded. Refresh and try again.'); render(); return; }
     for (const [id, choice] of selected) { const latest = facts.find(fact => fact.id === id); if (!latest || latest.revision !== choice.revision || latest.contribution !== choice.wording) selected.delete(id); } narratives = structuredClone(d.value.documents.filter(item => ['text', 'markdown'].includes(item.format) && item.interpretation === 'narrative' && uuid(item.fileVersionId) && hash(item.contentDigest))); cursor = d.value.nextBefore;
-    reviews = structuredClone(h.value.reviews.filter(item => validReview(item, context, facts))); reviewCursor = h.value.nextBefore; sourcesAvailable = true; render();
+    reviews = structuredClone(h.value.reviews.filter(item => validCurrentReview(item, facts))); reviewCursor = h.value.nextBefore; sourcesAvailable = true; render();
   }
-  async function moreReviews() { if (!reviewCursor || busy || pending) return; const before = reviewCursor, ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['list']>>; try { r = await bounded(service.list(context.selection.goalId, before), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && r.value && Array.isArray(r.value.reviews) && r.value.reviews.length <= 20 && r.value.nextBefore !== before && (r.value.nextBefore === null || (uuid(r.value.nextBefore) && r.value.reviews.length === 20 && r.value.reviews.at(-1)?.operation?.operationId === r.value.nextBefore))) { for (const item of r.value.reviews) if (validReview(item, context, facts) && !reviews.some(old => old.operation.operationId === item.operation.operationId)) reviews.push(structuredClone(item)); reviewCursor = r.value.nextBefore; } else say('More saved drafts are unavailable.'); render(reviewCursor ? 'more-reviews' : 'history-heading'); }
+  async function moreReviews() { if (!reviewCursor || busy || pending) return; const before = reviewCursor, ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['list']>>; try { r = await bounded(service.list(context.selection.goalId, before), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && r.value && Array.isArray(r.value.reviews) && r.value.reviews.length <= 20 && r.value.nextBefore !== before && (r.value.nextBefore === null || (uuid(r.value.nextBefore) && r.value.reviews.length === 20 && r.value.reviews.at(-1)?.operation?.operationId === r.value.nextBefore))) { for (const item of r.value.reviews) if (validCurrentReview(item, facts) && !reviews.some(old => old.operation.operationId === item.operation.operationId)) reviews.push(structuredClone(item)); reviewCursor = r.value.nextBefore; } else say('More saved drafts are unavailable.'); render(reviewCursor ? 'more-reviews' : 'history-heading'); }
   async function more() { if (!cursor || busy) return; const before = cursor, ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['documents']>>; try { r = await bounded(service.documents(before), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && r.value && Array.isArray(r.value.documents) && r.value.documents.length <= 100 && r.value.documents.every(item => !!item && uuid(item.fileVersionId)) && r.value.nextBefore !== before && (r.value.nextBefore === null || (uuid(r.value.nextBefore) && r.value.documents.length === 100 && r.value.documents.at(-1)?.fileVersionId === r.value.nextBefore))) { narratives.push(...structuredClone(r.value.documents.filter(item => ['text', 'markdown'].includes(item.format) && item.interpretation === 'narrative' && hash(item.contentDigest) && !narratives.some(old => old.fileVersionId === item.fileVersionId)))); cursor = r.value.nextBefore; } else say('More sources are unavailable.'); render(cursor ? 'more' : 'sources-heading'); }
   async function readNarrative(item: SavedDocument, offset = 0) { if (busy || pending) return; const ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['narrative']>>; try { r = await bounded(service.narrative(item.fileVersionId, item.contentDigest, offset), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && r.value.fileVersionId === item.fileVersionId && r.value.contentDigest === item.contentDigest && r.value.offset === offset && narrativePageText(r.value.text) && (r.value.nextOffset === null || (Number.isSafeInteger(r.value.nextOffset) && r.value.nextOffset > offset && r.value.nextOffset === offset + [...r.value.text].length))) { narrativePage = r.value.text; narrativeOffset = offset; narrativeNext = r.value.nextOffset; narrative = { fileVersionId: item.fileVersionId, contentDigest: item.contentDigest, excerpt: r.value.text }; review = null; say(r.value.nextOffset === null ? 'Review the selected narrative excerpt.' : 'Showing part of this narrative.'); render('excerpt'); } else { say('This narrative is unavailable.'); render(); } }
   async function readReviewMembership(item: MaterialReview) {
@@ -337,7 +321,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     try { result = await bounded(service.review(structuredClone(input)), options.deadlineMs ?? 10_000); }
     catch { result = { outcome: 'unavailable' }; }
     if (disposed || ticket !== epoch) return;
-    if (result.outcome === 'available' && validReview(result.value, context, facts, input)) {
+    if (result.outcome === 'available' && validCurrentReview(result.value, facts, input)) {
       const membership = await readReviewMembership(result.value);
       if (disposed || ticket !== epoch) return;
       busy = false;
@@ -362,7 +346,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     checking = false;
     const page = result.outcome === 'available' ? result.value : null;
     const item = page?.nextBefore === null && Array.isArray(page.reviews) && page.reviews.length === 1 ? page.reviews[0] : null;
-    if (item && validHistoricalMaterial(item, context.selection.goalId) && same(item.draft.request, input) && item.operation.operationId === input.operationId) {
+    if (item && validCurrentReview(item, null, input) && item.operation.operationId === input.operationId) {
       review = structuredClone(item);
       reviewMembership = 'nonmember';
       passiveReview = true;
@@ -391,7 +375,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     catch { result = { outcome: 'unavailable' }; }
     if (disposed || ticket !== epoch) return;
     busy = false;
-    if (result.outcome === 'available' && validReview(result.value, context, facts) &&
+    if (result.outcome === 'available' && validCurrentReview(result.value, facts) &&
         sameOperation(result.value.operation, item.operation) && same(result.value.draft, item.draft) &&
         result.value.contentDigest === item.contentDigest) {
       showReview(result.value, membership);
@@ -444,8 +428,8 @@ export function createCampaignReviewedMaterial(options: Options) {
   }
   async function check() { if (!pending || busy || checking) return; const item = pending, ticket = ++epoch; checking = true; render(); let r: Awaited<ReturnType<MaterialService['check']>>; try { r = await bounded(service.check(item.operation), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch || pending !== item) return; checking = false; if (r.outcome === 'saved' && sameOperation(r.operation, item.operation) && validDocument(r.document, item)) { pending = null; review = { ...item, state: 'saved', document: structuredClone(r.document) }; say('Document saved on this device. Nothing was sent.'); render('review-heading'); } else { say('The save is not confirmed. Check again before starting another.'); render('check'); } }
   return {
-    mount(target: HTMLElement) { if (disposed) return; host = target; render('heading', true); if (!pending && !busy && !checking) void load(); void probeDraft(); },
-    unmount() { draftTicket++; draftBusy = false; draftPointerObservation?.abort(); draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null; },
-    dispose() { disposed = true; epoch++; draftTicket++; draftPointerObservation?.abort(); draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null; },
+    mount(target: HTMLElement) { if (disposed) return; textInteraction?.dispose(); host = target; textInteraction = observeReviewText(target); render('heading', true); if (!pending && !busy && !checking) void load(); void probeDraft(); },
+    unmount() { draftTicket++; draftBusy = false; textInteraction?.dispose(); textInteraction = undefined; draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null; },
+    dispose() { disposed = true; epoch++; draftTicket++; textInteraction?.dispose(); textInteraction = undefined; draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null; },
   };
 }

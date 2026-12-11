@@ -39,7 +39,7 @@ pub(crate) async fn current_campaign(root: &Path, goal: Uuid, posting_id: &str) 
 }
 
 pub(crate) fn retain_newer_observation(root: &Path, campaign: Uuid, malformed: bool) {
-    let db = open(root, false).unwrap().unwrap();
+    let mut db = open(root, false).unwrap().unwrap();
     let (revision, due, raw): (i64, i64, String) = db
         .query_row(
             "SELECT revision,due,evidence FROM attempts WHERE campaign=? ORDER BY due DESC LIMIT 1",
@@ -56,24 +56,23 @@ pub(crate) fn retain_newer_observation(root: &Path, campaign: Uuid, malformed: b
     let operation = Uuid::new_v4();
     let posting = &mut evidence["postings"][0];
     posting["id"] = json!(id);
-    posting["producer"] = json!(
-        verify::PublicationProducer::new(
-            campaign,
-            operation,
-            id,
-            posting["sourceUrl"].as_str().unwrap(),
-            posting["approval"].as_str().unwrap(),
-            verify::ProducerRoute::Greenhouse,
-        )
-        .unwrap()
-    );
+    let producer = verify::PublicationProducer::new(
+        campaign,
+        operation,
+        id,
+        posting["sourceUrl"].as_str().unwrap(),
+        posting["approval"].as_str().unwrap(),
+        verify::ProducerRoute::Greenhouse,
+    )
+    .unwrap();
     posting["posting"]["observedAt"] = json!(newer);
     posting["observation"]["verificationId"] = json!(id);
     posting["observation"]["observedAt"] = json!(newer);
     if malformed {
         posting["observation"]["responseSha256"] = json!("invalid digest");
     }
-    db.execute(
+    let tx = db.transaction().unwrap();
+    tx.execute(
         "INSERT INTO attempts VALUES(?,?,?,?,?,'completed',?)",
         params![
             operation.to_string(),
@@ -85,6 +84,8 @@ pub(crate) fn retain_newer_observation(root: &Path, campaign: Uuid, malformed: b
         ],
     )
     .unwrap();
+    producer.record(&tx, operation, 0).unwrap();
+    tx.commit().unwrap();
 }
 
 pub(crate) fn edit_newest_campaign_publication(
@@ -126,7 +127,7 @@ pub(crate) fn set_newest_campaign_attempt_status(root: &Path, campaign: Uuid, st
 }
 
 pub(crate) fn alias_newest_campaign_publication(root: &Path, campaign: Uuid) {
-    let db = open(root, false).unwrap().unwrap();
+    let mut db = open(root, false).unwrap().unwrap();
     let host = "job-boards.greenhouse.io";
     let source = "https://job-boards.greenhouse.io/synthetic/jobs/42";
     let approval = digest(&(source, [host, "boards-api.greenhouse.io"])).unwrap();
@@ -138,32 +139,38 @@ pub(crate) fn alias_newest_campaign_publication(root: &Path, campaign: Uuid) {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
+    let operation = Uuid::parse_str(&operation).unwrap();
     let producer = verify::PublicationProducer::new(
         campaign,
-        Uuid::parse_str(&operation).unwrap(),
+        operation,
         Uuid::parse_str(&verification).unwrap(),
         source,
         &approval,
         verify::ProducerRoute::Greenhouse,
     )
     .unwrap();
+    let tx = db.transaction().unwrap();
     assert_eq!(
-        db.execute(
+        tx.execute(
             "UPDATE attempts SET evidence=json_set(evidence,
               '$.leads[0].sourceUrl', ?1, '$.postings[0].sourceUrl', ?1,
-              '$.postings[0].observation.sourceUrl', ?1, '$.postings[0].approval', ?2,
-              '$.postings[0].producer', json(?4))
+              '$.postings[0].observation.sourceUrl', ?1, '$.postings[0].approval', ?2)
              WHERE id=(SELECT id FROM attempts WHERE campaign=?3 ORDER BY due DESC LIMIT 1)",
-            params![
-                source,
-                approval,
-                campaign.to_string(),
-                wire(&producer).unwrap()
-            ],
+            params![source, approval, campaign.to_string()],
         )
         .unwrap(),
         1
     );
+    assert_eq!(
+        tx.execute(
+            "DELETE FROM requests WHERE id=?1",
+            [verify::producer_key(operation, 0)]
+        )
+        .unwrap(),
+        1
+    );
+    producer.record(&tx, operation, 0).unwrap();
+    tx.commit().unwrap();
 }
 
 pub(crate) fn edit_panta_request(root: &Path, id: &Value, edit: impl FnOnce(&mut Value)) {
@@ -393,6 +400,7 @@ pub(crate) async fn retain_campaign_competitor_pair(
     root: &Path,
     goal: Uuid,
     observed_at: i64,
+    copy_foreign_producer: bool,
     edit: impl FnOnce(&mut Value, &Value),
 ) {
     let discovery = discover_campaign(root, goal, "42", true, Some("43")).await;
@@ -402,7 +410,7 @@ pub(crate) async fn retain_campaign_competitor_pair(
     let foreign =
         verify_campaign_posting(root, &discovery, "43", &foreign_url, true, observed_at).await;
     assert_ne!(same["verificationId"], foreign["verificationId"]);
-    let db = open(root, false).unwrap().unwrap();
+    let mut db = open(root, false).unwrap().unwrap();
     let attempt = discovery.operation.as_str().unwrap();
     let raw: String = db
         .query_row(
@@ -420,14 +428,23 @@ pub(crate) async fn retain_campaign_competitor_pair(
     assert_eq!(same_row["id"], same["verificationId"]);
     assert_eq!(foreign_row["id"], foreign["verificationId"]);
     edit(same_row, foreign_row);
+    let tx = db.transaction().unwrap();
     assert_eq!(
-        db.execute(
+        tx.execute(
             "UPDATE attempts SET evidence=?1 WHERE id=?2",
             params![evidence.to_string(), attempt]
         )
         .unwrap(),
         1
     );
+    if copy_foreign_producer {
+        let operation = Uuid::parse_str(attempt).unwrap();
+        assert_eq!(tx.execute(
+            "UPDATE requests SET (digest,receipt)=(SELECT digest,receipt FROM requests WHERE id=?2) WHERE id=?1",
+            params![verify::producer_key(operation,0),verify::producer_key(operation,1)],
+        ).unwrap(), 1);
+    }
+    tx.commit().unwrap();
 }
 
 async fn campaign_adoption(root: &Path, goal: Uuid, posting_id: &str, current: bool) -> Adoption {

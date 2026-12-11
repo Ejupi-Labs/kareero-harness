@@ -423,3 +423,66 @@ it.each((['Recover CV save', 'More CV saves'] as const).flatMap(action => [
   expect(native.mock.calls.filter(([name]) => name === 'read_campaign_cv_save_recovery')).toEqual(recoveryInputs);
   expect(native.mock.calls.every(([name]) => ['list_campaign_materials', 'read_campaign_cv_save_recovery'].includes(name))).toBe(true);
 });
+
+it.each((['row', 'Review ID', 'Find review'] as const).flatMap(lookup =>
+  (['pointer down', 'completed selection', 'cancelled selection'] as const).map(gesture => ({ lookup, gesture })),
+))('keeps the History pane through $lookup while the later gesture is $gesture', async ({ lookup, gesture }) => {
+  const view = draftFixture();
+  const other = draftFixture(draftContext, draftIdentity, 2).review;
+  other.draft.source.listingTitle = 'Other reviewed role';
+  other.draft.paragraphs[0].text = other.draft.source.listingTitle;
+  const root = document.body.appendChild(document.createElement('main'));
+  const earlier = deferred<Page>();
+  const native = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    expect(command).toBe('list_campaign_materials');
+    const input = args?.input as Record<string, unknown>;
+    if (input.operationId === other.operation.operationId) return earlier.response;
+    return { reviews: input.operationId ? [view.review] : [view.review, other], nextBefore: null };
+  });
+  const mount = mountGoalMaterialHistory(root, draftContext.selection.goalId, vi.fn(), native);
+  const selection = document.getSelection()!;
+  const pointer = (target: EventTarget, name: string) => {
+    const event = new MouseEvent(name, { bubbles: true, button: 0, buttons: name === 'pointerdown' ? 1 : 0 });
+    Object.defineProperty(event, 'pointerId', { value: 5 });
+    target.dispatchEvent(event);
+  };
+  try {
+    await flush();
+    const [original, otherRow] = root.querySelectorAll<HTMLButtonElement>('ul li button');
+    original.focus(); original.click(); await flush();
+    const originalHeading = root.querySelector('h2');
+    const paragraph = Array.from(originalHeading!.parentElement!.querySelectorAll('p'))
+      .find(node => node.textContent?.includes('Checked stock.'))!;
+    if (lookup === 'row') { otherRow.focus(); otherRow.click(); }
+    else {
+      const field = root.querySelector('input')!;
+      field.value = other.operation.operationId;
+      field.dispatchEvent(new Event('input'));
+      if (lookup === 'Review ID') { field.focus(); field.form!.requestSubmit(); }
+      else {
+        const find = field.form!.querySelector('button')!;
+        find.focus(); find.click();
+      }
+    }
+    pointer(paragraph, 'pointerdown');
+    const range = document.createRange();
+    range.selectNodeContents(paragraph);
+    if (gesture !== 'completed selection') range.collapse(true);
+    selection.removeAllRanges(); selection.addRange(range);
+    if (gesture === 'cancelled selection') pointer(document, 'pointercancel');
+    if (gesture === 'completed selection') pointer(document, 'pointerup');
+    earlier.complete({ reviews: [other], nextBefore: null }); await flush();
+    if (gesture === 'cancelled selection') {
+      expect(root.querySelector('h2')?.textContent).toBe('Other reviewed role');
+    } else {
+      expect(root.querySelector('h2')).toBe(originalHeading);
+      expect(paragraph.isConnected).toBe(true);
+      expect(selection.anchorNode).toBe(paragraph);
+      selection.removeAllRanges();
+      pointer(document, 'pointerup');
+      otherRow.focus(); otherRow.click(); await flush();
+      expect(root.querySelector('h2')?.textContent).toBe('Other reviewed role');
+    }
+    expect(native.mock.calls.every(([command]) => command === 'list_campaign_materials')).toBe(true);
+  } finally { selection.removeAllRanges(); mount.dispose(); }
+});

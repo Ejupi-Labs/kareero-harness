@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountCampaignPacketPicker } from './campaign-packet-picker';
+import type { PacketEntryTarget } from './campaign-packet-row';
 import { mountCandidateReview } from './campaign-candidate-review';
 import type { CampaignShortlist } from './campaign-shortlist';
 import type { CandidateState } from './local-online-discovery';
@@ -151,7 +152,7 @@ it('offers preparation only for the scoped eligible occurrence row and restores 
     reviewDigest: 'c'.repeat(64), expiresAt: 9999999999, candidates: [candidate, { ...candidate, stage: 'needs_review', assessmentId: id(7) }],
     shortlist: [row.assessmentId] };
   const el = host();
-  const open = vi.fn((panel: HTMLElement, reference: typeof row, back: () => void) => mountCampaignPacketPicker(panel, {
+  const open = vi.fn((panel: HTMLElement, reference: PacketEntryTarget, back: () => void) => mountCampaignPacketPicker(panel, {
     goalId: reference.goalId, target: reference, onBack: back, announce: vi.fn(), call: async () => selected,
   }));
   const view = mountCandidateReview(el, scope, { candidates: async () => state }, vi.fn(),
@@ -161,6 +162,120 @@ it('offers preparation only for the scoped eligible occurrence row and restores 
   expect(open.mock.calls[0][1]).toEqual(row); expect(el.textContent).toContain('greenhouse / sample / 42');
   button(el, 'Back to candidates').click(); expect(document.activeElement).toBe(target);
   view.dispose();
+});
+
+it.each(['exact retained revision', 'stale selection lookup', 'stale selection readback',
+  'other official receipt', 'changed before Materials', 'different draft publication', 'held historical row'] as const)(
+  'keeps the normal goal shortlist Panta choice scoped to the %s', async fixture => {
+    const contextId = id(20), assessmentId = id(21);
+    const selection = { goalId: goal.id, vacancyId: '4'.repeat(64), revision: 'b'.repeat(64), postingIndex: 2 };
+    const scope = { pantaContextId: contextId, assessmentId, selection };
+    const eligible = fixture !== 'held historical row';
+    const identity = { ...publication, postingId: '41' };
+    const rootDraft = draftFixture(scope, identity);
+    const retained = draftFixture(scope, fixture === 'different draft publication' ? publication : identity,
+      2, [...rootDraft.head.order].reverse(), rootDraft.head);
+    const observation = rootDraft.binding.scope.publication;
+    const expected = { version: 1, sourceKind: 'panta_local', goalId: goal.id, contextId, assessmentId,
+      title: 'Inspector', organization: 'Panta Works', officialIdentity: observation.identity, vacancyId: selection.vacancyId,
+      selection, eligibility: { goalId: goal.id, assessmentId, vacancySourceIdentity: observation.identity, observationRevision: observation },
+      candidateDigest: 'a'.repeat(64) };
+    const currentShortlist: CampaignShortlist = { goalId: goal.id, eligible: [item], otherDecisions: [],
+      retainedPanta: { unavailable: false, rows: [{ contextId, assessmentId, selection, eligible,
+        observation: { ...observation, title: expected.title, organization: expected.organization, location: 'Zurich' } }] } };
+    const readShortlist = vi.fn(async () => currentShortlist);
+    const picks: string[] = [];
+    const draftReads: Array<string | undefined> = [];
+    const call: Invoke = async (name, args) => {
+      if (name === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (name === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
+      if (name === 'list_profile_facts') return { facts: retained.review.draft.facts };
+      if (name === 'read_campaign_cv_draft') {
+        const input = args?.input as { context: typeof scope; draftId?: string };
+        expect(input.context).toEqual(scope);
+        draftReads.push(input.draftId);
+        return retained;
+      }
+      expect(name).toBe('manage_goal_packet_candidate');
+      const input = args?.input as { action: string };
+      picks.push(input.action);
+      const target = { version: 1, goalId: goal.id, contextId, assessmentId };
+      if (input.action === 'get_panta') {
+        expect(input).toEqual({ ...target, action: 'get_panta' });
+        if (picks.length > 1 && fixture === 'changed before Materials') throw new Error('Current publication changed');
+        return { ...expected, status: 'candidate',
+          selection: fixture === 'stale selection lookup' ? { ...selection, postingIndex: 1 } : selection };
+      }
+      expect(input).toEqual({ ...target, action: 'adopt_panta', candidateDigest: expected.candidateDigest });
+      return { ...expected, status: 'adopted',
+        selection: fixture === 'stale selection readback' ? { ...selection, revision: 'f'.repeat(64) } : selection,
+        eligibility: fixture === 'other official receipt' ? { ...expected.eligibility,
+          observationRevision: { ...observation, verificationId: id(23) } } : expected.eligibility };
+    };
+    const el = host();
+    const app = mountApp(el, { entrance: false, adapter, readCampaignShortlist: readShortlist, careerDocumentsInvoke: call });
+    await vi.waitFor(() => expect(el.querySelector('[data-action="open-recent"]')).toBeTruthy());
+    el.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click(); await wait();
+    expect(readShortlist).toHaveBeenCalledWith(goal.id, true);
+    const panta = el.querySelector<HTMLButtonElement>('button[aria-label*="Panta Works"]');
+    expect(controls(el, 'Prepare application')).toHaveLength(eligible ? 2 : 1);
+    if (!eligible) {
+      expect(panta).toBeNull();
+      expect(el.textContent).toContain('Earlier reviews are available in Document review history.');
+    } else {
+      expect(panta?.getAttribute('aria-label')).toContain('Inspector · Panta Works · Zurich · Panta · greenhouse / sample / 41');
+      panta!.click(); await wait();
+      if (fixture === 'stale selection lookup') {
+        expect(el.textContent).toContain('This saved Panta vacancy cannot be confirmed for editing');
+        expect(controls(el, 'Review documents for this vacancy')).toHaveLength(0);
+      } else {
+        button(el, 'Review documents for this vacancy').click(); await wait();
+        if (fixture === 'exact retained revision' || fixture === 'changed before Materials' || fixture === 'different draft publication') {
+          expect(el.querySelector('[data-packet-focus="heading"]')?.textContent).toBe('Prepare documents');
+          el.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await wait();
+          if (fixture === 'changed before Materials') {
+            expect(el.textContent).toContain('This saved Panta vacancy has changed or cannot be checked');
+            expect(el.querySelector('[data-material-focus="heading"]')).toBeNull();
+          } else {
+            if (fixture === 'exact retained revision') {
+              const openDraft = button(el, 'Open saved CV draft');
+              openDraft.focus(); openDraft.click(); await wait();
+              expect(el.textContent).toContain('Revision 2 · Local editor');
+              expect(el.querySelector('.campaign-cv-sections li')?.textContent).toContain('Loaded the van.');
+              expect(draftReads.filter(Boolean)).toEqual([retained.binding.draftId]);
+              button(el, 'Back to document preparation').click(); await wait();
+            } else {
+              expect(controls(el, 'Open saved CV draft')).toHaveLength(0);
+              expect(button(el, 'Check for saved CV draft')).toBeTruthy();
+            }
+            button(el, 'Back to packet').click(); await wait();
+          }
+          el.querySelector<HTMLButtonElement>('[data-packet-focus="back"]')!.click();
+        } else {
+          expect(el.textContent).toContain('Could not confirm this assessment');
+          expect(document.activeElement).toBe(button(el, 'Check selected assessment'));
+        }
+      }
+      if (fixture !== 'exact retained revision') readShortlist.mockResolvedValueOnce({
+        ...currentShortlist, retainedPanta: { unavailable: false, rows: currentShortlist.retainedPanta!.rows.map(row => ({ ...row, eligible: false })) },
+      });
+      button(el, 'Back to candidates').click(); await wait();
+      const restored = el.querySelector<HTMLButtonElement>('button[aria-label*="Panta Works"]');
+      if (fixture === 'exact retained revision') {
+        expect(restored).toBeTruthy();
+        expect(document.activeElement).toBe(restored);
+      } else {
+        expect(restored).toBeNull();
+        expect(document.activeElement).toBe(el.querySelector('.campaign-shortlist h2'));
+      }
+    }
+    if (fixture !== 'exact retained revision') expect(draftReads).toEqual(fixture === 'different draft publication' ? [undefined] : []);
+    const expectedPicks = eligible ? ['get_panta'] : [];
+    if (eligible && fixture !== 'stale selection lookup') expectedPicks.push('adopt_panta');
+    if (['exact retained revision', 'changed before Materials', 'different draft publication'].includes(fixture)) expectedPicks.push('get_panta');
+    expect(picks).toEqual(expectedPicks);
+    app.dispose();
 });
 
 it('requires a separate adoption approval and recovers its lost reply with a passive lookup', async () => {

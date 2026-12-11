@@ -8,6 +8,7 @@ use provider_connections::greenhouse::{PostingObservation, VerifyOutcome, Verify
 use provider_connections::job_posting::{ReadOutcome, ReadRequest};
 
 const API_HOST: &str = "boards-api.greenhouse.io";
+const PRODUCER_KEY: &str = "campaign-publication-producer";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -196,6 +197,76 @@ impl PublicationProducer {
                 )?
                 .admission_digest)
     }
+
+    fn matches_receipt(
+        &self,
+        campaign: Uuid,
+        operation: Uuid,
+        receipt: &Receipt,
+        route: ProducerRoute,
+    ) -> Result<bool> {
+        Ok(self.route == route
+            && self.approval == receipt.approval
+            && self.source_url == receipt.source_url
+            && self.belongs_to(campaign, operation, receipt.id)?)
+    }
+
+    pub(super) fn record(
+        &self,
+        tx: &Transaction<'_>,
+        operation: Uuid,
+        position: usize,
+    ) -> Result<()> {
+        // The attempt's posting list appends at admission and settles in place.
+        // Keep its ordinary closed JSON compatible with earlier readers. They
+        // ignore this namespaced native request row without a schema migration.
+        tx.execute(
+            "INSERT INTO requests VALUES (?1,?2,?3)",
+            params![
+                producer_key(operation, position),
+                self.admission_digest,
+                wire(self)?
+            ],
+        )
+        .map_err(database_error)?;
+        Ok(())
+    }
+}
+
+pub(super) fn producer_key(operation: Uuid, position: usize) -> String {
+    format!("{PRODUCER_KEY}:{operation}:{position}")
+}
+
+fn stored_producer(value: &Value, digest: Option<&str>) -> Option<PublicationProducer> {
+    let record: PublicationProducer = serde_json::from_value(value.clone()).ok()?;
+    (digest == Some(record.admission_digest.as_str())).then_some(record)
+}
+
+fn selected_producer(
+    tx: &Transaction<'_>,
+    evidence: &Value,
+    binding: &AssessmentBinding,
+) -> Result<Option<PublicationProducer>> {
+    let verification = binding.verification_id.to_string();
+    let position = evidence["postings"]
+        .as_array()
+        .and_then(|rows| rows.iter().position(|row| row["id"] == verification));
+    let Some(position) = position else {
+        return Ok(None);
+    };
+    let saved: Option<(String, String)> = tx
+        .query_row(
+            "SELECT digest, receipt FROM requests WHERE id=?1",
+            [producer_key(binding.operation_id, position)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(database_error)?;
+    saved
+        .map(|(digest, raw)| {
+            stored_producer(&stored(&raw)?, Some(&digest)).ok_or(Error::StoreUnavailable)
+        })
+        .transpose()
 }
 
 fn publication_evidence(mut evidence: Value, id: &str) -> Result<Evidence> {
@@ -245,13 +316,7 @@ fn legacy_producer(
     if greenhouse_approval_matches(source, approval)? {
         return Ok(Some(ProducerRoute::Greenhouse));
     }
-    let valid_generic_shape = candidate["posting"].is_null()
-        && (candidate["observation"].is_null() && candidate["genericPosting"].is_null()
-            || candidate["observation"]["identity"]["authority"] == "job_posting_url_only"
-                && candidate["observation"]["verificationId"] == candidate["id"]
-                && candidate["observation"]["sourceUrl"] == source
-                && !candidate["genericPosting"].is_null());
-    if valid_generic_shape
+    if legacy_generic_output(candidate)
         && let Ok(url) = reqwest::Url::parse(source)
         && let Some(host) = url.host_str()
         && approval == digest(&("job_posting", source, host))?
@@ -261,13 +326,41 @@ fn legacy_producer(
     Ok(None)
 }
 
+fn legacy_generic_output(candidate: &Value) -> bool {
+    let Ok(receipt) = serde_json::from_value::<Receipt>(candidate.clone()) else {
+        return false;
+    };
+    if receipt.posting.is_some() || receipt.official_api.is_some() {
+        return false;
+    }
+    match (
+        receipt.state,
+        receipt.generic_posting,
+        receipt.generic_channels,
+        receipt.observation,
+    ) {
+        (State::Verified, Some(summary), Some(_), Some(proof)) => {
+            summary.matches_observation(&receipt.source_url, receipt.id, &proof)
+        }
+        (
+            State::Pending
+            | State::NeedsReview
+            | State::RequiresCompanion
+            | State::Refused
+            | State::Unavailable,
+            None,
+            None,
+            None,
+        ) => true,
+        _ => false,
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Receipt {
     pub(super) id: Uuid,
     approval: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    producer: Option<PublicationProducer>,
     pub(super) source_url: String,
     pub(super) state: State,
     posting: Option<Posting>,
@@ -481,10 +574,15 @@ fn load_matching_observation(
         |row| row.get(0),
     ).optional().map_err(database_error)?;
     let raw = evidence.ok_or(Error::ReviewUnavailable)?;
-    let evidence: Evidence = if superseded_error == Error::ReviewUnavailable {
-        stored(&raw)?
+    let (evidence, selected_producer) = if superseded_error == Error::ReviewUnavailable {
+        (stored::<Evidence>(&raw)?, None)
     } else {
-        publication_evidence(stored(&raw)?, &binding.verification_id.to_string())?
+        let evidence = stored(&raw)?;
+        let producer = selected_producer(tx, &evidence, binding)?;
+        (
+            publication_evidence(evidence, &binding.verification_id.to_string())?,
+            producer,
+        )
     };
     let mut receipts = evidence
         .postings
@@ -573,13 +671,15 @@ fn load_matching_observation(
     if authority == "greenhouse" && !greenhouse_target_matches(posting, &receipt.source_url) {
         return Err(Error::StoreUnavailable);
     }
-    if receipt.official_api.is_none()
-        && (!greenhouse_approval_matches(&receipt.source_url, &receipt.approval)?
-            || matches!(&receipt.producer, Some(producer)
-                if producer.route != ProducerRoute::Greenhouse
-                    || producer.source_url != receipt.source_url
-                    || producer.approval != receipt.approval
-                    || !producer.belongs_to(binding.campaign_id, binding.operation_id, receipt.id)?))
+    let route = if receipt.official_api.is_some() {
+        ProducerRoute::OfficialApi
+    } else {
+        ProducerRoute::Greenhouse
+    };
+    if route == ProducerRoute::Greenhouse
+        && !greenhouse_approval_matches(&receipt.source_url, &receipt.approval)?
+        || matches!(&selected_producer, Some(producer)
+            if !producer.matches_receipt(binding.campaign_id, binding.operation_id, receipt, route)?)
     {
         return Err(Error::StoreUnavailable);
     }
@@ -588,9 +688,11 @@ fn load_matching_observation(
     let mut statement = tx
         .prepare(
             "SELECT attempts.campaign, attempts.id, attempts.revision, attempts.status,
-                attempts.evidence, receipts.value, json_extract(campaigns.plan,'$.goalId')
-         FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign,
-              json_each(attempts.evidence,'$.postings') AS receipts
+                attempts.evidence, receipts.value, json_extract(campaigns.plan,'$.goalId'),
+                producer.digest, producer.receipt
+         FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign
+         CROSS JOIN json_each(attempts.evidence,'$.postings') AS receipts
+         LEFT JOIN requests producer ON producer.id=?3 || ':' || attempts.id || ':' || receipts.key
          WHERE receipts.type='object'
            AND (attempts.id IS NOT ?1 OR json_extract(receipts.value,'$.id') IS NOT ?2)",
         )
@@ -599,6 +701,7 @@ fn load_matching_observation(
         .query(params![
             binding.operation_id.to_string(),
             binding.verification_id.to_string(),
+            PRODUCER_KEY,
         ])
         .map_err(database_error)?;
     let mut superseded = false;
@@ -635,8 +738,13 @@ fn load_matching_observation(
                 verification_id: Uuid::nil(),
             })
         };
-        let original = &candidate["producer"];
-        let producer = serde_json::from_value::<PublicationProducer>(original.clone()).ok();
+        let producer_digest: Option<String> = row.get(7).map_err(database_error)?;
+        let producer_receipt: Option<String> = row.get(8).map_err(database_error)?;
+        let original: Value = producer_receipt
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default();
+        let producer = stored_producer(&original, producer_digest.as_deref());
         let original_source = original["sourceUrl"].as_str();
         let original_signal = original_source
             .is_some_and(|source| source_names_publication(source, authority, posting));
@@ -664,7 +772,7 @@ fn load_matching_observation(
         {
             original_producer = Some((producer.source_url.as_str(), producer.route));
         }
-        let publisher = if original.is_null() && unique_id {
+        let publisher = if producer_receipt.is_none() && unique_id {
             candidate["sourceUrl"].as_str().zip(legacy_producer(
                 &evidence,
                 &candidate,
@@ -952,16 +1060,17 @@ where
         return Ok(view(&input, prior));
     }
     let id = Uuid::new_v4();
+    PublicationProducer::new(
+        input.campaign_id,
+        input.operation_id,
+        id,
+        &input.source_url,
+        &approval,
+        route,
+    )?
+    .record(&tx, input.operation_id, saved.postings.len())?;
     saved.postings.push(Receipt {
         id,
-        producer: Some(PublicationProducer::new(
-            input.campaign_id,
-            input.operation_id,
-            id,
-            &input.source_url,
-            &approval,
-            route,
-        )?),
         approval,
         source_url: input.source_url.clone(),
         state: State::Pending,
@@ -1473,7 +1582,6 @@ mod tests {
                     }],
                     discovery_diagnostic: diagnostic,
                     postings: vec![Receipt {
-                        producer: None,
                         id: verification,
                         approval: "c".repeat(64),
                         source_url: source.into(),

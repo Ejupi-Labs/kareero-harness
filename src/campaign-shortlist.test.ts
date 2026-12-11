@@ -163,6 +163,6 @@ it('opens and reopens the shortlist from the saved goal workspace', async () => 
   const fresh = await open();
   fresh.dispose();
   const cold = await open();
-  expect(read.mock.calls).toEqual([[bakeryId], [bakeryId]]);
+  expect(read.mock.calls).toEqual([[bakeryId, true], [bakeryId, true]]);
   cold.dispose();
 });
