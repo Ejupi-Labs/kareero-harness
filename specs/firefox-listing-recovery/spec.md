@@ -25,35 +25,42 @@ installed desktop. Compare the observed listing and native receipt across the pr
 1. Given the pinned paired add-on, normal receiver and owned fixture, opening **Kareero Listing
    Inbox** leaves the preview unread. **Read this listing** displays the title, employer or its
    fallback, source and posting ID, literal URL, original UTC observation time and excerpt.
-2. Given a reviewed current preview and the person’s Firefox local delivery grant, one **Send to
-   Kareero** activation uses Firefox native-host discovery, produces one durable receipt and
-   leaves one unassigned Inbox item. Both goals’ saved searches exclude that item.
+2. Given a title-only saved first goal with blank aim and a normal desktop quit before transfer,
+   one **Send to Kareero** activation on a current, fully granted preview uses Firefox
+   native-host discovery, produces one durable receipt and leaves one unassigned Inbox item.
+   Both goals’ saved searches exclude that item.
 3. Given that item, **Review later** followed by a normal quit and a distinct desktop process
    preserves the same unassigned receipt. Explicitly linking it once to the first goal, then
    quitting and reopening again, preserves its receipt, source, URL and original observation time.
 4. Given a separately saved manual listing with the same title and literal URL linked to the
    first goal, its saved search shows exactly one result of each source, with distinct identities
    and source/time labels. The other goal excludes both records. Inspect retained evidence to
-   compare the URLs. Opening and returning from the manual detail leaves prior work intact.
+   compare the URLs. Where available, recover a representative prior supported selection or
+   assessment from the saved-goal session. Opening and returning from the manual detail
+   preserves its identity and any existing packet and delivery state.
 
 ### User Story 2 — Stay in control of permission and what gets sent (P1)
 
 A person can read without granting local delivery. They can identify what choice is pending and
 recover from a closed popup or unsupported page before choosing to send.
 
-**Independent test** Exercise denial, grant and an unsupported or changed document using normal
-browser controls and compare observable focus, status and submission counts.
+**Independent test** Exercise denial and a positively granted stale-capture control in
+separate disposable cases. Use normal browser controls and compare observable focus, status
+and attempted message counts.
 
 1. In a separate permission control, declining the Firefox request keeps Read and the preview
    available and keeps delivery disabled. Pairing, opening, reading and granting alone produce
    zero submissions. After granting, observe focus on a visible Send or Read if the popup stays
    open. If it closes or the capture becomes stale, reopen, confirm the grant and read again.
-2. An unsupported or changed document cannot dispatch the previous preview. The original tab
-   remains usable. A fresh capture is required before another eligible send.
+2. In the granted case, first observe a ready owned receiver and a supported current preview
+   with Send available. Then change the document or tab. Observe that the previous capture
+   cannot dispatch and an eligible document needs a fresh Read. If Firefox closes the popup,
+   record the closure, what reopening shows and the last reachable stage.
 3. Keyboard navigation reaches the live controls. Search, inspection and Back preserve meaningful
    focus. Read, delivery, deferral, goal choice and link outcomes remain distinguishable in the
-   actual interfaces. Capture visible focus, accessible names and polite status in their measured
-   scope.
+   actual interfaces. After Send or Check settles, record where focus lands and whether the
+   remaining status or recovery action is reachable. Capture visible focus, accessible names
+   and polite status in their measured scope.
 
 ### User Story 3 — Check a committed send whose reply was lost (P1)
 
@@ -69,7 +76,9 @@ before Check. Reconcile one original attempt through the actual toolbar with no 
 2. After popup closure and reopening within the same Firefox session, **Check review status**
    queries that operation and digest, recovers the original receipt and distinguishes that receipt
    from whether the Inbox item was waiting at the time of the check. The case retains one Send,
-   one original committed operation and one listing. Check causes no additional submit or listing.
+   one original committed operation and one listing. Correlate the Check attempt and its native
+   launch to the original operation and digest. Check causes zero additional SUBMIT attempts
+   and no additional listing.
 3. If confirmation already arrived, record ordinary receipt readback. A refused, unavailable or
    never-dispatched send also leaves the post-commit reply-loss criterion open. A diagnostic may
    cover withheld-reply logic under its own label. Installed reply loss remains open until the
@@ -95,31 +104,45 @@ before Check. Reconcile one original attempt through the actual toolbar with no 
   Capture normal process identities and record material environment and package changes before
   relying on earlier results.
 - **FR-002** Verify a fresh disposable ordinary-user scope with shared private home and app data,
-  private loopback and display, and clean effective native-registration slots. Use the normal
+  private loopback and display, and clean effective native-registration slots. Keep the fixture,
+  Firefox and all desktop lifetimes within one live isolated runner per case. Use the normal
   installed registration, preserve Firefox and OS security settings, and establish actual
-  browser discovery and launch of the intended packaged receiver on the authorized toolbar send.
+  browser discovery and launch of the intended packaged receiver on the authorized toolbar send
+  with an ordinary-user observation of the owned pair. Mark a launch or attribution incomplete
+  if it cannot be witnessed under those conditions.
 - **FR-003** Use an owned static Odoo-shaped listing at the supported loopback route. Verify the
-  response digest and the extractor’s visible evidence before the journey. Provide a disjoint
-  unsupported or changed-document control. Use synthetic data with no external destinations.
+  response digest and the extractor’s visible evidence before the journey. Observe a current
+  preview with Send available in a distinct granted control before changing the document. Use
+  synthetic data with no external destinations.
 - **FR-004** Require separate trusted actions for Read, native local-delivery consent, Send and
-  Link. Observe all six preview fields, the actual permission grant or denial and zero submits
-  from opening or reading the popup, pairing, granting, denial or stale/unsupported controls.
+  Link. Observe all six preview fields and all three delivery grants or the denial. Account
+  for zero attempted SUBMITs from pairing, opening or reading the popup, granting, denial and
+  stale-capture controls. Observe native attempt counts separately from trusted gestures,
+  receiver launches, admitted exchanges and durable listings. Mark any count lacking coverage
+  incomplete.
 - **FR-005** Observe one real Send and correlate the original operation, committed exchange,
-  receipt, canonical payload digest, source, URL and time. Preserve the same pending item across
-  deferral and a normal restart, then its single explicit goal link across a second normal restart
-  in the same app data. Keep Firefox and the temporary add-on session alive through these stages.
+  receipt, canonical payload digest, source, URL and time. Witness the title-only save with a
+  blank aim and a normal desktop quit before transfer. Preserve the same pending item across
+  deferral and a normal restart, then its single explicit link to that same goal across a second
+  post-send normal restart in the same app data. Keep Firefox and the add-on session alive through
+  the Send and cold stages.
 - **FR-006** Use the Browser shelf and saved search to verify one Browser identity and one distinct
   manual identity for a matching title and URL in the chosen goal. Exclude both from the other
   goal. Verify the literal URL and details in retained evidence, source/time attribution, and
-  unchanged selected vacancy, assessment, packet and delivery state after manual inspection.
+  preservation of an exact prior supported selection or assessment when available, including
+  recovery after a normal reopen and comparison through manual inspection and Back. Record any
+  existing packet and delivery state through the same interaction.
 - **FR-007** Verify keyboard reachability, computed names, visible focus, and outcome or polite
   status behavior in the normal popup and desktop. Confirm the inbox heading on open, return to
   the inbox entry on defer, and goal-choice and Back focus when the originating action still owns
-  focus. Confirm manual detail heading and return focus. Record the observed accessibility scope.
+  focus. Confirm manual detail heading and return focus. Record actual focus after Send or Check
+  settles, including any fallback when the initiating control disappears, and reachability of the
+  remaining status or recovery action. Record the observed accessibility scope.
 - **FR-008** In a fresh recovery scope, require a genuinely committed send, a visibly unconfirmed
   original operation before Check, and ordinary popup close/reopen and Check. Match a new STATUS
-  exchange to the original operation and digest and recover the same receipt and committed
-  exchange. Prove no additional SUBMIT or listing and distinguish receipt from current occupancy.
+  attempt and exchange to the original operation and digest and recover the same receipt and
+  committed exchange. Prove no additional attempted SUBMIT or listing and distinguish receipt
+  from current occupancy.
   Record insufficient evidence as incomplete. Any new deterministic diagnostic needs independent
   review and separately recorded method and outcome.
 - **FR-009** Clean up owned registration, add-on, fixture and disposable processes. Keep raw
@@ -139,20 +162,25 @@ before Check. Reconcile one original attempt through the actual toolbar with no 
 ## Success Criteria
 
 - **SC-001** A conflict-free, pinned installed pair acknowledges one real toolbar send and stores
-  exactly one original unassigned observation backed by the verified receiver. Denial and stale or
-  unsupported controls yield zero submits.
+  exactly one original unassigned observation. Witness the Firefox launch of the intended
+  receiver and exactly one attributable SUBMIT attempt. Independent denial and granted stale
+  controls yield zero attempted SUBMITs in their covered intervals.
 - **SC-002** The original receipt, item and goal assignment survive two normal desktop restarts in
   the same app data. The chosen goal returns distinct Browser and manual records and the control
-  goal excludes both. Inspection preserves previously recorded work.
+  goal excludes both. Record the saved goal with blank aim and a separate normal pre-transfer
+  quit. A representative prior selection or assessment, when available, is recovered and
+  preserved through inspection.
 - **SC-003** A keyboard user can complete the covered journey with the expected names, visible
-  focus and state announcements at the normal popup width and desktop interaction size used.
+  focus and observable status at the normal popup width and desktop interaction size used.
+  The settled Send and Check paths account for the remaining focus and status reachability.
 - **SC-004** A separate witness shows the committed yet unconfirmed operation before Check,
   restores the exact receipt through Check after popup closure, and accounts for zero new
-  submissions or duplicate listings. Ordinary readback and controlled diagnostics retain their
+  SUBMIT attempts or duplicate listings. Ordinary readback and controlled diagnostics retain their
   own method and cannot satisfy this criterion on their own.
 - **SC-005** Authorized test evidence and the cleanup record let independent QA reproduce the
   attribution and determine which stages passed, failed or stayed incomplete. The shareable
-  summary contains only the approved evidence scope, hashes and counts.
+  summary contains only the approved evidence scope, hashes and counts. Check the scoped
+  release receipts against the exact clean runtime source and retain only supported step results.
 
 ## Assumptions
 

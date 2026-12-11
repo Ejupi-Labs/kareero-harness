@@ -9,16 +9,16 @@
 ## Candidate, permission and custody
 
 - [ ] CHK001 Do the required source and artifact identities and recheck rules bind each observation to the exact pair? [FR-001, SC-005]
-- [ ] CHK002 Do the requirements distinguish an isolated Firefox profile from an isolated home and cover effective manifest preflight, real discovery and the ordinary security settings? [FR-002, SC-001]
-- [ ] CHK003 Do the fixture and trusted-action requirements define an observable supported page, real consent, denial and stale or unsupported controls with zero submits? [FR-003, FR-004, SC-001]
-- [ ] CHK004 Does the positive journey prove the original pending receipt and one deliberate link through two normal restarts in the same data? [FR-005, SC-002]
-- [ ] CHK005 Do the records prove distinct Browser and manual identities under the selected goal, exclusion from the other goal, and preserved prior work? [FR-006, SC-002]
+- [ ] CHK002 Do requirements cover all effective manifest slots, one continuous ordinary-user runner and coverage for the actual Firefox-launched receiver without changing stock execution? [FR-002, SC-001]
+- [ ] CHK003 Are permission denial and stale-capture refusal independent, with a fully granted ready preview before invalidation, actual popup outcome, fresh Read and separate attempted SUBMIT evidence? [FR-003, FR-004, SC-001]
+- [ ] CHK004 Does the positive journey witness a title-only saved goal with blank aim and normal pre-transfer quit, then the original pending receipt and one link to the same goal across two normal post-send restarts? [FR-005, SC-002]
+- [ ] CHK005 Do the records prove distinct Browser and manual identities under the selected goal, exclusion from the other goal, and recovery and preservation of representative prior supported work when available? [FR-006, SC-002]
 
 ## Interaction, recovery and evidence
 
-- [ ] CHK006 Are observable keyboard behavior, names, focus and status distinct from broader accessibility claims? [FR-007, SC-003]
-- [ ] CHK007 Does the recovery criterion require actual native commit and still-unconfirmed popup state before Check, with the same receipt and no new submit or listing afterward? [FR-008, SC-004]
-- [ ] CHK008 Are ordinary readback, diagnostic evidence, incomplete outcomes, cleanup and evidence privacy explicitly addressed? [FR-008, FR-009, SC-005]
+- [ ] CHK006 Does the keyboard scope cover names, settled Send and Check focus, remaining status or recovery reachability, and focus on return from manual inspection? [FR-007, SC-003]
+- [ ] CHK007 Does recovery require a real commit and still-unconfirmed popup before Check, a related STATUS attempt and launch, the same receipt and covered evidence for zero extra SUBMIT attempts and listings? [FR-008, SC-004]
+- [ ] CHK008 Are stage-level evidence limits, owned cleanup, ordinary readback and separate diagnostic approval explicit, and is the release checker bound to the exact clean runtime source and same linked goal? [FR-001, FR-005, FR-008, FR-009, SC-005]
 
 ## Notes
 

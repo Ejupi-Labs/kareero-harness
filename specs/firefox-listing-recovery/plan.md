@@ -11,7 +11,8 @@
 Qualify the existing Firefox Listing Inbox route against the landed Harness search. Reuse the
 existing native registration, desktop distribution, v1 delivery contract and release receipt
 checker. Prepare test-only inputs and a scoped witness after independent approval. Keep the
-stock positive case, ordinary receipt readback and post-commit reply-loss case attributable.
+stock positive case, denied permission, granted stale capture, ordinary receipt readback and
+post-commit reply loss attributable.
 
 ## Technical Context
 
@@ -21,7 +22,7 @@ stock positive case, ordinary receipt readback and post-commit reply-loss case a
 | Browser and add-on | Regular Linux ARM64 Firefox. Fedora 45 ARM64 with Firefox 162.0 is the target environment. Use the standard paired XPI built from Extension `e778cfeacf513788a2226c3affb77c18e9811363`, ID `listing-inbox@kareero.org`. Record actual Firefox build and XPI SHA-256. Temporary installation lasts for the Firefox session. |
 | Registration | Stock `com.ejupilabs.kareero.listing`. Firefox’s user manifest lives under the ordinary user’s home and is shared across that home’s profiles. Inspect the effective system fallback as well. Harness uses the native app-data root and verifies the exact manifest, add-on principal and executable. |
 | Fixture | One pinned static synthetic document at the supported loopback route plus a stale or unsupported control. Serve it in the same private network as Firefox. Use the existing extractor contract and independently compare the response digest. |
-| Verification | Actual trusted browser input, normal desktop process lifecycle, read-only custody evidence, and separate case scopes for the positive witness, refusal controls and recovery. No new runtime or external provider dependency. |
+| Verification | Actual trusted browser input, one live isolated runner per case, normal desktop lifecycles, and read-only native launch, message and custody evidence within existing ordinary-user scope. Use separate cases for stock success, denial, granted stale capture and uncertain recovery. |
 
 Use the [normal Linux installer and pairing procedure](../../tools/distribution/linux-install.txt),
 [pinned Extension instructions](https://github.com/Ejupi-Labs/kareero-browser-extension/blob/e778cfeacf513788a2226c3affb77c18e9811363/README.md#local-delivery)
@@ -62,18 +63,20 @@ release receipt checker outside the verification changes.
 
 | Criteria | Verification approach |
 | --- | --- |
-| FR-001, FR-002, FR-003 / SC-001, SC-005 | Verify artifacts, sandbox, shared UID and paths, loopback-only fixture and empty effective native slots before pairing. Verify real native discovery in the same isolated scope on the sole positive Send. A manifest inspection is preflight evidence. |
-| FR-004, FR-007 / SC-001, SC-003 | Exercise trusted toolbar and keyboard input, denial, grant and stale/unsupported controls. Check actual computed names, visual focus and polite status. Browser and desktop history must identify the real choices and outcomes. |
-| FR-005, FR-006 / SC-002 | Reuse `save-goal`, `browser-send`, `defer-cold` and `link-cold`. Keep the same Firefox session and desktop profile, observe three distinct desktop process lifetimes, and add goal isolation and manual identity comparisons. |
-| FR-008 / SC-004 | Use a separate fresh scope. Require native commit plus unresolved popup evidence before Check. Observe status and one original submit. If an effect cannot be observed under the approved scope, record incomplete. |
-| FR-009 / SC-005 | Verify owned cleanup, audit evidence and publishable summaries separately from raw evidence, and obtain an exact independent verdict. |
+| FR-001, FR-002, FR-003 / SC-001, SC-005 | Verify artifacts, sandbox, shared UID and paths, loopback-only fixture and clean effective native slots before pairing. Attribute the exact Firefox-launched receiver and native frame attempts on the owned pair in the same continuous isolated runner, within the coverage of the [stock observation](contracts/paired-witness.md#ordinary-user-observation). A manifest inspection is preflight evidence. |
+| FR-004, FR-007 / SC-001, SC-003 | Use independent denial and positively granted stale-capture controls. Observe available Send before invalidation and the actual boundary after Firefox changes or closes the popup. Record trusted actions and attempts separately. Check computed names, visual focus and polite status, including what remains reachable after Send or Check settles. |
+| FR-005, FR-006 / SC-002 | Reuse `save-goal`, `browser-send`, `defer-cold` and `link-cold`. Record the title-only save with blank aim and the normal quit before transfer. Observe four desktop lifetimes, including both post-send restarts, in the same profile and Firefox session. Tie the same saved goal to the link. Verify goal isolation, distinct manual identity and recovery of a representative prior supported selection or assessment when available. |
+| FR-008 / SC-004 | Use a separate fresh scope. Require native commit plus unresolved popup evidence before Check. Join the new STATUS attempt, launch and exchange to the original operation and digest. Account for zero additional SUBMIT attempts through settlement. Mark unsupported launch or count claims incomplete. |
+| FR-009 / SC-005 | Verify owned cleanup and sanitized evidence. Validate the four scoped receipts against the exact clean runtime commit and tree above. Record each step’s measured result and obtain an exact independent verdict. |
 
 ### Evidence and dependency disposition
 
 The earlier stock Firefox and Chrome runs on historical pairs, framed receiver replay, and
 installed Harness with seeded Browser data each support their recorded boundaries. The normal
-positive witness requires one continuous toolbar-to-goal run on this pair. Existing broker tests
-exercise a withheld reply. A repeatable installed post-commit reply interruption remains a
+positive witness requires one continuous toolbar-to-goal run on this pair. Complete launch and
+attempt attribution still depends on compatible existing ordinary-user observation. The existing
+popup test covers the mocked timeout state, and the separate broker tests exercise a withheld
+reply. A repeatable installed post-commit reply interruption remains a
 measurement dependency. A new diagnostic must receive independent test-scope approval with
 its effects bounded before use. Compare an already-confirmed receipt checked after popup
 closure as ordinary readback. Keep the stock installed claim tied to unmodified artifacts.

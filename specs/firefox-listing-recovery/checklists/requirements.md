@@ -15,9 +15,9 @@
 ## Requirement Completeness
 
 - [x] Requirements and measurable success criteria map to steps and ordered tasks.
-- [x] Denial, stale input, unavailable setup, normal readback and committed reply loss are distinguishable.
+- [x] Denial and granted stale input have independent preconditions and observed boundaries. Unavailable setup, normal readback and committed reply loss have their own results.
 - [x] Pins, dependencies, scope limits and cleanup obligations are explicit.
-- [x] The existing release and saved-search procedures remain the sources for their original behavior.
+- [x] The existing release and saved-search procedures remain the sources for receipt checks and prior work recovery. Receipt reuse binds the exact clean runtime and chosen goal.
 
 ## Feature Readiness
 
