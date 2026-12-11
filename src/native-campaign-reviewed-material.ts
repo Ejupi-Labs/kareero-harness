@@ -23,7 +23,7 @@ export function createNativeCvDraftService(call: Call, deadlineMs = 10_000): CvD
   }
   const fileInput = ({ binding, revision }: ExportReference) => ({ ...binding, revision });
   return {
-    read: (context, draftId) => draftCall('read_campaign_cv_draft', { context, draftId }, true),
+    read: (context, draftId, review) => draftCall('read_campaign_cv_draft', { context, draftId, ...(review ? { review } : {}) }, true),
     takeover: (context, review) => draftCall('take_over_campaign_cv_draft', { context, review }),
     stage: input => draftCall('stage_campaign_cv_order_save', input),
     save: input => draftCall('save_campaign_cv_order', input),

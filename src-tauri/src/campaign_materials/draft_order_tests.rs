@@ -124,6 +124,7 @@ fn reopen(root: &Path, view: &DraftView) -> DraftView {
         ReadInput {
             context: view.binding.scope.context.clone(),
             draft_id: Some(view.binding.draft_id),
+            review: None,
         },
     )
     .unwrap()
@@ -215,7 +216,18 @@ fn restore_requires_the_immediate_predecessor_and_gives_equal_bytes_a_new_origin
         );
         assert_eq!(settle(root, &refused).unwrap(), refused);
         assert_eq!(reopen(root, &original).head, third.head);
-        assert!(review_is_draft_member(root, &second.review).unwrap());
+        assert!(
+            read_draft(
+                root,
+                ReadInput {
+                    context: second.binding.scope.context.clone(),
+                    draft_id: Some(second.binding.draft_id),
+                    review: Some(second.review.operation.clone()),
+                }
+            )
+            .unwrap()
+            .is_some()
+        );
         let historical = reviews.present(root, &second.head.operation).unwrap();
         assert_eq!(historical.operation, second.head.operation);
         assert!(historical.document.is_none());
@@ -240,7 +252,7 @@ fn restore_requires_the_immediate_predecessor_and_gives_equal_bytes_a_new_origin
 }
 
 #[test]
-fn fresh_append_unchanged_settlement_and_file_marker_refuse_expiry_at_commit() {
+fn fresh_takeover_append_unchanged_settlement_and_file_marker_refuse_expiry_at_commit() {
     tauri::async_runtime::block_on(async {
         for source in 0..3 {
             let directory = tempfile::tempdir().unwrap();
@@ -252,7 +264,7 @@ fn fresh_append_unchanged_settlement_and_file_marker_refuse_expiry_at_commit() {
                 _ => draft_order_fixture::retained_panta(root, goal_id).await,
             };
             let reviews = Reviews::default();
-            let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let original = reviewed_synthetic_cv(root, &adoption, &reviews);
             let expires_at = campaign::with_draft_evidence(
                 root,
                 adoption.scope,
@@ -260,6 +272,37 @@ fn fresh_append_unchanged_settlement_and_file_marker_refuse_expiry_at_commit() {
                 |evidence| Ok(evidence.expires_at),
             )
             .unwrap();
+            let takeover = || TakeOverInput {
+                context: DraftScope::from_material(&original.draft).unwrap().context,
+                review: original.operation.clone(),
+            };
+            assert!(matches!(
+                take_over_at_commit(root, takeover(), || expires_at),
+                Err(Error::StaleEvidence)
+            ));
+            assert!(
+                read_draft(
+                    root,
+                    ReadInput {
+                        context: takeover().context,
+                        draft_id: None,
+                        review: Some(original.operation.clone()),
+                    }
+                )
+                .unwrap()
+                .is_none()
+            );
+            assert!(matches!(
+                reviews.present(root, &original.operation).unwrap().state,
+                super::super::State::Reviewed
+            ));
+            let view = take_over_at_commit(root, takeover(), || expires_at - 1).unwrap();
+            let recovered = take_over_at_commit(root, takeover(), || {
+                panic!("exact takeover replay used a fresh clock")
+            })
+            .unwrap();
+            assert_eq!(view.binding, recovered.binding);
+            assert_eq!(view.head, recovered.head);
             let file = export(&view);
             present_file(&reviews, root, file.clone()).unwrap();
             let unchanged = stage(root, request(&view, view.head.order.clone())).unwrap();
@@ -302,6 +345,65 @@ fn fresh_append_unchanged_settlement_and_file_marker_refuse_expiry_at_commit() {
             present_file(&reviews, root, file.clone()).unwrap();
             save_file_at_commit(&reviews, root, file.clone(), || expires_at - 1).unwrap();
             save_file_at_commit(&reviews, root, file, expired_clock).unwrap();
+        }
+    });
+}
+
+#[test]
+fn clock_crossing_after_materials_binding_rolls_back_takeover_and_each_order_settlement() {
+    tauri::async_runtime::block_on(async {
+        for action in [
+            "expire-bound-takeover",
+            "expire-bound-append",
+            "expire-bound-unchanged",
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal = goal(root);
+            let adoption = draft_order_fixture::current_campaign(root, goal, "42").await;
+            let reviews = Reviews::default();
+            let original = reviewed_synthetic_cv(root, &adoption, &reviews);
+            save_fixture(root, "legacy-operation.json", &original.operation);
+            let expires_at = campaign::with_draft_evidence(
+                root,
+                adoption.scope,
+                adoption.assessment,
+                |evidence| Ok(evidence.expires_at),
+            )
+            .unwrap();
+            save_fixture(root, "expires-at.json", &expires_at);
+            let pending = if action == "expire-bound-takeover" {
+                None
+            } else {
+                let view = selected(root, &original);
+                let mut order = view.head.order.clone();
+                if action == "expire-bound-append" {
+                    order.reverse();
+                }
+                let pending = stage(root, request(&view, order)).unwrap();
+                save_fixture(root, "order-request.json", &pending);
+                Some(pending)
+            };
+            let materials = root.join(super::super::FILE);
+            let before = fs::read(&materials).unwrap();
+            let writer = PausedChild::start(root, action, "bound-order-commit");
+            assert!(
+                root.join(format!("{}-journal", super::super::FILE))
+                    .is_file()
+            );
+            save_fixture(root, "synthetic-expiry-crossed.json", &true);
+            writer.release();
+            assert_eq!(before, fs::read(materials).unwrap());
+            if let Some(pending) = pending {
+                assert_eq!(observe(root, &pending, None).save.unwrap(), pending);
+                assert!(!matches!(
+                    settle(root, &pending).unwrap().outcome,
+                    SaveOutcome::Pending
+                ));
+            } else {
+                assert_eq!(selected(root, &original).head.ordinal, 1);
+            }
+            assert!(!root.join("career-documents.sqlite3").exists());
         }
     });
 }
@@ -394,6 +496,7 @@ fn native_campaign_order_reopens_multiline_sections_and_restores_fresh_file_cust
             ReadInput {
                 context: DraftScope::from_material(&original.draft).unwrap().context,
                 draft_id: None,
+                review: None,
             },
         )
         .unwrap();
@@ -994,6 +1097,233 @@ fn draft_only_supersession_distinguishes_verified_and_malformed_newer_observatio
 }
 
 #[test]
+fn ordinary_shortlist_keeps_historical_projection_when_draft_proof_cannot_decode_competing_id() {
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let goal = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal, "42").await;
+        let Scope::Campaign(campaign) = adoption.scope else {
+            unreachable!()
+        };
+        let reviews = Reviews::default();
+        let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let pending = stage(root, request(&view, view.head.order.clone())).unwrap();
+        draft_order_fixture::retain_newer_observation_with_integer_id(root, campaign, goal);
+        assert!(matches!(
+            observe(root, &pending, None).advisory.unwrap().evidence,
+            SourceEligibility::Unavailable
+        ));
+        assert!(matches!(
+            campaign::with_eligible_vacancy(root, campaign, adoption.assessment, |_, _| Ok(())),
+            Err(Error::ReviewUnavailable)
+        ));
+    });
+}
+
+#[test]
+fn legacy_review_and_present_keep_their_exact_projection_after_takeover() {
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let goal = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal, "42").await;
+        let reviews = Reviews::default();
+        let original = reviewed_synthetic_cv(root, &adoption, &reviews);
+        let operation = &original.operation;
+        let request = &original.draft.request;
+        let replay = || encode(&reviews.review(root, request.clone()).unwrap()).unwrap();
+        let present = || encode(&reviews.present(root, operation).unwrap()).unwrap();
+        let (before_replay, before_present) = (replay(), present());
+        let draft = selected(root, &original);
+        assert_eq!(replay(), before_replay);
+        assert_eq!(present(), before_present);
+        assert!(!before_replay.contains("draftOwned"));
+        assert!(!before_present.contains("draftOwned"));
+        let selected = read_draft(
+            root,
+            ReadInput {
+                context: draft.binding.scope.context.clone(),
+                draft_id: None,
+                review: Some(operation.clone()),
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(selected.binding, draft.binding);
+        assert!(matches!(
+            reviews.save(root, operation),
+            Err(Error::DraftOwnsReview)
+        ));
+        assert_eq!(material_counts(root), (1, 1, 0));
+        assert!(!root.join("career-documents.sqlite3").exists());
+    });
+}
+
+#[test]
+fn unchanged_verification_id_with_conflicting_custody_is_unavailable_for_all_draft_sources() {
+    tauri::async_runtime::block_on(async {
+        for source in 0..3 {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal_id = goal(root);
+            let adoption = match source {
+                0 => draft_order_fixture::current_campaign(root, goal_id, "42").await,
+                1 => draft_order_fixture::assessment_only(root, goal_id, "42").await,
+                _ => draft_order_fixture::retained_panta(root, goal_id).await,
+            };
+            let reviews = Reviews::default();
+            let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let pending = stage(
+                root,
+                request(&view, view.head.order.iter().rev().cloned().collect()),
+            )
+            .unwrap();
+            let file = export(&view);
+            present_file(&reviews, root, file.clone()).unwrap();
+            let vacancy = root.join("goal-vacancies.sqlite3");
+            let db = Connection::open(&vacancy).unwrap();
+            assert_eq!(db.execute(
+                "UPDATE vacancies SET record=json_set(record,'$.officialSource.contentSha256',?) WHERE vacancy_id=?",
+                params!["c".repeat(64), adoption.selection.vacancy_id],
+            ).unwrap(), 1);
+            drop(db);
+            let materials = root.join(super::super::FILE);
+            let before = fs::read(&materials).unwrap();
+            let adopted = fs::read(&vacancy).unwrap();
+            let check = observe(root, &pending, None);
+            assert_eq!(check.save.unwrap(), pending);
+            assert!(matches!(
+                check.advisory.unwrap().evidence,
+                SourceEligibility::Unavailable
+            ));
+            assert!(matches!(
+                settle(root, &pending),
+                Err(Error::StoreUnavailable)
+            ));
+            assert!(matches!(
+                save_file(&reviews, root, file),
+                Err(Error::StoreUnavailable)
+            ));
+            assert_eq!(before, fs::read(materials).unwrap());
+            assert_eq!(adopted, fs::read(vacancy).unwrap());
+            assert!(!root.join("career-documents.sqlite3").exists());
+        }
+    });
+}
+
+#[test]
+fn newer_panta_publication_fences_append_and_file_marker_without_changing_adoption() {
+    tauri::async_runtime::block_on(async {
+        for file in [false, true] {
+            for publication_first in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path();
+                let goal = goal(root);
+                let adoption = draft_order_fixture::retained_panta(root, goal).await;
+                let Scope::Panta { context, .. } = adoption.scope else {
+                    unreachable!()
+                };
+                let reviews = Reviews::default();
+                let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+                let pending = stage(
+                    root,
+                    request(&view, view.head.order.iter().rev().cloned().collect()),
+                )
+                .unwrap();
+                let input = export(&view);
+                present_file(&reviews, root, input.clone()).unwrap();
+                save_fixture(root, "order-request.json", &pending);
+                save_fixture(root, "file-input.json", &input);
+                let next =
+                    draft_order_fixture::prepare_panta_verification(root, goal, context).await;
+                save_fixture(root, "panta-publication.json", &next);
+                let vacancy = root.join("goal-vacancies.sqlite3");
+                let adopted = fs::read(&vacancy).unwrap();
+                let materials = root.join(super::super::FILE);
+                let before = fs::read(&materials).unwrap();
+
+                if publication_first {
+                    let action = if file {
+                        "stale-draft-file"
+                    } else {
+                        "stale-order"
+                    };
+                    let editor = PausedChild::start(root, action, "before-draft-campaign-read");
+                    succeeded(child(root, "persist-panta-publication"));
+                    editor.release();
+                    assert_eq!(before, fs::read(&materials).unwrap());
+                    assert!(matches!(
+                        observe(root, &pending, None).advisory.unwrap().evidence,
+                        SourceEligibility::StaleEvidence
+                    ));
+                    assert!(!root.join("career-documents.sqlite3").exists());
+
+                    draft_order_fixture::malform_panta_verification(root, &next["requestId"]);
+                    assert!(matches!(
+                        observe(root, &pending, None).advisory.unwrap().evidence,
+                        SourceEligibility::Unavailable
+                    ));
+                    assert!(matches!(
+                        settle(root, &pending),
+                        Err(Error::StoreUnavailable)
+                    ));
+                    assert!(matches!(
+                        save_file(&reviews, root, input),
+                        Err(Error::StoreUnavailable)
+                    ));
+                    assert_eq!(before, fs::read(&materials).unwrap());
+                } else {
+                    let writer = PausedChild::start(
+                        root,
+                        "held-panta-publication",
+                        "panta-publication-admitted",
+                    );
+                    let action = if file { "save-draft-file" } else { "settle" };
+                    let editor = PausedChild::start(root, action, "held-adopted-read");
+                    writer.release();
+                    editor.release();
+                    let replay = draft_order_fixture::persist_panta_verification(
+                        root,
+                        &next,
+                        &"b".repeat(64),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(replay["status"], "pending");
+                    let next =
+                        draft_order_fixture::prepare_panta_verification(root, goal, context).await;
+                    let verified = draft_order_fixture::persist_panta_verification(
+                        root,
+                        &next,
+                        &"c".repeat(64),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(verified["status"], "verified");
+                    let frozen = fs::read(&materials).unwrap();
+                    if file {
+                        let winner = check_file(root, input.clone()).unwrap().document.unwrap();
+                        assert_eq!(
+                            encode(&save_file(&reviews, root, input).unwrap().document).unwrap(),
+                            encode(&winner).unwrap()
+                        );
+                    } else {
+                        let winner = observe(root, &pending, None);
+                        assert!(winner.advisory.is_none());
+                        let receipt = winner.save.unwrap();
+                        assert!(matches!(receipt.outcome, SaveOutcome::Committed { .. }));
+                        assert_eq!(settle(root, &pending).unwrap(), receipt);
+                    }
+                    assert_eq!(frozen, fs::read(&materials).unwrap());
+                }
+                assert_eq!(adopted, fs::read(vacancy).unwrap());
+            }
+        }
+    });
+}
+
+#[test]
 fn file_markers_and_editor_mutations_preserve_the_winner_in_both_process_orders() {
     tauri::async_runtime::block_on(async {
         for legacy in [false, true] {
@@ -1225,6 +1555,31 @@ fn campaign_order_subprocess() {
                 SaveOutcome::Committed { .. }
             ));
         }
+        "expire-bound-takeover" | "expire-bound-append" | "expire-bound-unchanged" => {
+            let clock = || {
+                let expiry: i64 = load_fixture(root, "expires-at.json");
+                if root.join("synthetic-expiry-crossed.json").is_file() {
+                    expiry
+                } else {
+                    expiry - 1
+                }
+            };
+            if action == "expire-bound-takeover" {
+                let review: Operation = load_fixture(root, "legacy-operation.json");
+                let stored = super::super::lookup(root, &review).unwrap().unwrap();
+                let context = DraftScope::from_material(&stored.draft).unwrap().context;
+                assert!(matches!(
+                    take_over_at_commit(root, TakeOverInput { context, review }, clock),
+                    Err(Error::StaleEvidence)
+                ));
+            } else {
+                let order: OrderSave = load_fixture(root, "order-request.json");
+                assert!(matches!(
+                    save_at_commit(root, save_input(&order), clock),
+                    Err(Error::StaleEvidence)
+                ));
+            }
+        }
         "read-committed-history" => {
             let request: OrderSave = load_fixture(root, "order-request.json");
             let anchor: HistoryAnchor = load_fixture(root, "history-anchor.json");
@@ -1287,6 +1642,17 @@ fn campaign_order_subprocess() {
                 assert!(matches!(result, Err(error) if error.code == "store_unavailable"));
             } else {
                 assert!(result.is_ok());
+            }
+        }
+        "persist-panta-publication" | "held-panta-publication" => {
+            let next: serde_json::Value = load_fixture(root, "panta-publication.json");
+            let result = tauri::async_runtime::block_on(
+                draft_order_fixture::persist_panta_verification(root, &next, &"b".repeat(64)),
+            );
+            if action == "held-panta-publication" {
+                assert!(matches!(result, Err(Error::StoreUnavailable)));
+            } else {
+                assert_eq!(result.unwrap()["status"], "verified");
             }
         }
         "hold-panta-reservation" => {

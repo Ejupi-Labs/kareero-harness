@@ -819,9 +819,7 @@ impl Reviews {
     pub(crate) fn present(&self, root: &Path, operation: &Operation) -> Result<Review, Error> {
         let stored = lookup(root, operation)?.ok_or(Error::ReviewUnavailable)?;
         let current = project(root, operation.clone(), stored)?;
-        if matches!(current.state, State::Saved | State::SavePending)
-            || draft_order::review_is_draft_member(root, &current)?
-        {
+        if matches!(current.state, State::Saved | State::SavePending) {
             return Ok(current);
         }
         if materialize(root, &current.draft.request)? != current.draft {

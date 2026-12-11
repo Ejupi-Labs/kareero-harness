@@ -1704,6 +1704,8 @@ pub(crate) fn with_draft_evidence<T>(
     action: impl FnOnce(DraftEvidence) -> Result<T>,
 ) -> Result<T> {
     use crate::career_document_db::{check_read_snapshot, open_initialized_read};
+    #[cfg(test)]
+    crate::campaign_materials::draft_order::tests::pause_at(root, "before-draft-campaign-read");
     let (mut db, witness) =
         open_initialized_read(root, FILE).map_err(|_| Error::StoreUnavailable)?;
     let tx = db.transaction().map_err(database_error)?;

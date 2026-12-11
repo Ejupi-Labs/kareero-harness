@@ -12,10 +12,7 @@ use crate::{
     career_documents::StoredDocument,
 };
 use serde::{Deserialize, Deserializer, Serialize};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
@@ -113,10 +110,10 @@ pub(crate) async fn review_campaign_material(
     app: AppHandle,
     state: State<'_, Arc<Reviews>>,
     input: Request,
-) -> Result<PresentedReview, Error> {
+) -> Result<Review, Error> {
     let path = root(&app)?;
     let reviews = state.inner().clone();
-    local(move || present_review(&path, reviews.review(&path, input)?)).await
+    local(move || reviews.review(&path, input)).await
 }
 
 #[tauri::command]
@@ -135,26 +132,10 @@ pub(crate) async fn present_campaign_material(
     app: AppHandle,
     state: State<'_, Arc<Reviews>>,
     input: OperationInput,
-) -> Result<PresentedReview, Error> {
+) -> Result<Review, Error> {
     let path = root(&app)?;
     let reviews = state.inner().clone();
-    local(move || present_review(&path, reviews.present(&path, &input.operation)?)).await
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PresentedReview {
-    #[serde(flatten)]
-    review: Review,
-    draft_owned: bool,
-}
-
-fn present_review(root: &Path, review: Review) -> Result<PresentedReview, Error> {
-    let draft_owned = draft_order::review_is_draft_member(root, &review)?;
-    Ok(PresentedReview {
-        review,
-        draft_owned,
-    })
+    local(move || reviews.present(&path, &input.operation)).await
 }
 
 #[tauri::command]

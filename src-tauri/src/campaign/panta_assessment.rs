@@ -372,10 +372,14 @@ fn eligibility_inputs(
 )> {
     let review = read_review(tx, assessment.review_id)?;
     let (_, binding, plan, source) = evidence(root, tx, &review.input, at)?;
-    if binding != review.binding
-        || plan != review.matching
-        || ObservationVersion::from(&source) != review.observation
+    let current = ObservationVersion::from(&source);
+    if changed == Error::StaleRevision
+        && current.verification_id == review.observation.verification_id
+        && current != review.observation
     {
+        return Err(Error::StoreUnavailable);
+    }
+    if binding != review.binding || plan != review.matching || current != review.observation {
         return Err(changed);
     }
     Ok((binding, plan, source))
@@ -680,6 +684,7 @@ pub(super) fn draft_evidence(
         .map_err(|_| Error::GoalUnavailable)?;
     let (binding, plan, observation) =
         eligibility_inputs(root, tx, &assessment, at, Error::StaleRevision)?;
+    panta_official::require_current_for_draft(tx, goal, context, &observation)?;
     Ok(DraftEvidence {
         observation,
         adopted_selection: Some(selection),

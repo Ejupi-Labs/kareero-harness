@@ -146,7 +146,13 @@ fn certification_inputs(
         return Err(changed);
     }
     let observation = evaluated.observation_for(root, tx, changed == Error::StaleRevision)?;
-    if ObservationVersion::from(&observation) != evaluation.observation {
+    let current = ObservationVersion::from(&observation);
+    if current != evaluation.observation {
+        if changed == Error::StaleRevision
+            && current.verification_id == evaluation.observation.verification_id
+        {
+            return Err(Error::StoreUnavailable);
+        }
         return Err(changed);
     }
     let certification = Certification {

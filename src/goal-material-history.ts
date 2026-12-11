@@ -2,19 +2,21 @@ import { invoke } from '@tauri-apps/api/core';
 import { appendMaterialText, validHistoricalMaterial, type MaterialReview } from './campaign-reviewed-material';
 import { isGoalId, type Invoke } from './local-goals';
 import { createNativeCvDraftService, readMaterialPage } from './native-campaign-reviewed-material';
-import { bindingForReview, validOrderCheck, validOrderPage, type DraftBinding, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
+import { bindingForReview, sameValue, validOrderCheck, validOrderPage, type DraftBinding, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
 
 export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke) {
   const doc = host.ownerDocument;
   const heading = doc.createElement('h1');
   heading.textContent = 'Document review history';
   heading.tabIndex = -1;
-  const message = doc.createElement('p');
-  message.setAttribute('role', 'status');
+  const catalogMessage = doc.createElement('p'), reviewMessage = doc.createElement('p');
+  catalogMessage.setAttribute('role', 'status');
+  reviewMessage.setAttribute('role', 'status');
   const list = doc.createElement('ul'), detail = doc.createElement('section');
   const rows = new Map<string, MaterialReview>();
   const drafts = createNativeCvDraftService(call);
-  let disposed = false, ticket = 0, cursor: string | null = null;
+  let disposed = false, catalogRead = 0, reviewRead = 0, displayedReview = 0, cursor: string | null = null;
+  let displayed: { review: MaterialReview; title: HTMLElement } | null = null;
   function button(label: string, action: () => void) {
     const control = doc.createElement('button');
     control.type = 'button';
@@ -23,7 +25,10 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     control.onclick = action;
     return control;
   }
-  const more = button('More reviews', () => void loadPage(cursor));
+  const more = button('More reviews', () => {
+    if (cursor && !more.hasAttribute('aria-disabled')) void loadPage(cursor);
+  });
+  more.hidden = true;
   const refresh = button('Refresh history', () => void loadPage(null));
   const exit = button('Back to goal', back);
   const lookup = doc.createElement('form'), label = doc.createElement('label'), idField = doc.createElement('input');
@@ -35,20 +40,22 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   lookup.onsubmit = event => {
     event.preventDefault();
     const id = idField.value.trim();
-    if (isGoalId(id)) void open(id, rows.get(id));
-    else { message.textContent = 'Enter a valid review ID.'; idField.focus(); }
+    const trigger = doc.activeElement === idField ? idField : find;
+    if (isGoalId(id)) void open(id, trigger, rows.get(id));
+    else { reviewMessage.textContent = 'Enter a valid review ID.'; idField.focus(); }
   };
   const section = doc.createElement('section');
-  section.append(heading, exit, lookup, message, list, more, refresh, detail);
+  section.append(heading, exit, lookup, catalogMessage, list, more, refresh, reviewMessage, detail);
   host.replaceChildren(section);
   heading.focus();
 
   async function loadPage(before: string | null) {
-    const current = ++ticket;
-    more.hidden = true;
-    message.textContent = 'Reading document reviews…';
+    const current = ++catalogRead;
+    more.setAttribute('aria-disabled', 'true');
+    catalogMessage.textContent = 'Reading document reviews…';
     const result = await readMaterialPage(call, goalId, before);
-    if (disposed || current !== ticket) return;
+    if (disposed || current !== catalogRead) return;
+    more.removeAttribute('aria-disabled');
     if (result.outcome === 'available') {
       const { reviews, nextBefore } = result.value;
       const ids = reviews.map(row => row?.operation?.operationId);
@@ -56,41 +63,59 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           && reviews.every(row => validHistoricalMaterial(row, goalId))
           && (!before || ids.every(id => !rows.has(id)))
           && (nextBefore === null || (isGoalId(nextBefore) && reviews.length === 20 && ids.at(-1) === nextBefore))) {
-        if (before === null) { rows.clear(); list.replaceChildren(); detail.replaceChildren(); }
+        const focusedReview = before === null && doc.activeElement instanceof HTMLElement && list.contains(doc.activeElement)
+          ? doc.activeElement.dataset.reviewId : undefined;
+        if (before === null) { rows.clear(); list.replaceChildren(); }
         for (const row of reviews) {
           rows.set(row.operation.operationId, row);
           const item = doc.createElement('li');
           const source = row.draft.source.officialSource;
           const kind = row.draft.request.kind === 'letter' ? 'Cover letter' : 'CV variant';
-          const control = button(`${kind} · ${row.draft.source.listingTitle} · ${source.authority} / ${source.tenant} / ${source.postingId} · ${row.operation.operationId}`, () => void open(row.operation.operationId, row));
+          const id = row.operation.operationId;
+          const control = button(`${kind} · ${row.draft.source.listingTitle} · ${source.authority} / ${source.tenant} / ${source.postingId} · ${id}`, () => void open(id, control, row));
+          control.dataset.reviewId = id;
           item.append(control); list.append(item);
         }
         cursor = nextBefore;
         more.hidden = cursor === null;
-        message.textContent = rows.size ? `${rows.size} document reviews shown.` : 'No document reviews have been recorded for this goal.';
-        if (before && doc.activeElement === more && more.hidden) refresh.focus();
+        catalogMessage.textContent = rows.size ? `${rows.size} document reviews shown.` : 'No document reviews have been recorded for this goal.';
+        if (focusedReview) {
+          const restored = Array.from(list.querySelectorAll('button')).find(control => control.dataset.reviewId === focusedReview);
+          (restored ?? refresh).focus();
+        } else if (doc.activeElement === more && more.hidden) refresh.focus();
         return;
       }
     }
     more.hidden = cursor === null;
-    message.textContent = 'Document review history is unavailable. You can refresh to try again.';
+    catalogMessage.textContent = before ? 'Older document reviews are unavailable. Try More reviews again.'
+      : 'Document review history is unavailable. You can refresh to try again.';
   }
 
-  async function open(id: string, row?: MaterialReview) {
-    const current = ++ticket;
-    detail.replaceChildren();
-    message.textContent = 'Reading the recorded review…';
+  async function open(id: string, trigger: HTMLElement, row?: MaterialReview) {
+    const current = ++reviewRead;
+    reviewMessage.textContent = 'Reading the recorded review…';
     const result = await readMaterialPage(call, goalId, null, id);
-    if (disposed || current !== ticket) return;
+    if (disposed || current !== reviewRead) return;
     const page = result.outcome === 'available' ? result.value : null;
     const found = page?.nextBefore === null && page.reviews.length === 1 ? page.reviews[0] : null;
     if (!found || !validHistoricalMaterial(found, goalId) || found.operation.operationId !== id
         || (row && (found.operation.reviewDigest !== row.operation.reviewDigest || found.contentDigest !== row.contentDigest))) {
-      message.textContent = 'This recorded review could not be confirmed.';
+      reviewMessage.textContent = 'This recorded review could not be confirmed.';
       return;
     }
+    const focus = doc.activeElement;
+    const ownsFocus = focus === trigger || (!!trigger.dataset.reviewId && focus instanceof HTMLElement
+      && list.contains(focus) && focus.dataset.reviewId === trigger.dataset.reviewId);
+    if (displayed && sameValue(displayed.review, found)) {
+      reviewMessage.textContent = '';
+      if (ownsFocus) displayed.title.focus();
+      return;
+    }
+    displayedReview = current;
+    detail.replaceChildren();
     const title = doc.createElement('h2'); title.tabIndex = -1;
     title.textContent = found.draft.source.listingTitle;
+    displayed = { review: found, title };
     const status = doc.createElement('p');
     status.textContent = found.document ? `Saved document version: ${found.document.fileVersionId}`
       : found.state === 'save_pending' ? 'Document save unconfirmed.' : 'Reviewed draft.';
@@ -100,12 +125,14 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       const anchor = { goalId, review: found.operation };
       detail.append(...recoveryControls(found, anchor, current));
     }
-    message.textContent = '';
-    if (section.contains(doc.activeElement)) title.focus();
+    reviewMessage.textContent = '';
+    if (ownsFocus) title.focus();
   }
 
   function recoveryControls(review: MaterialReview, anchor: HistoryAnchor, current: number) {
     const panel = doc.createElement('section');
+    const message = doc.createElement('p');
+    message.setAttribute('role', 'status');
     const heading = doc.createElement('h3');
     heading.textContent = 'Retained CV saves';
     heading.tabIndex = -1;
@@ -113,7 +140,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     let generation = 0, statusTicket = 0, paging = false;
     let cursor: string | null = null;
     let binding: DraftBinding | undefined;
-    const active = (expected: number) => !disposed && current === ticket && expected === generation;
+    const active = (expected: number) => !disposed && current === displayedReview && expected === generation;
     const recover = button('Recover CV save', () => {
       generation++;
       paging = false;
@@ -142,12 +169,12 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         void drafts.check({ binding: save.request.binding, requestId: save.request.requestId, history: anchor }).then(reply => {
           if (!active(expected)) return;
           checking = false; check.removeAttribute('aria-disabled');
-          if (reply.ok && validOrderCheck(reply.value, save.request, save.payloadDigest, true) && reply.value.save) {
-            status.textContent = recoveryStatus(reply.value.save);
-            if (statusAt === statusTicket) message.textContent = status.textContent;
-          } else if (statusAt === statusTicket) {
-            message.textContent = 'This retained save could not be confirmed. You can check it again.';
-          }
+          const result = reply.ok && validOrderCheck(reply.value, save.request, save.payloadDigest, true) ? reply.value : null;
+          if (result?.save) status.textContent = recoveryStatus(result.save);
+          if (statusAt !== statusTicket) return;
+          message.textContent = result?.save ? status.textContent
+            : result?.observation === 'unobserved' ? 'No record was found for this exact save. You can check again.'
+              : 'This retained save could not be read. You can check it again.';
         });
       });
       check.setAttribute('aria-label', `Check this save ${save.request.requestId}`);
@@ -195,7 +222,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       if (ownsFocus) (before ? first ?? heading : heading).focus();
     }
 
-    return [recover, panel];
+    return [recover, message, panel];
   }
 
   function recoveryStatus(save: OrderSave): string {
@@ -208,5 +235,5 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   }
 
   void loadPage(null);
-  return { dispose() { disposed = true; ticket++; section.remove(); } };
+  return { dispose() { disposed = true; section.remove(); } };
 }

@@ -216,6 +216,150 @@ describe('shared campaign CV order editor', () => {
     expect(fixture.service.save).not.toHaveBeenCalled();
   });
 
+  it.each(['current', 'stale_evidence', 'unavailable'] as const)(
+    'keeps the %s Check result across a valid older page in both completion orders', async evidence => {
+      for (const pageFirst of [true, false]) {
+        const root = panel(), fixture = nativeFixture(), view = draftFixture();
+        const make = (id: number): OrderSave => ({
+          request: { binding: view.binding, requestId: fixtureId(id), parent: view.root,
+            order: [...view.head.order].reverse(), intent: { kind: 'reorder' } },
+          payloadDigest: 'd'.repeat(64), outcome: { state: 'pending' },
+        });
+        const saves = Array.from({ length: 12 }, (_, index) => make(340 - index));
+        const active = saves[0], older = make(327);
+        fixture.mount(root, { ...view, requests: { saves, nextBefore: saves.at(-1)!.request.requestId } });
+        let page!: (result: Result<OrderPage>) => void;
+        vi.mocked(fixture.service.history).mockImplementation(() => new Promise(resolve => { page = resolve; }));
+        let check!: (result: Result<OrderCheck>) => void;
+        fixture.deferCheck(() => new Promise(resolve => { check = resolve; }));
+        activate(root, 'show-saves'); activate(root, 'more-saves'); activate(root, 'order-check');
+        const finishPage = () => page(ready({ saves: [older], nextBefore: null }));
+        const finishCheck = () => check(ready({ binding: view.binding, requestId: active.request.requestId,
+          save: active, observation: 'observed', advisory: { head: view.head, evidence } }));
+        (pageFirst ? finishPage : finishCheck)();
+        await wait();
+        (pageFirst ? finishCheck : finishPage)();
+        await wait();
+        expect(root.textContent).toContain({ current: 'This save is pending. You can continue it.',
+          stale_evidence: 'Source evidence changed.', unavailable: 'Current evidence is unavailable.' }[evidence]);
+        expect(control(root, `select-${older.request.requestId}`)).not.toBeNull();
+        expect(control(root, `select-${active.request.requestId}`).getAttribute('aria-pressed')).toBe('true');
+        expect(Boolean(control(root, 'continue'))).toBe(evidence === 'current');
+        expect(focus()).toBe('order-check');
+        expect(fixture.service.check).toHaveBeenCalledExactlyOnceWith({ binding: view.binding, requestId: active.request.requestId });
+        expect(fixture.service.stage).not.toHaveBeenCalled();
+        expect(fixture.service.save).not.toHaveBeenCalled();
+        root.remove();
+      }
+    },
+  );
+
+  it('keeps Move feedback and focus when a previously requested page appends', async () => {
+    const root = panel(), fixture = nativeFixture(), view = draftFixture();
+    const recorded = (id: number): OrderSave => ({
+      request: { binding: view.binding, requestId: fixtureId(id), parent: view.root,
+        order: view.head.order, intent: { kind: 'reorder' } },
+      payloadDigest: 'd'.repeat(64), outcome: { state: 'unchanged', revision: view.head },
+    });
+    const first = Array.from({ length: 12 }, (_, index) => recorded(360 - index)), older = recorded(346);
+    fixture.mount(root, { ...view, requests: { saves: first, nextBefore: first.at(-1)!.request.requestId } });
+    let finish!: (result: Result<OrderPage>) => void;
+    vi.mocked(fixture.service.history).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    activate(root, 'show-saves'); activate(root, 'more-saves');
+    const move = `down-${fixtureId(220)}`;
+    activate(root, move);
+    finish(ready({ saves: [older], nextBefore: null }));
+    await wait();
+    expect(control(root, `select-${older.request.requestId}`)).not.toBeNull();
+    expect(fixture.announce).toHaveBeenLastCalledWith('Checked stock. moved to position 2 of 3.');
+    expect(focus()).toBe(move);
+  });
+
+  it('falls back within CV saves when a focused older row disappears during exact settlement', async () => {
+    const root = panel(), fixture = nativeFixture(), view = draftFixture();
+    const recorded = (id: number, done: boolean): OrderSave => ({
+      request: { binding: view.binding, requestId: fixtureId(id), parent: view.root,
+        order: view.head.order, intent: { kind: 'reorder' } },
+      payloadDigest: 'd'.repeat(64), outcome: done ? { state: 'unchanged', revision: view.head } : { state: 'pending' },
+    });
+    const active = recorded(360, false);
+    const first = [active, ...Array.from({ length: 11 }, (_, index) => recorded(359 - index, true))];
+    const older = recorded(347, true), page = { saves: first, nextBefore: first.at(-1)!.request.requestId };
+    fixture.mount(root, { ...view, requests: page });
+    vi.mocked(fixture.service.history).mockResolvedValueOnce(ready({ saves: [older], nextBefore: null }));
+    activate(root, 'show-saves'); activate(root, 'more-saves'); await wait();
+    const settled = recorded(360, true);
+    let resolveHead!: (result: Awaited<ReturnType<CvDraftService['read']>>) => void;
+    vi.mocked(fixture.service.read).mockImplementationOnce(() => new Promise(resolve => { resolveHead = resolve; }));
+    fixture.deferCheck(async () => ready({ binding: view.binding, requestId: active.request.requestId,
+      observation: 'observed', advisory: null, save: settled }));
+    activate(root, 'order-check'); await wait();
+    control(root, `select-${older.request.requestId}`).focus();
+    resolveHead(ready({ ...view, requests: { ...page, saves: [settled, ...first.slice(1)] } }));
+    await wait();
+    expect(control(root, `select-${older.request.requestId}`)).toBeNull();
+    expect(focus()).toBe('more-saves');
+    expect(root.textContent).toContain('Order unchanged.');
+    expect(fixture.service.save).not.toHaveBeenCalled();
+  });
+
+  it('keeps a confirmed receipt and a usable warning until the active head refreshes', async () => {
+    const root = panel(), fixture = nativeFixture(), view = draftFixture();
+    vi.mocked(fixture.service.read).mockResolvedValueOnce(unknown()).mockResolvedValueOnce(ready(view));
+    fixture.mount(root);
+    activate(root, `down-${fixtureId(220)}`); activate(root, 'order-save');
+    await wait();
+    expect(root.textContent).toContain('Last known revision 1');
+    expect(root.textContent).toContain('Saved revision 2 confirmed. The current draft could not be refreshed.');
+    expect(control(root, 'order-save').getAttribute('aria-disabled')).toBe('true');
+    activate(root, 'refresh');
+    await wait();
+    expect(control(root, 'refresh')).not.toBeNull();
+    activate(root, 'refresh');
+    await wait();
+    expect(control(root, 'refresh')).toBeNull();
+    expect(root.textContent).not.toContain('Last known');
+    expect(root.textContent).toContain('Revision 2');
+    expect(focus()).toBe('result');
+  });
+
+  it('keeps the confirmed absence of an exact request distinct from an unavailable read', async () => {
+    const root = panel(), fixture = nativeFixture();
+    fixture.loseStage(true); fixture.mount(root);
+    activate(root, `down-${fixtureId(220)}`); activate(root, 'order-save'); await wait();
+    const { binding, requestId } = fixture.receipts.get(fixtureId(260))!.request;
+    for (const observation of ['unobserved', 'unavailable'] as const) {
+      fixture.deferCheck(async () => ready({ binding, requestId, observation, save: null, advisory: null }));
+      activate(root, 'order-check'); await wait();
+      expect(root.textContent).toContain(observation === 'unobserved'
+        ? 'No record was found for this exact save.' : 'This save could not be read.');
+      expect(root.textContent).toContain('Your intended order is retained.');
+      expect(control(root, 'continue')).toBeNull();
+      expect(focus()).toBe('order-check');
+    }
+    expect(fixture.service.save).not.toHaveBeenCalled();
+  });
+
+  it('names sections with the same first line by distinct retained wording in controls and comparisons', async () => {
+    const root = panel(), fixture = nativeFixture(), view = structuredClone(draftFixture());
+    view.review.draft.facts[1].contribution = 'Checked stock.\nPrinted labels.';
+    const request: OrderSave = { request: { binding: view.binding, requestId: fixtureId(289), parent: view.root,
+      order: [view.head.order[1], view.head.order[0], view.head.order[2]], intent: { kind: 'reorder' } },
+      payloadDigest: 'd'.repeat(64), outcome: { state: 'pending' } };
+    view.requests.saves.push(request);
+    fixture.mount(root, view);
+    const changed = draftFixture(draftContext, draftIdentity, 2, view.head.order, view.head);
+    fixture.deferCheck(async () => ready({ binding: view.binding, requestId: request.request.requestId,
+      observation: 'observed', save: request, advisory: { head: changed.head, evidence: 'current' } }));
+    activate(root, 'order-check'); await wait();
+    expect(control(root, `down-${fixtureId(220)}`).getAttribute('aria-label')).toContain('Recorded the count.');
+    expect(control(root, `down-${fixtureId(221)}`).getAttribute('aria-label')).toContain('Printed labels.');
+    const comparison = (title: string) => Array.from(root.querySelectorAll('h2'))
+      .find(node => node.textContent === title)!.nextElementSibling!.textContent;
+    expect(comparison('Current saved order')).toMatch(/Recorded the count.*Printed labels/);
+    expect(comparison('Your unsaved order')).toMatch(/Printed labels.*Recorded the count/);
+  });
+
   it('recovers the exact retained history anchor with passive Check after source loss', async () => {
     const root = panel(), view = draftFixture();
     const save: OrderSave = { request: { binding: view.binding, requestId: fixtureId(260), parent: view.root,

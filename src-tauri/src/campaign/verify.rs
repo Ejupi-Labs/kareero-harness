@@ -376,11 +376,7 @@ fn load_matching_observation(
     if !posting.agrees_with(observation, receipt, authority) {
         return Err(Error::StoreUnavailable);
     }
-    type CompetingReceipt = (String, String, i64, String, String);
-    let competing: Option<CompetingReceipt> = tx.query_row(
-        "SELECT attempts.campaign, attempts.id, attempts.revision, json_extract(receipts.value, '$.id'),
-                CASE WHEN ?7 THEN attempts.evidence ELSE '' END
-          FROM attempts, json_each(attempts.evidence, '$.postings') AS receipts
+    const COMPETING: &str = "FROM attempts, json_each(attempts.evidence, '$.postings') AS receipts
           WHERE attempts.status='completed'
             AND json_extract(receipts.value, '$.state')='verified'
             AND json_extract(receipts.value, '$.id')<>?1
@@ -389,55 +385,89 @@ fn load_matching_observation(
             AND json_extract(receipts.value, '$.posting.postingId')=?3
             AND (json_extract(receipts.value, '$.posting.observedAt')>?4
               OR (json_extract(receipts.value, '$.posting.observedAt')=?4
-                AND json_extract(receipts.value, '$.posting.responseSha256')<>?5))
-          ORDER BY json_extract(receipts.value, '$.posting.observedAt') DESC LIMIT 1",
-        params![
-            binding.verification_id.to_string(), posting.tenant, posting.posting_id,
-            posting.observed_at, posting.response_sha256, authority, superseded_error == Error::StaleRevision,
-        ],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-    ).optional().map_err(database_error)?;
+                AND json_extract(receipts.value, '$.posting.responseSha256')<>?5))";
+    let args = params![
+        binding.verification_id.to_string(),
+        posting.tenant,
+        posting.posting_id,
+        posting.observed_at,
+        posting.response_sha256,
+        authority,
+    ];
+    if superseded_error == Error::ReviewUnavailable {
+        let superseded: bool = tx
+            .query_row(
+                &format!("SELECT EXISTS(SELECT 1 {COMPETING})"),
+                args,
+                |row| row.get(0),
+            )
+            .map_err(database_error)?;
+        return if superseded {
+            Err(Error::ReviewUnavailable)
+        } else {
+            Ok(Some(observation.clone()))
+        };
+    }
+    type CompetingReceipt = (String, String, i64, String, String);
+    let competing: Option<CompetingReceipt> = tx
+        .query_row(
+            &format!(
+                "SELECT attempts.campaign, attempts.id, attempts.revision,
+            json_extract(receipts.value, '$.id'), attempts.evidence {COMPETING}
+            ORDER BY json_extract(receipts.value, '$.posting.observedAt') DESC LIMIT 1"
+            ),
+            args,
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(database_error)?;
     if let Some((campaign, operation, revision, receipt_id, raw)) = competing {
-        if superseded_error == Error::StaleRevision {
-            let evidence: Evidence = stored(&raw)?;
-            let id = Uuid::parse_str(&receipt_id).map_err(|_| Error::StoreUnavailable)?;
-            let mut rows = evidence.postings.iter().filter(|row| row.id == id);
-            let competing = rows.next().ok_or(Error::StoreUnavailable)?;
-            if rows.next().is_some()
-                || competing.state != State::Verified
-                || evidence.prior_response_rejection().is_some()
-                || !evidence
-                    .leads
-                    .iter()
-                    .any(|lead| lead.source_url == competing.source_url)
-            {
-                return Err(Error::StoreUnavailable);
-            }
-            if competing.official_api.is_some() {
-                official_api::validate_saved(
-                    competing,
-                    &evidence,
-                    Uuid::parse_str(&campaign).map_err(|_| Error::StoreUnavailable)?,
-                    Uuid::parse_str(&operation).map_err(|_| Error::StoreUnavailable)?,
-                    revision,
-                    None,
-                )?;
-            }
-            let changed_posting = competing.posting.as_ref().ok_or(Error::StoreUnavailable)?;
-            let changed = competing
-                .observation
-                .as_ref()
-                .ok_or(Error::StoreUnavailable)?;
-            if !changed_posting.agrees_with(changed, competing, authority)
-                || changed.identity != observation.identity
-                || changed.observed_at < observation.observed_at
-                || (changed.observed_at == observation.observed_at
-                    && changed.response_sha256 == observation.response_sha256)
-            {
-                return Err(Error::StoreUnavailable);
-            }
+        let evidence: Evidence = stored(&raw)?;
+        let id = Uuid::parse_str(&receipt_id).map_err(|_| Error::StoreUnavailable)?;
+        let mut rows = evidence.postings.iter().filter(|row| row.id == id);
+        let competing = rows.next().ok_or(Error::StoreUnavailable)?;
+        if rows.next().is_some()
+            || competing.state != State::Verified
+            || evidence.prior_response_rejection().is_some()
+            || !evidence
+                .leads
+                .iter()
+                .any(|lead| lead.source_url == competing.source_url)
+        {
+            return Err(Error::StoreUnavailable);
         }
-        return Err(superseded_error);
+        if competing.official_api.is_some() {
+            official_api::validate_saved(
+                competing,
+                &evidence,
+                Uuid::parse_str(&campaign).map_err(|_| Error::StoreUnavailable)?,
+                Uuid::parse_str(&operation).map_err(|_| Error::StoreUnavailable)?,
+                revision,
+                None,
+            )?;
+        }
+        let changed_posting = competing.posting.as_ref().ok_or(Error::StoreUnavailable)?;
+        let changed = competing
+            .observation
+            .as_ref()
+            .ok_or(Error::StoreUnavailable)?;
+        if !changed_posting.agrees_with(changed, competing, authority)
+            || changed.identity != observation.identity
+            || changed.observed_at < observation.observed_at
+            || (changed.observed_at == observation.observed_at
+                && changed.response_sha256 == observation.response_sha256)
+        {
+            return Err(Error::StoreUnavailable);
+        }
+        return Err(Error::StaleRevision);
     }
     Ok(Some(observation.clone()))
 }

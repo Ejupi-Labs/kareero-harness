@@ -31,16 +31,37 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   let advisory: OrderAdvisory | null = null;
   let busy = false, disposed = false, confirming = false, refreshRequired = false;
   let checkingFromContinue = false;
+  let unsettledHeadReceipt: OrderRevision | null = null;
+  let operationMessage = 0, pageMessage = '';
   let fileReview: MaterialReview | null = null, filePending: ExportReference | null = null;
   let checkedReceipt = last && last.outcome.state !== 'pending' ? last : null;
   let savedFile: SavedDocument | null = view.review.document;
   let message = pending ? 'An order save is unconfirmed. Check this save to recover its result.' : '';
-  const say = (text: string) => { message = text; options.announce?.(text); };
+  const say = (text: string) => {
+    operationMessage++;
+    message = text;
+    pageMessage = '';
+    options.announce?.(text);
+  };
   const focused = () => doc.activeElement instanceof HTMLElement && host.contains(doc.activeElement)
     ? doc.activeElement.dataset.cvFocus : undefined;
-  const labelFor = (id: string) => {
-    const firstLine = view.review.draft.facts.find(fact => fact.id === id)?.contribution.split('\n').find(line => line.trim())?.trim();
-    return firstLine && firstLine.length > 88 ? `${firstLine.slice(0, 85)}…` : firstLine ?? 'Confirmed fact';
+  const brief = (text: string) => text.length > 88 ? `${text.slice(0, 85)}…` : text;
+  const labels = view.review.draft.facts.map(fact => {
+    const [first, ...later] = fact.contribution.split('\n').map(line => line.trim()).filter(Boolean);
+    return { ...fact, primary: brief(first ?? 'Confirmed fact'), later: later.map(brief) };
+  });
+  const labelFor = ({ id, revision }: FactReference) => {
+    const fact = labels.find(value => value.id === id && value.revision === revision);
+    if (!fact) return 'Confirmed fact';
+    const similar = labels.filter(value => value.primary === fact.primary);
+    if (similar.length === 1) return fact.primary;
+    const differentPassage = fact.later.find(line => similar.every(other => other === fact || !other.later.includes(line)));
+    if (differentPassage) return `${fact.primary} · ${differentPassage}`;
+    const source = `${fact.source} · Revision ${fact.revision}`;
+    if (similar.every(other => other === fact || source !== `${other.source} · Revision ${other.revision}`)) {
+      return `${fact.primary} · ${source}`;
+    }
+    return `${fact.primary} · Section ${labels.indexOf(fact) + 1}`;
   };
   const dirty = () => !sameOrder(order, view.head.order);
   const conflict = () => pending && advisory?.head && !exactOperation(advisory.head.operation, pending.request.parent) ? advisory.head : null;
@@ -84,11 +105,15 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     section.append(heading('h1', 'Campaign CV draft', 'heading'),
       button('Back to document preparation', 'back', options.onBack), heading('h2', source.listingTitle, 'result'),
       text('p', `Goal ${goalTitle} · Opportunity ${publication.authority} / ${publication.tenant} / ${publication.postingId}`),
-      text('p', `Revision ${view.head.ordinal} · ${view.head.author} · Saved ${new Date(view.head.savedAt).toLocaleString()}`));
+      text('p', `${refreshRequired ? 'Last known revision' : 'Revision'} ${view.head.ordinal} · ${view.head.author} · Saved ${new Date(view.head.savedAt).toLocaleString()}`));
     const status = text('p', message); status.className = 'feedback'; status.hidden = !message;
     if (!options.announce) status.setAttribute('role', 'status');
     section.append(status);
-    if (refreshRequired) section.append(button('Refresh saved CV draft', 'refresh', () => void refreshHead('refresh'), busy));
+    if (refreshRequired) {
+      const confirmed = unsettledHeadReceipt ? `Saved revision ${unsettledHeadReceipt.ordinal} confirmed. ` : '';
+      section.append(text('p', `${confirmed}The current draft could not be refreshed.`),
+        button('Refresh saved CV draft', 'refresh', () => void refreshHead('refresh'), busy));
+    }
 
     for (const paragraph of view.review.draft.paragraphs) {
       if (paragraph.provenance.kind !== 'narrative') continue;
@@ -103,7 +128,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       const fact = view.review.draft.facts.find(value => value.id === reference.id && value.revision === reference.revision);
       if (!fact) return;
       const item = doc.createElement('li'); item.className = 'profile-fact';
-      const label = labelFor(fact.id);
+      const label = labelFor(fact);
       item.append(heading('h3', label, `section-${fact.id}`));
       for (const paragraph of view.review.draft.paragraphs) {
         const origin = paragraph.provenance;
@@ -166,7 +191,12 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       open.setAttribute('aria-expanded', String(savesOpen));
       open.setAttribute('aria-controls', saved.id);
       saved.hidden = !savesOpen;
-      saved.append(heading('h2', 'CV saves'));
+      saved.append(heading('h2', 'CV saves', 'saves-heading'));
+      if (pageMessage) {
+        const status = text('p', pageMessage);
+        if (!options.announce) status.setAttribute('role', 'status');
+        saved.append(status);
+      }
       const list = doc.createElement('ol');
       for (const save of retainedSaves) {
         const row = doc.createElement('li');
@@ -194,13 +224,19 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
     section.append(files);
     host.replaceChildren(section);
-    if (focus) Array.from(section.querySelectorAll<HTMLElement>('[data-cv-focus]')).find(node => node.dataset.cvFocus === focus)?.focus();
+    if (focus) {
+      const targets = Array.from(section.querySelectorAll<HTMLElement>('[data-cv-focus]'));
+      const byKey = (key: string) => targets.find(node => node.dataset.cvFocus === key);
+      const fallback = focus.startsWith('select-') && savesOpen
+        ? byKey('more-saves') ?? byKey('saves-heading') ?? byKey('order-check') ?? byKey('result') : undefined;
+      (byKey(focus) ?? fallback)?.focus();
+    }
   }
 
   function summary(references: FactReference[]) {
     const list = doc.createElement('ol');
     for (const reference of references) {
-      const item = doc.createElement('li'); item.textContent = labelFor(reference.id); list.append(item);
+      const item = doc.createElement('li'); item.textContent = labelFor(reference); list.append(item);
     }
     return list;
   }
@@ -224,7 +260,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
 
   async function readMoreSaves() {
     if (!nextSave || readingSaves || busy) return;
-    const before = nextSave, generation = savesGeneration;
+    const before = nextSave, generation = savesGeneration, previousMessage = operationMessage;
+    pageMessage = '';
     readingSaves = true;
     render();
     const response = await service.history({
@@ -235,14 +272,18 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const known = new Set(retainedSaves.map(save => save.request.requestId));
     if (!response.ok || !validOrderPage(response.value, binding.scope, binding) ||
         response.value.saves.some(save => known.has(save.request.requestId))) {
-      say('Older CV saves are unavailable. Try More CV saves again.');
+      pageMessage = 'Older CV saves are unavailable. Try More CV saves again.';
+      if (previousMessage === operationMessage) options.announce?.(pageMessage);
       render();
       return;
     }
     const first = response.value.saves[0];
     retainedSaves.push(...response.value.saves);
     nextSave = response.value.nextBefore;
-    say(first ? 'Older CV saves are ready to review.' : 'There are no older CV saves.');
+    if (previousMessage === operationMessage) {
+      pageMessage = first ? 'Older CV saves are ready to review.' : 'There are no older CV saves.';
+      options.announce?.(pageMessage);
+    }
     render(first ? `select-${first.request.requestId}` : 'show-saves', 'more-saves');
   }
 
@@ -251,7 +292,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (!item || pending || busy || destination < 0 || destination >= order.length) return;
     moves.push({ id: item.id, order: [...order] });
     [order[index], order[destination]] = [order[destination], order[index]];
-    say(`${labelFor(item.id)} moved to position ${destination + 1} of ${order.length}.`);
+    say(`${labelFor(item)} moved to position ${destination + 1} of ${order.length}.`);
     const operative = destination + step >= 0 && destination + step < order.length;
     render(operative ? `${step === -1 ? 'up' : 'down'}-${item.id}` : `section-${item.id}`);
   }
@@ -264,11 +305,14 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     render(`section-${prior.id}`);
   }
 
-  async function reload() {
+  async function reload(minimum = unsettledHeadReceipt) {
     const result = await service.read(binding.scope.context, binding.draftId);
     if (disposed) return false;
     if (!result.ok || !result.value || !validDraftView(result.value, binding.scope.context, options.reviewIsValid, binding) ||
-        !exactOperation(result.value.root, view.root) || result.value.head.ordinal < view.head.ordinal) return false;
+        !exactOperation(result.value.root, view.root) || result.value.head.ordinal < view.head.ordinal ||
+        (minimum && (result.value.head.ordinal < minimum.ordinal ||
+          (result.value.head.ordinal === minimum.ordinal && !exactOperation(result.value.head.operation, minimum.operation))))) return false;
+    unsettledHeadReceipt = null;
     view = result.value; order = [...view.head.order]; moves = [];
     retainedSaves = [...view.requests.saves]; nextSave = view.requests.nextBefore;
     savesGeneration++; readingSaves = false;
@@ -296,12 +340,14 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
     const outcome = result.outcome;
     // Keep Check mounted until the exact receipt and then the active head have been read.
-    const loaded = await reload();
+    const loaded = await reload(outcome.revision);
     if (disposed) return;
     busy = false; refreshRequired = !loaded; advisory = null;
+    if (!loaded) unsettledHeadReceipt = outcome.revision;
     pending = null;
     checkedReceipt = keepCheck ? result : null;
-    say(outcome.state === 'unchanged' ? 'Order unchanged.' : `Saved revision ${outcome.revision.ordinal}.`);
+    const receipt = outcome.state === 'unchanged' ? 'Order unchanged.' : `Saved revision ${outcome.revision.ordinal}.`;
+    say(loaded ? receipt : `${receipt} The current draft could not be refreshed. You can try refreshing again.`);
     render(keepCheck ? 'order-check' : 'result', origin);
   }
 
@@ -311,10 +357,10 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const response = await service.check({ binding, requestId: save.request.requestId });
     if (disposed) return;
     busy = false;
-    const confirmed = response.ok && validOrderCheck(response.value, save.request, save.payloadDigest) &&
-      sameValue(response.value.save?.outcome, save.outcome);
-    say(!confirmed ? 'The recorded result could not be confirmed. Check this save again.'
-      : `${saveStatus(save)}.`);
+    const result = response.ok && validOrderCheck(response.value, save.request, save.payloadDigest) ? response.value : null;
+    say(sameValue(result?.save?.outcome, save.outcome) ? `${saveStatus(save)}.`
+      : result?.observation === 'unobserved' ? 'No record was found for this exact save. Check again.'
+        : 'The recorded result could not be read. Check this save again.');
     render();
   }
 
@@ -357,9 +403,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const result = await service.check({ binding, requestId: operation.request.requestId });
     if (disposed) return;
     busy = false; checkingFromContinue = false;
-    if (result.ok && validOrderCheck(result.value, operation.request, operation.digest) && result.value.save) {
-      const checked = result.value;
-      const observed = result.value.save;
+    const checked = result.ok && validOrderCheck(result.value, operation.request, operation.digest) ? result.value : null;
+    if (checked?.save) {
+      const observed = checked.save;
       if (observed.outcome.state !== 'pending') {
         busy = true; await settled(observed, origin, origin === 'order-check'); return;
       }
@@ -374,7 +420,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       else if (advisory?.head && advisory.evidence === 'current') say('This save is pending. You can continue it.');
       else if (advisory?.evidence === 'stale_evidence') say('Source evidence changed. Your intended order is retained.');
       else say('Current evidence is unavailable. Your intended order is retained.');
-    } else say('This save could not be confirmed. Your intended order is retained. Check again.');
+    } else say(checked?.observation === 'unobserved' ? 'No record was found for this exact save. Your intended order is retained. Check again.'
+      : 'This save could not be read. Your intended order is retained. Check again.');
     render(origin === 'order-check' ? origin : conflict() ? 'comparison' : 'order-check', origin);
   }
 

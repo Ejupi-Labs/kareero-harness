@@ -75,6 +75,24 @@ pub(crate) fn retain_newer_observation(root: &Path, campaign: Uuid, malformed: b
     .unwrap();
 }
 
+pub(crate) fn retain_newer_observation_with_integer_id(root: &Path, campaign: Uuid, goal: Uuid) {
+    retain_newer_observation(root, campaign, false);
+    let db = open(root, false).unwrap().unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE attempts SET evidence=json_set(evidence,'$.postings[0].id',42)
+          WHERE id=(SELECT id FROM attempts WHERE campaign=? ORDER BY due DESC LIMIT 1)",
+            [campaign.to_string()],
+        )
+        .unwrap(),
+        1
+    );
+    let ordinary =
+        serde_json::to_value(matching::shortlist::list(root, goal, now()).unwrap()).unwrap();
+    assert_eq!(ordinary["eligible"], json!([]));
+    assert_eq!(ordinary["otherDecisions"][0]["disposition"], "historical");
+}
+
 async fn campaign_adoption(root: &Path, goal: Uuid, posting_id: &str, current: bool) -> Adoption {
     use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};
     let at = now();
@@ -255,9 +273,11 @@ async fn campaign_adoption(root: &Path, goal: Uuid, posting_id: &str, current: b
     }
 }
 
-fn panta_listing() -> (crate::vacancies::Lead, String) {
+const PANTA_FIXTURE_POSTING: &str =
+    "https://jobs.lever.co/fixture/3e4be417-5d1b-4797-a7fe-48ef6c20f5aa";
+
+fn panta_listing(url: &str) -> (crate::vacancies::Lead, String) {
     let title = "Synthetic warehouse role";
-    let url = "https://jobs.lever.co/fixture/3e4be417-5d1b-4797-a7fe-48ef6c20f5aa?ref=synthetic";
     let mut hash = Sha256::new();
     for part in ["posting", "p1", "s1", url] {
         hash.update((part.len() as u64).to_be_bytes());
@@ -274,7 +294,7 @@ fn panta_listing() -> (crate::vacancies::Lead, String) {
 }
 
 pub(crate) fn saved_panta_anchor(root: &Path, goal: Uuid) -> panta_source::Anchor {
-    let (lead, key) = panta_listing();
+    let (lead, key) = panta_listing(PANTA_FIXTURE_POSTING);
     let saved = crate::vacancy_store::VacancyStore::new(root)
         .observe(
             &goal.to_string(),
@@ -312,62 +332,12 @@ pub(crate) async fn retained_panta(root: &Path, goal: Uuid) -> Adoption {
     local(root, Command::AuthorizeLocalContext, json!({"version":1,"requestId":Uuid::new_v4(),"goalId":goal,
         "contextId":context,"expectedRevision":0,"reviewId":context_review["reviewId"],"reviewDigest":context_review["reviewDigest"]
     })).await;
-    let (lead, source_key) = panta_listing();
-    let pending = crate::pending_source_store::keep(
-        root,
-        &goal.to_string(),
-        "synthetic-read",
-        "323e4567-e89b-42d3-a456-426614174000",
-        lead,
-        vec!["workplace".into()],
-        "2026-01-01T00:00:00Z".into(),
-    )
-    .unwrap();
-    let intake_id = Uuid::new_v4();
-    let intake = local(root, Command::ReviewPantaIntake, json!({"version":1,"requestId":intake_id,"goalId":goal,
-        "scope":{"kind":"local","contextId":context,"expectedRevision":1},
-        "source":{"goalId":goal,"pendingId":pending.id,"sourceKey":source_key},"expiresAt":expires
-    })).await;
-    let operation = Uuid::new_v4();
-    local(
-        root,
-        Command::AuthorizePantaIntake,
-        json!({"version":1,"requestId":operation,"goalId":goal,
-        "reviewId":intake_id,"reviewDigest":intake["reviewDigest"]}),
-    )
-    .await;
-    let official = local(
-        root,
-        Command::ReviewPantaOfficial,
-        json!({"version":1,"goalId":goal,"operationId":operation}),
-    )
-    .await;
-    let verification = Uuid::new_v4();
-    let read = json!({"version":1,"requestId":verification,"goalId":goal,"operationId":operation,"reviewDigest":official["reviewDigest"]});
-    let verified = execute_with_reader(
-        root,
-        Command::ReadPantaOfficial,
-        read.to_string().as_bytes(),
-        |_| async { panic!("unexpected discovery") },
-        |route| async move {
-            let verify::RouteRequest::OfficialApi(target) = route else {
-                panic!("unexpected reader");
-            };
-            verify::RouteOutcome::OfficialApi(provider_connections::ats_posting::Outcome::Verified(
-                Box::new(provider_connections::ats_posting::Posting {
-                    target,
-                    title: title.into(),
-                    organization: None,
-                    location: None,
-                    content: "<h2>Requirements</h2><p>No requirements.</p>".into(),
-                    response_sha256: "a".repeat(64),
-                    apply_url: None,
-                }),
-            ))
-        },
-    )
-    .await
-    .unwrap();
+    let read = prepare_panta_verification(root, goal, context).await;
+    let operation = read["operationId"].clone();
+    let verification = read["requestId"].clone();
+    let verified = persist_panta_verification(root, &read, &"a".repeat(64))
+        .await
+        .unwrap();
     assert_eq!(verified["status"], "verified");
     let review_id = Uuid::new_v4();
     let reviewed = local(
@@ -407,4 +377,83 @@ pub(crate) async fn retained_panta(root: &Path, goal: Uuid) -> Adoption {
         assessment,
         selection: serde_json::from_value(adopted["selection"].clone()).unwrap(),
     }
+}
+
+pub(crate) async fn prepare_panta_verification(root: &Path, goal: Uuid, context: Uuid) -> Value {
+    let expires = now() + 600;
+    let occurrence = Uuid::new_v4().to_string();
+    let (lead, source_key) = panta_listing(&format!("{PANTA_FIXTURE_POSTING}?ref={occurrence}"));
+    let pending = crate::pending_source_store::keep(
+        root,
+        &goal.to_string(),
+        &occurrence,
+        &occurrence,
+        lead,
+        vec!["workplace".into()],
+        "2026-01-01T00:00:00Z".into(),
+    )
+    .unwrap();
+    let intake_id = Uuid::new_v4();
+    let intake = local(root, Command::ReviewPantaIntake, json!({"version":1,"requestId":intake_id,"goalId":goal,
+        "scope":{"kind":"local","contextId":context,"expectedRevision":1},
+        "source":{"goalId":goal,"pendingId":pending.id,"sourceKey":source_key},"expiresAt":expires
+    })).await;
+    let operation = Uuid::new_v4();
+    local(
+        root,
+        Command::AuthorizePantaIntake,
+        json!({"version":1,"requestId":operation,"goalId":goal,
+        "reviewId":intake_id,"reviewDigest":intake["reviewDigest"]}),
+    )
+    .await;
+    let official = local(
+        root,
+        Command::ReviewPantaOfficial,
+        json!({"version":1,"goalId":goal,"operationId":operation}),
+    )
+    .await;
+    let verification = Uuid::new_v4();
+    json!({"version":1,"requestId":verification,"goalId":goal,"operationId":operation,"reviewDigest":official["reviewDigest"]})
+}
+
+pub(crate) async fn persist_panta_verification(
+    root: &Path,
+    read: &Value,
+    response_sha256: &str,
+) -> Result<Value> {
+    execute_with_reader(
+        root,
+        Command::ReadPantaOfficial,
+        read.to_string().as_bytes(),
+        |_| async { panic!("unexpected discovery") },
+        |route| async move {
+            crate::campaign_materials::draft_order::tests::pause_at(
+                root,
+                "panta-publication-admitted",
+            );
+            let verify::RouteRequest::OfficialApi(target) = route else {
+                panic!("unexpected reader");
+            };
+            verify::RouteOutcome::OfficialApi(provider_connections::ats_posting::Outcome::Verified(
+                Box::new(provider_connections::ats_posting::Posting {
+                    target,
+                    title: "Synthetic warehouse role".into(),
+                    organization: None,
+                    location: None,
+                    content: "<h2>Requirements</h2><p>No requirements.</p>".into(),
+                    response_sha256: response_sha256.to_string(),
+                    apply_url: None,
+                }),
+            ))
+        },
+    )
+    .await
+}
+
+pub(crate) fn malform_panta_verification(root: &Path, verification: &Value) {
+    let db = open(root, false).unwrap().unwrap();
+    assert_eq!(db.execute(
+        "UPDATE requests SET receipt=json_set(receipt,'$.observation.contentSha256','invalid') WHERE id=?",
+        [verification.as_str().unwrap()],
+    ).unwrap(), 1);
 }

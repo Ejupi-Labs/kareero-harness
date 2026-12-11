@@ -95,15 +95,28 @@ fn read<T>(
 }
 
 fn write<T>(root: &Path, action: impl FnOnce(&Connection) -> Result<T, Error>) -> Result<T, Error> {
+    write_with_commit(root, |db| Ok((action(db)?, None)), crate::campaign::now)
+}
+
+fn write_with_commit<T>(
+    root: &Path,
+    action: impl FnOnce(&Connection) -> Result<(T, Option<i64>), Error>,
+    clock: impl FnOnce() -> i64,
+) -> Result<T, Error> {
     let mut bound = store(root, true)?.ok_or(Error::StoreUnavailable)?;
     let tx = bound
         .db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| Error::StoreUnavailable)?;
     upgrade(&tx)?;
-    let result = action(&tx)?;
+    let (result, expires_at) = action(&tx)?;
     career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
         .map_err(|_| Error::StoreUnavailable)?;
+    if let Some(expires_at) = expires_at {
+        #[cfg(test)]
+        tests::pause_at(root, "bound-order-commit");
+        commit_with_live_authority(&tx, expires_at, clock)?;
+    }
     tx.commit().map_err(|_| Error::WriteOutcomeUnknown)?;
     bound.recheck().map_err(|_| Error::WriteOutcomeUnknown)?;
     Ok(result)
@@ -704,6 +717,7 @@ fn prepare_order_in(
 pub(crate) struct ReadInput {
     context: DraftContext,
     draft_id: Option<Uuid>,
+    review: Option<Operation>,
 }
 
 #[derive(Deserialize)]
@@ -837,6 +851,24 @@ impl DraftSnapshot {
 pub(crate) fn read_draft(root: &Path, input: ReadInput) -> Result<Option<DraftView>, Error> {
     input.context.validate()?;
     let snapshot = read(root, |db| {
+        if let Some(review) = input.review {
+            validate_operation(&review)?;
+            if input.draft_id.is_some_and(|id| !valid_id(id)) {
+                return Err(Error::InvalidRequest);
+            }
+            let anchor = HistoryAnchor {
+                goal_id: Uuid::parse_str(&input.context.selection.goal_id)
+                    .map_err(|_| Error::InvalidRequest)?,
+                review,
+            };
+            return history_draft(db, &anchor)?
+                .filter(|draft| {
+                    draft.scope.context == input.context
+                        && input.draft_id.is_none_or(|id| draft.id == id)
+                })
+                .map(|draft| snapshot_in(db, draft))
+                .transpose();
+        }
         let draft = match input.draft_id {
             Some(id) if valid_id(id) => {
                 RetainedDraft::by_id(db, id)?.filter(|draft| draft.scope.context == input.context)
@@ -900,15 +932,27 @@ fn require_current_authority(expires_at: i64, at: i64) -> Result<(), Error> {
     Ok(())
 }
 
-fn commit_with_live_authority(db: &Connection, expires_at: i64, at: i64) -> Result<(), Error> {
+fn commit_with_live_authority(
+    db: &Connection,
+    expires_at: i64,
+    clock: impl FnOnce() -> i64,
+) -> Result<(), Error> {
     // A held reader may still prevent the final lock upgrade. Give the caller
     // an uncertain write outcome instead of waiting past this proof's expiry.
     db.busy_timeout(std::time::Duration::ZERO)
         .map_err(|_| Error::StoreUnavailable)?;
-    require_current_authority(expires_at, at)
+    require_current_authority(expires_at, clock())
 }
 
 pub(crate) fn take_over(root: &Path, input: TakeOverInput) -> Result<DraftView, Error> {
+    take_over_at_commit(root, input, crate::campaign::now)
+}
+
+fn take_over_at_commit(
+    root: &Path,
+    input: TakeOverInput,
+    clock: impl FnOnce() -> i64,
+) -> Result<DraftView, Error> {
     input.context.validate()?;
     let retained = super::lookup(root, &input.review)?.ok_or(Error::ReviewUnavailable)?;
     let scope = DraftScope::from_material(&retained.draft)?;
@@ -932,16 +976,21 @@ pub(crate) fn take_over(root: &Path, input: TakeOverInput) -> Result<DraftView, 
         return Ok(snapshot.view(root));
     }
     let snapshot = verified_draft(root, &scope, &retained.draft, |_, _, _, expires_at| {
-        write(root, |db| {
-            if let Some(draft) = RetainedDraft::for_scope(db, &scope)? {
-                return recover(draft, db);
-            }
-            let revision = Revision::new(input.review.clone(), None, order_for(&retained.draft))?;
-            verified_material(db, &scope, &revision)?;
-            let snapshot = snapshot_in(db, RetainedDraft::insert(db, scope.clone(), &revision)?)?;
-            commit_with_live_authority(db, expires_at, crate::campaign::now())?;
-            Ok(snapshot)
-        })
+        write_with_commit(
+            root,
+            |db| {
+                if let Some(draft) = RetainedDraft::for_scope(db, &scope)? {
+                    return Ok((recover(draft, db)?, None));
+                }
+                let revision =
+                    Revision::new(input.review.clone(), None, order_for(&retained.draft))?;
+                verified_material(db, &scope, &revision)?;
+                let snapshot =
+                    snapshot_in(db, RetainedDraft::insert(db, scope.clone(), &revision)?)?;
+                Ok((snapshot, Some(expires_at)))
+            },
+            clock,
+        )
     })?;
     Ok(snapshot.view(root))
 }
@@ -957,18 +1006,6 @@ fn history_draft(db: &Connection, anchor: &HistoryAnchor) -> Result<Option<Retai
     let revision = draft.exact_revision(db, &anchor.review)?;
     verified_material(db, &draft.scope, &revision)?;
     Ok(Some(draft))
-}
-
-pub(crate) fn review_is_draft_member(root: &Path, review: &Review) -> Result<bool, Error> {
-    if review.draft.request.kind != super::Kind::Cv {
-        return Ok(false);
-    }
-    let anchor = HistoryAnchor {
-        goal_id: Uuid::parse_str(&review.draft.request.selection.goal_id)
-            .map_err(|_| Error::StoreUnavailable)?,
-        review: review.operation.clone(),
-    };
-    Ok(read(root, |db| Ok(history_draft(db, &anchor)?.is_some()))?.unwrap_or(false))
 }
 
 pub(crate) fn history(root: &Path, input: HistoryInput) -> Result<OrderSavePage, Error> {
@@ -1337,35 +1374,39 @@ fn save_at_commit(
                 )?;
                 Some(PreparedRevision::new(updated, &parent)?)
             };
-            write(root, |db| {
-                let draft = RetainedDraft::exact(db, &input.binding.scope, input.binding.draft_id)?;
-                let mut save = bound_save(db, &draft, &input)?;
-                if save.outcome != SaveOutcome::Pending {
-                    return Ok(save);
-                }
-                let head = draft.head(db)?;
-                if save.request != admitted.request || head.operation != save.request.parent {
-                    return Err(Error::StaleParent);
-                }
-                if head != parent {
-                    return Err(Error::StoreUnavailable);
-                }
-                verified_material(db, &draft.scope, &head)?;
-                save.outcome = match prepared {
-                    None => SaveOutcome::Unchanged { revision: head },
-                    Some(revision) => SaveOutcome::Committed {
-                        revision: revision.append(db, &draft)?,
-                    },
-                };
-                let updated = db.execute("UPDATE cv_order_saves SET outcome=? WHERE request=? AND draft=? AND payload_digest=?", params![
+            write_with_commit(
+                root,
+                |db| {
+                    let draft =
+                        RetainedDraft::exact(db, &input.binding.scope, input.binding.draft_id)?;
+                    let mut save = bound_save(db, &draft, &input)?;
+                    if save.outcome != SaveOutcome::Pending {
+                        return Ok((save, None));
+                    }
+                    let head = draft.head(db)?;
+                    if save.request != admitted.request || head.operation != save.request.parent {
+                        return Err(Error::StaleParent);
+                    }
+                    if head != parent {
+                        return Err(Error::StoreUnavailable);
+                    }
+                    verified_material(db, &draft.scope, &head)?;
+                    save.outcome = match prepared {
+                        None => SaveOutcome::Unchanged { revision: head },
+                        Some(revision) => SaveOutcome::Committed {
+                            revision: revision.append(db, &draft)?,
+                        },
+                    };
+                    let updated = db.execute("UPDATE cv_order_saves SET outcome=? WHERE request=? AND draft=? AND payload_digest=?", params![
                 encode(&save.outcome)?, input.request_id.to_string(), draft.id.to_string(), input.payload_digest,
             ]).map_err(|_| Error::StoreUnavailable)?;
-                if updated != 1 {
-                    return Err(Error::StoreUnavailable);
-                }
-                commit_with_live_authority(db, expires_at, clock())?;
-                Ok(save)
-            })
+                    if updated != 1 {
+                        return Err(Error::StoreUnavailable);
+                    }
+                    Ok((save, Some(expires_at)))
+                },
+                clock,
+            )
         },
     );
     if result.is_err()
@@ -1614,7 +1655,7 @@ fn save_file_at_commit(
             .map_err(|_| Error::StoreUnavailable)?;
             career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
                 .map_err(|_| Error::StoreUnavailable)?;
-            commit_with_live_authority(&tx, expires_at, clock())?;
+            commit_with_live_authority(&tx, expires_at, clock)?;
             tx.commit().map_err(|_| Error::WriteOutcomeUnknown)?;
             // A later writer may have its own journal. That does not undo this marker.
             career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)

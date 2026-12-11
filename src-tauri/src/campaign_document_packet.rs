@@ -341,6 +341,14 @@ pub(crate) fn with_draft_source<T>(
                         {
                             return Err(Error::StoreUnavailable);
                         }
+                        let current = ObservationVersion::from(&evidence.observation);
+                        if (current.verification_id == publication.verification_id
+                            && current != *publication)
+                            || (actual.verification_id == expected.verification_id
+                                && actual != &expected)
+                        {
+                            return Err(Error::StoreUnavailable);
+                        }
                         let choice =
                             assessment_store::choice(&goal.title, &saved, selection.posting_index)
                                 .map_err(|error| {
@@ -350,7 +358,7 @@ pub(crate) fn with_draft_source<T>(
                                         Error::StoreUnavailable
                                     }
                                 })?;
-                        if ObservationVersion::from(&evidence.observation) != *publication
+                        if current != *publication
                             || choice.selection != *selection
                             || evidence
                                 .adopted_selection

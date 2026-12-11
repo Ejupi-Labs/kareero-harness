@@ -196,6 +196,64 @@ pub(super) fn load(
     Ok(receipt)
 }
 
+/// A newer same-goal occurrence can supersede an adopted observation without
+/// writing a new adoption. Resolve the proof within the held campaign read.
+pub(super) fn require_current_for_draft(
+    tx: &Transaction<'_>,
+    goal_id: Uuid,
+    context_id: Uuid,
+    current: &OfficialObservation,
+) -> Result<()> {
+    let candidate: Option<(String, String)> = tx.query_row(
+        "SELECT official.id, json_extract(official.receipt,'$.operationId')
+           FROM requests AS official LEFT JOIN requests AS intake
+             ON intake.id=json_extract(official.receipt,'$.operationId')
+          WHERE official.id<>?1 AND json_extract(official.receipt,'$.kind')=?2
+            AND json_extract(official.receipt,'$.goalId')=?3 AND json_extract(official.receipt,'$.status')='verified'
+            AND json_extract(official.receipt,'$.authority')=?4
+            AND json_extract(official.receipt,'$.tenant')=?5
+            AND json_extract(official.receipt,'$.postingId')=?6
+            AND (intake.id IS NULL OR json_extract(intake.receipt,'$.scope.contextId')=?9)
+            AND (json_type(official.receipt,'$.observation.observedAt') IS NOT 'integer'
+              OR json_extract(official.receipt,'$.observation.observedAt')>?7
+              OR (json_extract(official.receipt,'$.observation.observedAt')=?7
+                AND json_extract(official.receipt,'$.observation.responseSha256') IS NOT ?8))
+          ORDER BY json_extract(official.receipt,'$.observation.observedAt') DESC, official.id LIMIT 1",
+        params![
+            current.verification_id.to_string(), KIND, goal_id.to_string(), current.identity.authority,
+            current.identity.tenant, current.identity.posting_id, current.observed_at, current.response_sha256,
+            context_id.to_string(),
+        ],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(database_error)?;
+    let Some((verification_id, operation_id)) = candidate else {
+        return Ok(());
+    };
+    let parse = |value: &str| {
+        Uuid::parse_str(value)
+            .ok()
+            .filter(|id| id.get_version_num() == 4 && id.to_string() == value)
+            .ok_or(Error::StoreUnavailable)
+    };
+    let operation = parse(&operation_id)?;
+    let intake = panta_intake::load(tx, goal_id, operation).map_err(|_| Error::StoreUnavailable)?;
+    if !matches!(intake.scope, panta_intake::Scope::Local { context_id: id, .. } if id == context_id)
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    let receipt = load(tx, goal_id, operation, parse(&verification_id)?)
+        .map_err(|_| Error::StoreUnavailable)?;
+    let changed = observation(&receipt).ok_or(Error::StoreUnavailable)?;
+    if changed.identity != current.identity
+        || changed.observed_at < current.observed_at
+        || (changed.observed_at == current.observed_at
+            && changed.response_sha256 == current.response_sha256)
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    Err(Error::StaleRevision)
+}
+
 pub(super) fn observation(receipt: &Receipt) -> Option<&OfficialObservation> {
     receipt
         .observation

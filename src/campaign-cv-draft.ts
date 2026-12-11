@@ -35,7 +35,7 @@ export type ExportReference = { binding: DraftBinding; revision: MaterialOperati
 export type FileOrigin = { kind: 'generated'; review: MaterialOperation };
 export type Result<T> = { ok: true; value: T } | { ok: false; reason: string };
 export type CvDraftService = {
-  read(context: PacketContext, draftId?: string): Promise<Result<DraftView | null>>;
+  read(context: PacketContext, draftId?: string, review?: MaterialOperation): Promise<Result<DraftView | null>>;
   takeover(context: PacketContext, review: MaterialOperation): Promise<Result<DraftView>>;
   stage(input: OrderRequest): Promise<Result<OrderSave>>;
   save(input: SaveReference & { payloadDigest: string }): Promise<Result<OrderSave>>;
