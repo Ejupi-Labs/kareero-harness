@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import sqlite3
 import struct
@@ -100,17 +100,20 @@ class Poppler:
                 yield cv.Page(meta, raw.decode(), pixels, [])
 
 
-def portable_fault(case, deadline):
+def portable_fault(case, deadline, cwd=None):
     wall = time.time_ns()
     start = time.monotonic()
     proof = None
-    with subprocess.Popen(cv.portable_fault_arguments(case)) as process:
+    termination = None
+    with subprocess.Popen(cv.conversion_fault_arguments(case, sys.executable), cwd=cwd) as process:
         try:
             code = process.wait(deadline)
         except subprocess.TimeoutExpired:
             assert process.poll() is None
             elapsed = time.monotonic() - start
+            live = time.time_ns()
             process.terminate()
+            termination = {"liveObservedNs": live, "acceptedNs": time.time_ns()}
             code = process.wait(2)
             proof = {"active": 1, "total": 1, "terminationAccepted": True,
                      "secondsAfterCutoff": elapsed - deadline, "terminationCode": code}
@@ -118,7 +121,8 @@ def portable_fault(case, deadline):
     return {"launched": True, "timeout": bool(proof), "cleanup": True, "terminatedOwnedTree": bool(proof),
             "exit": code, "treeExitCodes": [code], "deadlineSeconds": deadline, "deadlineProof": proof,
             "finalAccounting": {"active": 0, "total": 1}, "issue": None,
-            "launchNs": wall, "exitNs": time.time_ns(), "processes": []}
+            "launchNs": wall, "exitNs": time.time_ns(), "processes": [], "rootPid": process.pid,
+            "termination": termination}
 
 
 def portable_guard(path):
@@ -264,38 +268,6 @@ class ControlledPdfTests(unittest.TestCase):
     def test_repeat_rejects_two_empty_page_evaluations(self):
         empty = {"pages": [], "failures": [], "wholeText": ""}
         self.assertEqual(cv.compare_repeat(empty, empty), {"matches": False, "differences": [{"check": "page-count"}]})
-
-    def test_reference_proposal_binds_every_complete_page_before_any_review(self):
-        with tempfile.TemporaryDirectory() as root:
-            root = Path(root).resolve()
-            capture = cv.Journal(root / "capture", {})
-            candidate = {"synthetic": "portable comparison"}
-            files, all_regions = {}, {}
-            for name in cv.SPECIMENS:
-                scope = {"specimen": {"specimen": name}, "candidate": cv.key(candidate)}
-                run = cv.Journal(capture.root / name, scope)
-                data = self.samples.get(name) or synthetic_pdf([lines_at_top(EXPECTATIONS[name]["ledger"])])
-                pdf = run.root / "inspection.pdf"
-                cv.write_new(pdf, data)
-                pages, images = cv.inspect_pages(self.decoder, data, run.root / "pages")
-                evaluation = cv.compare_pages(pages, EXPECTATIONS[name]["pages"], {})
-                self.assertEqual(evaluation["failures"], [])
-                run.finish("automated-checks-met", "independent_review_pending", attempt=scope,
-                           configuration=cv.sha(b"portable"), pdf=cv.artifact(capture.root, pdf),
-                           pageArtifacts=images, evaluation=evaluation)
-                files[name] = cv.artifact(capture.root, run.root / "result.json")
-                all_regions[name] = {str(number): labels for number, labels in regions(name).items()}
-            capture.finish("reference-captured", "independent_review_pending", candidate=candidate,
-                           procedure=cv.procedure_identity(), attempts=files)
-            proposal = cv.Journal(root / "proposal", {})
-            digest = cv.artifact(root, capture.root / "result.json")["sha256"]
-            cv.reference_proposal(proposal, {"referenceRun": str(capture.root), "referenceRunSha256": digest,
-                                             "regions": all_regions}, EXPECTATIONS)
-            result = cv.read_json(proposal.root / "result.json")
-            self.assertEqual(result["outcome"], "reference-proposed")
-            self.assertEqual([len(result["references"][name]["pages"]) for name in cv.SPECIMENS], [1, 2, 1])
-            self.assertEqual(result["references"]["flowing"]["expected"], EXPECTATIONS["flowing"])
-            self.assertNotIn("decisions", result)
 
 
 class ConversionBoundaryTests(unittest.TestCase):
@@ -612,6 +584,8 @@ class SimulatedWindowsJob(cv.Windows):
             if name == "CreateProcessW":
                 assert self.attached and args[5] & 4 and args[5] & 0x00080000
                 assert args[-2]._obj.attributes
+                self.invocation = {"executable": args[0], "commandLine": args[1].value, "cwd": args[7]}
+                args[1].value = ""
                 if self.creation_unobserved:
                     raise OSError("synthetic process creation uncertainty")
                 info = args[-1]._obj
@@ -678,7 +652,7 @@ class SimulatedWindowsJob(cv.Windows):
 
 
 class OwnedJobTests(unittest.TestCase):
-    def observe_job(self, job):
+    def observe_job(self, job, arguments=None, cwd=None):
         class CutoffThread:
             def __init__(self, target, args, daemon):
                 self.target, self.args = target, args
@@ -690,8 +664,28 @@ class OwnedJobTests(unittest.TestCase):
             def join(self):
                 self.target(*self.args)
 
-        with patch.object(cv.time, "monotonic", lambda: job.clock), patch.object(cv.threading, "Thread", CutoffThread):
-            return job.run_job([Path(sys.executable)], Path.cwd(), 1, lambda row: row, is_writer=False)
+        with (patch.object(cv.time, "monotonic", lambda: job.clock),
+              patch.object(cv.time, "monotonic_ns", lambda: int(job.clock * 10**9)),
+              patch.object(cv.threading, "Thread", CutoffThread)):
+            return job.run_job(arguments or [Path(sys.executable)], cwd or Path.cwd(), 1, lambda row: row,
+                               is_writer=arguments is not None)
+
+    def test_writer_job_retains_the_exact_windows_creation_inputs(self):
+        job = SimulatedWindowsJob(owned_child=True)
+        writer = PureWindowsPath(r"C:\Synthetic Tools\soffice.com")
+        cwd = PureWindowsPath(r"C:\Synthetic Evidence\Résumé #1\restricted")
+        profile = "-env:UserInstallation=file:///C:/Synthetic%20Evidence/R%C3%A9sum%C3%A9%20%231/restricted/profile"
+        arguments = [writer, profile, "--headless", "--convert-to", "pdf:writer_pdf_Export",
+                     "--outdir", cwd / "output", cwd / "staged" / cv.FILENAME]
+        result = self.observe_job(job, arguments, cwd)
+        self.assertIsNone(result["issue"])
+        self.assertTrue(result["launched"] and result["cleanup"])
+        self.assertEqual(result["invocation"], job.invocation)
+        self.assertEqual(job.invocation, {"executable": str(writer), "cwd": str(cwd), "commandLine": (
+            r'"C:\Synthetic Tools\soffice.com" -env:UserInstallation=file:///C:/Synthetic%20Evidence/'
+            r'R%C3%A9sum%C3%A9%20%231/restricted/profile --headless --convert-to pdf:writer_pdf_Export '
+            r'--outdir "C:\Synthetic Evidence\Résumé #1\restricted\output" '
+            r'"C:\Synthetic Evidence\Résumé #1\restricted\staged\CV variant.docx"')})
 
     def test_creation_interruption_terminates_atomically_attached_suspended_child_and_waits_for_exit(self):
         job = SimulatedWindowsJob(interrupt_creation=True)
@@ -967,6 +961,38 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 cv.check_journal(journal.root, result)
 
+    def test_native_sqlite_handles_request_data_read_and_deny_delete_while_both_are_held(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = Path(temporary).resolve()
+            opened = {}
+            for leaf in cv.NATIVE_DATABASES:
+                with sqlite3.connect(store / leaf) as db:
+                    db.execute("CREATE TABLE fixture (value INTEGER)")
+                db.close()
+
+            @contextmanager
+            def open_handle(path, access, sharing, directory=False):
+                opened[path] = (access, sharing, directory)
+                try:
+                    if directory:
+                        yield None
+                    else:
+                        with path.open("rb") as file:
+                            yield file
+                finally:
+                    del opened[path]
+
+            with (patch.object(cv, "win_path_handle", open_handle),
+                  patch.object(cv, "win_file_identity", cv.file_identity), cv.native_store_handles(store) as identities):
+                self.assertEqual(identities, {leaf: item["identity"] for leaf, item in cv.native_databases(store).items()})
+                for leaf in cv.NATIVE_DATABASES:
+                    self.assertEqual(opened[store / leaf], (0x80000000, 3, False))
+                    with sqlite3.connect((store / leaf).as_uri() + "?mode=ro", uri=True) as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM fixture").fetchone(), (0,))
+                    db.close()
+                self.assertTrue(all(opened[path] == (1, 3, True) for path in (store, *store.parents[:-1])))
+            self.assertFalse(opened)
+
     def test_same_role_prerequisite_subjects_each_require_both_evidence_copies(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root).resolve()
@@ -1088,10 +1114,36 @@ class ReviewChainTests(unittest.TestCase):
         cls.session_state = cls.root / "sessions"
         cls.session_state.mkdir()
         cls.session = {"sid": "synthetic restricted account", "session": 1, "logon": [5, 0], "logonTime": 10}
-        cls.candidate = {"revision": "1" * 40, "tree": "2" * 40, "fixture": {"synthetic": True},
-                         "desktop": {"synthetic": True}}
+
+        def image(path, versions=None):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            cv.write_new(path, b"synthetic executable " + path.name.encode())
+            return cv.snapshot(path, 65536).facts | {"path": str(path), "machine": "ARM64", "versions": versions}
+
+        revision, tree = "1" * 40, "2" * 40
+        cls.fixture_pin = image(cls.root / "synthetic-fixture.exe")
+        cls.launcher = image(cls.root / "Kareero.exe", [[1, 2, 3, 0]] * 2)
+        cls.payload = image(cls.root / "releases" / revision / "kareero.exe", [[1, 2, 3, 0]] * 2)
+        cls.python = image(cls.root / "python.exe")
+        cls.module = image(cls.root / cv.PDFIUM_MEMBER)
+        cls.wheel_path = cls.root / "synthetic-arm64.whl"
+        with zipfile.ZipFile(cls.wheel_path, "w") as archive:
+            archive.write(cls.module["path"], cv.PDFIUM_MEMBER)
+        cls.wheel = cv.snapshot(cls.wheel_path, 65536)
+        cls.enterClassContext(patch.object(cv, "PDFIUM_WHEEL", cls.wheel.public["sha256"]))
+        cls.package_pin, cls.manifest_pin = (image(cls.root / label) for label in ("package.zip", "release.json"))
+        cls.candidate = {"specification": cv.SPECIFICATION, "revision": revision, "tree": tree,
+                         "package": cv.file_bytes(cls.package_pin), "manifest": cv.file_bytes(cls.manifest_pin),
+                         "productVersion": "1.2.3",
+                         "fixture": {"source": revision, "tree": tree, "executable": cv.file_bytes(cls.fixture_pin)},
+                         "image": {"label": "windows-11-arm", "version": "1.0", "build": 26100, "ubr": 1},
+                         "architecture": "ARM64",
+                         "desktop": {"launcher": cv.public_binary(cls.launcher) | {"packageVersion": "1.2.3"},
+                                     "payload": cv.public_binary(cls.payload) | {"packageVersion": "1.2.3"},
+                                     "nativeSameUserSession": True, "nonElevatedMedium": True, "visibleOwnedWindow": True}}
         cls.input = cls.root / "input.json"
         cv.save_json(cls.input, cls.candidate)
+        cls.enterClassContext(patch.object(cv, "WRITER_MSI", cv.snapshot(cls.input, 65536).public["sha256"]))
         cls.font_paths = {}
         for role, advance in (("regular", 500), ("bold", 600)):
             path = cls.root / f"{role}.ttf"
@@ -1177,7 +1229,9 @@ class ReviewChainTests(unittest.TestCase):
                              substitute=False, render_override=None):
         windows = SimpleNamespace(session_identity=lambda _: session,
                                   conversion_session=lambda identity: cv.SessionConversion(cls.session_state, identity),
-                                  no_existing_writer=lambda: None)
+                                  no_existing_writer=lambda: None,
+                                  ordinary=lambda row, seat: cv.require(cv.ordinary_process(row, seat),
+                                                                        "control_user_changed"))
         font_page, _, pins = EffectiveFontTests().font_runs()
 
         class Decoder(Poppler):
@@ -1189,6 +1243,15 @@ class ReviewChainTests(unittest.TestCase):
                     yield cv.Page(page.geometry, page.text, page.rgb, fonts)
 
         decoder = Decoder()
+        token = session | {"integrity": 8192, "elevated": False, "activeAdmin": False}
+        driver = token | {"pid": 20, "parent": 19, "started": cv.FILETIME_EPOCH + 100,
+                          "image": cls.python["path"]}
+        desktop = token | {"pid": 30, "parent": 29, "started": cv.FILETIME_EPOCH + 200,
+                           "image": cls.payload["path"]}
+        decoder_identity = {"process": driver, "python": cls.python, "module": cls.module, "moduleAddress": 4096}
+        decoder_config = {"python": cv.public_binary(cls.python), "version": "3.11.0", "wrapper": cv.DECODER_VERSION,
+                          "wheel": cls.wheel.public, "wheelMember": cv.PDFIUM_MEMBER, "dll": cv.public_binary(cls.module),
+                          "pdfiumBuild": "1.2.3.4"}
 
         def measure_fonts():
             faces, files, catalog = [], [], []
@@ -1205,8 +1268,9 @@ class ReviewChainTests(unittest.TestCase):
                 catalog.append([str(path), 0, opened.public["sha256"]])
             return faces, {"registered": [], "files": files, "enabled": catalog}
 
-        def render(path, _profile, out, deadline):
+        def render(path, profile, out, deadline):
             start = time.time_ns() - 10**6
+            launch_order = time.monotonic_ns()
             cv.write_new(out / cv.PDF_NAME, cls.pdfs[cv.sha(path.read_bytes())])
             exited = time.time_ns()
             process = {**session, "pid": 21, "parent": 20, "started": cv.FILETIME_EPOCH + start // 100,
@@ -1216,7 +1280,36 @@ class ReviewChainTests(unittest.TestCase):
                     "exit": 0, "treeExitCodes": [0], "deadlineSeconds": deadline, "issue": None,
                     "launchNs": start, "exitNs": exited, "observedNs": time.time_ns(), "processes": [process],
                     "rootPid": 21, "controllerPid": 20, "processExitNs": {21: exited}, "processExitCodes": {21: 0},
+                    "invocation": cv.windows_invocation(cv.writer_arguments(cls.writer_path, path, profile, out),
+                                                        profile.parent), "launchMonotonicNs": launch_order,
                     "finalAccounting": {"active": 0, "total": 1}}
+
+        def run_fault(arguments, cwd, deadline, observe, is_writer):
+            assert not is_writer and arguments[0] == cls.python["path"]
+            case = "conversion-failed" if arguments[-1] == "raise SystemExit(19)" else "conversion-timeout"
+            launch_order = time.monotonic_ns()
+            result = portable_fault(case, .25, cwd)
+            pid, launched, exited = (result[field] for field in ("rootPid", "launchNs", "exitNs"))
+            process = token | {"pid": pid, "parent": driver["pid"], "started": cv.FILETIME_EPOCH + launched // 100,
+                               "image": cls.python["path"]}
+            with patch.object(cv, "binary", return_value=cls.python):
+                process = observe(process)
+            # The disposable child exercises the exit or timeout. Model the longer Windows cutoff and job exit code.
+            exit_code = result["exit"]
+            termination = result["termination"]
+            if termination:
+                exit_code = 124
+                proof = result["deadlineProof"] | {"secondsAfterCutoff": 0, "terminationCode": exit_code}
+                result["deadlineProof"] = proof
+                termination |= proof | {"liveObservedMonotonicNs": launch_order + deadline * 10**9}
+            cleaned = time.time_ns()
+            return result | {"deadlineSeconds": deadline, "invocation": cv.windows_invocation(arguments, cwd),
+                             "launchMonotonicNs": launch_order, "termination": termination, "processes": [process],
+                             "controllerPid": driver["pid"], "treeExitCodes": [exit_code], "exit": exit_code,
+                             "processExitCodes": {pid: exit_code}, "processExitNs": {pid: exited},
+                             "cleanupObservedNs": cleaned, "observedNs": time.time_ns()}
+
+        windows.run_job = run_fault
 
         def run_fixture(_store, test, log, **settings):
             cv.write_new(log, b"synthetic native fixture double\n")
@@ -1256,16 +1349,30 @@ class ReviewChainTests(unittest.TestCase):
 
         def candidate(_record, _executable, _windows, journal):
             specification = approval(journal, cv.SPECIFICATION, "independent-qa", "specification")
-            journal.complete("candidate", cls.candidate | {"specApproval": specification})
-            journal.complete("desktop", {"synthetic": True})
-            return cls.candidate, session, ["synthetic author"]
+            facts = {field: cls.candidate[field] for field in cv.APPROVAL_FIELDS}
+            subject = cv.key(facts)
+            approvals = [approval(journal, subject, role, role) for role in cv.APPROVAL_ROLES]
+            image = cls.candidate["image"]
+            runner = approval(journal, cv.runner_review_subject(subject, image, driver), "runner-observer", "runner")
+            journal.complete("candidate", facts | {"specApproval": specification, "decisions": approvals,
+                                                    "runnerWitness": runner, "image": image, "architecture": "ARM64"},
+                             {"driver": driver, "fixture": cls.fixture_pin, "implementationAuthor": "synthetic author",
+                              "package": cls.package_pin, "manifest": cls.manifest_pin,
+                              "installedPins": {"launcher": cv.file_bytes(cls.launcher), "payload": cv.file_bytes(cls.payload)}})
+            launch = approval(journal, cv.desktop_review_subject(subject, desktop, cls.launcher, cls.payload, driver),
+                              "desktop-observer", "desktop")
+            journal.complete("desktop", cls.candidate["desktop"] | {"normalLaunchWitness": launch},
+                             {"process": desktop, "launcher": cls.launcher, "payload": cls.payload})
+            return cls.candidate, session, ["synthetic author", *(f"synthetic restricted {role} witness"
+                                                               for role in cv.APPROVAL_ROLES)]
 
         tools_class = cv.Tools
 
         def toolchain(_record, _candidate, _seat, _windows, journal):
             tools = tools_class.__new__(tools_class)
             tools.observe_fonts = measure_fonts
-            tools.load_decoder = lambda _: (decoder, {}, {})
+            tools.load_decoder = lambda _: (decoder, decoder_config, decoder_identity | {
+                "wheel": cls.wheel.facts | {"path": str(cls.wheel_path)}, "wheelMember": cv.file_bytes(cls.module)})
             faces, _ = measure_fonts()
             enabled = {role: face["public"] for role, face in zip(pins, faces, strict=True)}
             msi = cv.snapshot(cls.input, 65536).public
@@ -1283,7 +1390,7 @@ class ReviewChainTests(unittest.TestCase):
                 record["decisionEvidence"]["substitution"] = approved["decisionEvidence"]["independent-qa"]
             with patch.object(cv, "WRITER_MSI", msi["sha256"]), patch.object(cv, "binary", return_value=cls.writer_pin):
                 tools.__init__(record, cls.candidate, session, windows, journal)
-            tools.verify_decoder = lambda: None
+            tools.verify_decoder = lambda: decoder_identity
             tools.render = (lambda *args: render_override(render, *args)) if render_override else render
             if observe_fonts:
                 tools.observe_fonts = lambda: observe_fonts(measure_fonts)
@@ -1296,10 +1403,15 @@ class ReviewChainTests(unittest.TestCase):
               patch.object(cv, "verify_checkout"),
               patch.object(cv, "Tools", side_effect=toolchain),
               patch.object(cv.NativeStore, "run_fixture", run_fixture),
-              patch.object(cv, "writer_input_guard", portable_guard),
-              patch.object(cv, "make_fault_launcher",
-                           side_effect=lambda _, case: lambda *args: portable_fault(case, min(args[-1], .1)))):
+              patch.object(cv, "writer_input_guard", portable_guard)):
             return cls.phase(phase, label, cases)
+
+    def test_reference_proposal_binds_every_complete_page_before_any_review(self):
+        result = cv.read_json(self.proposal / "result.json")
+        self.assertEqual(result["outcome"], "reference-proposed")
+        self.assertEqual([len(result["references"][name]["pages"]) for name in cv.SPECIMENS], [1, 2, 1])
+        self.assertEqual(result["references"]["flowing"]["expected"], EXPECTATIONS["flowing"])
+        self.assertNotIn("decisions", result)
 
     def test_synthetic_capture_freeze_score_and_review_reopen_the_complete_chain(self):
         result_root = self.expect_phase("review", "synthetic-final", self.final_inputs, "qualified")
@@ -1316,6 +1428,8 @@ class ReviewChainTests(unittest.TestCase):
                          cv.read_json(self.score / "result.json"))
         for entry in [*result["attempts"].values(), *result["repeats"].values()]:
             cv.artifact_read(Path(linked["root"]), entry)
+        source, _, reopened, coverage = cv.reopen_scored_subject(result_root, result, EXPECTATIONS)
+        self.assertEqual((source, set(reopened), coverage), (self.score, set(result["attempts"]), list(cv.STAGES[:-1])))
         self.assertNotIn(str(self.root), json.dumps(result))
         self.assertNotIn(self.session["sid"], json.dumps(result))
         score = cv.read_json(self.score / "result.json")
@@ -1520,6 +1634,91 @@ class ReviewChainTests(unittest.TestCase):
         self.assertEqual(conversion["exit"], 0)
         cv.SessionConversion(self.session_state, self.session).require_released()
 
+    def test_marker_removal_failure_retains_proved_interruption_and_blocks_later_attempts(self):
+        unlink = Path.unlink
+        for disposition in ("no-launch", "clean-exit"):
+            for removal_fails in (False, True):
+                with self.subTest(disposition=disposition, removal_fails=removal_fails):
+                    session = self.session | {"logon": [8 if disposition == "no-launch" else 9, int(removal_fails)]}
+                    marker = cv.SessionConversion(self.session_state, session).marker
+
+                    def remove(path, *args, **kwargs):
+                        if path == marker and removal_fails:
+                            raise PermissionError("synthetic marker removal failure")
+                        return unlink(path, *args, **kwargs)
+
+                    def interrupt(render, path, profile, output, deadline):
+                        if disposition == "no-launch":
+                            raise cv.NoConversionLaunch("conversion_interrupted")
+                        observed = render(path, profile, output, deadline)
+                        if removal_fails:
+                            (profile.parent / "before" / cv.FILENAME).write_bytes(b"synthetic source integrity failure")
+                        return observed | {"issue": cv.Hold("conversion_interrupted"), "interrupted": True}
+
+                    label = f"stop-{disposition}-marker-{removal_fails}"
+                    with patch.object(Path, "unlink", remove):
+                        root, status, result = self.synthetic_live_phase(
+                            "reference", label, {}, session, render_override=interrupt)
+                    integrity_failure = disposition == "clean-exit" and removal_fails
+                    self.assertEqual((status, result["outcome"]), (2, "failed" if integrity_failure else "incomplete"))
+                    self.assertEqual(list(result["attempts"]), ["short"])
+                    self.assertEqual(result["withheldAttempts"], ["flowing", "replacement"])
+                    stopped = cv.read_json(root / result["attempts"]["short"]["path"])
+                    events = [cv.read_json(root / "short" / entry["path"]) for entry in stopped["journal"]]
+                    self.assertEqual((stopped["operatorStopped"], stopped["sessionBlocked"]), (True, removal_fails))
+                    self.assertEqual(stopped["reason"], "source_changed_after_attempt" if integrity_failure
+                                     else "conversion_interrupted")
+                    self.assertEqual(cv.event_facts(events, "operator-stop-observed"), [{"stage": "conversion"}])
+                    self.assertEqual(cv.event_facts(events, "conversion-session-release-failed"),
+                                     [{"reason": "session_marker_removal_failed"}] if removal_fails else [])
+                    if disposition == "no-launch":
+                        self.assertEqual(cv.event_facts(events, "conversion-not-launched"),
+                                         [{"reason": "conversion_interrupted", "processCreationReached": False}])
+                    else:
+                        (observed,) = cv.event_facts(events, "conversion-observed")
+                        self.assertEqual((observed["cleanup"], observed["exit"], observed["treeExitCodes"]), (True, 0, [0]))
+                    self.assertEqual(marker.exists(), removal_fails)
+                    if removal_fails:
+                        session_guard = cv.SessionConversion(self.session_state, session)
+                        with self.assertRaisesRegex(cv.Hold, "^conversion_session_cleanup_unconfirmed$"):
+                            session_guard.run(lambda: self.fail("launched after a marker removal failure"))
+
+    def test_live_capture_and_score_reject_a_later_in_place_pdf_write(self):
+        snapshot = cv.snapshot
+        creations = {}
+
+        def late_write(render, path, profile, output, deadline):
+            observed = render(path, profile, output, deadline)
+            pdf = output / cv.PDF_NAME
+            first = snapshot(pdf, cv.MAX_PDF)
+            with pdf.open("ab") as file:
+                file.write(b"\n")
+            measured_write = observed["exitNs"] + 25_000_000
+            os.utime(pdf, ns=(measured_write, measured_write))
+            self.assertEqual(snapshot(pdf, cv.MAX_PDF).facts["identity"], first.facts["identity"])
+            creations[pdf] = first.facts["createdNs"]
+            return observed | {"observedNs": measured_write + 100}
+
+        def stable_creation(path, *args, **kwargs):
+            observed = snapshot(path, *args, **kwargs)
+            if path in creations:
+                observed.facts["createdNs"] = creations[path]
+            return observed
+
+        for phase, cases, first_case in (("reference", {}, "short"), ("score", self.score_inputs, "short-1")):
+            with self.subTest(phase=phase), patch.object(cv, "snapshot", stable_creation):
+                root, status, result = self.synthetic_live_phase(
+                    phase, f"{phase}-late-writer-output", cases, self.session, render_override=late_write)
+                self.assertEqual((status, result["outcome"]), (2, "failed"))
+                attempt, events = cv.read_attempt(root, result["attempts"][first_case])
+                self.assertEqual(attempt["reason"], "pdf_write_outside_owned_conversion")
+                self.assertEqual(attempt["lastCompletedStage"], "conversion")
+                self.assertNotIn("pdf", attempt)
+                proof = cv.single_observation(events, "pdf-freshness-rejected", restricted=True)["restricted"]
+                conversion = cv.single_observation(events, "conversion-observed", restricted=True)["restricted"]
+                self.assertLessEqual(proof["createdNs"], conversion["exitNs"])
+                self.assertEqual(proof["modifiedNs"], conversion["exitNs"] + 25_000_000)
+
     def test_undeclared_fallback_retains_page_run_and_file_evidence_and_withholds_times_new_roman(self):
         face_page, inventory, declared = EffectiveFontTests().font_runs()
         fallback = small_truetype([(700, 60), (701, 70)])
@@ -1544,13 +1743,32 @@ class ReviewChainTests(unittest.TestCase):
                                     "file": cv.sha(fallback), "faceIndex": 0, "postscript": "Synthetic-Fallback",
                                     "embeddedSha256": cv.sha(fallback), "matchedOutlines": 2})
 
+    @contextmanager
+    def editable_evidence_at_recorded_path(self, root, label):
+        altered = self.root / (label + "-altered-evidence")
+        original = self.root / (label + "-original-evidence")
+        shutil.copytree(root, altered, copy_function=self.copy_attempt_evidence)
+        root.rename(original)
+        try:
+            altered.rename(root)
+            try:
+                yield
+            finally:
+                root.rename(altered)
+        finally:
+            original.rename(root)
+
     def altered_score(self, label, mutate):
-        root = self.root / (label + "-score")
-        shutil.copytree(self.score, root, copy_function=self.copy_attempt_evidence)
+        with self.editable_evidence_at_recorded_path(self.score, label):
+            manifest = self.score / "result.json"
+            scored = cv.read_json(manifest)
+            mutate(self.score, scored)
+            manifest.write_bytes(cv.json_bytes(scored))
+            return self.review_score(label, self.score)
+
+    def review_score(self, label, root):
         manifest = root / "result.json"
         scored = cv.read_json(manifest)
-        mutate(root, scored)
-        manifest.write_bytes(cv.json_bytes(scored))
         digest = self.digest(root)
         cases = {"scoredRun": str(root), "scoredRunSha256": digest} | self.review_inputs(
             label, digest, scored["reviewChecks"], scored["createdAtNs"])
@@ -1602,8 +1820,276 @@ class ReviewChainTests(unittest.TestCase):
                 return
         self.fail(f"missing synthetic observation {name}")
 
+    def recorded_checkpoint(self, root, report, stage):
+        return next(entry for entry in report["journal"]
+                    if cv.read_json(root / entry["path"])["facts"].get("stage") == stage and
+                    entry["path"].endswith("-completed.json"))
+
+    def test_reference_and_final_intake_refuse_altered_writer_invocation_with_valid_pages(self):
+        def alter_invocation(root, attempt, field, missing):
+            cwd = root / "restricted"
+            arguments = cv.writer_arguments(self.writer_path, cwd / "staged" / cv.FILENAME, cwd / "profile",
+                                            cwd / "output")
+            if field == "cwd":
+                invocation = cv.windows_invocation(arguments, cwd)
+                if missing:
+                    del invocation["cwd"]
+                else:
+                    invocation["cwd"] = str(cwd.parent)
+            else:
+                index, wrong = {"input": (7, cwd / "before" / cv.FILENAME),
+                                "profile": (1, "-env:UserInstallation=" + (cwd / "staged").as_uri()),
+                                "filter": (4, "pdf:draw_pdf_Export"), "output": (6, cwd / "staged")}[field]
+                if missing:
+                    del arguments[index]
+                else:
+                    arguments[index] = wrong
+                invocation = cv.windows_invocation(arguments, cwd)
+            self.change_observation(root, attempt, "conversion-observed", {"invocation": invocation}, restricted=True)
+
+        for field in ("input", "profile", "filter", "output", "cwd"):
+            for missing in (True, False):
+                change = "missing" if missing else "wrong"
+                label = f"writer-{change}-{field}"
+                reason = ("writer_invocation_missing" if missing else "writer_working_directory_changed") if (
+                    field == "cwd") else "writer_invocation_changed"
+                with self.subTest(field=field, change=change):
+                    def mutate(root, report, name):
+                        self.replace_attempt(root, report, name, lambda path, attempt:
+                                             alter_invocation(path, attempt, field, missing))
+
+                    with self.editable_evidence_at_recorded_path(self.capture, label + "-capture"):
+                        manifest = self.capture / "result.json"
+                        report = cv.read_json(manifest)
+                        mutate(self.capture, report, "short")
+                        manifest.write_bytes(cv.json_bytes(report))
+                        _, status, result = self.phase("propose", label + "-proposal", self.proposal_input(self.capture))
+                        self.assertEqual((status, result["reason"]), (2, reason))
+                        self.assertNotIn("references", result)
+                    _, status, result = self.altered_score(label + "-final", lambda root, report:
+                                                           mutate(root, report, "short-1"))
+                    self.assertEqual((status, result["reason"]), (2, reason))
+                    self.assertNotIn("versions", result)
+
+    def test_moved_writer_evidence_cannot_be_proposed_or_qualify(self):
+        moved_capture = self.root / "moved-capture"
+        moved_score = self.root / "moved-score"
+        shutil.copytree(self.capture, moved_capture, copy_function=self.copy_attempt_evidence)
+        shutil.copytree(self.score, moved_score, copy_function=self.copy_attempt_evidence)
+        for phase, outcome in (("propose", self.phase("propose", "moved-proposal", self.proposal_input(moved_capture))),
+                               ("review", self.review_score("moved-final", moved_score))):
+            with self.subTest(phase=phase):
+                _, status, result = outcome
+                self.assertEqual((status, result["outcome"], result["reason"]),
+                                 (2, "failed", "writer_working_directory_changed"))
+
+    def test_final_review_requires_each_negative_controls_restricted_observations(self):
+        for control in ("conversion-failed", "conversion-timeout"):
+            for missing in ("stale-injected", "conversion-observed"):
+                with self.subTest(control=control, missing=missing):
+                    def omit(root, attempt):
+                        entry = next(entry for entry in attempt["journal"] if entry["path"].endswith(f"-{missing}.json"))
+                        del entry["restrictedSha256"]
+                        (root / "restricted" / entry["path"]).unlink()
+
+                    _, status, result = self.altered_score(control + "-missing-" + missing, lambda root, report:
+                                                           self.replace_attempt(root, report, control, omit))
+                    self.assertEqual((status, result["outcome"], result["reason"]),
+                                     (2, "incomplete", "conversion_control_evidence_missing"))
+
+    def test_final_review_requires_ready_before_stale_injection_in_each_control(self):
+        def reorder(root, attempt):
+            journal = attempt["journal"]
+            ready = self.recorded_checkpoint(root, attempt, "ready")
+            stale = next(entry for entry in journal if entry["path"].endswith("-stale-injected.json"))
+            ready_index, stale_index = journal.index(ready), journal.index(stale)
+
+            def renumber(entry, previous_number):
+                old = entry["path"]
+                leaf = previous_number.split("-", 1)[0] + "-" + old.split("-", 1)[1]
+                (root / old).rename(root / leaf)
+                (root / "restricted" / old).rename(root / "restricted" / leaf)
+                return cv.artifact(root, root / leaf) | {"restrictedSha256": entry["restrictedSha256"]}
+
+            journal[ready_index], journal[stale_index] = renumber(stale, ready["path"]), renumber(ready, stale["path"])
+            events = cv.check_journal(root, attempt)
+            ready = cv.single_observation(events, "completed", "ready")
+            stale = cv.single_observation(events, "stale-injected")
+            self.assertLess(events.index(stale), events.index(ready))
+            self.assertTrue(stale["facts"]["afterEmptyCheck"])
+
+        for control in ("conversion-failed", "conversion-timeout"):
+            with self.subTest(control=control):
+                _, status, result = self.altered_score(control + "-stale-before-ready", lambda root, report:
+                                                       self.replace_attempt(root, report, control, reorder))
+                self.assertEqual((status, result["outcome"], result["reason"]),
+                                 (2, "failed", "conversion_control_observation_order_changed"))
+
+    def test_final_review_joins_control_process_exit_and_cleanup_to_the_configured_launch(self):
+        def alter(root, attempt, field):
+            events = cv.check_journal(root, attempt)
+            raw = cv.single_observation(events, "conversion-observed", restricted=True)["restricted"]
+            pid = str(raw["rootPid"])
+            child, = raw["processes"]
+            changes = {
+                "parent": {"processes": [child | {"parent": child["parent"] + 1}]},
+                "image": {"processes": [child | {"binary": child["binary"] | {"identity": [0, "alternate"]}}]},
+                "exit": {"processExitCodes": {pid: 0}},
+                "cleanup": {"finalAccounting": {"active": 1, "total": 1}},
+                "command": {"invocation": raw["invocation"] | {"commandLine": raw["invocation"]["executable"]}},
+                "injection-time": {"launchMonotonicNs": cv.single_observation(events, "stale-injected")[
+                    "restricted"]["injectedMonotonicNs"] - 1},
+            }
+            self.change_observation(root, attempt, "conversion-observed", changes[field], restricted=True)
+
+        for control in ("conversion-failed", "conversion-timeout"):
+            for field, reason in (("parent", "process_unproved"), ("image", "process_unproved"),
+                                  ("exit", "process_unproved"), ("cleanup", "cleanup_unproved"),
+                                  ("command", "invocation_changed"),
+                                  ("injection-time", "observation_order_changed")):
+                with self.subTest(control=control, changed=field):
+                    _, status, result = self.altered_score(control + "-wrong-" + field, lambda root, report:
+                                                           self.replace_attempt(root, report, control, lambda path, attempt:
+                                                                                alter(path, attempt, field)))
+                    self.assertEqual((status, result["outcome"], result["reason"]),
+                                     (2, "failed", "conversion_control_" + reason))
+
+    def test_final_review_requires_timeout_termination_at_the_observed_cutoff(self):
+        def alter(root, attempt, missing):
+            events = cv.check_journal(root, attempt)
+            raw = cv.single_observation(events, "conversion-observed", restricted=True)["restricted"]
+            termination = None if missing else raw["termination"] | {
+                "liveObservedMonotonicNs": raw["launchMonotonicNs"] + cv.DEADLINE * 10**9 - 1}
+            self.change_observation(root, attempt, "conversion-observed", {"termination": termination}, restricted=True)
+
+        for missing in (True, False):
+            reason = "missing" if missing else "unproved"
+            with self.subTest(termination=reason):
+                _, status, result = self.altered_score("timeout-termination-" + reason, lambda root, report:
+                                                       self.replace_attempt(root, report, "conversion-timeout",
+                                                                            lambda path, attempt: alter(path, attempt, missing)))
+                self.assertEqual((status, result["reason"]), (2, "conversion_control_termination_" + reason))
+
+    def test_rehashed_fresh_pdf_records_cannot_admit_a_measured_write_after_owned_exit(self):
+        def rehash_late_write(root, attempt):
+            events = cv.check_journal(root, attempt)
+            conversion = cv.single_observation(events, "conversion-observed", restricted=True)["restricted"]
+            original = cv.single_observation(events, "pdf-snapshot-opened", restricted=True)["restricted"]["output"]
+            path = root / "restricted" / "output" / cv.PDF_NAME
+            measured = conversion["exitNs"] + 25_000_000
+            path.write_bytes(path.read_bytes())
+            os.utime(path, ns=(measured, measured))
+            seen = cv.snapshot(path, cv.MAX_PDF).facts
+            self.assertEqual(seen["identity"], original["identity"])
+            self.assertEqual(cv.file_bytes(seen), cv.file_bytes(original))
+            # Keep the original creation observation, as on Windows for an in-place write.
+            changes = {"output": original | {"modifiedNs": seen["modifiedNs"]}}
+            self.change_observation(root, attempt, "pdf-snapshot-opened", changes, restricted=True)
+            self.change_observation(root, attempt, "completed", changes, stage="fresh_pdf", restricted=True)
+
+        capture = self.expect_phase("reference", "capture-rehashed-late-pdf", {}, "reference-captured", live_double=True)
+        captured = cv.read_json(capture / "result.json")
+        self.replace_attempt(capture, captured, "short", rehash_late_write)
+        (capture / "result.json").write_bytes(cv.json_bytes(captured))
+        proposal = self.expect_phase("propose", "proposal-rehashed-late-pdf", self.proposal_input(capture),
+                                     "reference-proposed")
+        created = cv.read_json(proposal / "result.json")["createdAtNs"]
+        cases = {"referenceRun": str(capture), "proposal": str(proposal), "proposalSha256": self.digest(proposal)}
+        submission = self.review_inputs("reference-rehashed-late-pdf", self.digest(proposal), cv.REFERENCE_CHECKS, created)
+        _, status, result = self.phase("freeze", "freeze-rehashed-late-pdf", cases | submission)
+        self.assertEqual((status, result["outcome"], result["reason"]), (2, "failed", "pdf_write_outside_owned_conversion"))
+        raw_score_pdf = self.score / "short-1" / "restricted" / "output" / cv.PDF_NAME
+        times = raw_score_pdf.stat()
+        try:
+            _, status, result = self.altered_score("final-rehashed-late-pdf", lambda root, score:
+                                                   self.replace_attempt(root, score, "short-1", rehash_late_write))
+        finally:
+            os.utime(raw_score_pdf, ns=(times.st_atime_ns, times.st_mtime_ns))
+        self.assertEqual((status, result["outcome"], result["reason"]), (2, "failed", "pdf_write_outside_owned_conversion"))
+
+    def test_rehashed_decoder_preflight_must_match_the_actual_session_and_pinned_module(self):
+        for change in ("missing", "other-session", "other-module"):
+            with self.subTest(change=change):
+                def corrupt(root, report):
+                    entry = self.recorded_checkpoint(root, report, "tools")
+                    path = root / "restricted" / entry["path"]
+                    proof = cv.read_json(path)
+                    if change == "missing":
+                        del proof["decoder"]
+                    elif change == "other-session":
+                        proof["decoder"]["process"]["session"] += 1
+                    else:
+                        proof["decoder"]["module"]["sha256"] = cv.sha(b"other synthetic module")
+                    path.write_bytes(cv.json_bytes(proof))
+                    entry["restrictedSha256"] = cv.sha(path.read_bytes())
+
+                _, status, result = self.altered_score(f"decoder-preflight-{change}", corrupt)
+                self.assertEqual((status, result["reason"]), (2, "decoder_observation_missing" if change == "missing"
+                                                               else "decoder_preflight_evidence_changed"))
+
+    def test_decoded_page_controls_and_references_require_restricted_decoder_observations(self):
+        def without_decoder(root, attempt):
+            del self.recorded_checkpoint(root, attempt, "decoded")["restrictedSha256"]
+
+        _, status, result = self.altered_score("clip-missing-decoder", lambda root, score:
+                                               self.replace_attempt(root, score, "clip", without_decoder))
+        self.assertEqual((status, result["reason"]), (2, "decoder_observation_missing"))
+        capture = self.expect_phase("reference", "capture-missing-decoder", {}, "reference-captured", live_double=True)
+        proposal = self.expect_phase("propose", "proposal-before-decoder-loss", self.proposal_input(capture),
+                                     "reference-proposed")
+        captured = cv.read_json(capture / "result.json")
+        self.replace_attempt(capture, captured, "short", without_decoder)
+        (capture / "result.json").write_bytes(cv.json_bytes(captured))
+        _, status, result = self.phase("propose", "proposal-missing-decoder", self.proposal_input(capture))
+        self.assertEqual((status, result["reason"]), (2, "decoder_observation_missing"))
+        proposed = cv.read_json(proposal / "result.json")
+        proposed["references"]["short"]["attemptResult"] = captured["attempts"]["short"]
+        (proposal / "result.json").write_bytes(cv.json_bytes(proposed | {"sourceRunSha256": self.digest(capture)}))
+        cases = {"referenceRun": str(capture), "proposal": str(proposal), "proposalSha256": self.digest(proposal)}
+        submission = self.review_inputs("missing-decoder-review", self.digest(proposal), cv.REFERENCE_CHECKS,
+                                        proposed["createdAtNs"])
+        _, status, result = self.phase("freeze", "freeze-missing-decoder", cases | submission)
+        self.assertEqual((status, result["reason"]), (2, "decoder_observation_missing"))
+
+    def test_valid_prerequisite_proof_for_a_different_subject_cannot_approve_the_score(self):
+        for role, stage, field in (("lead-one", "candidate", "decisions"),
+                                   ("runner-observer", "candidate", "runnerWitness"),
+                                   ("desktop-observer", "desktop", "normalLaunchWitness"),
+                                   ("writer-preparer", "tools", "preparationWitness")):
+            with self.subTest(role=role):
+                def substitute_proof(root, report):
+                    current = {name: self.candidate[name] for name in cv.APPROVAL_FIELDS}
+                    earlier = current | {"revision": "3" * 40,
+                                         "fixture": current["fixture"] | {"source": "3" * 40}}
+                    subject = cv.key(earlier) if role == "lead-one" else cv.key({"synthetic": role})
+                    proof = self.review_inputs(f"earlier-{role}", subject, {role: ()}, time.time_ns())
+                    decision, external = proof["decisions"][role], proof["decisionEvidence"][role]
+                    summary = cv.decision(decision, role, subject)
+                    copy = root / cv.prerequisite_copy(summary)
+                    cv.write_new(copy, Path(external).read_bytes())
+                    for index, entry in enumerate(report["journal"]):
+                        path = root / entry["path"]
+                        event = cv.read_json(path)
+                        if event["event"] == "prerequisite-evidence-retained" and event["facts"]["role"] == role:
+                            private = root / "restricted" / entry["path"]
+                            private.write_bytes(cv.json_bytes({"decision": decision, "subject": subject,
+                                                               "original": external, "artifact": cv.artifact(root, copy)}))
+                            path.write_bytes(cv.json_bytes({"event": event["event"], "facts": summary}))
+                            report["journal"][index] = cv.artifact(root, path) | {"restrictedSha256": cv.sha(private.read_bytes())}
+                            break
+                    checkpoint = self.recorded_checkpoint(root, report, stage)
+                    observed = cv.read_json(root / checkpoint["path"])["facts"]["observation"]
+                    observed[field] = [summary, *observed[field][1:]] if field == "decisions" else summary
+                    self.change_observation(root, report, "completed", {"observation": observed}, stage=stage)
+
+                _, status, result = self.altered_score(f"wrong-{role}-subject", substitute_proof)
+                self.assertEqual((status, result["outcome"], result["reason"]),
+                                 (2, "failed", "prerequisite_review_subject_changed"))
+
     def test_reference_freeze_refuses_missing_owned_process_observation_in_repinned_capture(self):
         capture = self.expect_phase("reference", "capture-missing-process", {}, "reference-captured", live_double=True)
+        proposal = self.expect_phase("propose", "proposal-missing-process", self.proposal_input(capture),
+                                     "reference-proposed")
         report = cv.read_json(capture / "result.json")
         self.replace_attempt(capture, report, "short", lambda root, attempt:
                              self.remove_observation(root, attempt, "conversion-observed"))
@@ -1611,8 +2097,9 @@ class ReviewChainTests(unittest.TestCase):
         short = cv.read_json(capture / report["attempts"]["short"]["path"])
         self.assertIn("conversion", short["completed"])
         self.assertIn("fresh_pdf", short["completed"])
-        proposal = self.expect_phase("propose", "proposal-missing-process", self.proposal_input(capture),
-                                     "reference-proposed")
+        proposed = cv.read_json(proposal / "result.json")
+        proposed["references"]["short"]["attemptResult"] = report["attempts"]["short"]
+        (proposal / "result.json").write_bytes(cv.json_bytes(proposed | {"sourceRunSha256": self.digest(capture)}))
         cases = {"referenceRun": str(capture), "proposal": str(proposal), "proposalSha256": self.digest(proposal)}
         submission = self.review_inputs("missing-process-review", self.digest(proposal), cv.REFERENCE_CHECKS,
                                         cv.read_json(proposal / "result.json")["createdAtNs"])
@@ -1801,6 +2288,160 @@ class ReviewChainTests(unittest.TestCase):
                         with replaced_file(path, substitute), self.assertRaises(cv.Hold):
                             cv.reopen_reference_subject(root, report, EXPECTATIONS)
                 self.assertEqual(cv.read_json(root / "result.json"), recorded)
+
+    def test_stopped_final_reviews_reopen_all_cases_and_affected_pages_for_either_role(self):
+        score = cv.read_json(self.score / "result.json")
+        for role in cv.REVIEW_ROLES:
+            for verdict in ("failed", "unobserved"):
+                with self.subTest(role=role, verdict=verdict):
+                    label = f"stopped-final-{role}-{verdict}"
+                    submission = self.review_inputs(label, self.digest(self.score), score["reviewChecks"],
+                                                    score["createdAtNs"], {role: verdict})
+                    root, status, report = self.phase("review", label, self.final_inputs | submission)
+                    self.assertEqual((status, report["outcome"]), (2, "failed" if verdict == "failed" else "incomplete"))
+                    self.assertEqual(report["reviewDispositions"][role]["outcome"], verdict)
+                    self.assertNotIn(str(self.root), json.dumps(report))
+                    self.assertNotIn(submission["decisions"][role]["witness"], json.dumps(report))
+                    self.assertNotIn(submission["decisions"][role]["findings"][0]["finding"], json.dumps(report))
+                    source, reopened, attempts, _ = cv.reopen_scored_subject(root, report, EXPECTATIONS)
+                    self.assertEqual((source, reopened), (self.score, score))
+                    self.assertEqual(set(attempts), set(score["attempts"]))
+                    self.assertTrue(all(attempts[case]["controlDetected"] for case in cv.PAGE_CONTROLS | cv.STAGE_CONTROLS))
+                    self.assertEqual((len(attempts["clip"]["pageArtifacts"]), len(attempts["extra"]["pageArtifacts"])), (1, 3))
+                    self.assertEqual(attempts["clip"]["attempt"]["cleanParent"], attempts["short-1"]["pdf"])
+                    self.assertEqual(cv.read_json(root / "result.json"), report)
+
+    def test_positive_product_design_submission_stays_unconfirmed_until_its_proof_is_retained(self):
+        design = "product-design"
+        proposal = cv.read_json(self.proposal / "result.json")
+        scored = cv.read_json(self.score / "result.json")
+        read_evidence = cv.review_evidence
+        for phase, base, checks, created, reopen in (
+                ("freeze", self.reference_inputs, cv.REFERENCE_CHECKS, proposal["createdAtNs"], cv.reopen_reference_subject),
+                ("review", self.final_inputs, scored["reviewChecks"], scored["createdAtNs"], cv.reopen_scored_subject)):
+            for issue in ("unavailable", "digest_mismatch", "interrupted"):
+                with self.subTest(phase=phase, issue=issue):
+                    label = f"{phase}-design-proof-{issue}"
+                    subject = base.get("proposalSha256") or base["scoredRunSha256"]
+                    submission = self.review_inputs(label, subject, checks, created)
+                    proof = submission["decisionEvidence"][design]
+                    if issue == "unavailable":
+                        Path(proof).unlink()
+                    elif issue == "digest_mismatch":
+                        Path(proof).write_bytes(b"synthetic changed reviewer proof")
+
+                    def interrupt(path, digest):
+                        if issue == "interrupted" and path == proof:
+                            raise KeyboardInterrupt
+                        return read_evidence(path, digest)
+
+                    with patch.object(cv, "review_evidence", interrupt):
+                        root, status, result = self.phase(phase, label, base | submission)
+                    self.assertEqual((status, result["outcome"]), (2, "failed" if issue == "digest_mismatch" else "incomplete"))
+                    expected = {"submittedOutcome": "met", "outcome": "incomplete", "reason": "review_decision_unconfirmed",
+                                "decisionSha256": cv.key(submission["decisions"][design]), "findingCount": 0,
+                                "evidence": f"review_evidence_{issue}"}
+                    self.assertEqual(result["reviewDispositions"][design], expected)
+                    self.assertEqual([row["role"] for row in result["decisions"]], ["independent-qa"])
+                    events = cv.check_journal(root, result)
+                    self.assertIn({"role": design, **expected}, cv.event_facts(events, "review-decision-observed"))
+                    self.assertNotIn(design, result["reviewEvidence"])
+                    reopen(root, result, EXPECTATIONS)
+
+    def test_failed_product_design_verdict_survives_interrupted_first_review_proof(self):
+        proposal = cv.read_json(self.proposal / "result.json")
+        scored = cv.read_json(self.score / "result.json")
+        for phase, base, checks, created, reopen in (
+                ("freeze", self.reference_inputs, cv.REFERENCE_CHECKS, proposal["createdAtNs"], cv.reopen_reference_subject),
+                ("review", self.final_inputs, scored["reviewChecks"], scored["createdAtNs"], cv.reopen_scored_subject)):
+            with self.subTest(phase=phase):
+                label = f"{phase}-interrupted-before-adverse-design-proof"
+                subject = base.get("proposalSha256") or base["scoredRunSha256"]
+                submission = self.review_inputs(label, subject, checks, created, {"product-design": "failed"})
+                with patch.object(cv, "review_evidence", side_effect=KeyboardInterrupt):
+                    root, status, result = self.phase(phase, label, base | submission)
+                self.assertEqual((status, result["outcome"], result["priorFailure"]), (2, "failed", "independent_review_failed"))
+                self.assertEqual(result["decisions"], [])
+                design = result["reviewDispositions"]["product-design"]
+                self.assertEqual((design["outcome"], design["submittedOutcome"], design["evidence"]),
+                                 ("failed", "failed", "review_evidence_interrupted"))
+                self.assertEqual(cv.strict_json(cv.artifact_read(root, result["decisionRecord"])), submission["decisions"])
+                reopen(root, result, EXPECTATIONS)
+
+    def test_stopped_review_locators_cannot_be_substituted_by_a_second_valid_subject(self):
+        regions_input = self.proposal_input(self.capture)
+        regions_input["regions"]["short"]["1"]["title"]["rect"][2] -= 2
+        other_proposal = self.expect_phase("propose", "second-layout-proposal", regions_input, "reference-proposed")
+        other_proposed = cv.read_json(other_proposal / "result.json")
+        other_reference = self.reference_inputs | {"proposal": str(other_proposal), "proposalSha256": self.digest(other_proposal)}
+        other_freeze = self.expect_phase("freeze", "second-layout-freeze", other_reference | self.review_inputs(
+            "second-layout-freeze", self.digest(other_proposal), cv.REFERENCE_CHECKS, other_proposed["createdAtNs"]),
+            "reference-frozen")
+        other_score = self.expect_phase("score", "second-layout-score", self.score_inputs | {
+            "frozen": str(other_freeze), "frozenSha256": self.digest(other_freeze)}, "review-ready", live_double=True)
+        other_scored = cv.read_json(other_score / "result.json")
+        original_proposed = cv.read_json(self.proposal / "result.json")
+        original_scored = cv.read_json(self.score / "result.json")
+        other_final = {"scoredRun": str(other_score), "scoredRunSha256": self.digest(other_score)}
+        for phase, original, alternate, submitted, alternate_submitted, checks, locator, reopen in (
+                ("freeze", self.reference_inputs, other_reference, original_proposed, other_proposed,
+                 cv.REFERENCE_CHECKS, "referenceInputs", cv.reopen_reference_subject),
+                ("review", self.final_inputs, other_final, original_scored, other_scored,
+                 other_scored["reviewChecks"], "evidenceRoot", cv.reopen_scored_subject)):
+            with self.subTest(phase=phase):
+                bundles = []
+                for edition, base, record in (("original", original, submitted), ("replacement", alternate, alternate_submitted)):
+                    label = f"{phase}-{edition}-valid-subject"
+                    digest = base.get("proposalSha256") or base["scoredRunSha256"]
+                    root, status, report = self.phase(phase, label, base | self.review_inputs(
+                        label, digest, checks, record["createdAtNs"], {"independent-qa": "unobserved"}))
+                    self.assertEqual(status, 2)
+                    reopen(root, report, EXPECTATIONS)
+                    bundles.append((root, report))
+                (root, original_report), (other_root, replacement_report) = bundles
+                self.assertNotEqual(original_report["reviewSubject"], replacement_report["reviewSubject"])
+                substituted = replacement_report | {"journal": original_report["journal"]}
+                with ExitStack() as edits:
+                    references = [replacement_report[field] for field in (locator, "decisionRecord", "decisionSources")]
+                    references += list(replacement_report["reviewEvidence"].values())
+                    for entry in references:
+                        path = root / entry["path"]
+                        edits.enter_context(replaced_file(path, cv.artifact_read(other_root, entry)))
+                        self.assertEqual(cv.artifact(root, path), entry)
+                    with self.assertRaisesRegex(cv.Hold, "^review_subject_journal_binding_changed$"):
+                        reopen(root, substituted, EXPECTATIONS)
+
+    def test_scored_subject_event_and_submission_are_unique_and_match_the_stopped_summary(self):
+        score = cv.read_json(self.score / "result.json")
+        submission = self.review_inputs("unobserved-review-summary", self.digest(self.score), score["reviewChecks"],
+                                        score["createdAtNs"], {"independent-qa": "unobserved"})
+        root, status, result = self.phase("review", "stopped-review-summary", self.final_inputs | submission)
+        self.assertEqual(status, 2)
+        opened = next(entry for entry in result["journal"] if entry["path"].endswith("-review-subject-opened.json"))
+        with self.assertRaisesRegex(cv.Hold, "^journal_event_order_changed$"):
+            cv.reopen_scored_subject(root, result | {"journal": [*result["journal"], opened]}, EXPECTATIONS)
+        forged = result["reviewDispositions"] | {"product-design": {"outcome": "met", "reason": "review_decision_bound"}}
+        with self.assertRaisesRegex(cv.Hold, "^review_disposition_binding_changed$"):
+            cv.reopen_scored_subject(root, result | {"reviewDispositions": forged}, EXPECTATIONS)
+
+    def test_prior_scored_failure_reopens_its_controls_and_keeps_failed_disposition(self):
+        def fail_repeat(render, path, profile, output, deadline):
+            if profile.parent.parent.name != "short-2":
+                return render(path, profile, output, deadline)
+            return render(path, profile, output, deadline) | {"issue": cv.Hold("synthetic_conversion_failure", "failed")}
+
+        score, status, scored = self.synthetic_live_phase(
+            "score", "prior-measured-score-failure", self.score_inputs, self.session, render_override=fail_repeat)
+        self.assertEqual((status, scored["outcome"], scored["failed"]), (2, "failed", ["short-2"]))
+        root, status, report = self.phase("review", "stopped-prior-score-failure",
+                                          {"scoredRun": str(score), "scoredRunSha256": self.digest(score)})
+        self.assertEqual((status, report["outcome"], report["reason"]), (2, "failed", "scored_matrix_failed"))
+        source, reopened, attempts, coverage = cv.reopen_scored_subject(root, report, EXPECTATIONS)
+        self.assertEqual((source, reopened, coverage), (score, scored, []))
+        self.assertEqual(attempts["short-2"]["outcome"], "failed")
+        self.assertTrue(attempts["clip"]["controlDetected"])
+        self.assertEqual(len(attempts["clip"]["pageArtifacts"]), 1)
+        self.assertEqual(cv.read_json(root / "result.json"), report)
 
     def test_same_sid_and_session_number_with_different_logon_cannot_score(self):
         _, status, result = self.synthetic_live_phase("score", "changed-logon", self.score_inputs,
