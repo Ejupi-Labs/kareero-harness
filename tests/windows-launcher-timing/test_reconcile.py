@@ -27,7 +27,7 @@ def capture_rows():
         else:
             consumed = ["complete", "scheduler_lookup_timeout"] if case == "lookup_stall" else ["disabled", None]
             baseline["native_timeout"].update(decision=[cutoff + 1, cutoff + 2, cutoff + 3, consumed], reply="absent")
-            baseline["native_exit"].update(kill_requested=cutoff + 4, kill=[cutoff + 5, True], reap=[cutoff + 6, True])
+            baseline["native_exit"].update(kill_requested=cutoff + 4, kill=[cutoff + 5, True], reap=[cutoff + 6, True, 1])
             if case == "lookup_stall":
                 baseline["child_phases"]["early_lookup_us"] = 150
             else:
@@ -41,6 +41,10 @@ def capture(rows):
            r'[command]"C:\Program Files\Git\bin\git.exe" log -1 --format=%H', IDENTITY["revision"]]
     log.extend(json.dumps(row, separators=(",", ":")) for row in rows)
     return "\n".join(f"2026-01-01T10:01:00.0000000Z {line}" for line in log).encode()
+
+
+def event(rows, case, name):
+    return next(row["evidence"] for row in rows if row["case"] == case and row["launcher_timing"] == name)
 
 
 class CapturedLauncherTiming(unittest.TestCase):
@@ -94,6 +98,73 @@ class CapturedLauncherTiming(unittest.TestCase):
         report = reconcile(capture(rows), IDENTITY)
         self.assertEqual(report["cases"]["nonzero_exit"]["classification"], "discrepancy")
         self.assertFalse(report["all_cases_verified"])
+
+    def test_terminal_poll_cannot_predate_input_close_but_ready_can(self):
+        rows = list(capture_rows())
+        event(rows, "nonzero_exit", "child_phases")["phases"][0][0] = 45
+        self.assertTrue(reconcile(capture(rows), IDENTITY)["all_cases_verified"])
+        event(rows, "nonzero_exit", "native_exit")["exit"][0] = 49
+        report = reconcile(capture(rows), IDENTITY)
+        self.assertFalse(report["all_cases_verified"])
+        self.assertEqual(report["cases"]["nonzero_exit"]["actual"], {"failed": "scheduler_exit"})
+
+    def test_terminal_and_timeout_receipts_are_mutually_exclusive(self):
+        rows = list(capture_rows())
+        event(rows, "nonzero_exit", "native_timeout")["decision"] = [8_000_100, 8_000_110, 8_000_120, ["disabled", None]]
+        event(rows, "lookup_stall", "native_exit").update(exit=[400, 0], reply=[410, True, True])
+        report = reconcile(capture(rows), IDENTITY)
+        for case in ("nonzero_exit", "lookup_stall"):
+            with self.subTest(case=case):
+                self.assertEqual(report["cases"][case]["classification"], "unqualified")
+                self.assertTrue(report["cases"][case]["actual"])
+
+    def test_terminal_publication_cannot_move_ahead_of_its_case_phases(self):
+        rows = list(capture_rows())
+        rows.insert(2, rows.pop(6))
+        report = reconcile(capture(rows), IDENTITY)
+        self.assertEqual(report["cases"]["nonzero_exit"]["classification"], "unqualified")
+        self.assertEqual(report["cases"]["nonzero_exit"]["actual"], {"failed": "scheduler_exit"})
+
+    def test_parent_delay_samples_cannot_reverse_or_precede_child_spawn(self):
+        rows = list(capture_rows())
+        event(rows, "delayed_owned_reply", "child_phases")["phases"][3][0] = 101
+        event(rows, "lookup_stall", "child_phases")["phases"][0][0] = 9
+        report = reconcile(capture(rows), IDENTITY)
+        for case in ("delayed_owned_reply", "lookup_stall"):
+            with self.subTest(case=case):
+                self.assertEqual(report["cases"][case]["classification"], "unqualified")
+
+    def test_early_lookup_delivery_can_precede_datagram_ready_without_implying_a_new_phase(self):
+        rows = list(capture_rows())
+        event(rows, "lookup_stall", "child_phases")["early_lookup_us"] = 79
+        self.assertTrue(reconcile(capture(rows), IDENTITY)["all_cases_verified"])
+        event(rows, "lookup_stall", "child_phases")["phases"][1] = [81, 6]
+        report = reconcile(capture(rows), IDENTITY)
+        self.assertIn("unsupported_child_phase", report["cases"]["lookup_stall"]["conflicts"])
+        self.assertFalse(report["all_cases_verified"])
+
+    def test_refused_stop_then_later_reap_is_not_a_forced_cutoff_stop(self):
+        rows = list(capture_rows())
+        exit_record = event(rows, "short_timeout", "native_exit")
+        exit_record["kill"][1] = False
+        exit_record["reap"] = [10_000_001, True, 29]
+        report = reconcile(capture(rows), IDENTITY)
+        short = report["cases"]["short_timeout"]
+        self.assertEqual(short["classification"], "unqualified")
+        self.assertEqual(short["actual"], {"failed": "scheduler_timeout"})
+        self.assertTrue(short["cleanup"]["reap_observed"])
+        self.assertEqual(short["cleanup"]["termination"], "scripted_natural_exit")
+
+    def test_wait_without_exit_status_or_reap_at_natural_cutoff_cannot_prove_stop(self):
+        rows = list(capture_rows())
+        event(rows, "short_timeout", "native_exit")["reap"] = [10_000_000, True, 1]
+        event(rows, "lookup_stall", "native_exit")["reap"].pop()
+        report = reconcile(capture(rows), IDENTITY)
+        for case in ("short_timeout", "lookup_stall"):
+            with self.subTest(case=case):
+                self.assertEqual(report["cases"][case]["classification"], "unqualified")
+                self.assertTrue(report["cases"][case]["cleanup"]["reap_observed"])
+                self.assertIn("forced_cutoff_stop", report["cases"][case]["missing"])
 
     def test_a_bad_record_preserves_other_facts_and_never_earns_capture_credit(self):
         rows = list(capture_rows())

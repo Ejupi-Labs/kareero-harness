@@ -185,7 +185,11 @@ fn powershell_reply<T: serde::de::DeserializeOwned>(
     let reap = child.wait();
     #[cfg(test)]
     if let Some(trace) = trace {
-        trace.reap = Some((Instant::now(), reap.is_ok()));
+        trace.reap = Some((
+            Instant::now(),
+            reap.is_ok(),
+            reap.as_ref().ok().and_then(std::process::ExitStatus::code),
+        ));
     }
     let _ = (kill, reap);
     Err(failure)

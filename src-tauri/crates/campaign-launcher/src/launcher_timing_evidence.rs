@@ -2,7 +2,10 @@
 
 use crate::BootstrapStage;
 use serde::Serialize;
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    time::Duration,
+};
 
 pub(super) const MAX_RECORD_BYTES: usize = 256;
 pub(super) const MAX_RECORDS: usize = 16;
@@ -34,6 +37,20 @@ pub(super) fn write_record(writer: &mut impl Write, record: &impl Serialize) -> 
     }
     bytes.push(b'\n');
     writer.write_all(&bytes)
+}
+
+/// Rust 1.96 on Windows requests termination with code 1. A successful
+/// `Child::kill` return can also cover an already-exited child, so the
+/// controlled fixture needs the reaped status and its distinct natural bound.
+pub(super) fn cutoff_stop_confirmed(
+    stop_returned_ok: bool,
+    reaped_exit_code: Option<i32>,
+    reap_since_spawn_request: Duration,
+    minimum_scripted_exit: Duration,
+) -> bool {
+    stop_returned_ok
+        && reaped_exit_code == Some(1)
+        && reap_since_spawn_request < minimum_scripted_exit
 }
 
 /// The same stable handle must be positively pending on both sides of the query.
@@ -230,6 +247,18 @@ mod tests {
             };
             assert_eq!(compare(in_budget_exit, SchedulerTimeout), disposition);
         }
+    }
+
+    #[test]
+    fn forced_stop_requires_success_exit_status_and_reap_before_scripted_completion() {
+        let early = Duration::from_millis(70);
+        let natural = Duration::from_secs(10);
+        assert!(cutoff_stop_confirmed(true, Some(1), early, natural));
+        assert!(!cutoff_stop_confirmed(false, Some(1), early, natural));
+        assert!(!cutoff_stop_confirmed(true, Some(29), natural, natural));
+        assert!(!cutoff_stop_confirmed(false, Some(29), natural, natural));
+        assert!(!cutoff_stop_confirmed(true, Some(1), natural, natural));
+        assert!(!cutoff_stop_confirmed(true, None, early, natural));
     }
 
     #[test]

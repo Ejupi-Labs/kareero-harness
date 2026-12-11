@@ -4,7 +4,8 @@
 use super::*;
 use crate::launcher_timing_evidence::{
     Case, Disposition, EXPECTED, MAX_RECORD_BYTES, MAX_RECORDS, Phase, ReplyAtDecision, compare,
-    phase_record, reply_at_decision, sample_live_process, timeout_expected, write_record,
+    cutoff_stop_confirmed, phase_record, reply_at_decision, sample_live_process, timeout_expected,
+    write_record,
 };
 use serde_json::{Value, json};
 use std::{
@@ -20,6 +21,9 @@ use std::{
 };
 
 const SHORT_TIMEOUT: Duration = Duration::from_millis(50);
+const SHORT_FIXTURE_DWELL: Duration = Duration::from_secs(10);
+const LOOKUP_FIXTURE_DWELL: Duration = Duration::from_secs(60);
+const SCRIPTED_EXIT_CODE: i32 = 29;
 const COLLECTOR_BOUND: Duration = Duration::from_secs(36);
 const READBACK_BOUND: Duration = Duration::from_secs(1);
 const REQUEST: &[u8] = br#"{"action":"observe_worker"}"#;
@@ -53,7 +57,7 @@ pub(super) struct NativeTrace {
     pub(super) timeout: Option<TimeoutObservation>,
     pub(super) kill_requested: Option<Instant>,
     pub(super) kill: Option<(Instant, bool)>,
-    pub(super) reap: Option<(Instant, bool)>,
+    pub(super) reap: Option<(Instant, bool, Option<i32>)>,
 }
 
 impl NativeTrace {
@@ -71,6 +75,23 @@ impl NativeTrace {
         if let Ok(process) = child.as_handle().try_clone_to_owned() {
             let _ = self.held.process.set(process);
         }
+    }
+
+    fn proved_cutoff_stop(&self, classified: Instant, dwell: Duration) -> bool {
+        let (Some(spawn), Some(requested), Some((returned, accepted)), Some((reaped, true, code))) = (
+            self.spawn_requested,
+            self.kill_requested,
+            self.kill,
+            self.reap,
+        ) else {
+            return false;
+        };
+        classified <= requested
+            && requested <= returned
+            && returned <= reaped
+            && reaped
+                .checked_duration_since(spawn)
+                .is_some_and(|elapsed| cutoff_stop_confirmed(accepted, code, elapsed, dwell))
     }
 
     pub(super) fn progress(&self) -> Option<&ChildStderr> {
@@ -209,9 +230,18 @@ fn collect(
     }
 }
 
+fn scripted_stall(dwell: Duration) -> String {
+    // The test child has a bounded fallback, with an exit status distinct from
+    // Windows Child::kill. Reap alone cannot qualify this scripted exit.
+    format!(
+        "Start-Sleep -Seconds {}; exit {SCRIPTED_EXIT_CODE}",
+        dwell.as_secs()
+    )
+}
+
 fn fixture(case: Case, port: u16, nonce: &str) -> String {
     if case == Case::ShortTimeout {
-        return "Start-Sleep -Seconds 10".into();
+        return scripted_stall(SHORT_FIXTURE_DWELL);
     }
     // The test-owned socket has no blocking send, flush, handshake or retry.
     // This uses only loopback, an unpredictable per-call key, and fixed fields.
@@ -237,9 +267,8 @@ function TimingMicros { [long][Math]::Floor($timingClock.Elapsed.TotalMillisecon
 Send-TimingPhase 'ready' (TimingMicros)
 "#;
     let body = match case {
-        Case::NonzeroExit => "exit 7",
-        Case::DelayedOwnedReply => {
-            r#"
+        Case::NonzeroExit => "exit 7".to_owned(),
+        Case::DelayedOwnedReply => r#"
 $delayStart = TimingMicros
 Start-Sleep -Milliseconds 8200
 $delayFinish = TimingMicros
@@ -248,8 +277,11 @@ Send-TimingPhase 'delay_finish' $delayFinish
 [Console]::WriteLine('"owned"')
 Send-TimingPhase 'reply_emitted' (TimingMicros)
 "#
-        }
-        Case::LookupStall => "[Console]::Error.WriteLine('lookup'); Start-Sleep -Seconds 60",
+        .to_owned(),
+        Case::LookupStall => format!(
+            "[Console]::Error.WriteLine('lookup'); {}",
+            scripted_stall(LOOKUP_FIXTURE_DWELL)
+        ),
         Case::ShortTimeout => unreachable!(),
     };
     setup
@@ -259,7 +291,7 @@ Send-TimingPhase 'reply_emitted' (TimingMicros)
             "TIMING_REQUEST",
             str::from_utf8(REQUEST).expect("fixed ASCII request"),
         )
-        + body
+        + &body
 }
 
 fn after(origin: Instant, at: Instant) -> Option<u64> {
@@ -323,23 +355,18 @@ fn evidence_expected(
                 }
                 _ => false,
             };
-            let reaped = trace
-                .kill_requested
-                .zip(trace.kill)
-                .zip(trace.reap)
-                .is_some_and(|((requested, (returned, _)), (reap, ok))| {
-                    timeout.classified <= requested
-                        && requested <= returned
-                        && returned <= reap
-                        && ok
-                });
+            let dwell = if case == Case::ShortTimeout {
+                SHORT_FIXTURE_DWELL
+            } else {
+                LOOKUP_FIXTURE_DWELL
+            };
             return (
                 timeout_expected(
                     timeout.pending <= timeout.threshold
                         && deadline <= timeout.threshold
                         && timeout.threshold <= timeout.classified,
                     reply,
-                    reaped,
+                    trace.proved_cutoff_stop(timeout.classified, dwell),
                     (phase_matches && image_matches).then_some(timeout.input.stage()),
                 )
                 .map(Outcome::Failed),
@@ -467,7 +494,7 @@ fn terminal_events(
                 "exit": trace.exit.map(|(at, code)| (offset(at), code)),
                 "reply": trace.reply.map(|(at, available, decoded)| (offset(at), available, decoded)),
                 "kill_requested": trace.kill_requested.and_then(offset),
-                "kill": trace.kill.map(|(at, ok)| (offset(at), ok)), "reap": trace.reap.map(|(at, ok)| (offset(at), ok)),
+                "kill": trace.kill.map(|(at, ok)| (offset(at), ok)), "reap": trace.reap.map(|(at, ok, code)| (offset(at), ok, code)),
             }),
         ),
         (
@@ -654,13 +681,10 @@ fn powershell_reaps_at_timeout_while_observer_and_log_write_are_held() {
     assert_eq!(result.expected, None);
     let trace = result.trace;
     let (input_ok, origin, deadline) = trace.input.unwrap();
-    let timeout = trace.timeout.unwrap();
-    let requested = trace.kill_requested.unwrap();
-    let (kill, _) = trace.kill.unwrap();
-    let (reap, reaped) = trace.reap.unwrap();
+    let timeout = trace.timeout.as_ref().unwrap();
     assert!(
         input_ok
-            && reaped
+            && trace.proved_cutoff_stop(timeout.classified, SHORT_FIXTURE_DWELL)
             && trace
                 .spawn_requested
                 .zip(trace.spawn_returned)
@@ -669,9 +693,6 @@ fn powershell_reaps_at_timeout_while_observer_and_log_write_are_held() {
             && timeout.pending <= timeout.threshold
             && deadline <= timeout.threshold
             && timeout.threshold <= timeout.classified
-            && timeout.classified <= requested
-            && requested <= kill
-            && kill <= reap
     );
     assert_eq!(deadline - origin, SHORT_TIMEOUT);
 }
