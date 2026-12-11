@@ -423,6 +423,14 @@ function Publish-OrdinaryRecord($State, [scriptblock]$Publish, [string]$Kind, [s
     if ($State.cleanupReason) { $record.cleanupReason = $State.cleanupReason }
     if ($State.packageEvidence.Count) { $record.package = [ordered]@{} + $State.packageEvidence }
     if ($State.liveImage) { $record.liveImageSha256 = $State.liveImage }
+    if ($State.foregroundPoint) { $record.foregroundPoint = $State.foregroundPoint }
+    if ($State.stockObservation) {
+        $record.normalCloseRequestCount = 0
+        if ($State.closeObservationStarted) {
+            $record.normalCloseWithheld = $true
+            $record.normalCloseObservationLimitMs = 1000 * $script:ordinaryStageLimits['normal close']
+        }
+    }
     if ($Kind -ceq 'result' -or $Stage -cin @('normal close','cleanup')) {
         foreach ($key in $State.finalComparisons.Keys) { $record.comparisons[$key] = $State.finalComparisons[$key] }
     }
@@ -539,13 +547,13 @@ function Update-OrdinaryPackageEvidence($Record, $Fact, $Pins) {
     }
 }
 
-function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [scriptblock]$Publish) {
+function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [scriptblock]$Publish, [switch]$StockObservation) {
     Set-StrictMode -Off
     if (!(Test-OrdinaryValue $Identity.workflowRevision '^[a-f0-9]{40}\z') -or
         !(Test-OrdinaryValue $Identity.runId '^[1-9][0-9]{0,17}\z') -or $Identity.attempt -cne '1') { return }
     $State = @{
         identity = $Identity; stages = @{}; sequence = [int]$Identity.firstSequence; lastCompleted = $null; stop = $null
-        setupCount = 0; installCalls = 0; statusCalls = 0; launcherCount = 0
+        setupCount = 0; installCalls = 0; statusCalls = 0; launcherCount = 0; stockObservation = [bool]$StockObservation
         installedRoot = 'not installed'; installedProcess = 'unobserved'; staging = 'not needed'
         packageEvidence = [ordered]@{}; finalComparisons = [ordered]@{}
     }
@@ -574,6 +582,7 @@ function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [sc
             }
             $deadline = if ($stage -in @('launch and child binding','child rights','foreground')) { $launchDeadline }
                         else { New-OrdinaryDeadline $script:ordinaryStageLimits[$stage] }
+            if ($stage -ceq 'normal close') { $State.closeObservationStarted = $true }
             Publish-OrdinaryRecord $State $Publish checkpoint $stage STARTED $null $null
             $fact = Invoke-OrdinaryObservation $Probe $stage $context $deadline
             $decision = $null
@@ -651,6 +660,19 @@ function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [sc
                 }
                 foreground {
                     $qualified = Test-OrdinaryMainWindow $fact
+                    if ($qualified -and $fact.foregroundPoint -is [bool] -and
+                        $fact.foregroundPointRemainingMs -is [int] -and
+                        $fact.foregroundPointRemainingMs -ge 0 -and $fact.foregroundPointRemainingMs -le 25000) {
+                        $State.foregroundPoint = [ordered]@{
+                            foreground = $fact.foregroundPoint
+                            millisecondsBeforeLaunchDeadline = $fact.foregroundPointRemainingMs
+                        }
+                    }
+                    if ($StockObservation) {
+                        $fact.coverageComplete = $false
+                        $fact.foreground = if ($State.foregroundPoint.foreground -eq $true) { $true }
+                        $State.finalComparisons.coverageComplete = $false
+                    }
                     $fact.foreground = if ($qualified -and $fact.foreground -is [bool] -and
                         ($fact.foreground -or ($fact.coverageComplete -is [bool] -and $fact.coverageComplete))) { $fact.foreground }
                     $State.finalComparisons.foreground = $fact.foreground
@@ -665,6 +687,7 @@ function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [sc
                         $State.finalComparisons[$key] = if ($fact[$key] -is [bool]) { $fact[$key] }
                     }
                     $close = $State.finalComparisons
+                    if ($StockObservation) { $close.requested = $false }
                     $settled = !$fact.stageObservationIncomplete -and $close.requested -eq $true -and
                         $close.normalExit -eq $true -and $close.released -eq $true
                     if ($close.resourcesReleased -ne $true) { $State.resourceReason = 'launch_resources_unconfirmed' }
@@ -841,8 +864,6 @@ public static class OrdinaryWindowsProbe
     [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr window, int kind, out int value, int bytes);
     [DllImport("user32", SetLastError = true)]
     static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
-    [DllImport("user32", SetLastError = true)]
-    static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
     delegate bool WindowVisitor(IntPtr window, IntPtr state);
     [DllImport("user32", SetLastError = true)]
     static extern bool EnumWindows(WindowVisitor visitor, IntPtr state);
@@ -1310,6 +1331,7 @@ public static class OrdinaryWindowsProbe
     {
         public IntPtr Handle;
         public uint Thread;
+        public long ForegroundObservedAt;
         public bool SearchComplete;
         public int Candidates;
         public bool? Owned, Visible, NonMinimized, Uncloaked, TopLevel, OnMonitor, Unowned, ExpectedMain, Foreground;
@@ -1354,6 +1376,7 @@ public static class OrdinaryWindowsProbe
         uint foregroundThread = GetWindowThreadProcessId(foreground, out foregroundOwner);
         if (foreground != IntPtr.Zero && foregroundThread != 0 && GetForegroundWindow() == foreground)
         {
+            result.ForegroundObservedAt = Stopwatch.GetTimestamp();
             if (foreground != handle) result.Foreground = false;
             else if (foregroundOwner == pid && foregroundThread == result.Thread) result.Foreground = true;
         }
@@ -1387,27 +1410,6 @@ public static class OrdinaryWindowsProbe
         return sample.Handle == window && sample.Thread == thread &&
             sample.Owned == true && sample.Visible == true && sample.NonMinimized == true && sample.Uncloaked == true &&
             sample.TopLevel == true && sample.OnMonitor == true && sample.Unowned == true && sample.ExpectedMain == true;
-    }
-
-    public static bool? DispatchClose(long deadline, Func<bool> binding, Func<bool> post)
-    {
-        if (Stopwatch.GetTimestamp() >= deadline || !binding() || Stopwatch.GetTimestamp() >= deadline) return null;
-        return post();
-    }
-
-    public static bool? RequestClose(IntPtr window, uint thread, int pid, SafeProcessHandle process,
-        long started, int launcher, ForegroundWatch watch, long deadline)
-    {
-        return DispatchClose(deadline, () => {
-            if (!MatchesWindow(ReadWindow(pid), window, thread) || !watch.SameLifetime(window) ||
-                ReadOwner(window, thread, pid) != true || Stopwatch.GetTimestamp() >= deadline ||
-                !BindsChild(launcher, pid, process, started) || Stopwatch.GetTimestamp() >= deadline) return false;
-
-            // The census may block. Recheck the exact target and held child before posting.
-            // These are sequential point-in-time samples.
-            return watch.SameLifetime(window) && ReadOwner(window, thread, pid) == true &&
-                MatchesChildLifetime(process, started);
-        }, () => PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero));
     }
 
     public static async Task CopyReceiverOutput(Stream source, Stream destination, long deadline)
@@ -2687,14 +2689,6 @@ function Test-OrdinaryMainWindow($Window) {
     $true
 }
 
-function Test-OrdinaryWindowTarget($Live, $Window) {
-    if (!(Get-OrdinaryBoundProcess $Live) -or !$Live.foregroundWatch.SameLifetime($Window.Handle)) { return $false }
-    $current = [OrdinaryWindowsProbe]::ReadWindow($Live.childId)
-    [OrdinaryWindowsProbe]::MatchesWindow($current, $Window.Handle, $Window.Thread) -and
-        $Live.foregroundWatch.SameLifetime($Window.Handle) -and
-        [OrdinaryWindowsProbe]::ReadOwner($Window.Handle, $Window.Thread, $Live.childId) -eq $true
-}
-
 function Read-OrdinaryWindowForeground($Live, $Context, $Window, [long]$Deadline) {
     if ((Get-OrdinaryRemaining $Deadline) -le 0) { return }
     $console = [OrdinaryWindowsProbe]::ReadConsole($PID, $context.initial.sessionKey)
@@ -2714,7 +2708,6 @@ function Read-OrdinaryWindowForeground($Live, $Context, $Window, [long]$Deadline
     $current = [OrdinaryWindowsProbe]::ReadWindow($Live.childId)
     if (![OrdinaryWindowsProbe]::MatchesWindow($current, $Window.Handle, $Window.Thread) -or
         (Get-OrdinaryRemaining $Deadline) -le 0) { return }
-    $finalCoverage = $Live.foregroundWatch.CoversBackground($Window.Handle, $Live.childId)
     if ((Get-OrdinaryRemaining $Deadline) -le 0) { return }
     $final = [OrdinaryWindowsProbe]::ReadExpectedWindow($Window.Handle, $Live.childId)
     if (![OrdinaryWindowsProbe]::MatchesExpectedWindow($final, $Window.Handle, $Window.Thread) -or
@@ -2723,10 +2716,17 @@ function Read-OrdinaryWindowForeground($Live, $Context, $Window, [long]$Deadline
         ![OrdinaryWindowsProbe]::MatchesChildLifetime($Live.child, $Live.childStart) -or
         (Get-OrdinaryRemaining $Deadline) -le 0) { return }
 
-    # History reaches its last read. The exact window supplies the later point sample.
+    # Asynchronous events cannot cover the full interval through the later point read.
     $fact = Get-OrdinaryWindowFact $final
-    $fact.coverageComplete = $coverage -and $finalCoverage -and $Window.Foreground -eq $false -and
-        $readback.Foreground -eq $false -and $current.Foreground -eq $false -and $final.Foreground -eq $false
+    $fact.coverageComplete = $false
+    $fact.foreground = $null
+    if ($final.Foreground -is [bool] -and $final.ForegroundObservedAt -gt 0 -and
+        $final.ForegroundObservedAt -lt $Deadline) {
+        $fact.foregroundPoint = $final.Foreground
+        $fact.foregroundPointRemainingMs = [int][Math]::Floor(1000.0 *
+            ($Deadline - $final.ForegroundObservedAt) / [Diagnostics.Stopwatch]::Frequency)
+        if ($final.Foreground) { $fact.foreground = $true }
+    }
     $fact
 }
 
@@ -2738,7 +2738,7 @@ function Get-OrdinaryWindowFact($Window) {
     }
 }
 
-function Read-OrdinaryForeground($Live, $Context, [long]$Deadline) {
+function Read-OrdinaryForeground($Live, $Context, [long]$Deadline, $Journal) {
     $stable = $null
     $stableSamples = 0
     try {
@@ -2776,43 +2776,51 @@ function Read-OrdinaryForeground($Live, $Context, [long]$Deadline) {
             if ($window.Foreground -ne $false -or !$live.foregroundWatch.CoversBackground($window.Handle, $live.childId)) {
                 $final = Read-OrdinaryWindowForeground $live $context $window $Deadline
                 if (!$final -or (Get-OrdinaryRemaining $Deadline) -le 0) { return @{} }
-                if ($final.foreground -ne $true) { $final.foreground = $null }
-                $final.coverageComplete = $false
+                if ($Journal) { $null = Save-OrdinaryStageFact $Journal $final }
                 return $final
             }
             Start-Sleep -Milliseconds 40
         }
         if ($stableSamples -ge 2 -and (Get-OrdinaryRemaining $Deadline) -gt 50) {
             $final = Read-OrdinaryWindowForeground $live $context $stable $Deadline
-            if ($final -and (Get-OrdinaryRemaining $Deadline) -gt 0) { return $final }
+            if ($final -and (Get-OrdinaryRemaining $Deadline) -gt 0) {
+                if ($Journal) { $null = Save-OrdinaryStageFact $Journal $final }
+                return $final
+            }
         }
     } catch { }
     @{}
 }
 
-function Close-OrdinaryDesktop($Live, [long]$Deadline) {
-    if (!$Live.window) { return @{} }
-    $window = $Live.window
-    . (Join-Path $PSScriptRoot '../application-delivery/installed-process-close.ps1')
-    $observation = @{
-        remaining = { Get-OrdinaryRemaining $deadline }
-        request = {
-            [OrdinaryWindowsProbe]::RequestClose($window.Handle, $window.Thread, $live.childId, $live.child,
-                $live.childStart, $live.launcher.Id, $live.foregroundWatch, $deadline)
+function Read-OrdinaryWithheldClose($Live, [long]$Deadline, $Journal) {
+    $fact = @{requested = $false; normalExit = $null; released = $null; resourcesReleased = $null}
+    if ($Journal) { $null = Save-OrdinaryStageFact $Journal $fact }
+    # Stock APIs cannot bind the same child and window at the action. Observe only.
+    while ($Live.child -and (Get-OrdinaryRemaining $Deadline) -gt 20) {
+        try {
+            if ($null -eq $fact.normalExit -and ![OrdinaryWindowsProbe]::Alive($Live.child)) {
+                $exitedNormally = [OrdinaryWindowsProbe]::ExitCode($Live.child) -eq 0
+                if ((Get-OrdinaryRemaining $Deadline) -le 0) { break }
+                $fact.normalExit = $exitedNormally
+                if ($Journal) { $null = Save-OrdinaryStageFact $Journal $fact }
+            }
+            $window = $Live.window
+            if ($window -and $null -eq $fact.released -and
+                [OrdinaryWindowsProbe]::Released($window.Handle, $window.Thread, $Live.childId)) {
+                if ((Get-OrdinaryRemaining $Deadline) -le 0) { break }
+                $fact.released = $true
+                if ($Journal) { $null = Save-OrdinaryStageFact $Journal $fact }
+            }
+            if ($null -ne $fact.normalExit -and (!$window -or $fact.released)) { break }
+        } catch {
+            if (Test-OrdinaryCancellation $_.Exception) { throw [OperationCanceledException]::new() }
         }
-        exit = {
-            if (![OrdinaryWindowsProbe]::Alive($live.child)) { [OrdinaryWindowsProbe]::ExitCode($live.child) -eq 0 }
-        }
-        release = {
-            if ([OrdinaryWindowsProbe]::Released($window.Handle, $window.Thread, $live.childId)) { $true }
-        }
-        checkpoint = { param($fact) $null = Save-OrdinaryStageFact $journal $fact }
+        $left = Get-OrdinaryRemaining $Deadline
+        if ($left -le 20) { break }
+        Start-Sleep -Milliseconds ([Math]::Min(75, $left - 15))
     }
-    # Periodic snapshots cannot account for descendants of an intermediary that exited between samples.
-    # Close the proven target while leaving launch-resource release unknown.
-    Confirm-OwnedWindowClose @{Id=$Live.childId} $window.Handle {
-        Test-OrdinaryWindowTarget $Live $window
-    } -Observation $observation
+    # A released window and an exited child cannot establish the full launch-process lifetime.
+    $fact
 }
 
 function Remove-OrdinaryStageEntry($Entry, [long]$Deadline, $Operations) {
@@ -2907,8 +2915,8 @@ function Invoke-OrdinaryLiveStage([string]$Stage, $Context, [long]$Deadline, $Li
         }
         'launch and child binding' { Start-OrdinaryStockLauncher $Live $Context $Deadline }
         'child rights' { Read-OrdinaryChildRights $Live $Context }
-        foreground { Read-OrdinaryForeground $Live $Context $Deadline }
-        'normal close' { Close-OrdinaryDesktop $Live $Deadline }
+        foreground { Read-OrdinaryForeground $Live $Context $Deadline $Journal }
+        'normal close' { Read-OrdinaryWithheldClose $Live $Deadline $Journal }
         cleanup { Clear-OrdinaryStaging $Live $Deadline }
     }
 }
@@ -2993,7 +3001,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
     $result = @{outcome = 'INCOMPLETE'}
     try {
-        Invoke-OrdinaryLaunchAttempt -Identity $identity -Pins $script:ordinaryPins -Probe {
+        Invoke-OrdinaryLaunchAttempt -Identity $identity -Pins $script:ordinaryPins -StockObservation -Probe {
             param($stage, $context, $deadline)
             Invoke-OrdinaryBoundedStage $stage $context $deadline $live $entry
         } -Publish {

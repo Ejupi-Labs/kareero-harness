@@ -235,7 +235,7 @@ function New-Measurements {
     }
 }
 
-function Invoke-SyntheticAttempt([scriptblock]$Change = {}, [string]$InterruptAt = '', $RunIdentity = $identity, $PackagePins = $pins) {
+function Invoke-SyntheticAttempt([scriptblock]$Change = {}, [string]$InterruptAt = '', $RunIdentity = $identity, $PackagePins = $pins, [switch]$StockObservation) {
     $measurements = New-Measurements
     & $Change $measurements
     $calls = [Collections.Generic.List[string]]::new()
@@ -265,7 +265,7 @@ function Invoke-SyntheticAttempt([scriptblock]$Change = {}, [string]$InterruptAt
         }
         $records.Add($record)
     }
-    $output = @(Invoke-OrdinaryLaunchAttempt -Identity $RunIdentity -Pins $PackagePins -Probe $probe -Publish $publish *>&1)
+    $output = @(Invoke-OrdinaryLaunchAttempt -Identity $RunIdentity -Pins $PackagePins -Probe $probe -Publish $publish -StockObservation:$StockObservation *>&1)
     Assert-Equal $output.Count 0 'all probe streams are private'
     Assert-Equal ((ConvertTo-Json -InputObject $records -Depth 20 -Compress) -match $canary) $false 'projected records'
     @{calls = $calls.ToArray(); records = $records.ToArray(); final = @($records | Where-Object kind -CEQ 'result' | Select-Object -Last 1)}
@@ -722,17 +722,11 @@ function Confirm-SetupReceiptParser {
 
 function Confirm-ActionDeadlineRegression([string]$Case) {
     if ($Case -ceq 'native close') {
-        Initialize-OrdinaryWindowsProbe
-        $action = @{checked = 0; posted = 0}
-        $binding = [Func[bool]]{ $action.checked++; Start-Sleep -Milliseconds 500; $true }
-        $post = [Func[bool]]{ $action.posted++; $true }
-        $cutoff = [Diagnostics.Stopwatch]::GetTimestamp() + [long]([Diagnostics.Stopwatch]::Frequency / 4)
-        $result = [OrdinaryWindowsProbe]::DispatchClose($cutoff, $binding, $post)
-        Assert-Equal $action.checked 1 'the native close boundary completed its binding checks'
-        Assert-Equal $action.posted 0 'the native post cannot follow late binding checks'
-        Assert-Equal $result $null 'an expired dispatch supplies no close proof'
-        Assert-Equal ([OrdinaryWindowsProbe]::DispatchClose((New-OrdinaryDeadline 2), [Func[bool]]{$true}, $post)) $true 'an in-time native boundary permits one post'
-        Assert-Equal $action.posted 1 'the positive native boundary posts once'
+        $cutoff = [Diagnostics.Stopwatch]::GetTimestamp()
+        $fact = Read-OrdinaryWithheldClose @{child = 4} $cutoff
+        Assert-Equal $fact.requested $false 'an expired stock stage still records zero requests'
+        Assert-Equal $fact.normalExit $null 'an expired stock stage cannot credit exit'
+        Assert-Equal $fact.released $null 'an expired stock stage cannot credit window release'
         return
     }
     if ($Case -ceq 'close') {
@@ -894,7 +888,8 @@ public static class OrdinaryWindowsProbe {
     public static int ChangeAtCensus, HistoryReads, FinalOwnerReads, ProcessCountAtPost, ExitStatus;
     public static long Deadline;
     public static string Change, WindowState;
-    public static bool Closed, StartedInBackground, StartChanged, FinalOwnerUnavailable;
+    public static bool Closed, StartedInBackground, StartChanged, FinalOwnerUnavailable, DelayRelease;
+    public static int ReleaseReads;
     public sealed class Entry {
         public int Id, Parent;
         public string Name;
@@ -902,6 +897,7 @@ public static class OrdinaryWindowsProbe {
     public sealed class WindowBinding {
         public IntPtr Handle = new IntPtr(3);
         public uint Thread = 7;
+        public long ForegroundObservedAt = Stopwatch.GetTimestamp();
         public bool SearchComplete = true;
         public int Candidates = 1;
         public bool? Owned = true, Visible = true, NonMinimized = true, Uncloaked = true, TopLevel = true,
@@ -912,7 +908,11 @@ public static class OrdinaryWindowsProbe {
         public int ThreadId = 12;
     }
     public sealed class ForegroundWatch {
-        public bool SameLifetime(IntPtr window) => WindowState != "destroyed" && WindowState != "reused";
+        public bool SameLifetime(IntPtr window) {
+            if (Change == "owner unavailable after final history" && Census >= ChangeAtCensus) FinalOwnerUnavailable = true;
+            if (Change == "lose child after final history" && Census >= ChangeAtCensus) StartChanged = true;
+            return WindowState != "destroyed" && WindowState != "reused";
+        }
         public bool CoversBackground(IntPtr window, int pid) {
             HistoryReads++;
             if (WindowReads == FailProcessOnHistoryRead) FailAt = Census + 1;
@@ -987,14 +987,18 @@ public static class OrdinaryWindowsProbe {
     }
     // NATIVE_BINDING_METHODS
     public static int ExitCode(int process) => ExitStatus;
-    public static bool Released(IntPtr window, uint thread, int pid) => true;
+    public static bool Released(IntPtr window, uint thread, int pid) {
+        ReleaseReads++;
+        if (DelayRelease) while (Stopwatch.GetTimestamp() < Deadline) System.Threading.Thread.Sleep(5);
+        return Closed;
+    }
 }
 '@
     $native = [IO.File]::ReadAllText($verifier)
     $childBinding = [regex]::Match($native, '(?s)public static bool BindsChild\(.*?(?=public sealed class WindowBinding)').Value
     $windowBinding = [regex]::Match($native, '(?s)public static bool MatchesWindow\(.*?(?=public static async Task CopyReceiverOutput)').Value
-    Assert-Equal ($childBinding.Length -gt 0 -and $windowBinding.Length -gt 0) $true 'native binding and dispatch methods are present'
-    # Compile the actual binding and close decisions over portable process and window reads.
+    Assert-Equal ($childBinding.Length -gt 0 -and $windowBinding.Length -gt 0) $true 'native binding and window matching methods are present'
+    # Compile the actual binding decisions over portable process and window reads.
     Add-Type -TypeDefinition $source.Replace('// NATIVE_BINDING_METHODS',
         ($childBinding + $windowBinding).Replace('SafeProcessHandle process', 'int process'))
 }
@@ -1071,11 +1075,11 @@ function Assert-LiveBindingRegressions {
                     [OrdinaryWindowsProbe]::FailWindowAt = 0
                     $limit = New-OrdinaryDeadline 2
                     $journal = [hashtable]::Synchronized(@{deadline = $limit; closed = $false; snapshot = $null})
-                    $closeFact = Close-OrdinaryDesktop $live $limit
-                    Assert-Equal ([OrdinaryWindowsProbe]::Requests) 1 'fresh window and process evidence authorize one normal close'
-                    Assert-Equal $closeFact.normalExit $true 'fresh close establishes normal child exit'
-                    Assert-Equal $closeFact.released $true 'fresh close establishes original window release'
-                    Assert-Equal $closeFact.resourcesReleased $null 'an independent close supplies no inventory coverage'
+                    $closeFact = Read-OrdinaryWithheldClose $live $limit $journal
+                    Assert-Equal ([OrdinaryWindowsProbe]::Requests) 0 'fresh point observations cannot authorize stock close'
+                    Assert-Equal $closeFact.normalExit $null 'no held-child exit was observed'
+                    Assert-Equal $closeFact.released $null 'no original window release was observed'
+                    Assert-Equal $closeFact.resourcesReleased $null 'the stock observation supplies no resource lifetime coverage'
                 }
             }
             default {
@@ -1085,15 +1089,11 @@ function Assert-LiveBindingRegressions {
                 if ($case -eq 'competing window at dispatch') { [OrdinaryWindowsProbe]::WindowCompetitorAt = 2 }
                 if ($case -eq 'late competing child at dispatch') { [OrdinaryWindowsProbe]::CompeteOnWindowRead = 2 }
                 if ($case -eq 'late process census unavailable at dispatch') { [OrdinaryWindowsProbe]::FailProcessOnWindowRead = 2 }
-                $limit = New-OrdinaryDeadline 2
+                $limit = [Diagnostics.Stopwatch]::GetTimestamp() + [long]([Diagnostics.Stopwatch]::Frequency / 10)
                 $journal = [hashtable]::Synchronized(@{deadline = $limit; closed = $false; snapshot = $null})
-                $fact = Close-OrdinaryDesktop $live $limit
-                Assert-Equal ([OrdinaryWindowsProbe]::Requests) ([int]($case -eq 'unique target close')) "$case dispatches only to a currently unique target"
-                if ($case -eq 'unique target close') {
-                    Assert-Equal $fact.normalExit $true 'normal exit can be confirmed without descendant lifetime coverage'
-                    Assert-Equal $fact.released $true 'window release remains independently confirmed'
-                    Assert-Equal $fact.resourcesReleased $null 'normal close supplies no full-lifetime resource evidence'
-                }
+                $fact = Read-OrdinaryWithheldClose $live $limit $journal
+                Assert-Equal ([OrdinaryWindowsProbe]::Requests) 0 "$case withholds a stock action"
+                Assert-Equal $fact.requested $false "$case records zero requests"
             }
         }
     }
@@ -1106,7 +1106,8 @@ function New-PortableOrdinaryWindowTarget {
     [OrdinaryWindowsProbe]::ProcessCountAtPost = [OrdinaryWindowsProbe]::ExitStatus = 0
     [OrdinaryWindowsProbe]::Change = [OrdinaryWindowsProbe]::WindowState = ''
     [OrdinaryWindowsProbe]::Closed = [OrdinaryWindowsProbe]::StartChanged = [OrdinaryWindowsProbe]::StartedInBackground = $false
-    [OrdinaryWindowsProbe]::FinalOwnerUnavailable = $false
+    [OrdinaryWindowsProbe]::FinalOwnerUnavailable = [OrdinaryWindowsProbe]::DelayRelease = $false
+    [OrdinaryWindowsProbe]::ReleaseReads = 0
     @{
         child = 4; childId = 4; childStart = 20; launchThread = 12; launcher = @{Id = 2}
         foregroundWatch = [OrdinaryWindowsProbe+ForegroundWatch]::new()
@@ -1114,41 +1115,51 @@ function New-PortableOrdinaryWindowTarget {
     }
 }
 
-function Assert-CloseTargetBinding {
+function Assert-StockCloseWithheld {
     Initialize-PortableOrdinaryBindingProbe
-    Assert-RegressionCases @('reassigned','reused','thread changed','owner unavailable','expire in final owner read',
-        'competing child during window census','child identity changed in final owner read','unique target','nonzero exit') {
+    Assert-RegressionCases @('stable window','stale window','unavailable window','expired observation',
+        'spontaneous normal exit','spontaneous nonzero exit','release read beyond deadline','detached observation','unbound child') {
         $case = $args[0]
         $live = New-PortableOrdinaryWindowTarget
-        $deadline = New-OrdinaryDeadline 1
-        [OrdinaryWindowsProbe]::Deadline = $deadline
-        [OrdinaryWindowsProbe]::ChangeAtCensus = 2
-        [OrdinaryWindowsProbe]::Change = $case
-        if ($case -ceq 'competing child during window census') { [OrdinaryWindowsProbe]::CompeteOnWindowRead = 2 }
-        if ($case -ceq 'nonzero exit') { [OrdinaryWindowsProbe]::ExitStatus = 3 }
+        $deadline = [Diagnostics.Stopwatch]::GetTimestamp() + [long]([Diagnostics.Stopwatch]::Frequency / 3)
+        $exited = $case -cin @('spontaneous normal exit','spontaneous nonzero exit')
+        [OrdinaryWindowsProbe]::Closed = $exited
+        if ($case -ceq 'spontaneous nonzero exit') { [OrdinaryWindowsProbe]::ExitStatus = 3 }
+        if ($case -ceq 'stale window') { [OrdinaryWindowsProbe]::WindowState = 'reused' }
+        if ($case -ceq 'unavailable window') { $live.window = $null }
+        if ($case -ceq 'expired observation') { $deadline = [Diagnostics.Stopwatch]::GetTimestamp() }
+        if ($case -ceq 'detached observation') { $live.detachedObserver = $true }
+        if ($case -ceq 'release read beyond deadline') {
+            [OrdinaryWindowsProbe]::DelayRelease = $true
+            [OrdinaryWindowsProbe]::Deadline = $deadline
+        }
         $journal = [hashtable]::Synchronized(@{deadline = $deadline; closed = $false; snapshot = $null})
-        $fact = Close-OrdinaryDesktop $live $deadline
-        $saved = Read-OrdinaryStageFact $journal
-        $posted = $case -cin @('unique target','nonzero exit')
-        Assert-Equal ([OrdinaryWindowsProbe]::Census) 2 "$case reaches the final process census"
-        Assert-Equal ([OrdinaryWindowsProbe]::Requests) ([int]$posted) "$case post count"
-        if ($case -ceq 'expire in final owner read') {
-            Assert-Equal ((Get-OrdinaryRemaining $deadline) -eq 0) $true 'final owner read reaches the original cutoff'
-        }
-        if ($posted) {
-            Assert-Equal ([OrdinaryWindowsProbe]::ProcessCountAtPost) 2 'no additional process census after final window validation'
-            Assert-Equal ([OrdinaryWindowsProbe]::FinalOwnerReads -gt 0) $true 'native close validates the owner after the final census'
-            Assert-Equal $saved.requested $true 'journal records the actual close post'
-            Assert-Equal $saved.normalExit ($case -ceq 'unique target') 'normal exit requires a zero exit status'
-            Assert-Equal $saved.released $(if ($case -ceq 'unique target') { $true }) 'release follows a confirmed normal exit'
+        $fact = if ($live['detachedObserver']) {
+            Invoke-OrdinaryBoundedStage $close @{} $deadline $live $verifier
         } else {
-            Assert-Equal $fact.requested $null 'an unproven binding supplies no close post evidence'
-            Assert-Equal $saved['requested'] $null 'journal has no request after loss of binding'
+            Read-OrdinaryWithheldClose $live $deadline $journal
         }
-        $receipt = (Invoke-SyntheticAttempt { $args[0][$close] = $fact }).final[0]
-        Assert-Equal $receipt.result 'INCOMPLETE' 'synthetic native close supplies no resource lifetime coverage'
-        Assert-Equal $receipt.reason $(if ($case -ceq 'unique target') { 'launch_resources_unconfirmed' } else { 'close_unconfirmed' }) "$case final reason"
-        Assert-Equal $receipt.lastCompleted $foreground "$case stopping checkpoint"
+        $saved = Read-OrdinaryStageFact $journal
+        $receipt = (Invoke-SyntheticAttempt -StockObservation -Change {
+            $args[0][$close] = $fact
+            if ($case -ceq 'unbound child') { $args[0][$launch].singleChild = $false }
+        }).final[0]
+        Assert-Equal ([OrdinaryWindowsProbe]::Requests) 0 "$case dispatches no stock action"
+        Assert-Equal $receipt.normalCloseRequestCount 0 "$case publishes zero requests"
+        Assert-Equal $receipt['normalCloseWithheld'] $(if ($case -cne 'unbound child') { $true }) "$case distinguishes withheld from unstarted closure"
+        Assert-Equal $receipt['normalCloseObservationLimitMs'] $(if ($case -cne 'unbound child') { 20000 }) "$case keeps the original close budget"
+        Assert-Equal $receipt.result 'INCOMPLETE' "$case cannot complete normal close"
+        Assert-Equal $receipt.comparisons['requested'] $(if ($case -cne 'unbound child') { $false }) "$case records no positive request"
+        Assert-Equal $receipt.comparisons['normalExit'] $(if ($exited) { $case -ceq 'spontaneous normal exit' }) "$case separately records exit status"
+        Assert-Equal $receipt.comparisons['released'] $(if ($exited) { $true }) "$case separately records observed original window release"
+        Assert-Equal $receipt.comparisons['resourcesReleased'] $null "$case has no complete resource evidence"
+        if ($case -ceq 'release read beyond deadline') {
+            Assert-Equal ([OrdinaryWindowsProbe]::ReleaseReads) 1 'late release cannot extend the original deadline'
+        }
+        if ($exited) {
+            Assert-Equal $saved.normalExit ($case -ceq 'spontaneous normal exit') "$case journals observed exit before the cutoff"
+            Assert-Equal $saved.released $true "$case journals original window release before the cutoff"
+        }
     }
 }
 
@@ -1176,28 +1187,53 @@ function Assert-FinalForegroundEvidence {
         Assert-Equal ([OrdinaryWindowsProbe]::Requests) 0 "$case is read-only"
         $expectedForeground = switch ($case) {
             { $_ -cin @('steady foreground','foreground after background') } { $true }
-            'steady background' { $false }
         }
-        $attempt = Invoke-SyntheticAttempt { $args[0][$foreground] = $fact }
+        $attempt = Invoke-SyntheticAttempt -StockObservation -Change { $args[0][$foreground] = $fact }
         $record = $attempt.records | Where-Object { $_.stage -ceq $foreground -and $_.state -cne 'STARTED' }
         $result = $attempt.final[0]
         Assert-Equal $record.comparisons['foreground'] $expectedForeground "$case projects only confirmed foreground evidence"
         Assert-Equal $result.comparisons['foreground'] $expectedForeground "$case preserves the foreground disposition in the result"
-        $reason = if ($null -eq $expectedForeground) { 'foreground_unknown' }
-                  elseif ($expectedForeground) { 'none' }
-                  else { 'foreground_not_observed' }
+        $reason = if ($expectedForeground) { 'close_unconfirmed' } else { 'foreground_unknown' }
         Assert-Equal $result.reason $reason "$case final reason"
-        Assert-Equal $result.lastCompleted $(if ($null -eq $expectedForeground) { $rights } else { $cleanup }) "$case completed checkpoint"
-        if ($null -eq $expectedForeground -and $case -cnotin @('background after foreground','background history unavailable')) {
-            foreach ($key in @('owned','visible','nonMinimized','uncloaked','topLevel','onMonitor','unowned','expectedMain','coverageComplete')) {
-                Assert-Equal $record.comparisons[$key] $null "$case makes $key unproven"
-            }
+        Assert-Equal $result.lastCompleted $(if ($expectedForeground) { $foreground } else { $rights }) "$case completed checkpoint"
+        $point = switch ($case) {
+            { $_ -cin @('steady foreground','foreground after background') } { $true }
+            { $_ -cin @('steady background','background after foreground','background history unavailable') } { $false }
         }
-        if ($case -cin @('background after foreground','foreground after background','steady background','background history unavailable')) {
-            Assert-Equal $record.comparisons['coverageComplete'] ($case -ceq 'steady background') "$case uses history through final validation"
+        Assert-Equal $record.comparisons.coverageComplete $false "$case cannot establish full interval coverage"
+        $publishedPoint = $result['foregroundPoint']
+        Assert-Equal $(if ($publishedPoint) { $publishedPoint.foreground }) $point "$case publishes separately measured point"
+        if ($null -ne $point) {
+            Assert-Equal ($result['foregroundPoint']['millisecondsBeforeLaunchDeadline'] -ge 0) $true "$case preserves bounded sample time"
             Assert-Equal $record.comparisons['owned'] $true "$case preserves freshly measured ownership"
+        } else {
+            Assert-Equal $result['foregroundPoint'] $null "$case does not credit an unbound point"
         }
     }
+}
+
+function Assert-RetainedStockForegroundPoint {
+    $attempt = Invoke-SyntheticAttempt -StockObservation -Change {
+        $measurements = $args[0]
+        $measurements[$foreground].foregroundPoint = $true
+        $measurements[$foreground].foregroundPointRemainingMs = 217
+        $measurements[$foreground].foreground = $null
+        $measurements[$foreground].coverageComplete = $false
+        $measurements[$close] = @{}
+    }
+    $result = $attempt.final[0]
+    Assert-Equal $result.foregroundPoint.foreground $true 'later missing coverage preserves the attributable positive point'
+    Assert-Equal $result.foregroundPoint.millisecondsBeforeLaunchDeadline 217 'a later stage preserves original sample time'
+    Assert-Equal $result.comparisons.coverageComplete $false 'a positive point establishes no continuous coverage'
+    Assert-Equal $result.normalCloseRequestCount 0 'a positive point cannot authorize a stock close'
+    Assert-Equal $result.result 'INCOMPLETE' 'a positive point alone cannot qualify the stock attempt'
+
+    $expired = (Invoke-SyntheticAttempt -StockObservation -Change {
+        $args[0][$foreground].foregroundPoint = $true
+        $args[0][$foreground].foregroundPointRemainingMs = -1
+    }).final[0]
+    Assert-Equal $expired['foregroundPoint'] $null 'an expired point cannot be published'
+    Assert-Equal $expired.comparisons.foreground $null 'an expired point does not prove foreground'
 }
 
 function Read-SyntheticActionContext($Sample, $Observation, $Observed, $Journal) {
@@ -1778,8 +1814,8 @@ $additionalRegressions = @{
         }
     }
     LiveBinding = { Assert-LiveBindingRegressions }
-    CloseTargetBinding = { Assert-CloseTargetBinding }
-    FinalForegroundEvidence = { Assert-FinalForegroundEvidence }
+    CloseTargetBinding = { Assert-StockCloseWithheld }
+    FinalForegroundEvidence = { Assert-FinalForegroundEvidence; Assert-RetainedStockForegroundPoint }
     ActionContextEvidence = { Assert-ActionContextEvidence }
     ActionDeadline = {
         Assert-RegressionCases @('copy','close','receiver copy','native close') { Confirm-ActionDeadlineRegression $args[0] }
