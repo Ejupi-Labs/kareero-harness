@@ -12,7 +12,18 @@ CASES = {
     "short_timeout": (50_000, {"failed": "scheduler_timeout"}),
     "lookup_stall": (8_000_000, {"failed": "scheduler_lookup_timeout"}),
 }
-EVENTS = ("start", "runner", "native_input", "child_phases", "native_timeout", "native_exit", "terminal")
+EVENT_FIELDS = {
+    "start": {"run", "attempt", "revision", "job"},
+    "runner": {"image", "version", "arch", "case_count"},
+    "native_input": {"spawn_requested", "spawn_returned_us", "input", "image"},
+    "child_phases": {"phases", "invalid", "early_lookup_us"},
+    "native_timeout": {"decision", "reply", "reply_seen_us"},
+    "native_exit": {"exit", "reply", "kill_requested", "kill", "reap"},
+    "terminal": {"actual", "expected", "disposition"},
+}
+EVENTS = tuple(EVENT_FIELDS)
+MIN_CHILD_DELAY_US = 8_200_000
+DELAY_CLOCK_ROUNDING_US = 2
 FIXTURE_NATURAL_EXIT_US = {"short_timeout": 10_000_000, "lookup_stall": 60_000_000}
 # These exit codes belong to the scripted fallback and the native fixture stop.
 SCRIPTED_EXIT_CODE = 29
@@ -72,7 +83,7 @@ def cleanup_observation(record, classified, minimum_natural_exit):
     if stop_and_reap_ordered and type(code) is int:
         if native_acceptance is True and code == WINDOWS_KILL_EXIT_CODE and reaped < minimum_natural_exit:
             reason = "forced_cutoff_stop"
-        elif code == SCRIPTED_EXIT_CODE and reaped >= minimum_natural_exit:
+        elif native_acceptance is not True and code == SCRIPTED_EXIT_CODE and reaped >= minimum_natural_exit:
             reason = "scripted_natural_exit"
     return {
         "stop_requested_us": requested if clock(requested) else None,
@@ -102,6 +113,10 @@ def assess_case(case, records, identity, runner, checkout):
     terminal = get("terminal")
     missing = [event for event in EVENTS if len(records[event]) == 0]
     conflicts = [event for event in EVENTS if len(records[event]) > 1]
+    conflicts.extend(
+        f"{event}_fields" for event, exact_fields in EVENT_FIELDS.items()
+        if len(records[event]) == 1 and set(get(event)) != exact_fields
+    )
     if records["start"] and not start:
         conflicts.append("start_identity")
     positions = [records[event][0][0] for event in EVENTS if len(records[event]) == 1]
@@ -133,14 +148,12 @@ def assess_case(case, records, identity, runner, checkout):
     phase_count = 4 if case == "delayed_owned_reply" else 0 if case == "short_timeout" else 1
     if any(row is not None for row in phase_rows[phase_count:]):
         conflicts.append("unsupported_child_phase")
-    if case != "lookup_stall" and child.get("early_lookup_us") is not None:
+    if case != "lookup_stall" and not null_fields(child, "early_lookup_us"):
         conflicts.append("unsupported_lookup_observation")
-    if case == "short_timeout":
-        if not (set(child) == {"phases", "invalid", "early_lookup_us"}
-                and child["phases"] == [None] * 4 and child["invalid"] is False
-                and child["early_lookup_us"] is None):
-            missing.append("short_phase_envelope")
-    elif not (phases[0] and child.get("invalid") is False):
+    if not (isinstance(child.get("phases"), list) and len(child["phases"]) == 4
+            and child.get("invalid") is False):
+        missing.append("child_phase_envelope")
+    if phase_count and not phases[0]:
         missing.append("after_read_readiness")
     observed_exit = get("native_exit")
     timeout = get("native_timeout")
@@ -158,9 +171,15 @@ def assess_case(case, records, identity, runner, checkout):
         if case == "nonzero_exit" and not null_fields(observed_exit, "reply"):
             conflicts.append("nonzero_exit_reply")
         if case == "delayed_owned_reply":
-            if not (all(phases) and ordered(*(row[0] for row in phases)) and ordered(*(row[1] for row in phases))
-                    and phases[2][1] - phases[1][1] >= 8_200_000):
+            if not (all(phases) and ordered(*(row[0] for row in phases)) and ordered(*(row[1] for row in phases))):
                 missing.append("delay_and_emission")
+            else:
+                child_delay = phases[2][1] - phases[1][1]
+                # Both rates are Windows QPC; the timestamps have unrelated
+                # origins. The parent offsets start at the spawn request.
+                if not (clock(exit_at) and MIN_CHILD_DELAY_US <= child_delay
+                        <= min(exit_at, phases[2][0]) + DELAY_CLOCK_ROUNDING_US):
+                    missing.append("delay_within_process_lifetime")
             decoded, captured, valid = fields(observed_exit.get("reply"), 3)
             if not (captured is True and valid is True and ordered(exit_at, decoded) and before(decoded, cutoff)):
                 missing.append("production_reply_decode")

@@ -4,8 +4,8 @@
 use super::*;
 use crate::launcher_timing_evidence::{
     Case, Disposition, EXPECTED, MAX_RECORD_BYTES, MAX_RECORDS, NATIVE_STOP_EXIT_CODE, Phase,
-    ReplyAtDecision, compare, cutoff_stop_confirmed, phase_record, reply_at_decision,
-    sample_live_process, timeout_expected, write_record,
+    ReplyAtDecision, compare, cutoff_stop_confirmed, delay_fits_process_lifetime, phase_record,
+    reply_at_decision, sample_live_process, timeout_expected, write_record,
 };
 use serde_json::{Value, json};
 use std::{
@@ -345,24 +345,53 @@ fn evidence_expected(
             && after < deadline
             && trace.exit.is_none_or(|(terminal, _)| after <= terminal)
     });
-    let ready = observed.phases[0].is_some_and(|(at, _)| at < deadline);
+    let phase_count = match case {
+        Case::ShortTimeout => 0,
+        Case::NonzeroExit | Case::LookupStall => 1,
+        Case::DelayedOwnedReply => 4,
+    };
+    let lookup_matches = if case == Case::LookupStall {
+        observed.lookup.is_some_and(|at| at < deadline)
+    } else {
+        observed.lookup.is_none()
+    };
+    let phases_match = !observed.invalid_phases
+        && lookup_matches
+        && observed.phases[..phase_count]
+            .iter()
+            .all(|phase| phase.is_some_and(|(at, _)| at < deadline))
+        && observed.phases[phase_count..].iter().all(Option::is_none);
     let expected = match case {
-        Case::NonzeroExit if image_matches && ready && !observed.invalid_phases => trace
+        Case::NonzeroExit if image_matches && phases_match => trace
             .exit
             .filter(|(at, code)| *at < deadline && *code == Some(7))
             .map(|_| Outcome::Failed(BootstrapStage::SchedulerExit)),
-        Case::DelayedOwnedReply if image_matches && ready && !observed.invalid_phases => {
-            let measured_delay = observed.phases[1].zip(observed.phases[2]).is_some_and(
-                |((_, start), (at, end))| at < deadline && end.saturating_sub(start) >= 8_200_000,
-            );
-            let emitted = observed.phases[3].is_some_and(|(at, _)| at < deadline);
+        Case::DelayedOwnedReply if image_matches && phases_match => {
+            let measured_delay = if let (
+                Some(spawn),
+                Some((exit, _)),
+                Some((_, start)),
+                Some((finish_seen, finish)),
+            ) = (
+                trace.spawn_requested,
+                trace.exit,
+                observed.phases[1],
+                observed.phases[2],
+            ) {
+                // Both observations are causal upper bounds on the child delay,
+                // unlike the gap between delivery of its two phase packets.
+                after(spawn, exit.min(finish_seen))
+                    .is_some_and(|upper| delay_fits_process_lifetime(start, finish, upper))
+            } else {
+                false
+            };
             let exited = trace
                 .exit
                 .is_some_and(|(at, code)| at < deadline && code == Some(0));
             let decoded = trace.reply.is_some_and(|(at, _, ok)| {
                 ok && at < deadline && trace.exit.is_some_and(|(exit, _)| exit <= at)
             });
-            (measured_delay && emitted && exited && decoded).then_some(Outcome::Owned)
+            (measured_delay && exited && decoded).then_some(Outcome::Owned)
         }
         Case::LookupStall | Case::ShortTimeout => {
             let Some(timeout) = &trace.timeout else {
@@ -371,22 +400,14 @@ fn evidence_expected(
             // These fixed scripts have no stdout reply operation on any path.
             // A positively observed reply defeats that source-based proof.
             let reply = reply_at_decision(observed.reply_seen, timeout.classified, true);
-            let phase_matches = match (case, timeout.input) {
-                (Case::ShortTimeout, TimeoutInput::Disabled) => {
-                    observed.phases.iter().all(Option::is_none)
-                        && !observed.invalid_phases
-                        && observed.lookup.is_none()
-                }
-                (
-                    Case::LookupStall,
-                    TimeoutInput::Complete(Some(BootstrapStage::SchedulerLookupTimeout)),
-                ) => {
-                    !observed.invalid_phases
-                        && ready
-                        && observed.lookup.is_some_and(|at| at < deadline)
-                }
-                _ => false,
-            };
+            let classifier_matches = matches!(
+                (case, timeout.input),
+                (Case::ShortTimeout, TimeoutInput::Disabled)
+                    | (
+                        Case::LookupStall,
+                        TimeoutInput::Complete(Some(BootstrapStage::SchedulerLookupTimeout))
+                    )
+            );
             let dwell = if case == Case::ShortTimeout {
                 SHORT_FIXTURE_DWELL
             } else {
@@ -399,7 +420,8 @@ fn evidence_expected(
                         && timeout.threshold <= timeout.classified,
                     reply,
                     trace.proved_cutoff_stop(timeout.classified, dwell),
-                    (phase_matches && image_matches).then_some(timeout.input.stage()),
+                    (phases_match && classifier_matches && image_matches)
+                        .then_some(timeout.input.stage()),
                 )
                 .map(Outcome::Failed),
                 reply,

@@ -228,6 +228,60 @@ class CapturedLauncherTiming(unittest.TestCase):
         self.assertEqual(cleanup["termination"], "unavailable")
         self.assertLess(cleanup["stop_returned_us"], cleanup["reaped_us"])
 
+    def test_child_elapsed_time_must_fit_the_parent_spawn_to_terminal_interval(self):
+        rows = list(capture_rows())
+        event(rows, "delayed_owned_reply", "native_exit").update(
+            exit=[150, 0], reply=[210, True, True]
+        )
+        result = reconcile(capture(rows), IDENTITY)["cases"]["delayed_owned_reply"]
+        self.assertEqual(result["classification"], "unqualified")
+        self.assertEqual(result["actual"], "owned")
+
+    def test_child_elapsed_time_also_fits_the_parent_finish_observation(self):
+        rows = list(capture_rows())
+        event(rows, "delayed_owned_reply", "child_phases")["phases"][2][0] = 150
+        result = reconcile(capture(rows), IDENTITY)["cases"]["delayed_owned_reply"]
+        self.assertEqual(result["classification"], "unqualified")
+        self.assertEqual(result["actual"], "owned")
+
+    def test_parent_bound_allows_only_the_documented_clock_rounding(self):
+        rows = list(capture_rows())
+        case = "delayed_owned_reply"
+        phases = event(rows, case, "child_phases")["phases"]
+        child_delay = phases[2][1] - phases[1][1]
+        phases[2][0] = child_delay - 2
+        self.assertTrue(reconcile(capture(rows), IDENTITY)["all_cases_verified"])
+        phases[2][0] -= 1
+        result = reconcile(capture(rows), IDENTITY)["cases"][case]
+        self.assertIn("delay_within_process_lifetime", result["missing"])
+        self.assertEqual(result["actual"], "owned")
+
+    def test_non_lookup_phases_need_explicit_absent_early_lookup(self):
+        for case in ("nonzero_exit", "delayed_owned_reply"):
+            with self.subTest(case=case):
+                rows = list(capture_rows())
+                event(rows, case, "child_phases").pop("early_lookup_us")
+                result = reconcile(capture(rows), IDENTITY)["cases"][case]
+                self.assertEqual(result["classification"], "unqualified")
+                self.assertEqual(result["actual"], CASES[case][1])
+
+    def test_surplus_payload_key_cannot_supply_complete_evidence(self):
+        rows = list(capture_rows())
+        event(rows, "short_timeout", "native_exit")["unexpected"] = None
+        result = reconcile(capture(rows), IDENTITY)["cases"]["short_timeout"]
+        self.assertEqual(result["classification"], "unqualified")
+        self.assertEqual(result["actual"], {"failed": "scheduler_timeout"})
+
+    def test_raw_stop_acceptance_and_conflicting_reaped_status_have_unknown_cause(self):
+        rows = list(capture_rows())
+        event(rows, "short_timeout", "native_exit")["reap"] = [10_000_001, True, 29]
+        result = reconcile(capture(rows), IDENTITY)["cases"]["short_timeout"]
+        self.assertEqual(result["classification"], "unqualified")
+        self.assertEqual(result["actual"], {"failed": "scheduler_timeout"})
+        self.assertIs(result["cleanup"]["native_stop_accepted"], True)
+        self.assertEqual(result["cleanup"]["reaped_exit_code"], 29)
+        self.assertEqual(result["cleanup"]["termination"], "unavailable")
+
     def test_a_bad_record_preserves_other_facts_and_never_earns_capture_credit(self):
         rows = list(capture_rows())
         rows[2]["evidence"]["unexpected"] = "a" * 256

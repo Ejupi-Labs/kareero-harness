@@ -39,6 +39,16 @@ pub(super) fn write_record(writer: &mut impl Write, record: &impl Serialize) -> 
     writer.write_all(&bytes)
 }
 
+/// Windows Instant and Stopwatch use QPC but have independent origins. Allow
+/// two microseconds for truncation of the parent offset and child endpoints.
+pub(super) fn delay_fits_process_lifetime(start: u64, finish: u64, parent_upper: u64) -> bool {
+    const MIN_CHILD_DELAY_US: u64 = 8_200_000;
+    const CLOCK_ROUNDING_US: u64 = 2;
+    finish.checked_sub(start).is_some_and(|delay| {
+        delay >= MIN_CHILD_DELAY_US && delay <= parent_upper.saturating_add(CLOCK_ROUNDING_US)
+    })
+}
+
 pub(super) const NATIVE_STOP_EXIT_CODE: i32 = 1;
 
 /// The controlled fixture requires the raw stop acceptance, the requested
@@ -248,6 +258,17 @@ mod tests {
             };
             assert_eq!(compare(in_budget_exit, SchedulerTimeout), disposition);
         }
+    }
+
+    #[test]
+    fn child_delay_requires_a_causal_parent_bound_and_allows_only_clock_rounding() {
+        let start = 25;
+        let finish = 8_200_025;
+        assert!(delay_fits_process_lifetime(start, finish, 8_199_998));
+        assert!(!delay_fits_process_lifetime(start, finish, 8_199_997));
+        assert!(!delay_fits_process_lifetime(start, finish, 200));
+        assert!(!delay_fits_process_lifetime(start, finish - 1, 9_000_000));
+        assert!(!delay_fits_process_lifetime(finish, start, 9_000_000));
     }
 
     #[test]
