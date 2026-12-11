@@ -58,9 +58,12 @@ files, fixtures and witness methods.
 - [ ] T009 [US2] In one disposable control, deny Firefox delivery and observe readable preview
   with delivery disabled. In a separate case, establish all three grants, a ready owned receiver
   and a current supported preview with Send available before changing the document or tab.
-  Observe invalidation, the need for fresh Read and any popup closure or unreachable action.
-  Account for zero SUBMIT attempts in each covered interval. Retain keyboard, focus and status
-  evidence for both controls. Maps to FR-003, FR-004, FR-007 and SC-001, SC-003.
+  If the original Send remains enabled and reachable with all grants intact, activate it once
+  using trusted input. Observe an explicit stale-preview refusal and zero attempted SUBMITs
+  through settlement. If the UI invalidates first, record the last reachable stage and leave
+  dispatch-time refusal unobserved. Verify fresh Read is required and account for zero
+  attempted SUBMITs in each covered control interval. Retain actual keyboard, permission
+  focus and status evidence. Maps to FR-003, FR-004, FR-007 and SC-001, SC-003.
 
 ## Phase 4 — User Story 3 · Uncertain reply and check
 
@@ -83,9 +86,13 @@ files, fixtures and witness methods.
   and tree. Bind the same saved and linked goal ID and retain each scoped receipt’s witnessed
   facts and outcome. Maps to FR-001, FR-005, FR-009 and SC-005.
 - [ ] T012 Give both implementation leads, Architecture, Product Design and independent QA the
-  exact candidate, sanitized evidence and per-criterion outcomes. Resolve material findings and
-  recheck affected identities and observations before advancing. Maps to FR-001, FR-007–FR-009
-  and SC-001–SC-005.
+  exact candidate, sanitized evidence and per-criterion outcomes. Reconcile
+  [WitnessStage.observations](data-model.md#witness-stage) with the scoped receipts and each
+  acceptance criterion. Check the reason and evidence for each inapplicable field. Keep a
+  missing applicable observation explicit and its affected claim incomplete. Require covered
+  evidence for any zero and distinguish the reachable refusal from the UI cutoff. Resolve
+  material findings and recheck affected identities and observations before advancing.
+  Maps to FR-001, FR-007–FR-009 and SC-001–SC-005.
 
 ## Dependencies & Execution Order
 

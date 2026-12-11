@@ -53,8 +53,10 @@ and archive identities are in the [plan](plan.md#technical-context).
    Activate **Allow local delivery** and record the native Firefox permission outcome for native
    messaging, browsing activity and website content. If the prompt dismisses the popup or
    invalidates the capture, reopen, verify the grant and read again. Record zero trusted Send
-   activations and separately account for native attempts with the observer. If the popup
-   remains open, record whether focus moves to the visible Send or Read.
+   activations and separately account for native attempts with the observer. Expect focus to
+   move to visible Send, or to Read if Send is hidden, when the popup remains open and **Allow
+   local delivery** still owns focus when consent settles and the button becomes hidden.
+   Otherwise record the actual focus or closure. [Permission button behavior](https://github.com/Ejupi-Labs/kareero-browser-extension/blob/e778cfeacf513788a2226c3affb77c18e9811363/src/firefox-transfer-permission.mjs#L48-L61)
 3. Keep the reviewed tab and popup current and use **Send to Kareero** exactly once. Observe the
    browser launching the exact managed native host and the matching committed receipt. Bind
    the Firefox attempt and launch to the operation, committed exchange, receipt, canonical
@@ -97,16 +99,24 @@ and archive identities are in the [plan](plan.md#technical-context).
 
 1. In a separate disposable permission-denial case, decline **Allow local delivery** on the
    supported page. Verify that Read and its preview remain available and delivery is disabled.
-   Record the denial, observable focus and status, and attempt coverage for zero SUBMIT.
+   If Firefox closes the popup, reopen it to check disabled delivery and use a fresh Read to
+   verify preview availability. Record the denial, observable focus and status, and attempt
+   coverage for zero SUBMIT.
 2. In a distinct disposable stale-capture case, positively verify the grants for native
    messaging, browsing activity and website content, and the readiness of the owned receiver.
    Use **Read this listing** on the supported document and record a current preview with
    **Send to Kareero** available. Then change or navigate the document or tab with ordinary
-   Firefox controls. Record whether the old capture becomes ineligible in the popup or Firefox
-   closes it. If the popup closes, record the closure, what reopening actually shows and that
-   the prior capture no longer offers Send. Mark any unreachable in-popup rejection unmeasured.
-   Verify that an eligible document needs a fresh Read before Send is available again. Retain
-   the last observed stage and covered interval for zero SUBMIT from the prior capture.
+   Firefox controls. Confirm that the grants remain intact and record the actual change. An
+   in-place change must alter a reviewed field in the canonical preview.
+   If the original capture still has an enabled, reachable Send, activate that control once
+   using trusted input before any fresh Read. Witness the explicit stale-preview refusal and
+   account for zero attempted SUBMITs from that activation through settlement. Retain the
+   refusal message and count evidence. If the old capture or Send becomes unavailable first,
+   record the last reachable UI stage, including what reopening shows if Firefox closes the
+   popup. Leave dispatch-time refusal unobserved in that branch and account for zero attempts
+   only within the covered interval. If either the grant or the observer coverage is uncertain,
+   keep the affected claim incomplete. Verify a fresh Read is required before an eligible
+   document can offer Send again. End the control after that check. [Broker revalidation](https://github.com/Ejupi-Labs/kareero-browser-extension/blob/e778cfeacf513788a2226c3affb77c18e9811363/src/listing-delivery-background.mjs#L260-L285)
 3. In a fresh recovery scope, capture one trusted Send. A lost-reply witness requires an
    independently observed native commit and the same operation still visibly unconfirmed before
    Check. After closing and reopening the popup within the same Firefox session, use
@@ -134,7 +144,10 @@ returning-applicant receipts and separate scoped evidence as described in the
 for the receipt checker. Set matrix `assembly.revision`, `assembly.tree` and the `--checkout`
 argument to the exact clean Harness runtime source in the plan. Match the title-only saved goal
 ID to the linked goal. If blank aim or the pre-transfer normal quit was unwitnessed, retain
-`save-goal` as incomplete and scope each remaining receipt to its own evidence. Review each
-criterion in [the spec](spec.md#success-criteria), including
-any incomplete stage. Give reviewers the revision-bound result and sanitized evidence. Keep raw
-profile data, captures and identifiers inside the authorized scope.
+`save-goal` as incomplete and scope each remaining receipt to its own evidence. Check the
+[observation dispositions](data-model.md#witness-stage) in the supplemental witness alongside
+the four receipt outcomes. Verify the reason and evidence for each inapplicable field. Keep
+each missing applicable observation explicit and leave its affected claim incomplete. Review
+each criterion in [the spec](spec.md#success-criteria). Give reviewers the revision-bound
+result and sanitized evidence. Keep raw profile data, captures and identifiers inside the
+authorized scope.

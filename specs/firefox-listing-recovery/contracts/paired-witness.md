@@ -56,6 +56,12 @@ ordinary-user observation is unavailable, mark the affected discovery, count or 
 incomplete and state the last observed stage. Use the same rule for pre-pipe failures when
 claiming a zero native dispatch. Preserve independently supported UI and custody results.
 
+For the granted stale-capture control, bind one trusted original Send to the explicit
+stale-preview refusal when the control stays reachable with all grants intact. The refusal
+may carry the prior operation identity. Use the covered native interval for the zero SUBMIT
+claim. If invalidation or popup closure prevents activation, record the actual UI boundary
+and leave dispatch-time refusal unobserved.
+
 ## Desktop evidence and receipt reuse
 
 Use `save-goal`, `browser-send`, `defer-cold` and `link-cold` from the existing
@@ -74,8 +80,13 @@ in the [plan](../plan.md#technical-context). Pass that checkout to `check.py --c
 Each receipt requires its witnessed facts. An unobserved blank aim or pre-transfer normal
 quit leaves `save-goal` incomplete. The checker validates receipt structure, hashes and
 continuity. Keep launch and attempt coverage, keyboard and status observations, goal isolation,
-manual identity and cleanup in the supplemental [witness records](../data-model.md). Review
-each scoped receipt separately from the result for the full assembly matrix.
+manual identity and cleanup in the supplemental [witness records](../data-model.md).
+Check each scoped receipt alongside the supplemental observation dispositions. Review the
+evidence for each inapplicable field and identify each applicable fact that remains
+unobserved. Keep the existing receipt status and fact schema. An inapplicable supplemental
+field supplies no measured value for a required receipt fact. A missing required fact leaves
+the affected receipt incomplete. Review each supported receipt separately from the result for
+the full assembly matrix.
 
 The saved-search summary carries `browser:<receipt>:<operation>:<digest>` and a separate
 `manual:<listing-id>` in the chosen goal. Compare the original URL in retained evidence. The

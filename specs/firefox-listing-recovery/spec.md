@@ -50,12 +50,15 @@ and attempted message counts.
 
 1. In a separate permission control, declining the Firefox request keeps Read and the preview
    available and keeps delivery disabled. Pairing, opening, reading and granting alone produce
-   zero submissions. After granting, observe focus on a visible Send or Read if the popup stays
-   open. If it closes or the capture becomes stale, reopen, confirm the grant and read again.
+   zero submissions. After granting, expect focus to move to a visible Send or Read when the
+   popup stays open and the permission button still owns focus as it becomes hidden. Otherwise
+   record the actual focus or closure. Reopen, confirm the grant and read again if needed.
 2. In the granted case, first observe a ready owned receiver and a supported current preview
-   with Send available. Then change the document or tab. Observe that the previous capture
-   cannot dispatch and an eligible document needs a fresh Read. If Firefox closes the popup,
-   record the closure, what reopening shows and the last reachable stage.
+   with Send available. Then change the document or tab. With all grants intact, if the
+   original Send remains enabled and reachable, activate it once using trusted input. Observe
+   an explicit stale-preview refusal and zero attempted SUBMITs. If the UI first clears the
+   capture, disables Send or closes the popup, record the last reachable stage and leave
+   dispatch-time refusal unobserved. Verify that an eligible document needs a fresh Read.
 3. Keyboard navigation reaches the live controls. Search, inspection and Back preserve meaningful
    focus. Read, delivery, deferral, goal choice and link outcomes remain distinguishable in the
    actual interfaces. After Send or Check settles, record where focus lands and whether the
@@ -117,9 +120,10 @@ before Check. Reconcile one original attempt through the actual toolbar with no 
 - **FR-004** Require separate trusted actions for Read, native local-delivery consent, Send and
   Link. Observe all six preview fields and all three delivery grants or the denial. Account
   for zero attempted SUBMITs from pairing, opening or reading the popup, granting, denial and
-  stale-capture controls. Observe native attempt counts separately from trusted gestures,
-  receiver launches, admitted exchanges and durable listings. Mark any count lacking coverage
-  incomplete.
+  stale-capture controls. In the granted stale case, distinguish an explicit refusal after one
+  reachable original Send from invalidation before activation. Observe native attempt counts
+  separately from trusted gestures, launches, admitted exchanges and durable listings. Mark
+  applicable claims with missing coverage incomplete.
 - **FR-005** Observe one real Send and correlate the original operation, committed exchange,
   receipt, canonical payload digest, source, URL and time. Witness the title-only save with a
   blank aim and a normal desktop quit before transfer. Preserve the same pending item across
@@ -157,14 +161,18 @@ before Check. Reconcile one original attempt through the actual toolbar with no 
   cold readback. The manual look-alike has its own identity and entry time.
 - **Recovery observation** describes the state before Check, the subsequent status exchange and
   the original delivery, independent of the positive journey.
-- **Witness stage** records a method, evidence scope and observed or incomplete outcome.
+- **Witness stage** records a method, evidence scope, overall result and a disposition for
+  each observation, including the reason and evidence for any inapplicable field.
 
 ## Success Criteria
 
 - **SC-001** A conflict-free, pinned installed pair acknowledges one real toolbar send and stores
   exactly one original unassigned observation. Witness the Firefox launch of the intended
   receiver and exactly one attributable SUBMIT attempt. Independent denial and granted stale
-  controls yield zero attempted SUBMITs in their covered intervals.
+  controls yield zero attempted SUBMITs in their covered intervals. For the granted stale
+  capture, witness explicit refusal after one trusted activation if the original Send remains
+  reachable and the grant is intact. If the UI blocks activation first, record that boundary
+  and leave dispatch-time refusal unobserved.
 - **SC-002** The original receipt, item and goal assignment survive two normal desktop restarts in
   the same app data. The chosen goal returns distinct Browser and manual records and the control
   goal excludes both. Record the saved goal with blank aim and a separate normal pre-transfer
@@ -181,6 +189,7 @@ before Check. Reconcile one original attempt through the actual toolbar with no 
   attribution and determine which stages passed, failed or stayed incomplete. The shareable
   summary contains only the approved evidence scope, hashes and counts. Check the scoped
   release receipts against the exact clean runtime source and retain only supported step results.
+  Review evidence-backed inapplicability separately from applicable observations that are missing.
 
 ## Assumptions
 

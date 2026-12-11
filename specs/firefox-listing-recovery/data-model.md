@@ -34,3 +34,20 @@ schema. The [witness boundary](contracts/paired-witness.md) describes how to obs
 | --- | --- |
 | `WitnessStage.result` | One of `pass`, `failed`, or `incomplete`, with the last observed stage and remaining prerequisite when incomplete. |
 | `WitnessStage.evidence` | Measured method, applicable run identity, evidence reference, sanitized outcome, evidence limits and cleanup disposition. For refusal record the grant state, capture readiness and last reachable boundary, including any popup closure. For settled Send and Check record actual focus and remaining status or recovery reachability. Attribute any diagnostic separately and retain private values within the authorized test scope. |
+| `WitnessStage.observations` | Named observations within the stage, each with a disposition from the table below. Preserve the stage and journey results separately. |
+
+| Disposition | What the record carries |
+| --- | --- |
+| `observed` | The measured value or outcome and the evidence reference for its scope. Use a numeric zero only with evidence covering the relevant interval. |
+| `inapplicable` | The reason the observation does not apply and the evidence reference that establishes it. Omit the value. |
+| `unobserved` | The reason evidence is missing, the last measured stage and the remaining prerequisite. Omit the value and leave the affected claim incomplete. |
+
+For example, covered permission denial with zero receiver launches has an `observed` launch
+count of zero and an `inapplicable` actual receiver identity. Cite the same no-launch evidence
+for both. If launch coverage is missing, both the count and actual identity are `unobserved`.
+SUBMIT attempt counts require their own coverage.
+
+If Firefox closes the popup before the old Send can be reached, record the closure as
+`observed` and the activation of that Send as `inapplicable` with the closure evidence.
+Dispatch-time refusal is `unobserved`. The stage can report the actual UI invalidation and
+its covered attempt count without awarding credit for a dispatch-time refusal.
