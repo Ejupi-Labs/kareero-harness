@@ -53,6 +53,19 @@ function sameRetainedPanta(view: unknown, row: PantaPacketRow) {
     && samePublication(view.eligibility.observationRevision, row.observation);
 }
 
+function pantaEntry(view: unknown, selected: PacketContext, identity: PublicationIdentity): PantaPacketRow | undefined {
+  if (!selected.pantaContextId || !object(view) || !object(view.eligibility)) return;
+  const observation = view.eligibility.observationRevision;
+  if (!object(observation) || !sameIdentity(observation.identity, identity) || !isGoalId(observation.verificationId) ||
+      !digest(observation.responseSha256) || !digest(observation.contentSha256) || !digest(observation.textSha256)) return;
+  return {
+    sourceKind: 'panta_local', goalId: selected.selection.goalId, contextId: selected.pantaContextId,
+    assessmentId: selected.assessmentId, selection: selected.selection,
+    observation: { identity, verificationId: observation.verificationId, responseSha256: observation.responseSha256,
+      contentSha256: observation.contentSha256, textSha256: observation.textSha256 },
+  };
+}
+
 export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
   const doc = host.ownerDocument;
   const call = options.call ?? invoke;
@@ -61,7 +74,9 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
     control.type = 'button';
     control.className = 'button button-secondary';
     control.textContent = label;
-    control.addEventListener('click', click);
+    control.addEventListener('click', () => {
+      if (!disposed && control.getAttribute('aria-disabled') !== 'true') click();
+    });
     return control;
   };
   const section = doc.createElement('section');
@@ -85,8 +100,10 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
   function draw(message: string) {
     status.textContent = message;
     more.hidden = cursor === null;
-    refresh.disabled = more.disabled = busy;
-    for (const control of list.querySelectorAll('button')) control.disabled = busy;
+    for (const control of [refresh, more, ...list.querySelectorAll('button')]) {
+      if (busy) control.setAttribute('aria-disabled', 'true');
+      else control.removeAttribute('aria-disabled');
+    }
     options.announce(message);
   }
   function read() {
@@ -233,24 +250,28 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
   async function adopt(item: Candidate, control: HTMLButtonElement) {
     if (busy) return;
     const retained = options.target && 'contextId' in options.target ? options.target : undefined;
+    const panta = item.sourceKind === 'panta_local';
     const initialFocus = doc.activeElement;
     const laterTextInteraction = textInteraction.checkpoint();
     busy = true;
     draw('Checking the selected assessment…');
     let selected: PacketContext | null = null;
+    let activePanta: PantaPacketRow | undefined;
     try {
       const { campaignId, contextId, assessmentId, candidateDigest } = item;
       const reply = await call('manage_goal_packet_candidate', {
         input: campaignId ? { version: 1, action: 'adopt', goalId: options.goalId, campaignId, assessmentId, candidateDigest }
           : { version:1, action:'adopt_panta', goalId:options.goalId, contextId, assessmentId, candidateDigest },
       });
-      if (!options.target || !('contextId' in options.target) || sameRetainedPanta(reply, options.target)) {
-        selected = context(reply, options.goalId, item);
+      selected = context(reply, options.goalId, item);
+      if (panta && selected) {
+        activePanta = retained ?? pantaEntry(reply, selected, item.officialIdentity);
+        if (!activePanta || !sameRetainedPanta(reply, activePanta)) selected = null;
       }
     } catch { /* No correlated selection was received. */ }
     if (disposed) return;
     busy = false;
-    const ownsView = !retained || (doc.hasFocus() && doc.activeElement === initialFocus && !laterTextInteraction());
+    const ownsView = !panta || (doc.hasFocus() && doc.activeElement === initialFocus && !laterTextInteraction());
     if (!selected) {
       if (options.target && ownsView) list.replaceChildren();
       draw('Could not confirm this assessment. Check its current eligibility before choosing again.');
@@ -258,13 +279,14 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
       return;
     }
     if (!ownsView) {
-      draw('Current saved Panta vacancy. Choose Review documents for this vacancy to continue.');
+      draw('Current saved Panta vacancy. Choose it again to review its documents.');
       return;
     }
+    const currentPanta = activePanta;
     packet = createNativeCampaignPacket({
       context: selected, announce: options.announce, onReviewEmail: options.onReviewEmail, call,
-      publication: retained?.observation,
-      checkPrepareMaterial: retained ? async () => (await lookupPanta(retained)).candidateDigest === item.candidateDigest : undefined,
+      publication: currentPanta?.observation,
+      checkPrepareMaterial: currentPanta ? async () => (await lookupPanta(currentPanta)).candidateDigest === item.candidateDigest : undefined,
       onReviewDelivery: selected.campaignId && options.mountDelivery ? receipt => {
         if (disposed || !packet || delivery) return;
         packet.unmount();

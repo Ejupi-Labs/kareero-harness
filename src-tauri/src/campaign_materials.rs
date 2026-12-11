@@ -397,15 +397,6 @@ fn materialize_from_source(
     })
 }
 
-fn materialize(root: &Path, request: &Request) -> Result<Draft, Error> {
-    with_scope(
-        root,
-        request.scope()?,
-        request.assessment_id,
-        |eligibility, observation| materialize_current(root, request, eligibility, observation),
-    )
-}
-
 fn with_fresh_material<T>(
     root: &Path,
     request: &Request,
@@ -461,6 +452,23 @@ fn with_fresh_material<T>(
 fn require_current_authorization(expires_at: Option<i64>) -> Result<(), Error> {
     if expires_at.is_some_and(|expires_at| crate::campaign::now() >= expires_at) {
         return Err(Error::StaleRevision);
+    }
+    Ok(())
+}
+
+fn guard_material_commit(
+    db: &rusqlite::Connection,
+    expires_at: Option<i64>,
+    clock: impl FnOnce() -> i64,
+) -> Result<(), Error> {
+    if let Some(expires_at) = expires_at {
+        draft_order::commit_with_live_authority(db, expires_at, clock).map_err(|error| {
+            if error == Error::StaleEvidence {
+                Error::StaleRevision
+            } else {
+                error
+            }
+        })?;
     }
     Ok(())
 }
@@ -763,6 +771,15 @@ impl Reviews {
         Ok(())
     }
     pub(crate) fn review(&self, root: &Path, request: Request) -> Result<Review, Error> {
+        self.review_at_commit(root, request, crate::campaign::now)
+    }
+
+    fn review_at_commit(
+        &self,
+        root: &Path,
+        request: Request,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Review, Error> {
         if let Some(id) = request.operation_id {
             let goal = Uuid::parse_str(&request.selection.goal_id)
                 .map_err(|_| Error::ReviewUnavailable)?;
@@ -847,6 +864,7 @@ impl Reviews {
             };
             career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
                 .map_err(|_| Error::StoreUnavailable)?;
+            guard_material_commit(&tx, expires_at, clock)?;
             tx.commit().map_err(|_| Error::StoreUnavailable)?;
             bound.recheck().map_err(|_| Error::StoreUnavailable)?;
             drop(bound);
@@ -874,18 +892,21 @@ impl Reviews {
         if matches!(current.state, State::Saved | State::SavePending) {
             return Ok(current);
         }
-        if materialize(root, &current.draft.request)? != current.draft {
-            return Err(Error::ReviewUnavailable);
-        }
-        let latest = lookup(root, operation)?.ok_or(Error::ReviewUnavailable)?;
-        if latest.draft != current.draft {
-            return Err(Error::ReviewUnavailable);
-        }
-        let review = project(root, operation.clone(), latest)?;
-        if matches!(review.state, State::Reviewed) {
-            self.remember(root, operation)?;
-        }
-        Ok(review)
+        with_fresh_material(root, &current.draft.request, false, |fresh, expires_at| {
+            if fresh != current.draft {
+                return Err(Error::ReviewUnavailable);
+            }
+            let latest = lookup(root, operation)?.ok_or(Error::ReviewUnavailable)?;
+            if latest.draft != current.draft {
+                return Err(Error::ReviewUnavailable);
+            }
+            let review = project(root, operation.clone(), latest)?;
+            if matches!(review.state, State::Reviewed) {
+                require_current_authorization(expires_at)?;
+                self.remember(root, operation)?;
+            }
+            Ok(review)
+        })
     }
     /// Goal-scoped discovery only; this never grants a save or changes custody.
     pub(crate) fn list_goal(
@@ -969,6 +990,15 @@ impl Reviews {
         saved_document(root, operation, &stored)
     }
     pub(crate) fn save(&self, root: &Path, operation: &Operation) -> Result<StoredDocument, Error> {
+        self.save_at_commit(root, operation, crate::campaign::now)
+    }
+
+    fn save_at_commit(
+        &self,
+        root: &Path,
+        operation: &Operation,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<StoredDocument, Error> {
         let stored = lookup(root, operation)?.ok_or(Error::ReviewUnavailable)?;
         if let Some(saved) = saved_document(root, operation, &stored)? {
             return Ok(saved);
@@ -1004,6 +1034,7 @@ impl Reviews {
             }
             career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
                 .map_err(|_| Error::StoreUnavailable)?;
+            guard_material_commit(&tx, expires_at, clock)?;
             tx.commit().map_err(|_| Error::StoreUnavailable)?;
             career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
                 .map_err(|_| Error::StoreUnavailable)?;

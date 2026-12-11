@@ -281,9 +281,8 @@ describe('goal agent session through the normal desktop shell', () => {
       expect(input).toEqual({ version: 1, action: campaign ? 'adopt' : 'adopt_panta', goalId,
         ...(campaign ? { campaignId: requestId } : { contextId: localContextId }),
         assessmentId: candidate.assessmentId, candidateDigest: candidate.candidateDigest });
-      return { version: 1, status: 'adopted', goalId, ...candidateScope, assessmentId: packet.assessmentId,
-        candidateDigest: candidate.candidateDigest, vacancyId: selection.vacancyId, selection,
-        eligibility: { vacancySourceIdentity: officialIdentity } };
+      return { version: 1, status: 'adopted', goalId, ...candidate, vacancyId: selection.vacancyId, selection,
+        eligibility: receipt.binding.eligibility };
     });
     let state = empty();
     const native = vi.fn<Call>(async (name, args) => {
@@ -311,7 +310,9 @@ describe('goal agent session through the normal desktop shell', () => {
     const view = setup(native, undefined, { careerDocumentsInvoke: documents, companionInvoke });
     await view.open();
     view.button('Review campaign documents').click(); await flush();
-    view.button('Bread production · Example bakery · Publication greenhouse / example-bakery / 42').click(); await flush();
+    const choice = view.button('Bread production · Example bakery · Publication greenhouse / example-bakery / 42');
+    choice.focus();
+    choice.click(); await flush();
     view.root.querySelector<HTMLButtonElement>('[data-packet-focus^="open-"]')!.click(); await flush();
     if (campaign) {
       view.button('Review application channels').click(); await flush();

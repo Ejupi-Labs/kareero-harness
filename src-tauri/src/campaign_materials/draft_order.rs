@@ -932,7 +932,7 @@ fn require_current_authority(expires_at: i64, at: i64) -> Result<(), Error> {
     Ok(())
 }
 
-fn commit_with_live_authority(
+pub(super) fn commit_with_live_authority(
     db: &Connection,
     expires_at: i64,
     clock: impl FnOnce() -> i64,

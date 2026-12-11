@@ -1248,6 +1248,12 @@ fn fresh_nondraft_panta_review_and_file_claim_hold_after_publication_changes() {
             .map(|name| fs::read(root.join(name)).unwrap())
         };
         let before = bytes();
+        let fresh_presenter = Reviews::default();
+        assert!(matches!(
+            fresh_presenter.present(root, &pending.operation),
+            Err(Error::StaleRevision)
+        ));
+        assert!(fresh_presenter.presented.lock().unwrap().is_empty());
         assert!(matches!(
             reviews.review(root, fresh),
             Err(Error::StaleRevision)
@@ -1262,11 +1268,91 @@ fn fresh_nondraft_panta_review_and_file_claim_hold_after_publication_changes() {
                 .is_none()
         );
         assert!(reviews.check(root, &pending.operation).unwrap().is_none());
+        let historical = fresh_presenter.present(root, &original.operation).unwrap();
+        assert!(matches!(historical.state, super::super::State::Saved));
+        assert_eq!(
+            encode(&historical.document.unwrap()).unwrap(),
+            encode(&original_file).unwrap()
+        );
         assert_eq!(
             encode(&reviews.save(root, &original.operation).unwrap()).unwrap(),
             encode(&original_file).unwrap()
         );
         assert_eq!(before, bytes());
+    });
+}
+
+#[test]
+fn panta_material_review_and_legacy_claim_commit_require_live_authority() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::retained_panta(root, goal_id).await;
+        let reviews = Reviews::default();
+        let original = reviewed_synthetic_cv(root, &adoption, &reviews);
+        let previous_file = reviews.save(root, &original.operation).unwrap();
+        let expires_at =
+            campaign::with_draft_evidence(root, adoption.scope, adoption.assessment, |evidence| {
+                Ok(evidence.expires_at)
+            })
+            .unwrap();
+        let mut next = original.draft.request.clone();
+        let next_id = Uuid::new_v4();
+        next.operation_id = Some(next_id);
+        let materials = root.join(super::super::FILE);
+        let read_lock = || {
+            let db = Connection::open(&materials).unwrap();
+            db.execute_batch("BEGIN; SELECT COUNT(*) FROM material_reviews;")
+                .unwrap();
+            db
+        };
+
+        let reader = read_lock();
+        assert!(matches!(
+            reviews.review_at_commit(root, next.clone(), || expires_at - 1),
+            Err(Error::StoreUnavailable)
+        ));
+        reader.execute_batch("ROLLBACK").unwrap();
+        assert!(matches!(
+            reviews.review_at_commit(root, next.clone(), || expires_at),
+            Err(Error::StaleRevision)
+        ));
+        assert!(
+            super::super::recorded_review(root, goal_id, next_id)
+                .unwrap()
+                .is_none()
+        );
+
+        let next = reviews
+            .review_at_commit(root, next, || expires_at - 1)
+            .unwrap();
+        let reader = read_lock();
+        assert!(matches!(
+            reviews.save_at_commit(root, &next.operation, || expires_at - 1),
+            Err(Error::StoreUnavailable)
+        ));
+        reader.execute_batch("ROLLBACK").unwrap();
+        assert!(matches!(
+            reviews.save_at_commit(root, &next.operation, || expires_at),
+            Err(Error::StaleRevision)
+        ));
+        let stored = super::super::lookup(root, &next.operation)
+            .unwrap()
+            .unwrap();
+        assert!(!stored.save_attempted);
+        assert!(reviews.check(root, &next.operation).unwrap().is_none());
+        assert!(matches!(
+            reviews.present(root, &next.operation).unwrap().state,
+            super::super::State::Reviewed
+        ));
+        assert_eq!(
+            encode(&reviews.check(root, &original.operation).unwrap().unwrap()).unwrap(),
+            encode(&previous_file).unwrap()
+        );
+        reviews
+            .save_at_commit(root, &next.operation, || expires_at - 1)
+            .unwrap();
     });
 }
 

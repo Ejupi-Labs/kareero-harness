@@ -360,6 +360,109 @@ it.each(['exact retained revision', 'stale selection lookup', 'stale selection r
     app.dispose();
 });
 
+it.each(['ordinary success', 'later focus', 'later selection', 'refusal after later focus',
+  'refusal after later selection', 'Prepare after supersession', 'Open after supersession'] as const)(
+  'keeps the Agent Panta choice scoped through %s', async decision => {
+    const goalId = goal.id, contextId = id(20), assessmentId = id(21);
+    const selection = { goalId, vacancyId: '4'.repeat(64), revision: 'b'.repeat(64), postingIndex: 2 };
+    const scope = { pantaContextId: contextId, assessmentId, selection };
+    const retained = draftFixture(scope, publication);
+    const observation = retained.binding.scope.publication;
+    const candidate = { sourceKind: 'panta_local', contextId, assessmentId, title: 'Inspector',
+      organization: 'Panta Works', officialIdentity: observation.identity, candidateDigest: 'a'.repeat(64) };
+    const binding = { version: 1, goalId, ...candidate, vacancyId: selection.vacancyId, selection,
+      eligibility: { goalId, assessmentId, vacancySourceIdentity: observation.identity, observationRevision: observation } };
+    const picks: string[] = [], draftReads: Array<string | undefined> = [];
+    let superseded = false;
+    const laterFocus = decision.endsWith('later focus');
+    const laterSelection = decision.endsWith('later selection');
+    const refusal = decision.startsWith('refusal');
+    let settleAdoption: () => void = () => { throw new Error('Panta adoption was not started'); };
+    const call: Invoke = async (command, args) => {
+      if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (command === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (command === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
+      if (command === 'list_profile_facts') return { facts: retained.review.draft.facts };
+      if (command === 'read_campaign_cv_draft') {
+        const input = args?.input as { context: typeof scope; draftId?: string };
+        expect(input.context).toEqual(scope);
+        draftReads.push(input.draftId);
+        return retained;
+      }
+      expect(command).toBe('manage_goal_packet_candidate');
+      const input = args?.input as { action: string };
+      picks.push(input.action);
+      if (input.action === 'list') return { version: 1, status: 'candidates', goalId, candidates: [candidate], nextBefore: null };
+      if (input.action === 'get_panta') {
+        expect(input).toEqual({ version: 1, action: 'get_panta', goalId, contextId, assessmentId });
+        if (superseded) throw new Error('The publication changed');
+        return { ...binding, status: 'candidate' };
+      }
+      expect(input).toEqual({ version: 1, action: 'adopt_panta', goalId, contextId, assessmentId,
+        candidateDigest: candidate.candidateDigest });
+      await new Promise<void>(resolve => { settleAdoption = resolve; });
+      if (refusal) throw new Error('No current proof');
+      return { ...binding, status: 'adopted' };
+    };
+    const el = host();
+    const picker = mountCampaignPacketPicker(el, { goalId, onBack: vi.fn(), announce: vi.fn(), call });
+    await wait();
+    const choose = button(el, 'Inspector · Panta Works · Publication greenhouse / sample / 42');
+    const back = button(el, 'Back to agent session');
+    choose.focus();
+    choose.click();
+    expect(choose.disabled).toBe(false);
+    expect(choose.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(choose);
+    choose.click();
+    button(el, 'Refresh assessments').click();
+    expect(picks).toEqual(['list', 'adopt_panta']);
+    if (laterFocus) back.focus();
+    if (laterSelection) {
+      const range = document.createRange();
+      range.selectNodeContents(choose.firstChild!);
+      const selectedText = document.getSelection()!;
+      selectedText.removeAllRanges();
+      selectedText.addRange(range);
+      expect(selectedText.toString()).toBe(choose.textContent);
+    }
+    settleAdoption();
+    await wait();
+    if (laterFocus || laterSelection) {
+      expect(el.querySelector('[data-packet-focus="heading"]')).toBeNull();
+      expect(choose.getAttribute('aria-disabled')).toBeNull();
+      expect(document.activeElement).toBe(laterSelection ? choose : back);
+      if (laterSelection) {
+        expect(document.getSelection()!.toString()).toBe(choose.textContent);
+        document.getSelection()!.removeAllRanges();
+      }
+      if (refusal) expect(el.textContent).toContain('Could not confirm this assessment');
+    } else {
+      expect(document.activeElement?.textContent).toBe('Prepare documents');
+      if (decision === 'Prepare after supersession') superseded = true;
+      const prepare = button(el, 'Prepare a document from confirmed facts');
+      prepare.focus();
+      prepare.click();
+      await wait();
+      if (decision === 'Prepare after supersession') {
+        expect(el.textContent).toContain('This saved Panta vacancy has changed or cannot be checked');
+        expect(draftReads).toEqual([]);
+      } else {
+        if (decision === 'Open after supersession') superseded = true;
+        const open = button(el, 'Open saved CV draft');
+        open.focus();
+        open.click();
+        await wait();
+        expect(draftReads).toEqual([undefined, retained.binding.draftId]);
+        expect(Boolean(el.querySelector('[data-cv-focus="heading"]'))).toBe(!superseded);
+        if (superseded) expect(document.activeElement?.textContent).toBe('Open saved CV draft');
+      }
+      expect(picks).toEqual(['list', 'adopt_panta', 'get_panta',
+        ...(decision === 'Prepare after supersession' ? [] : ['get_panta'])]);
+    }
+    picker.dispose();
+  });
+
 it('requires a separate adoption approval and recovers its lost reply with a passive lookup', async () => {
   let adopted = false;
   const actions: string[] = [];
