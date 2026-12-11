@@ -1,8 +1,108 @@
 [CmdletBinding()]
-param()
+param([hashtable]$OrdinaryLaunch)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+function Expand-WindowsPackageArtifact([string]$File, [string]$Package, [switch]$TypedRefusal, [IO.Stream]$Verified, $Files) {
+    $outer = if ($Verified) { [IO.Compression.ZipArchive]::new($Verified, 'Read', $true) }
+             else { [IO.Compression.ZipFile]::OpenRead($File) }
+    try {
+        $archive = @($outer.Entries | Where-Object FullName -cmatch '^Kareero-[0-9]+\.[0-9]+\.[0-9]+-windows-arm64-[a-f0-9]{12}\.zip\z')
+        if ($archive.Count -ne 1) {
+            if ($TypedRefusal) { throw [IO.InvalidDataException]::new('Expected one standard Windows ZIP.') }
+            throw 'Expected one standard Windows ZIP.'
+        }
+        $names = @($archive[0].FullName, 'archive.sha256', 'release.json', 'package-receipt.json')
+        if ($outer.Entries.Count -ne $names.Count -or (Compare-Object $names @($outer.Entries.FullName) -CaseSensitive) -or
+            @($outer.Entries | Where-Object { $_.Length -lt 1 -or $_.Length -gt 450MB }).Count) {
+            if ($TypedRefusal) { throw [IO.InvalidDataException]::new('Unexpected outer artifact contents.') }
+            throw 'Unexpected outer artifact contents.'
+        }
+        if ($Verified) { & $Files.expand $outer $Package $Files }
+    } finally { $outer.Dispose() }
+    if (!$Verified) { [IO.Compression.ZipFile]::ExtractToDirectory($File, $Package) }
+    Join-Path $Package $names[0]
+}
+
+if ($OrdinaryLaunch) {
+    # The caller supplies the approved fixed pins, monotonic deadline and a receiver-only transport.
+    $pins = $OrdinaryLaunch.pins
+    $query = $OrdinaryLaunch.query
+    $decision = $OrdinaryLaunch.decision
+    $checkpoint = $OrdinaryLaunch.checkpoint
+    $files = $OrdinaryLaunch['files']
+    $endpoint = 'repos/Ejupi-Labs/kareero-harness/actions'
+    $result = @{}
+    $outerBytes = $innerBytes = $null
+    try {
+        $run = "$endpoint/runs/$($pins.runId)"
+        $artifact = "$endpoint/artifacts/$($pins.artifactId)"
+        $result.metadata = & $query $run
+        & $checkpoint $result
+        if (& $decision $result $pins run) { return }
+        $result.jobs = & $query "$run/attempts/$($pins.attempt)/jobs?per_page=100"
+        & $checkpoint $result
+        if (& $decision $result $pins job) { return }
+        $result.artifact = & $query $artifact
+        & $checkpoint $result
+        if ($null -eq $result.artifact) {
+            # A failed direct query alone cannot establish absence. Require a complete official listing.
+            $found = $false
+            $seen = [Collections.Generic.HashSet[long]]::new()
+            $total = $null
+            for ($page = 1; $page -le 10; $page++) {
+                $list = & $query "$run/artifacts?per_page=100&page=$page"
+                if ($null -eq $list.total_count -or $list.total_count -gt 1000 -or
+                    $list.total_count -lt 0 -or $null -eq $list.artifacts) { return }
+                if ($null -eq $total) { $total = $list.total_count }
+                if ($total -ne $list.total_count) { return }
+                foreach ($entry in $list.artifacts) {
+                    if ($entry.id -le 0 -or !$seen.Add([long]$entry.id)) { return }
+                    if ($entry.id -eq [long]$pins.artifactId) { $found = $true }
+                }
+                if ($found) { return }
+                if ($seen.Count -eq $total) { $result.artifactFound = $false; return }
+                if (@($list.artifacts).Count -ne 100 -or $seen.Count -gt $total) { return }
+            }
+            return
+        }
+        if (& $decision $result $pins artifact) { return }
+        $result.artifactFound = $true
+        $file = Join-Path $OrdinaryLaunch.staging 'artifact.zip'
+        $directory = Join-Path $OrdinaryLaunch.staging 'package'
+        Assert-OrdinaryTime $files.deadline
+        if (!(& $query "$artifact/zip" $file)) { return }
+        Assert-OrdinaryTime $files.deadline
+        try { $outerBytes = & $files.openFile $file $files }
+        catch [IO.InvalidDataException] { $result.outerFileMatches = $false; return }
+        catch { return }
+        if ($outerBytes.Length -gt 500MB) {
+            $result.outerSizeAllowed = $false
+            return
+        }
+        $result.outerSha256 = Get-OrdinaryStreamDigest $outerBytes $files.deadline
+        & $checkpoint $result
+        if (& $decision $result $pins outer) { return }
+        Assert-OrdinaryTime $files.deadline
+        try { $inner = Expand-WindowsPackageArtifact $file $directory -TypedRefusal -Verified $outerBytes -Files $files }
+        catch [IO.InvalidDataException] { $result.outerContents = $false; return }
+        $result.outerContents = $true
+        Assert-OrdinaryTime $files.deadline
+        try { $innerBytes = & $files.openFile $inner $files }
+        catch [IO.InvalidDataException] { $result.innerFileMatches = $false; return }
+        catch { return }
+        $result.zipSha256 = Get-OrdinaryStreamDigest $innerBytes $files.deadline
+        & $checkpoint $result
+    } finally {
+        if ($outerBytes) { $outerBytes.Dispose() }
+        if ($innerBytes) { $innerBytes.Dispose() }
+        & $checkpoint $result
+        # The private observation is consumed by the orchestrator and never written to Actions outputs.
+        $result
+    }
+    return
+}
+
 $repository = 'Ejupi-Labs/kareero-harness'
 if ($env:GITHUB_REPOSITORY -cne $repository -or $env:REPOSITORY_PRIVATE -cne 'false' -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
@@ -49,24 +149,12 @@ gh api "$endpoint/artifacts/$env:PACKAGE_ARTIFACT_ID/zip" > $file
 if ((Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -cne $env:ARTIFACT_SHA256) {
   throw 'Downloaded artifact digest mismatch.'
 }
-$outer = [IO.Compression.ZipFile]::OpenRead($file)
-try {
-  $archive = @($outer.Entries | Where-Object FullName -cmatch '^Kareero-[0-9]+\.[0-9]+\.[0-9]+-windows-arm64-[a-f0-9]{12}\.zip\z')
-  if ($archive.Count -ne 1) { throw 'Expected one standard Windows ZIP.' }
-  $names = @($archive[0].FullName, 'archive.sha256', 'release.json', 'package-receipt.json')
-  if ($outer.Entries.Count -ne $names.Count -or (Compare-Object $names @($outer.Entries.FullName) -CaseSensitive) -or
-      @($outer.Entries | Where-Object { $_.Length -lt 1 -or $_.Length -gt 450MB }).Count) {
-    throw 'Unexpected outer artifact contents.'
-  }
-} finally { $outer.Dispose() }
-[IO.Compression.ZipFile]::ExtractToDirectory($file, $package)
-
-$inner = Join-Path $package $names[0]
+$inner = Expand-WindowsPackageArtifact $file $package
 $receipt = Get-Content -Raw -LiteralPath (Join-Path $package 'package-receipt.json') | ConvertFrom-Json -AsHashtable
 if ((Get-FileHash -LiteralPath $inner).Hash.ToLowerInvariant() -cne $env:ARCHIVE_SHA256 -or
     $receipt.schema -cne 'hosted-windows-package-v1' -or
     $receipt.sourceRevision -cne $env:PACKAGE_REVISION -or $receipt.builderRevision -cne $env:PACKAGE_REVISION -or
-    $receipt.carrierRevision -cne $run.head_sha -or $receipt.archive -cne $names[0] -or
+    $receipt.carrierRevision -cne $run.head_sha -or $receipt.archive -cne [IO.Path]::GetFileName($inner) -or
     $receipt.sha256 -cne $env:ARCHIVE_SHA256 -or $receipt.signing -cne 'unsigned' -or
     $receipt.integrationChecks -cne 'passed' -or $receipt.installedSmoke -cne 'passed') {
   throw 'The original ZIP or package receipt does not match.'
