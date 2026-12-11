@@ -1,0 +1,22 @@
+# Tasks · Fresh Windows Setup and first use
+
+Use the [specification](spec.md), [plan](plan.md), [native contract](contracts/fresh-setup-and-first-use.md) and [evidence matrix](quickstart.md).
+
+## Phase 1 · Prerequisites
+
+- [ ] T001 Require independently approved written scope and separate implementation dispatch. Agree separate native keyboard stages for Setup, guarded launcher pre-spawn and actual pre-Tauri child refusal, their attributable focus and dismissal, the ordinary keyboard route to the exact Setup in the fully extracted verified package with manifest and payload, its passive Check after exit and the ordinary Windows ARM64 observer. Bind package and Setup before invocation, process/session and pre-effect configuration, actual WebView2 process family and storage path at use, then close and resource release. Freeze the external old Setup writer for selector conflict and separately freeze the genuine earlier installed Setup and stable launcher from the same image, the selected new release and the independent direct-child control. Agree how the earlier launcher, its actual child and the pre-Tauri refusal are positively bound. Define verified program-only selector restoration and host limitations. FR-007, SC-004.
+- [ ] T002 Capture distinct product paths and the existing compatible selector, Setup, launcher, CLI and worker contracts in `src-tauri/crates/windows-distribution/src/main.rs`, `src-tauri/crates/windows-distribution/src/lib.rs` and `tests/windows-distribution/installed-journey.ps1`. Freeze synthetic expected evidence and write no product code until T001 clears. FR-001, FR-005.
+
+## Phase 2 · Native boundaries
+
+- [ ] T003 Design and review the bounded Setup, independent enrollment, pending, native continuation, first-use and passive result records and atomic publication ordering from [data model](data-model.md). Exercise lost results and malformed or conflicting receipts, including old selector readers. FR-003, FR-004, FR-005.
+- [ ] T004 Implement early fresh action and guarded stock acquisition and release in the Windows distribution entry. Verify both valid Programs parent cases, stage and payload checks, no-replace authority, competing writes and a bound ready result with app data still absent. FR-001, FR-002, FR-003, SC-001.
+- [ ] T005 Implement normal-launch exact release and actual-child continuation in the distribution crate. Reject switched or stale releases, falsified handoffs and a fresh operation with uncertain pending state. FR-004, FR-005.
+- [ ] T006 Implement actual-child pre-framework claim in `src-tauri/src/main.rs` and carry the bound root through `src-tauri/src/lib.rs` and scheduler startup. Hold unsuitable App and WebView2 roots before use. Preserve existing CLI, worker and established launch behavior. FR-004, FR-005, SC-002.
+- [ ] T007 Provide and independently check the native passive Check after exit, early refusal, keyboard-dismissal, deliberate Continue and separate Open. Test verified prior exit plus safe release and its converse. Observe zero-effect Check after pre-spawn refusal and lost completion acknowledgement, then separate verified Restore and deliberate Open where applicable. Freeze the exact older CLI pending draft before current Setup and reopen it in Today with zero Save. Observe the actual existing profile read and usable destination after the exact completed Open. Establish positive first-use Today only after exact root use. FR-003, FR-005, FR-006, SC-003.
+
+## Phase 3 · Verification
+
+- [ ] T008 Execute [portable and native decision cases](quickstart.md#effect-boundary-controls) for both guarded stages and the existing paths. Compare protected effects, retained contents, operation identities, restart outcomes and deliberate action counts. SC-001, SC-002, SC-003.
+- [ ] T009 Qualify a new exact stock package with the [ordinary installed witness](quickstart.md#ordinary-installed-witness), including the genuine earlier installed launcher and paired earlier Setup, actual reach of the selected new child and its attributable pre-Tauri refusal, a separately measured direct-child control, compatible positive legacy launch, both profiles, retained IDs, release and normal close. Keep the existing ordinary launch evidence distinct. FR-007, SC-002, SC-003, SC-004.
+- [ ] T010 Collect independent exact source, combined, installed and UX decisions, reconcile any held scope and recheck resulting identities before merge. SC-004.
