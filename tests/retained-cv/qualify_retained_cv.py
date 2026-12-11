@@ -52,6 +52,7 @@ SCALE = 2
 DEADLINE = 60
 JOB_POLL_MS = 25
 JOB_CLEANUP_SECONDS = 4
+CONVERSION_TERMINATION_CODE = 124
 FILETIME_EPOCH = 116444736000000000
 MAX_PDF = 16 * 1024 * 1024
 JOURNAL_LEAF = re.compile(r"([0-9]{3,})-([a-z-]+)\.json")
@@ -112,9 +113,14 @@ def key(data):
 
 def write_new(path, data):
     with path.open("xb") as file:
-        file.write(data)
-        file.flush()
-        os.fsync(file.fileno())
+        sync_file(file, data)
+
+
+def sync_file(file, data):
+    if file.write(data) != len(data):
+        raise OSError("short evidence write")
+    file.flush()
+    os.fsync(file.fileno())
 
 
 def save_json(path, data):
@@ -326,17 +332,65 @@ def artifact_read(root, entry, limit=MAX_PDF, *, allow_empty=False):
 
 
 def write_journal_leaf(path, payload):
-    # Publish a numbered leaf only after its complete bytes have been synced.
+    # Publish a numbered leaf or an attempt receipt only after its complete bytes have been synced.
     pending = path.with_name(".pending-" + path.name)
     write_new(pending, payload)
     os.link(pending, path)
     pending.unlink()
 
 
+class ScoreLeaf:
+    """Track exclusive creation and confirmed sync of one score publication leaf."""
+
+    def __init__(self, path, payload, conflict):
+        self.path = path
+        self.payload = payload
+        self.conflict = conflict
+        self.identity = None
+        self.synced = False
+        self.anchor = None
+
+    def write(self):
+        with self.path.open("xb") as file:
+            # Keep the created object alive through recovery even if its directory entry is removed.
+            self.anchor = os.dup(file.fileno())
+            self.identity = file_identity(file)
+            sync_file(file, self.payload)
+            self.synced = True
+
+    def confirm(self, *, append_partial=False):
+        existing = snapshot(self.path, len(self.payload), allow_empty=True)
+        require(self.anchor is not None and self.identity == existing.facts["identity"] and
+                self.payload.startswith(existing.data) and (append_partial or existing.data == self.payload),
+                self.conflict, "failed")
+        if not self.synced:
+            # Retry a refused sync on the same file. Only a result prefix can be extended.
+            with self.path.open("r+b") as file:
+                require(file_identity(file) == self.identity and
+                        file.read(len(self.payload) + 1) == existing.data, self.conflict, "failed")
+                sync_file(file, self.payload[len(existing.data):])
+                self.synced = True
+            confirmed = snapshot(self.path, len(self.payload))
+            require(confirmed.facts["identity"] == self.identity and confirmed.data == self.payload,
+                    self.conflict, "failed")
+        else:
+            require(existing.data == self.payload, self.conflict, "failed")
+
+    def confirm_publication(self, path):
+        found = snapshot(path, len(self.payload))
+        require(found.facts["identity"] == self.identity and found.data == self.payload,
+                self.conflict, "failed")
+
+    def close(self):
+        if self.anchor is not None:
+            os.close(self.anchor)
+
+
 class Journal:
     def __init__(self, root, binding):
         self.root = root
         self.phase = binding.get("phase")
+        self.attempt_receipt = "attempt" in binding
         root.mkdir()
         (root / "restricted").mkdir()
         self.records = []
@@ -345,7 +399,8 @@ class Journal:
         self.session_blocked = False
         self.interrupted = False
         self.score_publication = None
-        self.score_write_started = False
+        self.score_result_identity = None
+        self.score_result_started = False
         self.journal_write_unproved = False
         self.record("opened", binding)
 
@@ -381,14 +436,17 @@ class Journal:
         if private is not None:
             entry["restrictedSha256"] = private["sha256"]
         expected = {field: entry[field] for field in ("path", "bytes", "sha256")}
+        terminal = ScoreLeaf(path, payload, "score_close_unproved") if name == "score-closed" else None
         written = False
         try:
-            if name == "score-closed":
-                write_new(path, payload)
+            if terminal:
+                terminal.write()
             else:
                 write_journal_leaf(path, payload)
             written = True
             require(artifact(self.root, path) == expected, "journal_event_write_changed", "failed")
+            if terminal:
+                terminal.confirm()
             self.records.append((entry, observation))
         except (Hold, OSError, KeyboardInterrupt) as error:
             if len(self.records) < count:
@@ -398,14 +456,20 @@ class Journal:
                 try:
                     mode = path.lstat().st_mode
                 except FileNotFoundError:
-                    if not written and not isinstance(error, FileExistsError):
+                    if (not written and not (terminal and terminal.anchor is not None) and
+                            not isinstance(error, FileExistsError)):
                         self.journal_write_unproved = False
                 else:
+                    if terminal:
+                        terminal.confirm()
                     if (stat.S_ISREG(mode) and not isinstance(error, FileExistsError) and
-                            snapshot(path, len(payload), allow_empty=True).data == payload):
+                            (terminal or snapshot(path, len(payload), allow_empty=True).data == payload)):
                         self.records.append((entry, observation))
                         self.journal_write_unproved = False
             raise
+        finally:
+            if terminal:
+                terminal.close()
 
     def begin(self, name):
         self.record("began", {"stage": name})
@@ -449,7 +513,11 @@ class Journal:
                     raise
                 return self.publish_score_result(recovering=True)
         report["journal"] = [entry for entry, _ in self.records]
-        save_json(self.root / "result.json", report)
+        path = self.root / "result.json"
+        if self.attempt_receipt:
+            write_journal_leaf(path, json_bytes(report))
+        else:
+            save_json(path, report)
         return report
 
     def publish_score_result(self, *, recovering=False):
@@ -461,24 +529,46 @@ class Journal:
         path = self.root / "result.json"
         if recovering:
             read_numbered_journal(self.root, report["journal"])
-            try:
-                existing = snapshot(path, MAX_PDF, allow_empty=True).data
-            except FileNotFoundError:
-                pass
-            else:
-                expected = json_bytes(report)
-                if existing == expected:
-                    return report
-                # Only reconcile a partial write of this exact result during the same run.
-                require(self.score_write_started and expected.startswith(existing),
-                        "score_result_publication_conflict", "failed")
-                path.unlink()
-        self.score_write_started = True
+        payload = json_bytes(report)
+        if self.score_result_identity is not None:
+            found = snapshot(path, len(payload))
+            require(found.facts["identity"] == self.score_result_identity and found.data == payload,
+                    "score_result_publication_conflict", "failed")
+            return report
+        require(not self.score_result_started, "score_result_publication_conflict", "failed")
+        self.score_result_started = True
+        leaf = ScoreLeaf(path.with_name(".pending-" + path.name), payload, "score_result_publication_conflict")
         try:
-            save_json(path, report)
-        except FileExistsError:
-            self.score_write_started = False
-            raise
+            try:
+                leaf.write()
+            except (Hold, OSError, KeyboardInterrupt) as error:
+                read_numbered_journal(self.root, report["journal"])
+                try:
+                    leaf.confirm(append_partial=True)
+                except FileNotFoundError:
+                    regular_path(path.parent)
+                    require(leaf.anchor is None and not isinstance(error, FileExistsError),
+                            "score_result_publication_conflict", "failed")
+                    leaf.write()
+                    leaf.confirm()
+            else:
+                leaf.confirm()
+            try:
+                os.link(leaf.path, path)
+            except (OSError, KeyboardInterrupt) as error:
+                try:
+                    leaf.confirm_publication(path)
+                except FileNotFoundError:
+                    regular_path(path.parent)
+                    if isinstance(error, FileExistsError):
+                        raise error
+                    os.link(leaf.path, path)
+            leaf.confirm_publication(path)
+            self.score_result_identity = leaf.identity
+            leaf.confirm()
+            leaf.path.unlink()
+        finally:
+            leaf.close()
         return report
 
 
@@ -1453,6 +1543,7 @@ class JobAccountingReader:
         self.closed = Event()
         self.ownership_lock = threading.Lock()
         self.worker_owns_handle = False
+        self.wakeup_sent = False
 
     def start(self):
         windows = self.windows
@@ -1503,12 +1594,14 @@ class JobAccountingReader:
     def close(self):
         # A stuck call keeps its own handle. The controller still requests termination and closes its handle.
         with self.ownership_lock:
-            if self.closed.is_set():
-                return
             self.closed.set()
-            self.requests.put(None)
-            if not self.worker_owns_handle and self.handle.value:
-                self.windows.close(self.handle.value)
+            if self.worker_owns_handle:
+                if not self.wakeup_sent:
+                    self.requests.put(None)
+                    self.wakeup_sent = True
+            elif self.handle.value:
+                owned, self.handle.value = self.handle.value, None
+                self.windows.close(owned)
 
 
 class SessionConversion:
@@ -1822,7 +1915,7 @@ class Windows:
                     return
                 request = {"origin": "watchdog" if at_deadline else "coordinator",
                            "active": state.active if state else None, "total": state.total if state else None,
-                           "terminationAccepted": None, "terminationCode": 124,
+                           "terminationAccepted": None, "terminationCode": CONVERSION_TERMINATION_CODE,
                            "secondsAfterCutoff": (live_order - cutoff) / 10**9 if live_order and cutoff else None,
                            "armedMonotonicNs": armed, "liveObservedMonotonicNs": live_order,
                            "liveObservedNs": live, "requestedNs": time.time_ns(),
@@ -1831,7 +1924,8 @@ class Windows:
                 termination = request
                 termination_inflight = True
             try:
-                accepted = bool(self.call("TerminateJobObject", W.BOOL, W.HANDLE, W.UINT)(job, 124))
+                accepted = bool(self.call("TerminateJobObject", W.BOOL, W.HANDLE, W.UINT)(
+                    job, CONVERSION_TERMINATION_CODE))
                 returned_order, returned = time.monotonic_ns(), time.time_ns()
                 response = request | {"terminationAccepted": accepted, "returnedMonotonicNs": returned_order,
                                       "returnedNs": returned, "acceptedMonotonicNs": returned_order if accepted else None,
@@ -2002,19 +2096,29 @@ class Windows:
                     # The requesting worker closes the primary if native termination still holds it.
                     primary_detached = True
                     close_primary = not termination_inflight
-                if close_primary:
-                    self.close(job)
-                if accounting_reader:
-                    accounting_reader.close()
-                for pid, handle in handles.items():
-                    if pid != info.pid:
-                        self.close(handle)
-                if info.thread:
-                    self.close(info.thread)
-                if info.process:
-                    self.close(info.process)
-                if port:
-                    self.close(port)
+                def close_reader():
+                    nonlocal interrupted, issue
+                    try:
+                        accounting_reader.close()
+                    except KeyboardInterrupt:
+                        interrupted = True
+                        issue = issue or Hold("conversion_interrupted")
+                        # Sending another wakeup is safe even if the first one reached the queue.
+                        accounting_reader.close()
+
+                try:
+                    with ExitStack() as owners:
+                        for handle in (port, info.process, info.thread,
+                                       *(handle for pid, handle in handles.items() if pid != info.pid)):
+                            if handle:
+                                owners.callback(self.close, handle)
+                        if accounting_reader:
+                            owners.callback(close_reader)
+                        if close_primary:
+                            owners.callback(self.close, job)
+                except (Hold, OSError, KeyboardInterrupt) as error:
+                    interrupted |= isinstance(error, KeyboardInterrupt)
+                    issue = issue or Hold("conversion_interrupted" if interrupted else "conversion_cleanup_unconfirmed")
         if not creation_attempted and issue:
             raise NoConversionLaunch("conversion_interrupted" if interrupted else issue.reason)
         if not issue and creation_attempted and (
@@ -2645,7 +2749,7 @@ def conversion_fault_arguments(case, python):
 
 
 def stage_output(journal, case, source, source_path, binding, launch, stale=None, deadline=DEADLINE,
-                 reopen=None, parse=None, session=None, guard=None, verify_decoder=None):
+                 reopen=None, parse=None, session=None, guard=None, verify_decoder=None, custody=None):
     journal.begin("ready")
     out = journal.root / "restricted" / "output"
     profile = journal.root / "restricted" / "profile"
@@ -2658,7 +2762,7 @@ def stage_output(journal, case, source, source_path, binding, launch, stale=None
     staged.chmod(stat.S_IREAD if os.name == "nt" else 0o400)
     with (guard or writer_input_guard)(staged) as opened:
         return convert_staged(journal, case, source, source_path, binding, launch, stale, deadline,
-                              reopen, parse, session, opened, staged, profile, out, verify_decoder)
+                              reopen, parse, session, opened, staged, profile, out, verify_decoder, custody)
 
 
 def record_interruption(journal):
@@ -2693,14 +2797,13 @@ def recheck_stale_output(journal, path, injected):
     return disposition
 
 
-def observed_nonzero_exit(conversion):
-    return (conversion["cleanup"] and conversion["launched"] and not conversion["terminatedOwnedTree"] and
-            conversion.get("issue") != "conversion_watchdog_unavailable" and
+def reaped_nonzero(conversion):
+    return (conversion["cleanup"] is True and conversion["launched"] is True and
             (conversion["exit"] or any(conversion["treeExitCodes"])))
 
 
 def convert_staged(journal, case, source, source_path, binding, launch, stale, deadline, reopen, parse,
-                   session, opened, staged, profile, out, verify_decoder):
+                   session, opened, staged, profile, out, verify_decoder, custody):
     staged_identity = snapshot(staged, 512 * 1024, opened=opened)
     verify_source(staged_identity, binding)
     proof = profile / "write-check"
@@ -2753,11 +2856,23 @@ def convert_staged(journal, case, source, source_path, binding, launch, stale, d
                "rootPid", "controllerPid", "processes", "invocation", "launchMonotonicNs", "termination",
                "cleanupObservedNs", "finalAccounting", "zeroActiveMonotonicNs", "cleanupObservedMonotonicNs",
                "observedMonotonicNs")}
+        if raw["processExitCodes"] is not None:
+            raw["processExitCodes"] = {str(pid): code for pid, code in raw["processExitCodes"].items()}
+        if raw["processExitNs"] is not None:
+            raw["processExitNs"] = {str(pid): exited for pid, exited in raw["processExitNs"].items()}
+        disposition = None
+        unproved = None
+        try:
+            disposition = conversion_disposition(public, raw, case, deadline, custody)
+        except Hold as error:
+            unproved = "timeout_control_unobserved" if case == "conversion-timeout" else error.reason
+        if disposition:
+            public["failureDisposition"] = disposition
         if result["issue"] and result["issue"].outcome == "failed":
             prior_failure = result["issue"]
         journal.record("conversion-observed", public, raw)
-        if prior_failure is None and observed_nonzero_exit(public):
-            prior_failure = Hold("conversion_nonzero", "failed")
+        if prior_failure is None and disposition:
+            prior_failure = Hold(disposition, "failed")
         if result["cleanup"]:
             if session is None:
                 journal.session_blocked = False
@@ -2769,25 +2884,22 @@ def convert_staged(journal, case, source, source_path, binding, launch, stale, d
         stale_disposition = recheck_stale_output(journal, old, injected) if injected else None
         if result["issue"]:
             raise prior_failure if prior_failure and result["issue"].outcome != "failed" else result["issue"]
+        if unproved:
+            raise Hold(unproved)
         if case == "conversion-timeout":
-            proof = public["deadlineProof"]
-            require(result["launched"] and result["timeout"] and result["terminatedOwnedTree"] and proof and
-                    proof["active"] == proof["total"] == 1 and proof["terminationAccepted"] and
-                    proof["secondsAfterCutoff"] >= 0 and proof["terminationCode"] != 0 and
-                    public["finalAccounting"] == {"active": 0, "total": 1} and
-                    result["exit"] == proof["terminationCode"] and result["treeExitCodes"] == [result["exit"]],
-                    "timeout_control_unobserved")
-            verify_timeout_lifecycle(public, raw, deadline, "timeout_control_unobserved", "incomplete")
-        if result["timeout"]:
+            require(disposition == "conversion_timeout", "timeout_control_unobserved")
+        if disposition == "conversion_timeout":
             require(stale_disposition not in ("changed", "missing"), "stale_control_identity_changed", "failed")
-            raise Hold("conversion_timeout", "failed")
+            raise prior_failure
         if not result["launched"] or result["exit"] is None:
             raise Hold("conversion_launch_unconfirmed")
         if result["exit"] or any(result["treeExitCodes"]):
+            require(disposition == "conversion_nonzero", "writer_nonzero_exit_unproved" if case is None else
+                    "conversion_control_nonzero_exit_unproved")
             require(case != "conversion-failed" or
                     (stale_disposition not in ("changed", "missing") and result["exit"] == 19),
                     "stale_control_unexpected_exit", "failed")
-            raise Hold("conversion_nonzero", "failed")
+            raise prior_failure
         require(not journal.interrupted, "conversion_interrupted")
         require(not journal.session_blocked, "session_marker_removal_failed")
         journal.complete("conversion", public)
@@ -2825,9 +2937,10 @@ def convert_staged(journal, case, source, source_path, binding, launch, stale, d
     except (OSError, KeyboardInterrupt) as error:
         if isinstance(error, KeyboardInterrupt):
             record_interruption(journal)
-        if prior_failure is None and any(observed_nonzero_exit(row)
-                                         for row in event_facts(journal.observations, "conversion-observed")):
-            prior_failure = Hold("conversion_nonzero", "failed")
+        if prior_failure is None:
+            observed = event_facts(journal.observations, "conversion-observed")
+            if observed and observed[-1].get("failureDisposition"):
+                prior_failure = Hold(observed[-1]["failureDisposition"], "failed")
         if prior_failure:
             if isinstance(error, OSError):
                 log_issue(journal, error)
@@ -3045,7 +3158,8 @@ def attempt(run, label, name, store, tools, expectations, reference=None, contro
             pdf_file, frozen = stage_output(journal, control, native, path, intended, launch, stale,
                                             reopen=lambda: store.reopen(name, journal.root / "restricted" / "after"),
                                             parse=tools.decoder.validate, session=tools.conversion_session,
-                                            verify_decoder=tools.verify_decoder)
+                                            verify_decoder=tools.verify_decoder,
+                                            custody=(tools.allowed, decoder_identity, tools.seat))
             if control is None:
                 _, after_fonts = tools.observe_fonts()
                 journal.record("font-inventory-after", {"sha256": key(after_fonts)}, after_fonts)
@@ -3754,6 +3868,13 @@ def stopped_child_receipt(root, events, withheld):
     path = f"{label}/result.json"
     try:
         opened = snapshot(root / path, MAX_PDF)
+        pending = root / label / ".pending-result.json"
+        try:
+            staged = snapshot(pending, MAX_PDF, allow_empty=True)
+        except FileNotFoundError:
+            pass
+        else:
+            require(staged.facts["identity"] == opened.facts["identity"], "stopped_attempt_receipt_conflict", "failed")
         result = strict_json(opened.data)
         run = single_observation(events, "run-bound")["facts"]["id"]
         if (result["attempt"]["run"] == run and result["attempt"]["attempt"] == label and
@@ -3777,9 +3898,9 @@ def stopped_attempt_from_journal(root, label, entries):
     failure = event_facts(public, "attempt-failed")
     source_failure = [row for row in event_facts(public, "source-recheck-failed") if row["outcome"] == "failed"]
     parse_failure = event_facts(public, "pdf-parse-failed")
-    conversion_failure = any(observed_nonzero_exit(row) for row in event_facts(public, "conversion-observed"))
-    failures = failure or source_failure or parse_failure or ([{"reason": "conversion_nonzero"}]
-                                                              if conversion_failure else [])
+    conversion_failures = [{"reason": row["failureDisposition"]} for row in
+                           event_facts(public, "conversion-observed") if row.get("failureDisposition")]
+    failures = failure or source_failure or parse_failure or conversion_failures
     release = event_facts(public, "conversion-session-release-observed")
     result = {"attempt": link, "expectedControl": control, "journal": entries,
               "outcome": "failed" if failures else "incomplete",
@@ -3986,27 +4107,66 @@ def verify_clean_writer(public, raw, writer, decoder, session):
                                       "clean_writer_process_unproved")
 
 
-def verify_nonzero_writer(public, raw, writer, decoder, session):
-    reason = "writer_nonzero_exit_unproved"
-    processes = raw.get("processes")
-    require(isinstance(processes, list) and processes and public["launched"] is True and
-            public["timeout"] is False and public["terminatedOwnedTree"] is False and
-            public["deadlineProof"] is None and "termination" in raw and raw["termination"] is None and
-            observed_nonzero_exit(public), reason, "failed")
-    verify_conversion_cleanup(public, raw, len(processes), reason)
-    verify_exit_before_cutoff(raw, reason)
-    # A launcher can exit with an error before it starts a renderer.
-    verify_owned_conversion_processes(public, raw, writer, "soffice.com", decoder["process"], session, reason,
-                                      require_all_images=False)
+def conversion_disposition(public, raw, control, deadline, custody):
+    """Attribute a stopped conversion only to corroborated process and timing observations."""
+    timeout = public["timeout"] is True
+    if not timeout and not reaped_nonzero(public):
+        return None
+    fault = control in ("conversion-failed", "conversion-timeout")
+    reason = ("conversion_control_termination_unproved" if fault else "writer_timeout_unproved") if timeout else (
+        "conversion_control_nonzero_exit_unproved" if fault else "writer_nonzero_exit_unproved")
+    if timeout:
+        if fault:
+            require(isinstance(raw.get("termination"), dict), "conversion_control_termination_missing")
+        require(public["launched"] is True and public["terminatedOwnedTree"] is True and
+                public["issue"] != "conversion_watchdog_unavailable", reason, "failed")
+        verify_timeout_request(public, raw, deadline, reason, fault=fault)
+    if not public["cleanup"]:
+        return None
+
+    accounting = public["finalAccounting"]
+    cleanup_reason = "conversion_control_cleanup_unproved" if fault else reason
+    require(isinstance(accounting, dict) and type(accounting.get("total")) is int and accounting["total"] > 0,
+            cleanup_reason, "failed")
+    verify_conversion_cleanup(public, raw, 1 if fault else accounting["total"], cleanup_reason, deadline=deadline)
+    if custody is not None:
+        writer, decoder, session = custody
+        launcher = Path(decoder["python"]["path"]).name.casefold() if fault else "soffice.com"
+        binaries = {launcher: decoder["python"]} if fault else writer
+        process_reason = "conversion_control_process_unproved" if fault else reason
+        verify_owned_conversion_processes(public, raw, binaries, launcher, decoder["process"], session, process_reason,
+                                          require_all_images=fault)
+
+    if timeout:
+        verify_timeout_lifecycle(public, raw, deadline, reason, fault=fault)
+        if custody is not None:
+            require(public["deadlineProof"]["terminationCode"] == CONVERSION_TERMINATION_CODE, reason, "failed")
+        return "conversion_timeout"
+    if (control == "conversion-timeout" or public["terminatedOwnedTree"] is not False or
+            public["deadlineProof"] is not None or "termination" not in raw or raw["termination"] is not None or
+            public["issue"] == "conversion_watchdog_unavailable"):
+        return None
+    if exit_before_cutoff(raw, deadline):
+        return "conversion_nonzero"
+    return None
+
+
+def verify_conversion_disposition(result, conversion, control, writer, decoder, session):
+    public, raw = conversion["facts"], conversion["restricted"]
+    disposition = conversion_disposition(public, raw, control, DEADLINE, (writer, decoder, session))
+    require(public.get("failureDisposition") == disposition and
+            (result["reason"] not in ("conversion_nonzero", "conversion_timeout") or result["reason"] == disposition),
+            "conversion_disposition_unproved", "failed")
+    return disposition
 
 
 def ordered_times(*values):
     return all(type(value) is int and value > 0 for value in values) and list(values) == sorted(values)
 
 
-def verify_conversion_cleanup(public, raw, total, reason):
+def verify_conversion_cleanup(public, raw, total, reason, *, deadline=DEADLINE):
     accounting = {"active": 0, "total": total}
-    require(public["cleanup"] is True and public["deadlineSeconds"] == DEADLINE and
+    require(public["cleanup"] is True and public["deadlineSeconds"] == deadline and
             raw.get("finalAccounting") == public["finalAccounting"] == accounting and
             all(type(value) is int for count in (raw["finalAccounting"], public["finalAccounting"])
                 for value in count.values()) and
@@ -4016,11 +4176,16 @@ def verify_conversion_cleanup(public, raw, total, reason):
             reason, "failed")
 
 
-def verify_exit_before_cutoff(raw, reason):
+def exit_before_cutoff(raw, deadline):
     launch, zero_active, cleaned = (raw.get(field) for field in
                                     ("launchMonotonicNs", "zeroActiveMonotonicNs", "cleanupObservedMonotonicNs"))
-    require(ordered_times(launch, zero_active, cleaned) and zero_active < launch + DEADLINE * 10**9 and
-            raw["exitNs"] - raw["launchNs"] <= DEADLINE * 10**9, reason, "failed")
+    return (ordered_times(launch, zero_active, cleaned) and zero_active < launch + round(deadline * 10**9) and
+            ordered_times(raw.get("launchNs"), raw.get("exitNs")) and
+            raw["exitNs"] - raw["launchNs"] <= round(deadline * 10**9))
+
+
+def verify_exit_before_cutoff(raw, reason):
+    require(exit_before_cutoff(raw, DEADLINE), reason, "failed")
 
 
 def timeout_request_at_cutoff(start, cutoff, termination):
@@ -4034,28 +4199,42 @@ def timeout_request_at_cutoff(start, cutoff, termination):
             returned == accepted <= cutoff + JOB_POLL_MS * 10**6)
 
 
-def verify_timeout_lifecycle(public, raw, deadline, reason, outcome="failed"):
-    termination = raw.get("termination")
-    require(isinstance(termination, dict), reason, outcome)
-    start = raw.get("launchMonotonicNs")
-    require(type(start) is int, reason, outcome)
+def verify_timeout_request(public, raw, deadline, reason, outcome="failed", *, fault=True):
+    termination, start, proof = raw.get("termination"), raw.get("launchMonotonicNs"), public["deadlineProof"]
+    require(isinstance(termination, dict) and type(start) is int and isinstance(proof, dict), reason, outcome)
     cutoff = start + round(deadline * 10**9)
-    live_order, accepted_order = (termination.get(field) for field in
-                                 ("liveObservedMonotonicNs", "acceptedMonotonicNs"))
+    active, total = proof.get("active"), proof.get("total")
+    code = proof.get("terminationCode")
+    live_order = termination.get("liveObservedMonotonicNs")
     live, requested, returned, accepted = (termination.get(field) for field in
                                            ("liveObservedNs", "requestedNs", "returnedNs", "acceptedNs"))
     require(public["deadlineSeconds"] == deadline and timeout_request_at_cutoff(start, cutoff, termination) and
-            ordered_times(accepted_order, raw.get("cleanupObservedMonotonicNs"), raw.get("observedMonotonicNs")) and
             raw.get("zeroActiveMonotonicNs") is None and
-            ordered_times(raw.get("launchNs"), live, requested, raw.get("exitNs"), raw.get("cleanupObservedNs"),
-                          raw.get("observedNs")) and ordered_times(requested, returned, accepted,
-                                                                  raw.get("cleanupObservedNs")) and
-            returned == accepted and
-            public["deadlineProof"] == {"active": 1, "total": 1, "terminationAccepted": True,
-                                       "secondsAfterCutoff": (live_order - cutoff) / 10**9,
-                                       "terminationCode": public["exit"]} and
-            all(termination.get(field) == value for field, value in public["deadlineProof"].items()),
-            reason, outcome)
+            ordered_times(raw.get("launchNs"), live, requested, returned, accepted) and returned == accepted and
+            type(active) is int and type(total) is int and 0 < active <= total and type(code) is int and code != 0 and
+            (not fault or active == total == 1) and
+            proof == {"active": active, "total": total, "terminationAccepted": True,
+                      "secondsAfterCutoff": (live_order - cutoff) / 10**9, "terminationCode": code} and
+            proof["terminationAccepted"] is True and type(proof["secondsAfterCutoff"]) in (int, float) and
+            termination.get("terminationAccepted") is True and
+            all(termination.get(field) == value for field, value in proof.items()), reason, outcome)
+    return termination
+
+
+def verify_timeout_lifecycle(public, raw, deadline, reason, outcome="failed", *, fault=True):
+    termination = verify_timeout_request(public, raw, deadline, reason, outcome, fault=fault)
+    code = termination["terminationCode"]
+    require(ordered_times(termination["acceptedMonotonicNs"], raw.get("cleanupObservedMonotonicNs"),
+                          raw.get("observedMonotonicNs")) and
+            ordered_times(termination["requestedNs"], raw.get("exitNs"), raw.get("cleanupObservedNs"),
+                          raw.get("observedNs")) and termination["acceptedNs"] <= raw["cleanupObservedNs"] and
+            (not fault or public["exit"] == code), reason, outcome)
+    # The standalone timing check also supports a receipt with no process accounting.
+    if "treeExitCodes" in public:
+        require(public["launched"] is True and public["terminatedOwnedTree"] is True and
+                (public["treeExitCodes"] == [code] and public["finalAccounting"]["total"] == 1 if fault else
+                 code in public["treeExitCodes"] and termination["total"] <= public["finalAccounting"]["total"]),
+                reason, outcome)
 
 
 def verify_owned_conversion_processes(public, raw, binaries, launcher, controller, session, reason,
@@ -4176,7 +4355,8 @@ def verify_staged_input(attempt_root, events, source, retained, *, occupied=Fals
 def verify_session_release(events, conversion, rechecked, *, blocked=False, interrupted=False):
     release = single_observation(events, "conversion-session-release-observed")
     require(release["facts"] == {"markerAbsent": not blocked, "interrupted": interrupted} and
-            events.index(conversion) < events.index(release) < events.index(rechecked),
+            events.index(conversion) < events.index(release) and
+            (rechecked is None or events.index(release) < events.index(rechecked)),
             "conversion_session_release_unproved", "failed")
     return release
 
@@ -4243,22 +4423,13 @@ def verify_fault_launch(attempt_root, events, control, decoder, ready):
     return conversion, stale
 
 
-def verify_fault_cleanup(conversion, decoder, session):
-    public, raw = conversion["facts"], conversion["restricted"]
-    verify_conversion_cleanup(public, raw, 1, "conversion_control_cleanup_unproved")
-    python = decoder["python"]
-    name = Path(python["path"]).name.casefold()
-    verify_owned_conversion_processes(public, raw, {name: python}, name, decoder["process"], session,
-                                      "conversion_control_process_unproved")
-
-
 def verify_conversion_control(attempt_root, result, events, control, decoder, session):
     ready, rechecked = verify_guarded_input(attempt_root, events, result["attempt"]["specimen"])
     conversion, stale = verify_fault_launch(attempt_root, events, control, decoder, ready)
     require(events.index(conversion) < events.index(rechecked), "conversion_control_observation_order_changed", "failed")
-    public, raw = conversion["facts"], conversion["restricted"]
+    public = conversion["facts"]
     blocked, interrupted = result.get("sessionBlocked", False), result.get("operatorStopped", False)
-    verify_fault_cleanup(conversion, decoder, session)
+    disposition = verify_conversion_disposition(result, conversion, control, None, decoder, session)
     release = single_observation(events, "conversion-session-release-observed")
     release_interrupted = release["facts"]["interrupted"]
     require(not release_interrupted or interrupted, "conversion_session_release_unproved", "failed")
@@ -4266,15 +4437,9 @@ def verify_conversion_control(attempt_root, result, events, control, decoder, se
     require(public["issue"] is None and event_facts(events, "conversion-session-release-failed") ==
             ([{"reason": "session_marker_removal_failed"}] if blocked else []),
             "conversion_control_cleanup_unproved", "failed")
-    termination = raw["termination"]
-    if control == "conversion-timeout":
-        require(isinstance(termination, dict), "conversion_control_termination_missing")
-        verify_timeout_lifecycle(public, raw, DEADLINE, "conversion_control_termination_unproved")
-        require(public["exit"] == 124, "conversion_control_termination_unproved", "failed")
-    else:
-        require(termination is None and public["deadlineProof"] is None,
-                "conversion_control_nonzero_exit_unproved", "failed")
-        verify_exit_before_cutoff(raw, "conversion_control_nonzero_exit_unproved")
+    require((disposition, public["exit"]) == (STAGE_CONTROLS[control][1],
+            CONVERSION_TERMINATION_CODE if control == "conversion-timeout" else 19),
+            "conversion_control_disposition_unproved", "failed")
     output = attempt_root / "restricted" / "output"
     reread = single_observation(events, "stale-output-rechecked")
     stale_file = stale["restricted"]["file"]
@@ -4606,27 +4771,47 @@ def verify_stopped_attempt_evidence(root, result, events, ref, expected, preflig
         opened = replacement if control == "wrong-version" else ref["specimen"]
         verify_initial_source(attempt_root, events, ref["specimen"], opened, stopped=True, source_failed=source_failed)
 
-    if control in ("conversion-failed", "conversion-timeout") and event_facts(events, "conversion-observed"):
-        observed, _ = verify_fault_launch(attempt_root, events, control, decoder, ready)
-        if observed_nonzero_exit(observed["facts"]):
-            verify_fault_cleanup(observed, decoder, session)
+    observed = None
+    if event_facts(events, "conversion-observed"):
+        if control in ("conversion-failed", "conversion-timeout"):
+            observed, stale = verify_fault_launch(attempt_root, events, control, decoder, ready)
+            if event_facts(events, "stale-output-rechecked"):
+                reread = single_observation(events, "stale-output-rechecked")
+                release = single_observation(events, "conversion-session-release-observed")
+                require(events.index(release) < events.index(reread) and
+                        (rechecked is None or events.index(reread) < events.index(rechecked)),
+                        "conversion_control_observation_order_changed", "failed")
+                if reread["facts"]["disposition"] == "retained":
+                    require(reread["facts"]["stale"] == stale["facts"]["stale"] and
+                            reread.get("restricted") == stale["restricted"]["file"],
+                            "scored_stale_control_changed", "failed")
+                    verify_opened_file(attempt_root / "restricted" / "output" / PDF_NAME,
+                                       reread["restricted"], MAX_PDF, pdf=True)
+        elif control is None:
+            observed = single_observation(events, "conversion-observed", restricted=True)
+            verify_writer_launch(attempt_root, events, writer, ready, observed)
+    if not observed:
+        require(result["reason"] not in ("conversion_nonzero", "conversion_timeout"),
+                "conversion_disposition_unproved", "failed")
+    elif "conversion" not in stages:
+        public, raw = observed["facts"], observed["restricted"]
+        verify_conversion_disposition(result, observed, control, writer, decoder, session)
+        if event_facts(events, "conversion-session-release-observed"):
+            release = single_observation(events, "conversion-session-release-observed")
+            require(public["cleanup"] is True and (not release["facts"]["interrupted"] or result["operatorStopped"]),
+                    "conversion_session_release_unproved", "failed")
+            verify_session_release(events, observed, rechecked, blocked=result["sessionBlocked"],
+                                   interrupted=release["facts"]["interrupted"])
         else:
-            require(observed["facts"]["cleanup"] or not event_facts(events, "stale-output-rechecked"),
-                    "conversion_control_cleanup_unproved", "failed")
+            require(result["sessionBlocked"], "conversion_session_release_unproved", "failed")
+        if (control is None and public["cleanup"] and public["exit"] == 0 and not public["terminatedOwnedTree"] and
+                raw["zeroActiveMonotonicNs"] is not None and exit_before_cutoff(raw, DEADLINE)):
+            verify_clean_writer(public | {"issue": None}, raw, writer, decoder, session)
 
     if control is None:
         conversion = None
         if "conversion" in stages:
             conversion = verify_writer_lifecycle(attempt_root, events, writer, decoder, session, ready, rechecked)
-        elif result["reason"] == "conversion_nonzero" or event_facts(events, "conversion-observed"):
-            observed = single_observation(events, "conversion-observed", restricted=True)
-            verify_writer_launch(attempt_root, events, writer, ready, observed)
-            public, raw = observed["facts"], observed["restricted"]
-            if result["reason"] == "conversion_nonzero" or observed_nonzero_exit(public):
-                verify_nonzero_writer(public, raw, writer, decoder, session)
-            elif (public["cleanup"] and public["exit"] == 0 and not public["terminatedOwnedTree"] and
-                    raw["zeroActiveMonotonicNs"] is not None):
-                verify_clean_writer(public | {"issue": None}, raw, writer, decoder, session)
         if ("pdf" in result or "fresh_pdf" in stages or event_facts(events, "pdf-snapshot-opened") or
                 event_facts(events, "pdf-parse-decoder-observed") or event_facts(events, "pdf-parse-failed")):
             require(conversion is not None, "clean_conversion_checkpoint_changed", "failed")
