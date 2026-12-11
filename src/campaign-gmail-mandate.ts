@@ -333,20 +333,31 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
   }
   async function checkOriginalEligibility(choice: OriginalChoice, current: () => boolean) {
     // Read fresh eligibility without replacing the picker pages or their recovery cursor.
+    const peers = new Map(documents.map(item => [item.fileVersionId, item]));
+    peers.delete(choice.fileVersionId);
+    const result = { eligible: false, contradictedVersions: new Set<string>() };
     const visited = new Set<string | null>();
     let before: string | null = null;
     try {
       do {
         visited.add(before);
         const page = await getDocuments(before);
-        if (!current() || (page.nextBefore !== null && visited.has(page.nextBefore))) return false;
-        if (page.versions.has(choice.fileVersionId)) return page.choices.some(item => matchesOriginal(choice, item));
+        if (!current() || (page.nextBefore !== null && visited.has(page.nextBefore))) break;
+        const eligibleByVersion = new Map(page.choices.map(item => [item.fileVersionId, item]));
+        for (const id of page.versions) {
+          const cached = peers.get(id);
+          if (cached && !matchesOriginal(cached, eligibleByVersion.get(id))) result.contradictedVersions.add(id);
+        }
+        if (page.versions.has(choice.fileVersionId)) {
+          result.eligible = matchesOriginal(choice, eligibleByVersion.get(choice.fileVersionId));
+          break;
+        }
         before = page.nextBefore;
       } while (before !== null);
     } catch {
-      return false;
+      // An unread page leaves eligibility unverified. Keep evidence from readable pages.
     }
-    return false;
+    return result;
   }
   async function verifySelection(choice: OriginalChoice, explicitRetry = false) {
     const review = staged;
@@ -356,12 +367,16 @@ export function mountCampaignGmailMandate(host: HTMLElement, options: Options) {
     const previousHold = originalHold;
     setOriginalHold(previousHold ?? errors.stale_packet);
     notice('Verifying the selected original…');
-    const [reason, eligible] = await Promise.all([
-      checkOriginal(choice, review?.review), explicitRetry ? checkOriginalEligibility(choice, current) : true,
+    const [reason, eligibility] = await Promise.all([
+      checkOriginal(choice, review?.review), explicitRetry ? checkOriginalEligibility(choice, current) : null,
     ]);
-    const eligibilityProblem = eligible ? null : 'Kareero could not verify the exact retained original as an eligible Gmail attachment.';
     return () => {
       if (!current()) return;
+      if (eligibility?.contradictedVersions.size) {
+        documents = documents.filter(item => !eligibility.contradictedVersions.has(item.fileVersionId));
+      }
+      const eligibilityProblem = eligibility?.eligible === false
+        ? 'Kareero could not verify the exact retained original as an eligible Gmail attachment.' : null;
       setOriginalHold(reason ?? eligibilityProblem ?? (explicitRetry ? null : previousHold));
       if (originalHold) return false;
       keepVerifiedChoice(choice);
