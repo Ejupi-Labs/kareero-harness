@@ -3,16 +3,16 @@
 
 use super::*;
 use crate::launcher_timing_evidence::{
-    Case, Disposition, EXPECTED, MAX_RECORD_BYTES, MAX_RECORDS, Phase, ReplyAtDecision, compare,
-    cutoff_stop_confirmed, phase_record, reply_at_decision, sample_live_process, timeout_expected,
-    write_record,
+    Case, Disposition, EXPECTED, MAX_RECORD_BYTES, MAX_RECORDS, NATIVE_STOP_EXIT_CODE, Phase,
+    ReplyAtDecision, compare, cutoff_stop_confirmed, phase_record, reply_at_decision,
+    sample_live_process, timeout_expected, write_record,
 };
 use serde_json::{Value, json};
 use std::{
     io,
     net::{Ipv4Addr, SocketAddrV4, UdpSocket},
     os::windows::io::{AsHandle, OwnedHandle},
-    process::{Child, ChildStderr, ChildStdout},
+    process::{Child, ChildStderr, ChildStdout, ExitStatus},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -24,6 +24,7 @@ const SHORT_TIMEOUT: Duration = Duration::from_millis(50);
 const SHORT_FIXTURE_DWELL: Duration = Duration::from_secs(10);
 const LOOKUP_FIXTURE_DWELL: Duration = Duration::from_secs(60);
 const SCRIPTED_EXIT_CODE: i32 = 29;
+const NATIVE_STOP_SOURCE: &str = "terminate_process";
 const COLLECTOR_BOUND: Duration = Duration::from_secs(36);
 const READBACK_BOUND: Duration = Duration::from_secs(1);
 const REQUEST: &[u8] = br#"{"action":"observe_worker"}"#;
@@ -46,6 +47,12 @@ pub(super) struct TimeoutObservation {
     pub(super) input: TimeoutInput,
 }
 
+struct NativeStop {
+    requested: Instant,
+    returned: Instant,
+    accepted: bool,
+}
+
 #[derive(Default)]
 pub(super) struct NativeTrace {
     held: Arc<HeldChild>,
@@ -55,9 +62,8 @@ pub(super) struct NativeTrace {
     pub(super) exit: Option<(Instant, Option<i32>)>,
     pub(super) reply: Option<(Instant, bool, bool)>,
     pub(super) timeout: Option<TimeoutObservation>,
-    pub(super) kill_requested: Option<Instant>,
-    pub(super) kill: Option<(Instant, bool)>,
-    pub(super) reap: Option<(Instant, bool, Option<i32>)>,
+    stop: Option<NativeStop>,
+    reap: Option<(Instant, bool, Option<i32>)>,
 }
 
 impl NativeTrace {
@@ -77,21 +83,39 @@ impl NativeTrace {
         }
     }
 
+    pub(super) fn request_stop(&mut self, child: &Child) {
+        let requested = Instant::now();
+        // Use the original held handle and the same single OS request as
+        // Child::kill, retaining its raw result before wrapper normalization.
+        let accepted =
+            unsafe { TerminateProcess(child.as_raw_handle(), NATIVE_STOP_EXIT_CODE as u32) != 0 };
+        self.stop = Some(NativeStop {
+            requested,
+            returned: Instant::now(),
+            accepted,
+        });
+    }
+
+    pub(super) fn observe_reap(&mut self, result: &io::Result<ExitStatus>) {
+        self.reap = Some((
+            Instant::now(),
+            result.is_ok(),
+            result.as_ref().ok().and_then(ExitStatus::code),
+        ));
+    }
+
     fn proved_cutoff_stop(&self, classified: Instant, dwell: Duration) -> bool {
-        let (Some(spawn), Some(requested), Some((returned, accepted)), Some((reaped, true, code))) = (
-            self.spawn_requested,
-            self.kill_requested,
-            self.kill,
-            self.reap,
-        ) else {
+        let (Some(spawn), Some(stop), Some((reaped, true, code))) =
+            (self.spawn_requested, self.stop.as_ref(), self.reap)
+        else {
             return false;
         };
-        classified <= requested
-            && requested <= returned
-            && returned <= reaped
+        classified <= stop.requested
+            && stop.requested <= stop.returned
+            && stop.returned <= reaped
             && reaped
                 .checked_duration_since(spawn)
-                .is_some_and(|elapsed| cutoff_stop_confirmed(accepted, code, elapsed, dwell))
+                .is_some_and(|elapsed| cutoff_stop_confirmed(stop.accepted, code, elapsed, dwell))
     }
 
     pub(super) fn progress(&self) -> Option<&ChildStderr> {
@@ -106,6 +130,7 @@ impl NativeTrace {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn WaitForSingleObject(handle: *mut std::ffi::c_void, millis: u32) -> u32;
+    fn TerminateProcess(handle: *mut std::ffi::c_void, exit_code: u32) -> i32;
     fn QueryFullProcessImageNameW(
         handle: *mut std::ffi::c_void,
         flags: u32,
@@ -314,9 +339,12 @@ fn evidence_expected(
     let Some((true, _, deadline)) = trace.input else {
         return (None, ReplyAtDecision::Unavailable);
     };
-    let image_matches = observed
-        .image
-        .is_some_and(|(before, after, matched)| matched && before <= after && after < deadline);
+    let image_matches = observed.image.is_some_and(|(before, after, matched)| {
+        matched
+            && before <= after
+            && after < deadline
+            && trace.exit.is_none_or(|(terminal, _)| after <= terminal)
+    });
     let ready = observed.phases[0].is_some_and(|(at, _)| at < deadline);
     let expected = match case {
         Case::NonzeroExit if image_matches && ready && !observed.invalid_phases => trace
@@ -344,7 +372,11 @@ fn evidence_expected(
             // A positively observed reply defeats that source-based proof.
             let reply = reply_at_decision(observed.reply_seen, timeout.classified, true);
             let phase_matches = match (case, timeout.input) {
-                (Case::ShortTimeout, TimeoutInput::Disabled) => true,
+                (Case::ShortTimeout, TimeoutInput::Disabled) => {
+                    observed.phases.iter().all(Option::is_none)
+                        && !observed.invalid_phases
+                        && observed.lookup.is_none()
+                }
                 (
                     Case::LookupStall,
                     TimeoutInput::Complete(Some(BootstrapStage::SchedulerLookupTimeout)),
@@ -493,8 +525,9 @@ fn terminal_events(
             json!({
                 "exit": trace.exit.map(|(at, code)| (offset(at), code)),
                 "reply": trace.reply.map(|(at, available, decoded)| (offset(at), available, decoded)),
-                "kill_requested": trace.kill_requested.and_then(offset),
-                "kill": trace.kill.map(|(at, ok)| (offset(at), ok)), "reap": trace.reap.map(|(at, ok, code)| (offset(at), ok, code)),
+                "kill_requested": trace.stop.as_ref().and_then(|stop| offset(stop.requested)),
+                "kill": trace.stop.as_ref().map(|stop| (offset(stop.returned), stop.accepted, NATIVE_STOP_SOURCE)),
+                "reap": trace.reap.map(|(at, ok, code)| (offset(at), ok, code)),
             }),
         ),
         (
@@ -695,6 +728,54 @@ fn powershell_reaps_at_timeout_while_observer_and_log_write_are_held() {
             && timeout.threshold <= timeout.classified
     );
     assert_eq!(deadline - origin, SHORT_TIMEOUT);
+}
+
+#[test]
+fn raw_stop_refuses_held_child_that_exited_with_the_stop_code_after_pending() {
+    let _lane = FIXTURE_LANE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let script = format!(
+        "if ([Console]::In.ReadLine() -ceq 'release') {{ exit {NATIVE_STOP_EXIT_CODE} }}; exit {SCRIPTED_EXIT_CODE}"
+    );
+    let mut trace = NativeTrace {
+        spawn_requested: Some(Instant::now()),
+        ..Default::default()
+    };
+    let mut child = Command::new(system_powershell().unwrap())
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pending = child.try_wait().is_ok_and(|status| status.is_none());
+    let pending_at = Instant::now();
+    let released = child
+        .stdin
+        .take()
+        .is_some_and(|mut input| input.write_all(b"release\n").is_ok());
+    // Observe the same handle becoming signaled after release, without reaping
+    // it or inserting a gate into the fixture's normal native wait path.
+    const WAIT_OBJECT_0: u32 = 0;
+    let signaled = unsafe { WaitForSingleObject(child.as_raw_handle(), 15_000) } == WAIT_OBJECT_0;
+    let terminal_at = Instant::now();
+    trace.request_stop(&child);
+    trace.observe_reap(&child.wait());
+
+    let stop = trace.stop.as_ref().unwrap();
+    let (reaped, waited, code) = trace.reap.unwrap();
+    assert!(pending && released && signaled && waited);
+    assert_eq!(code, Some(NATIVE_STOP_EXIT_CODE));
+    assert!(!stop.accepted);
+    assert!(
+        pending_at <= terminal_at
+            && terminal_at <= stop.requested
+            && stop.requested <= stop.returned
+            && stop.returned <= reaped
+    );
+    assert!(!trace.proved_cutoff_stop(pending_at, LOOKUP_FIXTURE_DWELL));
 }
 
 #[test]

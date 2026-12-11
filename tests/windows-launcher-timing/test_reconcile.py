@@ -27,7 +27,7 @@ def capture_rows():
         else:
             consumed = ["complete", "scheduler_lookup_timeout"] if case == "lookup_stall" else ["disabled", None]
             baseline["native_timeout"].update(decision=[cutoff + 1, cutoff + 2, cutoff + 3, consumed], reply="absent")
-            baseline["native_exit"].update(kill_requested=cutoff + 4, kill=[cutoff + 5, True], reap=[cutoff + 6, True, 1])
+            baseline["native_exit"].update(kill_requested=cutoff + 4, kill=[cutoff + 5, True, "terminate_process"], reap=[cutoff + 6, True, 1])
             if case == "lookup_stall":
                 baseline["child_phases"]["early_lookup_us"] = 150
             else:
@@ -165,6 +165,68 @@ class CapturedLauncherTiming(unittest.TestCase):
                 self.assertEqual(report["cases"][case]["classification"], "unqualified")
                 self.assertTrue(report["cases"][case]["cleanup"]["reap_observed"])
                 self.assertIn("forced_cutoff_stop", report["cases"][case]["missing"])
+
+    def test_live_image_cannot_follow_the_same_terminal_poll(self):
+        for case in ("nonzero_exit", "delayed_owned_reply"):
+            with self.subTest(case=case):
+                rows = list(capture_rows())
+                terminal, _ = event(rows, case, "native_exit")["exit"]
+                event(rows, case, "native_input")["image"] = [terminal + 1, terminal + 2, True]
+                result = reconcile(capture(rows), IDENTITY)["cases"][case]
+                self.assertEqual(result["classification"], "unqualified")
+                self.assertTrue(result["actual"])
+
+    def test_coarse_image_and_exit_equality_allows_later_independent_packet_receipt(self):
+        rows = list(capture_rows())
+        case = "delayed_owned_reply"
+        terminal, _ = event(rows, case, "native_exit")["exit"]
+        event(rows, case, "native_input")["image"][1] = terminal
+        event(rows, case, "child_phases")["phases"][3][0] = terminal + 1
+        report = reconcile(capture(rows), IDENTITY)
+        self.assertTrue(report["all_cases_verified"], report)
+
+    def test_short_timeout_needs_an_explicit_valid_four_null_phase_envelope(self):
+        variants = [
+            {},
+            {"phases": None, "invalid": False, "early_lookup_us": None},
+            {"phases": [None] * 3, "invalid": False, "early_lookup_us": None},
+            {"phases": [None] * 4, "invalid": True, "early_lookup_us": None},
+            {"phases": [None] * 4, "invalid": 0, "early_lookup_us": None},
+            {"phases": [None] * 4, "invalid": False},
+        ]
+        for envelope in variants:
+            with self.subTest(envelope=envelope):
+                rows = list(capture_rows())
+                child = event(rows, "short_timeout", "child_phases")
+                child.clear()
+                child.update(envelope)
+                result = reconcile(capture(rows), IDENTITY)["cases"]["short_timeout"]
+                self.assertEqual(result["classification"], "unqualified")
+                self.assertEqual(result["actual"], {"failed": "scheduler_timeout"})
+
+    def test_same_code_with_wrapper_success_does_not_establish_raw_acceptance(self):
+        rows = list(capture_rows())
+        event(rows, "short_timeout", "native_exit")["kill"] = [50_055, True]
+        result = reconcile(capture(rows), IDENTITY)["cases"]["short_timeout"]
+        self.assertEqual(result["classification"], "unqualified")
+        self.assertEqual(result["actual"], {"failed": "scheduler_timeout"})
+        self.assertEqual(result["cleanup"]["reaped_exit_code"], 1)
+        self.assertIsNone(result["cleanup"]["native_stop_accepted"])
+        self.assertEqual(result["cleanup"]["stop_source"], "child_kill_wrapper")
+
+    def test_native_refusal_keeps_same_code_reap_without_forced_cause(self):
+        rows = list(capture_rows())
+        event(rows, "short_timeout", "native_exit")["kill"][1] = False
+        result = reconcile(capture(rows), IDENTITY)["cases"]["short_timeout"]
+        self.assertEqual(result["classification"], "unqualified")
+        self.assertEqual(result["actual"], {"failed": "scheduler_timeout"})
+        cleanup = result["cleanup"]
+        self.assertIs(cleanup["native_stop_accepted"], False)
+        self.assertEqual(cleanup["stop_source"], "terminate_process")
+        self.assertTrue(cleanup["reap_observed"])
+        self.assertEqual(cleanup["reaped_exit_code"], 1)
+        self.assertEqual(cleanup["termination"], "unavailable")
+        self.assertLess(cleanup["stop_returned_us"], cleanup["reaped_us"])
 
     def test_a_bad_record_preserves_other_facts_and_never_earns_capture_credit(self):
         rows = list(capture_rows())

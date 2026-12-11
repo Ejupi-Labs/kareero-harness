@@ -39,17 +39,18 @@ pub(super) fn write_record(writer: &mut impl Write, record: &impl Serialize) -> 
     writer.write_all(&bytes)
 }
 
-/// Rust 1.96 on Windows requests termination with code 1. A successful
-/// `Child::kill` return can also cover an already-exited child, so the
-/// controlled fixture needs the reaped status and its distinct natural bound.
+pub(super) const NATIVE_STOP_EXIT_CODE: i32 = 1;
+
+/// The controlled fixture requires the raw stop acceptance, the requested
+/// termination status, and a reap before the scripted natural exit.
 pub(super) fn cutoff_stop_confirmed(
-    stop_returned_ok: bool,
+    native_stop_accepted: bool,
     reaped_exit_code: Option<i32>,
     reap_since_spawn_request: Duration,
     minimum_scripted_exit: Duration,
 ) -> bool {
-    stop_returned_ok
-        && reaped_exit_code == Some(1)
+    native_stop_accepted
+        && reaped_exit_code == Some(NATIVE_STOP_EXIT_CODE)
         && reap_since_spawn_request < minimum_scripted_exit
 }
 
@@ -250,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn forced_stop_requires_success_exit_status_and_reap_before_scripted_completion() {
+    fn forced_stop_requires_raw_acceptance_exit_status_and_reap_before_scripted_completion() {
         let early = Duration::from_millis(70);
         let natural = Duration::from_secs(10);
         assert!(cutoff_stop_confirmed(true, Some(1), early, natural));

@@ -14,9 +14,11 @@ CASES = {
 }
 EVENTS = ("start", "runner", "native_input", "child_phases", "native_timeout", "native_exit", "terminal")
 FIXTURE_NATURAL_EXIT_US = {"short_timeout": 10_000_000, "lookup_stall": 60_000_000}
-# These exit codes belong to the fixture and the pinned Windows Rust child wrapper.
+# These exit codes belong to the scripted fallback and the native fixture stop.
 SCRIPTED_EXIT_CODE = 29
 WINDOWS_KILL_EXIT_CODE = 1
+NATIVE_STOP = "terminate_process"
+LEGACY_STOP_WRAPPER = "child_kill_wrapper"
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ")
 STAGES = {
@@ -54,23 +56,31 @@ def null_fields(record, *names):
 
 def cleanup_observation(record, classified, minimum_natural_exit):
     requested = record.get("kill_requested")
-    returned, killed = fields(record.get("kill"), 2)
+    stop = record.get("kill")
+    if isinstance(stop, list) and len(stop) == 2:
+        stop = [*stop, LEGACY_STOP_WRAPPER]
+    returned, stopped, source = fields(stop, 3)
+    native_acceptance = stopped if source == NATIVE_STOP and type(stopped) is bool else None
     reap = record.get("reap")
     # The older capture still describes the wait result, without an exit code.
     if isinstance(reap, list) and len(reap) == 2:
         reap = [*reap, None]
     reaped, waited, code = fields(reap, 3)
-    stop_and_reap_ordered = (type(killed) is bool and waited is True
+    stop_and_reap_ordered = (type(stopped) is bool and waited is True
                              and ordered(classified, requested, returned, reaped))
     reason = "unavailable"
     if stop_and_reap_ordered and type(code) is int:
-        if killed and code == WINDOWS_KILL_EXIT_CODE and reaped < minimum_natural_exit:
+        if native_acceptance is True and code == WINDOWS_KILL_EXIT_CODE and reaped < minimum_natural_exit:
             reason = "forced_cutoff_stop"
         elif code == SCRIPTED_EXIT_CODE and reaped >= minimum_natural_exit:
             reason = "scripted_natural_exit"
     return {
         "stop_requested_us": requested if clock(requested) else None,
-        "stop_succeeded": killed if type(killed) is bool else None,
+        "stop_returned_us": returned if clock(returned) else None,
+        "stop_source": source if source in (NATIVE_STOP, LEGACY_STOP_WRAPPER) else None,
+        "stop_succeeded": stopped if type(stopped) is bool else None,
+        "native_stop_accepted": native_acceptance,
+        "reaped_us": reaped if clock(reaped) else None,
         "reap_observed": waited if type(waited) is bool else None,
         "reaped_exit_code": code if type(code) is int else None,
         "ordered_stop_and_reap": stop_and_reap_ordered,
@@ -125,7 +135,12 @@ def assess_case(case, records, identity, runner, checkout):
         conflicts.append("unsupported_child_phase")
     if case != "lookup_stall" and child.get("early_lookup_us") is not None:
         conflicts.append("unsupported_lookup_observation")
-    if case != "short_timeout" and not (phases[0] and child.get("invalid") is False):
+    if case == "short_timeout":
+        if not (set(child) == {"phases", "invalid", "early_lookup_us"}
+                and child["phases"] == [None] * 4 and child["invalid"] is False
+                and child["early_lookup_us"] is None):
+            missing.append("short_phase_envelope")
+    elif not (phases[0] and child.get("invalid") is False):
         missing.append("after_read_readiness")
     observed_exit = get("native_exit")
     timeout = get("native_timeout")
@@ -138,6 +153,8 @@ def assess_case(case, records, identity, runner, checkout):
         if not (ordered(origin, exit_at) and before(exit_at, cutoff) and type(code) is int
                 and code == (7 if case == "nonzero_exit" else 0)):
             missing.append("terminal_exit")
+        if not ordered(image_after, exit_at):
+            missing.append("live_image_before_terminal")
         if case == "nonzero_exit" and not null_fields(observed_exit, "reply"):
             conflicts.append("nonzero_exit_reply")
         if case == "delayed_owned_reply":

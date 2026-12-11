@@ -173,25 +173,20 @@ fn powershell_reply<T: serde::de::DeserializeOwned>(
     } else {
         BootstrapStage::SchedulerInput
     };
+    #[cfg(not(test))]
+    let _ = child.kill();
     #[cfg(test)]
     if let Some(trace) = trace.as_deref_mut() {
-        trace.kill_requested = Some(Instant::now());
-    }
-    let kill = child.kill();
-    #[cfg(test)]
-    if let Some(trace) = trace.as_deref_mut() {
-        trace.kill = Some((Instant::now(), kill.is_ok()));
+        trace.request_stop(&child);
+    } else {
+        let _ = child.kill();
     }
     let reap = child.wait();
     #[cfg(test)]
     if let Some(trace) = trace {
-        trace.reap = Some((
-            Instant::now(),
-            reap.is_ok(),
-            reap.as_ref().ok().and_then(std::process::ExitStatus::code),
-        ));
+        trace.observe_reap(&reap);
     }
-    let _ = (kill, reap);
+    let _ = reap;
     Err(failure)
 }
 
