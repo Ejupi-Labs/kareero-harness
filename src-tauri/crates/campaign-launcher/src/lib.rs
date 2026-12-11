@@ -9,6 +9,10 @@ use std::{
 };
 
 mod bootstrap;
+#[cfg(test)]
+mod launcher_timing_evidence;
+#[cfg(any(test, windows))]
+mod scheduler_progress;
 #[cfg(windows)]
 pub mod windows;
 pub use bootstrap::{BootstrapFailure, BootstrapStage, from_task_result};
