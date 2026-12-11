@@ -31,6 +31,51 @@ async fn local(root: &Path, command: Command, input: Value) -> Value {
 }
 
 pub(crate) async fn assessment_only(root: &Path, goal: Uuid, posting_id: &str) -> Adoption {
+    campaign_adoption(root, goal, posting_id, false).await
+}
+
+pub(crate) async fn current_campaign(root: &Path, goal: Uuid, posting_id: &str) -> Adoption {
+    campaign_adoption(root, goal, posting_id, true).await
+}
+
+pub(crate) fn retain_newer_observation(root: &Path, campaign: Uuid, malformed: bool) {
+    let db = open(root, false).unwrap().unwrap();
+    let (revision, due, raw): (i64, i64, String) = db
+        .query_row(
+            "SELECT revision,due,evidence FROM attempts WHERE campaign=? ORDER BY due DESC LIMIT 1",
+            [campaign.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    let mut evidence: Value = stored(&raw).unwrap();
+    let newer = evidence["postings"][0]["posting"]["observedAt"]
+        .as_i64()
+        .unwrap()
+        + 1;
+    let id = Uuid::new_v4();
+    let posting = &mut evidence["postings"][0];
+    posting["id"] = json!(id);
+    posting["posting"]["observedAt"] = json!(newer);
+    posting["observation"]["verificationId"] = json!(id);
+    posting["observation"]["observedAt"] = json!(newer);
+    if malformed {
+        posting["observation"]["responseSha256"] = json!("invalid digest");
+    }
+    db.execute(
+        "INSERT INTO attempts VALUES(?,?,?,?,?,'completed',?)",
+        params![
+            Uuid::new_v4().to_string(),
+            campaign.to_string(),
+            revision,
+            due + 1,
+            due + 1,
+            evidence.to_string()
+        ],
+    )
+    .unwrap();
+}
+
+async fn campaign_adoption(root: &Path, goal: Uuid, posting_id: &str, current: bool) -> Adoption {
     use provider_connections::greenhouse::{PostingObservation, VerifyOutcome};
     let at = now();
     let campaign_id = Uuid::new_v4();
@@ -52,8 +97,8 @@ pub(crate) async fn assessment_only(root: &Path, goal: Uuid, posting_id: &str) -
             max_candidates: 2,
             interval_minutes: 15,
             max_runs: 1,
-            expires_at: at - 1,
-            matching: None,
+            expires_at: if current { at + 600 } else { at - 1 },
+            matching: current.then(|| serde_json::from_value(matching(title)).unwrap()),
             source_policy: None,
             search_budget: None,
         },
@@ -130,7 +175,11 @@ pub(crate) async fn assessment_only(root: &Path, goal: Uuid, posting_id: &str) -
                     title: title.into(),
                     company_name: None,
                     location: None,
-                    content: "<h2>Requirements</h2><p>No requirements.</p>".into(),
+                    content: if current {
+                        "<h2>Requirements</h2><p>No requirements.</p><h2>How to apply</h2><p>To apply, send your CV to hiring@example.invalid.</p>".into()
+                    } else {
+                        "<h2>Requirements</h2><p>No requirements.</p>".into()
+                    },
                     response_sha256: "d".repeat(64),
                     contact_hints: Vec::new(),
                     reported_posting_url: None,
@@ -141,6 +190,33 @@ pub(crate) async fn assessment_only(root: &Path, goal: Uuid, posting_id: &str) -
     .await
     .unwrap();
     assert_eq!(verified["status"], "verified");
+    if current {
+        let assessment = Uuid::new_v4();
+        let evaluated = local(
+            root,
+            Command::Assess,
+            json!({
+                "version":1,"campaignId":campaign_id,"requestId":assessment,"expectedRevision":1,
+                "operationId":operation,"verificationId":verified["verificationId"]
+            }),
+        )
+        .await;
+        assert_eq!(evaluated["assessment"]["status"], "eligible");
+        let adopted = local(
+            root,
+            Command::AdoptVacancy,
+            json!({
+                "version":1,"campaignId":campaign_id,"assessmentId":assessment
+            }),
+        )
+        .await;
+        assert_eq!(adopted["status"], "adopted");
+        return Adoption {
+            scope: Scope::Campaign(campaign_id),
+            assessment,
+            selection: serde_json::from_value(adopted["selection"].clone()).unwrap(),
+        };
+    }
     let reviewed = local(root, Command::Review, json!({"version":1,"requestId":Uuid::new_v4(),"assessmentOnly":{
         "goalId":goal,"campaignId":campaign_id,"operationId":operation,"sourceRevision":1,
         "verificationId":verified["verificationId"],"matching":matching(title),"expiresAt":at+600
@@ -179,23 +255,9 @@ pub(crate) async fn assessment_only(root: &Path, goal: Uuid, posting_id: &str) -
     }
 }
 
-pub(crate) async fn retained_panta(root: &Path, goal: Uuid) -> Adoption {
-    let context = Uuid::new_v4();
+fn panta_listing() -> (crate::vacancies::Lead, String) {
     let title = "Synthetic warehouse role";
-    let expires = now() + 600;
     let url = "https://jobs.lever.co/fixture/3e4be417-5d1b-4797-a7fe-48ef6c20f5aa?ref=synthetic";
-    let context_review = local(
-        root,
-        Command::ReviewLocalContext,
-        json!({
-            "version":1,"requestId":Uuid::new_v4(),"goalId":goal,"contextId":context,
-            "expectedRevision":0,"expiresAt":expires,"matching":matching(title)
-        }),
-    )
-    .await;
-    local(root, Command::AuthorizeLocalContext, json!({"version":1,"requestId":Uuid::new_v4(),"goalId":goal,
-        "contextId":context,"expectedRevision":0,"reviewId":context_review["reviewId"],"reviewDigest":context_review["reviewDigest"]
-    })).await;
     let mut hash = Sha256::new();
     for part in ["posting", "p1", "s1", url] {
         hash.update((part.len() as u64).to_be_bytes());
@@ -208,6 +270,49 @@ pub(crate) async fn retained_panta(root: &Path, goal: Uuid) -> Adoption {
         "sourceName":"Synthetic source","sourceKind":null,"sourceUrl":url,"openKey":source_key,"linkStatus":"https",
         "availability":"unknown","freshness":null,"observedOpenAt":null,"verifiedOpenAt":null,"lastSeenAt":null,
         "publishedAt":null,"active":null,"sourceEnabled":true}]})).unwrap();
+    (lead, source_key)
+}
+
+pub(crate) fn saved_panta_anchor(root: &Path, goal: Uuid) -> panta_source::Anchor {
+    let (lead, key) = panta_listing();
+    let saved = crate::vacancy_store::VacancyStore::new(root)
+        .observe(
+            &goal.to_string(),
+            &lead,
+            time::OffsetDateTime::now_utc(),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+    panta_source::resolve(
+        root,
+        panta_source::Reference {
+            goal_id: goal,
+            pending_id: None,
+            vacancy_id: Some(saved.vacancy_id),
+            source_key: key,
+        },
+    )
+    .unwrap()
+}
+
+pub(crate) async fn retained_panta(root: &Path, goal: Uuid) -> Adoption {
+    let context = Uuid::new_v4();
+    let title = "Synthetic warehouse role";
+    let expires = now() + 600;
+    let context_review = local(
+        root,
+        Command::ReviewLocalContext,
+        json!({
+            "version":1,"requestId":Uuid::new_v4(),"goalId":goal,"contextId":context,
+            "expectedRevision":0,"expiresAt":expires,"matching":matching(title)
+        }),
+    )
+    .await;
+    local(root, Command::AuthorizeLocalContext, json!({"version":1,"requestId":Uuid::new_v4(),"goalId":goal,
+        "contextId":context,"expectedRevision":0,"reviewId":context_review["reviewId"],"reviewDigest":context_review["reviewDigest"]
+    })).await;
+    let (lead, source_key) = panta_listing();
     let pending = crate::pending_source_store::keep(
         root,
         &goal.to_string(),

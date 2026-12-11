@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { appendMaterialText, validHistoricalMaterial, type MaterialReview } from './campaign-reviewed-material';
 import { isGoalId, type Invoke } from './local-goals';
 import { createNativeCvDraftService, readMaterialPage } from './native-campaign-reviewed-material';
-import { bindingForReview, validOrderCheck, validOrderPage, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
+import { bindingForReview, validOrderCheck, validOrderPage, type DraftBinding, type HistoryAnchor, type OrderSave } from './campaign-cv-draft';
 
 export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back: () => void, call: Invoke = invoke) {
   const doc = host.ownerDocument;
@@ -98,25 +98,33 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     appendMaterialText(detail, found);
     if (found.draft.request.kind === 'cv') {
       const anchor = { goalId, review: found.operation };
-      const recover = button('Recover CV save', () => void readRecovery(found, anchor, current, recovery, null));
-      const recovery = doc.createElement('section');
-      detail.append(recover, recovery);
+      detail.append(...recoveryControls(found, anchor, current));
     }
     message.textContent = '';
     if (section.contains(doc.activeElement)) title.focus();
   }
 
-  async function readRecovery(review: MaterialReview, anchor: HistoryAnchor, current: number, panel: HTMLElement, before: string | null) {
-    message.textContent = 'Reading retained CV saves…';
-    const result = await drafts.history({ ...anchor, before });
-    if (disposed || current !== ticket) return;
-    if (!result.ok || !validOrderPage(result.value, bindingForReview(review))) {
-      message.textContent = 'Retained CV saves could not be read. Try Recover CV save again.';
-      return;
-    }
-    const heading = doc.createElement('h3'); heading.textContent = 'Retained CV saves'; heading.tabIndex = -1;
-    if (before === null) panel.replaceChildren(heading);
-    for (const save of result.value.saves) {
+  function recoveryControls(review: MaterialReview, anchor: HistoryAnchor, current: number) {
+    const panel = doc.createElement('section');
+    const heading = doc.createElement('h3');
+    heading.textContent = 'Retained CV saves';
+    heading.tabIndex = -1;
+    const seen = new Set<string>();
+    let generation = 0, statusTicket = 0, paging = false;
+    let cursor: string | null = null;
+    let binding: DraftBinding | undefined;
+    const active = (expected: number) => !disposed && current === ticket && expected === generation;
+    const recover = button('Recover CV save', () => {
+      generation++;
+      paging = false;
+      cursor = null;
+      binding = undefined;
+      seen.clear();
+      panel.replaceChildren();
+      void readRecovery(null, recover);
+    });
+
+    function renderSave(save: OrderSave, expected: number) {
       const order = doc.createElement('ol');
       for (const reference of save.request.order) {
         const item = doc.createElement('li');
@@ -127,30 +135,67 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
       const status = doc.createElement('p'); status.textContent = recoveryStatus(save);
       let checking = false;
       const check = button('Check this save', () => {
-        if (checking) return;
+        if (checking || !active(expected)) return;
+        const statusAt = ++statusTicket;
         checking = true; check.setAttribute('aria-disabled', 'true');
         message.textContent = 'Checking the retained save…';
         void drafts.check({ binding: save.request.binding, requestId: save.request.requestId, history: anchor }).then(reply => {
-          if (disposed || current !== ticket) return;
+          if (!active(expected)) return;
           checking = false; check.removeAttribute('aria-disabled');
           if (reply.ok && validOrderCheck(reply.value, save.request, save.payloadDigest, true) && reply.value.save) {
             status.textContent = recoveryStatus(reply.value.save);
-            message.textContent = status.textContent;
-          } else message.textContent = 'This retained save could not be confirmed. You can check it again.';
+            if (statusAt === statusTicket) message.textContent = status.textContent;
+          } else if (statusAt === statusTicket) {
+            message.textContent = 'This retained save could not be confirmed. You can check it again.';
+          }
         });
       });
       check.setAttribute('aria-label', `Check this save ${save.request.requestId}`);
       panel.append(status, order, check);
+      return check;
     }
-    if (result.value.nextBefore) {
-      const cursor = result.value.nextBefore;
-      const control = button('More CV saves', () => {
-        control.remove(); void readRecovery(review, anchor, current, panel, cursor);
-      });
-      panel.append(control);
+
+    async function readRecovery(before: string | null, trigger: HTMLButtonElement) {
+      if (paging || before !== cursor) return;
+      const expected = generation, statusAt = ++statusTicket;
+      paging = true;
+      if (before) trigger.setAttribute('aria-disabled', 'true');
+      message.textContent = 'Reading retained CV saves…';
+      const result = await drafts.history({ ...anchor, before });
+      if (!active(expected) || before !== cursor) return;
+      paging = false;
+      trigger.removeAttribute('aria-disabled');
+      if (!result.ok || !validOrderPage(result.value, bindingForReview(review), binding)
+          || result.value.saves.some(save => seen.has(save.request.requestId))) {
+        if (statusAt === statusTicket) {
+          message.textContent = before ? 'Older CV saves are unavailable. Try More CV saves again.'
+            : 'Retained CV saves could not be read. Try Recover CV save again.';
+        }
+        return;
+      }
+      const ownsFocus = doc.activeElement === trigger;
+      if (before) trigger.remove();
+      else panel.append(heading);
+      let first: HTMLButtonElement | undefined;
+      for (const save of result.value.saves) {
+        binding ??= save.request.binding;
+        seen.add(save.request.requestId);
+        const check = renderSave(save, expected);
+        first ??= check;
+      }
+      cursor = result.value.nextBefore;
+      if (cursor) {
+        const next = cursor;
+        const more = button('More CV saves', () => void readRecovery(next, more));
+        panel.append(more);
+      }
+      if (statusAt === statusTicket) {
+        message.textContent = seen.size ? 'Read retained CV saves.' : 'There are no retained CV saves for this review.';
+      }
+      if (ownsFocus) (before ? first ?? heading : heading).focus();
     }
-    message.textContent = result.value.saves.length ? 'Read retained CV saves.' : 'There are no retained CV saves for this review.';
-    if (before === null && detail.contains(doc.activeElement)) heading.focus();
+
+    return [recover, panel];
   }
 
   function recoveryStatus(save: OrderSave): string {

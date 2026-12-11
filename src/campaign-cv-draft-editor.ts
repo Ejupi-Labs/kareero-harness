@@ -1,7 +1,7 @@
 import type { MaterialReview } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
 import {
-  exactOperation, sameValue, sameOrder, sameGroups, validDraftView, validOrderCheck, validOrderSave,
+  exactOperation, sameValue, sameOrder, sameGroups, validDraftView, validOrderCheck, validOrderPage, validOrderSave,
   type DraftView, type CvDraftService, type ExportReference, type FactReference, type OrderAdvisory,
   type OrderIntent, type OrderRequest, type OrderRevision, type OrderSave,
 } from './campaign-cv-draft';
@@ -19,8 +19,10 @@ type Options = {
 export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   const doc = host.ownerDocument, service = options.service, binding = options.initial.binding;
   let view = options.initial, order = [...view.head.order];
+  let retainedSaves = [...view.requests.saves], nextSave = view.requests.nextBefore;
+  let savesOpen = false, readingSaves = false, savesGeneration = 0;
   let pending: { request: OrderRequest; digest?: string } | null = null;
-  const last = view.requests.saves[0];
+  const last = retainedSaves[0];
   if (last?.outcome.state === 'pending') {
     pending = { request: last.request, digest: last.payloadDigest };
     order = [...last.request.order];
@@ -28,8 +30,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   let moves: { order: FactReference[]; id: string }[] = [];
   let advisory: OrderAdvisory | null = null;
   let busy = false, disposed = false, confirming = false, refreshRequired = false;
+  let checkingFromContinue = false;
   let fileReview: MaterialReview | null = null, filePending: ExportReference | null = null;
-  let checkedReceipt: OrderSave | null = null;
+  let checkedReceipt = last && last.outcome.state !== 'pending' ? last : null;
   let savedFile: SavedDocument | null = view.review.document;
   let message = pending ? 'An order save is unconfirmed. Check this save to recover its result.' : '';
   const say = (text: string) => { message = text; options.announce?.(text); };
@@ -41,6 +44,17 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   };
   const dirty = () => !sameOrder(order, view.head.order);
   const conflict = () => pending && advisory?.head && !exactOperation(advisory.head.operation, pending.request.parent) ? advisory.head : null;
+  const selectedSave = () => pending?.request.requestId ?? checkedReceipt?.request.requestId;
+  const selectingHeld = () => busy || confirming || !!filePending || (pending ? !pending.digest : dirty());
+
+  function saveStatus(save: OrderSave) {
+    switch (save.outcome.state) {
+      case 'pending': return 'Pending order';
+      case 'committed': return `Saved revision ${save.outcome.revision.ordinal}`;
+      case 'unchanged': return `Order unchanged at revision ${save.outcome.revision.ordinal}`;
+      case 'refused': return 'Order refused';
+    }
+  }
 
   function render(target?: string, onlyFrom?: string, initialFocus = false) {
     if (disposed) return;
@@ -112,7 +126,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       button('Save order', 'order-save', () => void start(order, view.head, { kind: 'reorder' }, 'order-save'), editHeld || !dirty()));
     if (view.previous && !confirming) actions.append(button('Restore previous order', 'restore', () => {
       confirming = true; render('confirm-restore');
-    }, editHeld || dirty() || sameOrder(view.previous.order, view.head.order)));
+    }, editHeld || dirty()));
     if (view.previous && confirming) {
       const previous = view.previous;
       actions.append(text('p', `Save the order from revision ${previous.ordinal} as a new revision.`),
@@ -130,7 +144,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       }
       const recovery = doc.createElement('div'); recovery.className = 'campaign-cv-actions';
       recovery.append(button('Check this save', 'order-check', () => void checkPending(), busy));
-      if (advisory?.head && advisory.evidence === 'current') {
+      if (checkingFromContinue) {
+        recovery.append(button('Continue this save', 'continue', () => {}, true));
+      } else if (advisory?.head && advisory.evidence === 'current') {
         if (changed) recovery.append(button('Reapply to current revision', 'reapply',
           () => void start(pending!.request.order, changed, { kind: 'reorder' }, 'reapply'), busy));
         else recovery.append(button('Continue this save', 'continue', () => void continueSave(), busy));
@@ -138,6 +154,33 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       section.append(recovery);
     } else if (checkedReceipt) {
       section.append(button('Check this save', 'order-check', () => void checkTerminal(checkedReceipt!), busy));
+    }
+
+    if (retainedSaves.length || nextSave) {
+      const saved = doc.createElement('section');
+      saved.id = 'campaign-cv-retained-saves';
+      const open = button(savesOpen ? 'Hide CV saves' : 'Review CV saves', 'show-saves', () => {
+        savesOpen = !savesOpen;
+        render();
+      });
+      open.setAttribute('aria-expanded', String(savesOpen));
+      open.setAttribute('aria-controls', saved.id);
+      saved.hidden = !savesOpen;
+      saved.append(heading('h2', 'CV saves'));
+      const list = doc.createElement('ol');
+      for (const save of retainedSaves) {
+        const row = doc.createElement('li');
+        const id = save.request.requestId;
+        const select = button('Select this save', `select-${id}`, () => selectSave(save), selectingHeld(),
+          `Select this save · ${saveStatus(save)} · ${id.slice(-8)}`);
+        const selected = id === selectedSave();
+        select.setAttribute('aria-pressed', String(selected));
+        row.append(text('p', `${saveStatus(save)} · ${id.slice(-8)}`), summary(save.request.order), select);
+        list.append(row);
+      }
+      saved.append(list);
+      if (nextSave) saved.append(button('More CV saves', 'more-saves', () => void readMoreSaves(), readingSaves || busy));
+      section.append(open, saved);
     }
 
     const files = doc.createElement('section');
@@ -160,6 +203,47 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       const item = doc.createElement('li'); item.textContent = labelFor(reference.id); list.append(item);
     }
     return list;
+  }
+
+  function selectSave(save: OrderSave) {
+    if (selectingHeld()) return;
+    advisory = null;
+    if (save.outcome.state === 'pending') {
+      pending = { request: save.request, digest: save.payloadDigest };
+      checkedReceipt = null;
+      order = [...save.request.order];
+      say('Pending order selected. Check this save to recover its result.');
+    } else {
+      pending = null;
+      checkedReceipt = save;
+      order = [...view.head.order];
+      say(`${saveStatus(save)}. Check this save to confirm its receipt.`);
+    }
+    render('order-check', `select-${save.request.requestId}`);
+  }
+
+  async function readMoreSaves() {
+    if (!nextSave || readingSaves || busy) return;
+    const before = nextSave, generation = savesGeneration;
+    readingSaves = true;
+    render();
+    const response = await service.history({
+      goalId: binding.scope.context.selection.goalId, review: view.root, before,
+    });
+    if (disposed || generation !== savesGeneration) return;
+    readingSaves = false;
+    const known = new Set(retainedSaves.map(save => save.request.requestId));
+    if (!response.ok || !validOrderPage(response.value, binding.scope, binding) ||
+        response.value.saves.some(save => known.has(save.request.requestId))) {
+      say('Older CV saves are unavailable. Try More CV saves again.');
+      render();
+      return;
+    }
+    const first = response.value.saves[0];
+    retainedSaves.push(...response.value.saves);
+    nextSave = response.value.nextBefore;
+    say(first ? 'Older CV saves are ready to review.' : 'There are no older CV saves.');
+    render(first ? `select-${first.request.requestId}` : 'show-saves', 'more-saves');
   }
 
   function move(index: number, step: -1 | 1) {
@@ -186,6 +270,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (!result.ok || !result.value || !validDraftView(result.value, binding.scope.context, options.reviewIsValid, binding) ||
         !exactOperation(result.value.root, view.root) || result.value.head.ordinal < view.head.ordinal) return false;
     view = result.value; order = [...view.head.order]; moves = [];
+    retainedSaves = [...view.requests.saves]; nextSave = view.requests.nextBefore;
+    savesGeneration++; readingSaves = false;
     fileReview = null; savedFile = view.review.document;
     return true;
   }
@@ -204,8 +290,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     if (result.outcome.state === 'pending') return;
     if (result.outcome.state === 'refused') {
       pending = null; advisory = null; busy = false;
+      checkedReceipt = keepCheck ? result : null;
       say('The order was refused. Review the saved draft and try again.');
-      render('result', origin); return;
+      render(keepCheck ? 'order-check' : 'result', origin); return;
     }
     const outcome = result.outcome;
     // Keep Check mounted until the exact receipt and then the active head have been read.
@@ -226,9 +313,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     busy = false;
     const confirmed = response.ok && validOrderCheck(response.value, save.request, save.payloadDigest) &&
       sameValue(response.value.save?.outcome, save.outcome);
-    const outcome = save.outcome;
     say(!confirmed ? 'The recorded result could not be confirmed. Check this save again.'
-      : outcome.state === 'committed' ? `Saved revision ${outcome.revision.ordinal}.` : 'Order unchanged.');
+      : `${saveStatus(save)}.`);
     render();
   }
 
@@ -266,10 +352,11 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   async function checkPending(origin = 'order-check') {
     if (!pending || busy) return;
     const operation = pending;
-    busy = true; advisory = null; say('Checking the saved order…'); render();
+    busy = true; advisory = null; checkingFromContinue = origin === 'continue';
+    say('Checking the saved order…'); render();
     const result = await service.check({ binding, requestId: operation.request.requestId });
     if (disposed) return;
-    busy = false;
+    busy = false; checkingFromContinue = false;
     if (result.ok && validOrderCheck(result.value, operation.request, operation.digest) && result.value.save) {
       const checked = result.value;
       const observed = result.value.save;
@@ -278,7 +365,12 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       }
       pending.digest = observed.payloadDigest;
       advisory = checked.advisory;
-      if (conflict()) say('The saved order changed. Compare both orders.');
+      if (conflict()) {
+        const evidence = advisory?.evidence === 'current' ? 'Source evidence is current. You can reapply your order.'
+          : advisory?.evidence === 'stale_evidence' ? 'Source evidence changed. Review the source before reapplying.'
+          : 'Current evidence is unavailable. Check this save again.';
+        say(`The saved order changed. Compare both orders. ${evidence}`);
+      }
       else if (advisory?.head && advisory.evidence === 'current') say('This save is pending. You can continue it.');
       else if (advisory?.evidence === 'stale_evidence') say('Source evidence changed. Your intended order is retained.');
       else say('Current evidence is unavailable. Your intended order is retained.');

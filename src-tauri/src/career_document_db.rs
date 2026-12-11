@@ -59,7 +59,16 @@ pub(crate) fn open_initialized_read(
     leaf: &str,
 ) -> Result<(Connection, StoreFile), VacancyError> {
     let witness = StoreFile::bind(root, leaf, true).map_err(|_| VacancyError::store())?;
-    check_read_snapshot(&witness, root, leaf)?;
+    let db = open_bound_initialized_read(&witness, root, leaf)?;
+    Ok((db, witness))
+}
+
+pub(crate) fn open_bound_initialized_read(
+    witness: &StoreFile,
+    root: &Path,
+    leaf: &str,
+) -> Result<Connection, VacancyError> {
+    check_read_snapshot(witness, root, leaf)?;
     #[cfg(not(unix))]
     witness
         .rollback_header(false)
@@ -78,8 +87,8 @@ pub(crate) fn open_initialized_read(
     if !mode.eq_ignore_ascii_case("delete") {
         return Err(VacancyError::store());
     }
-    check_read_snapshot(&witness, root, leaf)?;
-    Ok((db, witness))
+    check_read_snapshot(witness, root, leaf)?;
+    Ok(db)
 }
 
 pub(crate) fn check_read_snapshot(

@@ -236,6 +236,43 @@ impl GoalStore {
         result.ok_or_else(|| GoalError::code(ErrorCode::GoalNotFound))
     }
 
+    /// Draft eligibility must not read through an unsettled rollback journal.
+    pub(crate) fn with_draft_goal<T, E>(
+        &self,
+        id: &str,
+        action: impl FnOnce(Goal) -> Result<T, E>,
+        map_error: impl Fn(GoalError) -> E,
+    ) -> Result<T, E> {
+        use crate::career_document_db::check_read_snapshot;
+        validate_id(id).map_err(&map_error)?;
+        let unavailable = || map_error(GoalError::code(ErrorCode::StoreUnavailable));
+        let (mut db, binding) = self
+            .existing_connection()
+            .map_err(&map_error)?
+            .ok_or_else(|| map_error(GoalError::code(ErrorCode::GoalNotFound)))?;
+        let check = || {
+            check_read_snapshot(&binding, &self.directory, "goals.sqlite3")
+                .map_err(|_| unavailable())
+        };
+        check()?;
+        let tx = db.transaction().map_err(|_| unavailable())?;
+        let goal = tx
+            .query_row(
+                "SELECT id,title,aim,created_at FROM goals WHERE id=?1",
+                [id],
+                read_goal,
+            )
+            .optional()
+            .map_err(|_| unavailable())?
+            .ok_or_else(|| map_error(GoalError::code(ErrorCode::GoalNotFound)))?;
+        check()?;
+        action(goal)
+    }
+
+    pub(crate) fn require_draft_goal(&self, id: &str) -> Result<(), GoalError> {
+        self.with_draft_goal(id, |_| Ok(()), |error| error)
+    }
+
     /// Page existing rows without creating or changing the goal store.
     pub fn list_saved_goals(
         &self,

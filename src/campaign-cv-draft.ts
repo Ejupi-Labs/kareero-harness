@@ -97,7 +97,7 @@ export function validOrderSave(save: OrderSave, binding: DraftBinding, request?:
     case 'pending': return true;
     case 'committed': return validRevision(outcome.revision) && exactOperation(outcome.revision.parent, input.parent) &&
       outcome.revision.operation.operationId !== input.parent.operationId && sameOrder(outcome.revision.order, input.order);
-    case 'unchanged': return validRevision(outcome.revision) && exactOperation(outcome.revision.operation, input.parent) &&
+    case 'unchanged': return input.intent.kind === 'reorder' && validRevision(outcome.revision) && exactOperation(outcome.revision.operation, input.parent) &&
       sameOrder(outcome.revision.order, input.order);
     case 'refused': return outcome.reason === 'invalid_order' || outcome.reason === 'invalid_restore';
     default: return false;

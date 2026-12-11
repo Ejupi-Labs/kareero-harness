@@ -4,7 +4,7 @@ import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
 import { mountGoalMaterialHistory } from './goal-material-history';
 import { validHistoricalMaterial } from './campaign-reviewed-material';
 import { draftContext, draftFixture, draftIdentity, fixtureId } from './campaign-cv-draft.test-fixture';
-import type { CvDraftService, OrderCheck, OrderSave, Result } from './campaign-cv-draft';
+import type { CvDraftService, OrderCheck, OrderPage, OrderSave, Result } from './campaign-cv-draft';
 
 const ready = <T>(value: T): Result<T> => ({ ok: true, value });
 const unknown = (): Result<never> => ({ ok: false, reason: 'unavailable' });
@@ -113,6 +113,76 @@ describe('shared campaign CV order editor', () => {
     expect(focus()).toBe('result');
   });
 
+  it('checks original pending and terminal requests beyond a mixed first page without changing the saved head', async () => {
+    const root = panel(), fixture = nativeFixture(), original = draftFixture();
+    fixture.competingSave();
+    const reopened = await fixture.service.read(draftContext);
+    if (!reopened.ok || !reopened.value) throw Error('fixture did not reopen');
+    const current = reopened.value;
+    const make = (id: number, outcome: OrderSave['outcome'], order = current.head.order) => ({
+      request: { binding: original.binding, requestId: fixtureId(id), parent: original.head.operation,
+        order, intent: { kind: 'reorder' as const } },
+      payloadDigest: 'a'.repeat(64), outcome,
+    });
+    const later = make(280, { state: 'committed', revision: current.head });
+    const page = [later, ...Array.from({ length: 11 }, (_, i) =>
+      make(279 - i, i % 2 ? { state: 'pending' } : { state: 'refused', reason: 'invalid_order' }))];
+    const pending = make(262, { state: 'pending' }, [...original.head.order].reverse());
+    const unchanged = make(261, { state: 'unchanged', revision: original.head }, original.head.order);
+    const cursor = page.at(-1)!.request.requestId;
+    for (const save of [unchanged, pending, ...page]) fixture.receipts.set(save.request.requestId, save);
+    vi.mocked(fixture.service.history).mockResolvedValue(ready({ saves: [pending, unchanged], nextBefore: null }));
+    fixture.mount(root, { ...current, requests: { saves: page, nextBefore: cursor } });
+
+    activate(root, 'order-check'); await wait();
+    expect(fixture.service.check).toHaveBeenLastCalledWith({ binding: original.binding, requestId: later.request.requestId });
+    activate(root, 'show-saves'); activate(root, 'more-saves'); await wait();
+    expect(fixture.service.history).toHaveBeenCalledWith({ goalId: draftContext.selection.goalId, review: original.root, before: cursor });
+    activate(root, `select-${pending.request.requestId}`);
+    expect(focus()).toBe('order-check');
+    activate(root, 'order-check'); await wait();
+    expect(fixture.service.check).toHaveBeenLastCalledWith({ binding: original.binding, requestId: pending.request.requestId });
+    expect(root.textContent).toContain('Your unsaved order');
+    expect(control(root, 'reapply')).not.toBeNull();
+    expect(control(root, 'continue')).toBeNull();
+
+    activate(root, `select-${unchanged.request.requestId}`);
+    activate(root, 'order-check'); await wait();
+    expect(fixture.service.check).toHaveBeenLastCalledWith({ binding: original.binding, requestId: unchanged.request.requestId });
+    expect(root.textContent).toContain('Order unchanged at revision 1');
+    expect(root.textContent).toContain('Revision 2 · Local editor');
+    expect(fixture.service.stage).not.toHaveBeenCalled();
+    expect(fixture.service.save).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('keeps focus on stale Continue during its automatic Check (focus moved: %s)', async movesFocus => {
+    const root = panel(), fixture = nativeFixture();
+    fixture.loseStage(true);
+    fixture.mount(root);
+    activate(root, `down-${fixtureId(220)}`); activate(root, 'order-save'); await wait();
+    activate(root, 'order-check'); await wait();
+    const record = fixture.receipts.get(fixtureId(260))!;
+    let reply!: (result: Result<OrderCheck>) => void;
+    fixture.deferCheck(() => new Promise(resolve => { reply = resolve; }));
+    fixture.competingSave();
+    const current = await fixture.service.read(draftContext);
+    if (!current.ok || !current.value) throw Error('fixture did not reopen');
+    vi.mocked(fixture.service.save).mockResolvedValue({ ok: false, reason: 'stale_parent' });
+    activate(root, 'continue'); await wait();
+    expect(focus()).toBe('continue');
+    expect(control(root, 'continue').getAttribute('aria-disabled')).toBe('true');
+    if (movesFocus) control(root, 'back').focus();
+    reply(ready({ binding: record.request.binding, requestId: record.request.requestId, observation: 'observed', save: record,
+      advisory: { head: current.value.head, evidence: 'unavailable' } }));
+    await wait();
+    expect(focus()).toBe(movesFocus ? 'back' : 'comparison');
+    expect(root.textContent).toContain('The saved order changed. Compare both orders.');
+    expect(root.textContent).toContain('Current evidence is unavailable. Check this save again.');
+    expect(control(root, 'continue')).toBeNull();
+    expect(control(root, 'reapply')).toBeNull();
+    expect(fixture.service.save).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps both orders for stale and unavailable evidence and re-applies only after a positive Check', async () => {
     const root = panel(), fixture = nativeFixture();
     fixture.loseStage(true); fixture.mount(root);
@@ -121,6 +191,7 @@ describe('shared campaign CV order editor', () => {
     for (const evidence of ['stale_evidence', 'unavailable'] as const) {
       fixture.source(evidence); activate(root, 'order-check'); await wait();
       expect(root.textContent).toContain('Current saved order'); expect(root.textContent).toContain('Your unsaved order');
+      expect(root.textContent).toContain(evidence === 'stale_evidence' ? 'Source evidence changed.' : 'Current evidence is unavailable.');
       expect(control(root, 'reapply')).toBeNull(); expect(control(root, 'continue')).toBeNull();
     }
     fixture.source('current'); activate(root, 'order-check'); await wait();
@@ -168,5 +239,41 @@ describe('shared campaign CV order editor', () => {
     expect(native.mock.calls.map(([name]) => name)).toEqual([
       'list_campaign_materials', 'list_campaign_materials', 'read_campaign_cv_save_recovery', 'check_campaign_cv_order_save',
     ]);
+  });
+
+  it('ignores a late refresh, row check and old page after a new retained history read', async () => {
+    const root = panel(), view = draftFixture();
+    const pending = (id: number): OrderSave => ({
+      request: { binding: view.binding, requestId: fixtureId(id), parent: view.root,
+        order: view.head.order, intent: { kind: 'reorder' } },
+      payloadDigest: 'd'.repeat(64), outcome: { state: 'pending' },
+    });
+    const first = Array.from({ length: 12 }, (_, i) => pending(270 - i));
+    const newer = { ...pending(271), outcome: { state: 'unchanged' as const, revision: view.head } };
+    const pages: ((page: OrderPage) => void)[] = [];
+    let checkReply!: (value: OrderCheck) => void;
+    const native = vi.fn(async (command: string) => {
+      if (command === 'list_campaign_materials') return { reviews: [view.review], nextBefore: null };
+      if (command === 'read_campaign_cv_save_recovery') return new Promise<OrderPage>(resolve => pages.push(resolve));
+      if (command === 'check_campaign_cv_order_save') return new Promise<OrderCheck>(resolve => { checkReply = resolve; });
+      throw new Error('unexpected command');
+    });
+    mountGoalMaterialHistory(root, draftContext.selection.goalId, vi.fn(), native);
+    await wait(); root.querySelector<HTMLButtonElement>('ul li button')!.click(); await wait();
+    const recover = button(root, 'Recover CV save');
+    recover.focus(); recover.click(); recover.click(); await wait();
+    pages[1]({ saves: first, nextBefore: first.at(-1)!.request.requestId }); await wait();
+    expect(document.activeElement?.textContent).toBe('Retained CV saves');
+    button(root, 'Check this save').click();
+    button(root, 'More CV saves').click();
+    recover.click(); await wait();
+    pages[3]({ saves: [newer], nextBefore: null }); await wait();
+    pages[2]({ saves: [pending(250)], nextBefore: null });
+    pages[0]({ saves: [pending(251)], nextBefore: null });
+    checkReply({ binding: view.binding, requestId: first[0].request.requestId, observation: 'observed', save: first[0], advisory: null });
+    await wait();
+    expect(root.textContent).toContain('Order unchanged at revision 1.');
+    expect(root.textContent).not.toContain('This save is pending.');
+    expect(root.querySelectorAll('button[aria-label^="Check this save "]')).toHaveLength(1);
   });
 });

@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use time::OffsetDateTime;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 const APPLICATION_ID: i64 = 0x4b565343;
 const OFFICIAL_PROVIDER: &str = "official_campaign";
 const SCHEMA: &str = "CREATE TABLE vacancies(
@@ -221,11 +221,59 @@ impl VacancyStore {
         let (mut db, witness) = open_initialized_read(&self.dir, leaf).map_err(&map_error)?;
         let tx = db.transaction().map_err(|error| map_error(error.into()))?;
         Self::validate_schema(&tx).map_err(&map_error)?;
-        let saved = Self::get_in(&tx, goal, id)
-            .map_err(&map_error)?
-            .ok_or_else(|| map_error(VacancyError::store()))?;
+        let saved = Self::read_existing_adoption(&tx, goal, id).map_err(&map_error)?;
         check_read_snapshot(&witness, &self.dir, leaf).map_err(&map_error)?;
         action(saved)
+    }
+
+    fn read_existing_adoption(
+        db: &Connection,
+        goal: &str,
+        id: &str,
+    ) -> Result<SavedVacancy, VacancyError> {
+        let (provider, listing_id, checked_ns, raw): (String, String, i64, String) = db
+            .query_row(
+                "SELECT provider,listing_id,checked_ns,record FROM vacancies WHERE goal_id=?1 AND vacancy_id=?2",
+                params![goal, id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?
+            .ok_or_else(VacancyError::store)?;
+        let saved = decode(raw, goal, id)?;
+        let parsed = |value: &str| {
+            let at = OffsetDateTime::parse(value, &Rfc3339).map_err(|_| VacancyError::store())?;
+            if stamp(at)? != value {
+                return Err(VacancyError::store());
+            }
+            Ok(at)
+        };
+        let checked = parsed(&saved.last_checked_at)?;
+        let [source] = saved.lead.sources.as_slice() else {
+            return Err(VacancyError::store());
+        };
+        let valid_previous = match (&saved.state, &saved.previous_observation) {
+            (ObservationState::Observed, None) => true,
+            (ObservationState::Changed, Some(previous)) => parsed(&previous.observed_at)? < checked,
+            _ => false,
+        };
+        if provider != OFFICIAL_PROVIDER
+            || saved.provider != provider
+            || saved.lead.listing_id != listing_id
+            || checked.unix_timestamp_nanos() != i128::from(checked_ns)
+            || saved.observed_at != saved.last_checked_at
+            || saved.last_check_error_code.is_some()
+            || !valid_previous
+            || [
+                source.observed_open_at.as_deref(),
+                source.verified_open_at.as_deref(),
+                source.last_seen_at.as_deref(),
+            ]
+            .into_iter()
+            .any(|value| value != Some(saved.last_checked_at.as_str()))
+        {
+            return Err(VacancyError::store());
+        }
+        Ok(saved)
     }
     pub fn id(goal: &str, listing: &str) -> String {
         Self::typed_id(goal, panta_source::INDEX_NAME, listing)
@@ -372,6 +420,11 @@ impl VacancyStore {
             "INSERT INTO vacancies VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(goal_id,provider,listing_id) DO UPDATE SET checked_ns=excluded.checked_ns,record=excluded.record",
             params![goal,OFFICIAL_PROVIDER,saved.lead.listing_id,saved.vacancy_id,ns,record],
         )?;
+        #[cfg(test)]
+        crate::campaign_materials::draft_order::tests::pause_at(
+            &self.dir,
+            "before-adoption-commit",
+        );
         tx.commit()?;
         Ok(saved)
     }

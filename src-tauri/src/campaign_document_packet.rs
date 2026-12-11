@@ -303,72 +303,86 @@ pub(crate) fn with_draft_source<T>(
     assessment_id: Uuid,
     selection: &Selection,
     publication: &ObservationVersion,
-    action: impl FnOnce(&Eligibility, EvidenceSource, &[ProfileFact]) -> Result<T, Error>,
+    action: impl FnOnce(&Eligibility, EvidenceSource, &[ProfileFact], i64) -> Result<T, Error>,
 ) -> Result<T, Error> {
     campaign::with_draft_evidence(root, scope, assessment_id, |evidence| {
-        let goal = GoalStore::new(root)
-            .get_existing_goal(&selection.goal_id)
-            .map_err(|_| Error::GoalUnavailable)?;
-        VacancyStore::new(root).with_existing_adopted(
+        GoalStore::new(root).with_draft_goal(
             &selection.goal_id,
-            &selection.vacancy_id,
-            |saved| {
-                let expected = official_source(&evidence.observation);
-                let actual = saved
-                    .official_source
-                    .as_ref()
-                    .ok_or(Error::StoreUnavailable)?;
-                if saved.lead.sources.len() != 1
-                    || saved.state == ObservationState::Unavailable
-                    || actual.verification_id.get_version_num() != 4
-                    || [
-                        &actual.response_sha256,
-                        &actual.content_sha256,
-                        &actual.text_sha256,
-                    ]
-                    .into_iter()
-                    .any(|digest| {
-                        digest.len() != 64
-                            || !digest
-                                .bytes()
-                                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-                    })
-                {
-                    return Err(Error::StoreUnavailable);
-                }
-                let choice = assessment_store::choice(&goal.title, &saved, selection.posting_index)
-                    .map_err(|error| {
-                        if error.code == "stale_evidence" {
-                            Error::StaleRevision
-                        } else {
-                            Error::StoreUnavailable
+            |goal| {
+                #[cfg(test)]
+                crate::campaign_materials::draft_order::tests::pause_at(
+                    root,
+                    "before-adopted-read",
+                );
+                VacancyStore::new(root).with_existing_adopted(
+                    &selection.goal_id,
+                    &selection.vacancy_id,
+                    |saved| {
+                        let expected = official_source(&evidence.observation);
+                        let actual = saved
+                            .official_source
+                            .as_ref()
+                            .ok_or(Error::StoreUnavailable)?;
+                        if saved.lead.sources.len() != 1
+                            || saved.state == ObservationState::Unavailable
+                            || actual.verification_id.get_version_num() != 4
+                            || [
+                                &actual.response_sha256,
+                                &actual.content_sha256,
+                                &actual.text_sha256,
+                            ]
+                            .into_iter()
+                            .any(|digest| {
+                                digest.len() != 64
+                                    || !digest.bytes().all(|byte| {
+                                        byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                                    })
+                            })
+                        {
+                            return Err(Error::StoreUnavailable);
                         }
-                    })?;
-                if ObservationVersion::from(&evidence.observation) != *publication
-                    || choice.selection != *selection
-                    || evidence
-                        .adopted_selection
-                        .as_ref()
-                        .is_some_and(|receipt| receipt != &choice.selection)
-                    || actual != &expected
-                {
-                    return Err(Error::StaleRevision);
-                }
-                ProfileFactStore::new(root).with_existing_facts(
-                    |facts| {
-                        let eligibility = (evidence.certify)(&evidence.observation, facts)?;
-                        if eligibility.goal_id.to_string() != selection.goal_id
-                            || eligibility.assessment_id != assessment_id
-                            || eligibility.observation_revision != *publication
+                        let choice =
+                            assessment_store::choice(&goal.title, &saved, selection.posting_index)
+                                .map_err(|error| {
+                                    if error.code == "stale_evidence" {
+                                        Error::StaleRevision
+                                    } else {
+                                        Error::StoreUnavailable
+                                    }
+                                })?;
+                        if ObservationVersion::from(&evidence.observation) != *publication
+                            || choice.selection != *selection
+                            || evidence
+                                .adopted_selection
+                                .as_ref()
+                                .is_some_and(|receipt| receipt != &choice.selection)
+                            || actual != &expected
                         {
                             return Err(Error::StaleRevision);
                         }
-                        action(&eligibility, choice.source, facts)
+                        ProfileFactStore::new(root).with_existing_facts(
+                            |facts| {
+                                let eligibility = (evidence.certify)(&evidence.observation, facts)?;
+                                if eligibility.goal_id.to_string() != selection.goal_id
+                                    || eligibility.assessment_id != assessment_id
+                                    || eligibility.observation_revision != *publication
+                                {
+                                    return Err(Error::StaleRevision);
+                                }
+                                #[cfg(test)]
+                                crate::campaign_materials::draft_order::tests::pause_at(
+                                    root,
+                                    "held-adopted-read",
+                                );
+                                action(&eligibility, choice.source, facts, evidence.expires_at)
+                            },
+                            |_| Error::StoreUnavailable,
+                        )
                     },
                     |_| Error::StoreUnavailable,
                 )
             },
-            |_| Error::StoreUnavailable,
+            |_| Error::GoalUnavailable,
         )
     })
 }

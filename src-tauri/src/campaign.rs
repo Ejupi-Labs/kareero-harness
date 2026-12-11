@@ -67,6 +67,7 @@ pub enum Error {
     RequestConflict,
     StaleEvidence,
     StaleParent,
+    DraftOwnsReview,
     ReviewUnavailable,
     PostingUnavailable,
     PacketUnavailable,
@@ -1691,6 +1692,8 @@ type CertifyDraft = dyn FnOnce(
 pub(crate) struct DraftEvidence {
     pub observation: vacancy_assessment::official_observation::OfficialObservation,
     pub adopted_selection: Option<vacancy_assessment::Selection>,
+    pub expires_at: i64,
+    model: Option<(Uuid, Uuid)>,
     pub certify: Box<CertifyDraft>,
 }
 
@@ -1714,6 +1717,9 @@ pub(crate) fn with_draft_evidence<T>(
         }
     };
     check_read_snapshot(&witness, root, FILE).map_err(|_| Error::StoreUnavailable)?;
+    if let Some((id, generation)) = evidence.model {
+        return matching::with_draft_model(root, id, generation, || action(evidence));
+    }
     action(evidence)
 }
 

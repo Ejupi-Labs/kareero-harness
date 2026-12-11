@@ -145,7 +145,7 @@ fn certification_inputs(
     if scope.expires_at <= at {
         return Err(changed);
     }
-    let observation = evaluated.observation(root, tx)?;
+    let observation = evaluated.observation_for(root, tx, changed == Error::StaleRevision)?;
     if ObservationVersion::from(&observation) != evaluation.observation {
         return Err(changed);
     }
@@ -414,6 +414,8 @@ pub(in crate::campaign::matching) fn draft_evidence(
     Ok(DraftEvidence {
         observation,
         adopted_selection: Some(saved.selection),
+        expires_at: certification.expires_at,
+        model: None,
         certify: Box::new(move |source, facts| {
             let (evidence, eligibility) =
                 certification.evaluate(&assessment, source, facts, Error::StaleRevision)?;

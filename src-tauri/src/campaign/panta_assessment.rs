@@ -675,11 +675,16 @@ pub(super) fn draft_evidence(
     if !expires(expires_at, at) {
         return Err(Error::StoreUnavailable);
     }
+    GoalStore::new(root)
+        .require_draft_goal(&goal.to_string())
+        .map_err(|_| Error::GoalUnavailable)?;
     let (binding, plan, observation) =
         eligibility_inputs(root, tx, &assessment, at, Error::StaleRevision)?;
     Ok(DraftEvidence {
         observation,
         adopted_selection: Some(selection),
+        expires_at,
+        model: None,
         certify: Box::new(move |source, facts| {
             assessment
                 .assessment

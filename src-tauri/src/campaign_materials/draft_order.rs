@@ -281,12 +281,19 @@ fn insert_revision(db: &Connection, draft_id: Uuid, revision: &Revision) -> Resu
 }
 
 fn revision_in(db: &Connection, id: Uuid) -> Result<Option<(Uuid, Revision)>, Error> {
-    let row: Option<(String, u32, String)> = db.query_row(
-        "SELECT draft,ordinal,record FROM cv_draft_revisions WHERE operation=? AND length(draft)=36 AND length(CAST(record AS BLOB))<=?",
-        params![id.to_string(), METADATA_LIMIT],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    ).optional().map_err(|_| Error::StoreUnavailable)?;
+    let row: Option<(Option<String>, u32, Option<String>)> = db
+        .query_row(
+            "SELECT CASE WHEN length(draft)=36 THEN draft END, ordinal,
+                CASE WHEN length(CAST(record AS BLOB))<=?2 THEN record END
+         FROM cv_draft_revisions WHERE operation=?1",
+            params![id.to_string(), METADATA_LIMIT],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|_| Error::StoreUnavailable)?;
     row.map(|(draft_id, ordinal, record)| {
+        let draft_id = draft_id.ok_or(Error::StoreUnavailable)?;
+        let record = record.ok_or(Error::StoreUnavailable)?;
         let draft_id = Uuid::parse_str(&draft_id).map_err(|_| Error::StoreUnavailable)?;
         let revision: Revision = decode_record(&record)?;
         if !valid_id(draft_id)
@@ -340,13 +347,32 @@ struct RetainedDraft {
 
 impl RetainedDraft {
     fn by_id(db: &Connection, id: Uuid) -> Result<Option<Self>, Error> {
-        type Row = (String, String, String, String, String);
-        let row: Option<Row> = db.query_row(
-            "SELECT context_key,scope_key,scope,root,head FROM cv_drafts WHERE id=? AND length(context_key)=64 AND length(scope_key)=64 AND length(root)=36 AND length(head)=36 AND length(CAST(scope AS BLOB))<=?",
-            params![id.to_string(), METADATA_LIMIT],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-        ).optional().map_err(|_| Error::StoreUnavailable)?;
-        row.map(|(context_key, scope_key, raw_scope, root, head)| {
+        type Row = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let row: Option<Row> = db
+            .query_row(
+                "SELECT CASE WHEN length(context_key)=64 THEN context_key END,
+                    CASE WHEN length(scope_key)=64 THEN scope_key END,
+                    CASE WHEN length(CAST(scope AS BLOB))<=?2 THEN scope END,
+                    CASE WHEN length(root)=36 THEN root END,
+                    CASE WHEN length(head)=36 THEN head END
+             FROM cv_drafts WHERE id=?1",
+                params![id.to_string(), METADATA_LIMIT],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(|_| Error::StoreUnavailable)?;
+        row.map(|fields| {
+            let (Some(context_key), Some(scope_key), Some(raw_scope), Some(root), Some(head)) =
+                fields
+            else {
+                return Err(Error::StoreUnavailable);
+            };
             let scope: DraftScope = decode_record(&raw_scope)?;
             scope.validate().map_err(|_| Error::StoreUnavailable)?;
             if context_key != key(&scope.context)? || scope_key != key(&scope)? {
@@ -365,7 +391,7 @@ impl RetainedDraft {
     fn for_scope(db: &Connection, scope: &DraftScope) -> Result<Option<Self>, Error> {
         let id: Option<String> = db
             .query_row(
-                "SELECT id FROM cv_drafts WHERE scope_key=? AND length(id)=36",
+                "SELECT id FROM cv_drafts WHERE scope_key=?",
                 [key(scope)?],
                 |row| row.get(0),
             )
@@ -559,13 +585,26 @@ fn order_save_in(
     draft: &RetainedDraft,
     id: Uuid,
 ) -> Result<Option<OrderSave>, Error> {
-    let row: Option<(String, String, String)> = db.query_row(
-        "SELECT payload_digest,record,outcome FROM cv_order_saves WHERE request=? AND draft=? AND length(payload_digest)=64 AND length(CAST(record AS BLOB))<=? AND length(CAST(outcome AS BLOB))<=?",
-        params![id.to_string(), draft.id.to_string(), METADATA_LIMIT, METADATA_LIMIT],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    ).optional().map_err(|_| Error::StoreUnavailable)?;
+    let row = db
+        .query_row(
+            "SELECT CASE WHEN length(payload_digest)=64 THEN payload_digest END,
+                CASE WHEN length(CAST(record AS BLOB))<=?3 THEN record END,
+                CASE WHEN length(CAST(outcome AS BLOB))<=?3 THEN outcome END
+         FROM cv_order_saves WHERE request=?1 AND draft=?2",
+            params![id.to_string(), draft.id.to_string(), METADATA_LIMIT],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|_| Error::StoreUnavailable)?;
     let Some((payload_digest, record, outcome)) = row else {
         return Ok(None);
+    };
+    let (Some(payload_digest), Some(record), Some(outcome)): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = (payload_digest, record, outcome) else {
+        return Err(Error::StoreUnavailable);
     };
     let request: StageInput = decode_record(&record)?;
     request.validate().map_err(|_| Error::StoreUnavailable)?;
@@ -584,7 +623,9 @@ fn order_save_in(
         (None, SaveOutcome::Pending) => {}
         (Some(expected), SaveOutcome::Refused { reason }) if expected == *reason => {}
         (None, SaveOutcome::Unchanged { revision })
-            if *revision == parent && revision.order == request.order =>
+            if matches!(request.intent, OrderIntent::Reorder)
+                && *revision == parent
+                && revision.order == request.order =>
         {
             verified_material(db, &draft.scope, revision)?;
         }
@@ -614,8 +655,11 @@ fn order_refusal(
         return Ok(Some(Refusal::InvalidOrder));
     }
     if let OrderIntent::Restore { revision } = &input.intent {
+        if parent.parent.as_ref() != Some(revision) {
+            return Ok(Some(Refusal::InvalidRestore));
+        }
         match draft.exact_revision(db, revision) {
-            Ok(prior) if prior.ordinal < parent.ordinal && prior.order == input.order => (),
+            Ok(prior) if prior.order == input.order => (),
             Ok(_) | Err(Error::ReviewUnavailable) => return Ok(Some(Refusal::InvalidRestore)),
             Err(error) => return Err(error),
         }
@@ -814,6 +858,7 @@ fn verified_draft<T>(
         Draft,
         &crate::vacancy_assessment::matching::Eligibility,
         &[crate::profile_facts::ProfileFact],
+        i64,
     ) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let context = &scope.context;
@@ -824,7 +869,7 @@ fn verified_draft<T>(
         context.assessment_id,
         &context.selection,
         &scope.publication,
-        |eligibility, source, facts| {
+        |eligibility, source, facts, expires_at| {
             let current = super::materialize_from_source(
                 root,
                 &retained.request,
@@ -836,7 +881,7 @@ fn verified_draft<T>(
             if current != *retained {
                 return Err(Error::StaleRevision);
             }
-            action(current, eligibility, facts)
+            action(current, eligibility, facts, expires_at)
         },
     )
     .map_err(|error| {
@@ -846,6 +891,21 @@ fn verified_draft<T>(
             error
         }
     })
+}
+
+fn require_current_authority(expires_at: i64, at: i64) -> Result<(), Error> {
+    if expires_at <= at {
+        return Err(Error::StaleEvidence);
+    }
+    Ok(())
+}
+
+fn commit_with_live_authority(db: &Connection, expires_at: i64, at: i64) -> Result<(), Error> {
+    // A held reader may still prevent the final lock upgrade. Give the caller
+    // an uncertain write outcome instead of waiting past this proof's expiry.
+    db.busy_timeout(std::time::Duration::ZERO)
+        .map_err(|_| Error::StoreUnavailable)?;
+    require_current_authority(expires_at, at)
 }
 
 pub(crate) fn take_over(root: &Path, input: TakeOverInput) -> Result<DraftView, Error> {
@@ -871,14 +931,16 @@ pub(crate) fn take_over(root: &Path, input: TakeOverInput) -> Result<DraftView, 
     {
         return Ok(snapshot.view(root));
     }
-    let snapshot = verified_draft(root, &scope, &retained.draft, |_, _, _| {
+    let snapshot = verified_draft(root, &scope, &retained.draft, |_, _, _, expires_at| {
         write(root, |db| {
             if let Some(draft) = RetainedDraft::for_scope(db, &scope)? {
                 return recover(draft, db);
             }
             let revision = Revision::new(input.review.clone(), None, order_for(&retained.draft))?;
             verified_material(db, &scope, &revision)?;
-            snapshot_in(db, RetainedDraft::insert(db, scope.clone(), &revision)?)
+            let snapshot = snapshot_in(db, RetainedDraft::insert(db, scope.clone(), &revision)?)?;
+            commit_with_live_authority(db, expires_at, crate::campaign::now())?;
+            Ok(snapshot)
         })
     })?;
     Ok(snapshot.view(root))
@@ -895,6 +957,18 @@ fn history_draft(db: &Connection, anchor: &HistoryAnchor) -> Result<Option<Retai
     let revision = draft.exact_revision(db, &anchor.review)?;
     verified_material(db, &draft.scope, &revision)?;
     Ok(Some(draft))
+}
+
+pub(crate) fn review_is_draft_member(root: &Path, review: &Review) -> Result<bool, Error> {
+    if review.draft.request.kind != super::Kind::Cv {
+        return Ok(false);
+    }
+    let anchor = HistoryAnchor {
+        goal_id: Uuid::parse_str(&review.draft.request.selection.goal_id)
+            .map_err(|_| Error::StoreUnavailable)?,
+        review: review.operation.clone(),
+    };
+    Ok(read(root, |db| Ok(history_draft(db, &anchor)?.is_some()))?.unwrap_or(false))
 }
 
 pub(crate) fn history(root: &Path, input: HistoryInput) -> Result<OrderSavePage, Error> {
@@ -1084,9 +1158,15 @@ pub(crate) fn check(root: &Path, input: CheckInput) -> Result<OrderCheck, Error>
             Ok((save, advisory))
         })
     };
-    let result = match verified_draft(root, &input.binding.scope, &retained, |_, _, _| {
-        finish(SourceEligibility::Current)
-    }) {
+    let result = match verified_draft(
+        root,
+        &input.binding.scope,
+        &retained,
+        |_, _, _, expires_at| {
+            require_current_authority(expires_at, crate::campaign::now())?;
+            finish(SourceEligibility::Current)
+        },
+    ) {
         Ok(result) => Ok(result),
         Err(Error::StaleEvidence) => finish(SourceEligibility::StaleEvidence),
         Err(_) => finish(SourceEligibility::Unavailable),
@@ -1189,6 +1269,14 @@ impl PreparedRevision {
 }
 
 pub(crate) fn save(root: &Path, input: SaveInput) -> Result<OrderSave, Error> {
+    save_at_commit(root, input, crate::campaign::now)
+}
+
+fn save_at_commit(
+    root: &Path,
+    input: SaveInput,
+    clock: impl FnOnce() -> i64,
+) -> Result<OrderSave, Error> {
     input.binding.validate_request(input.request_id)?;
     if !digest_text(&input.payload_digest) {
         return Err(Error::InvalidRequest);
@@ -1216,8 +1304,10 @@ pub(crate) fn save(root: &Path, input: SaveInput) -> Result<OrderSave, Error> {
         root,
         &input.binding.scope,
         &retained,
-        |current, eligibility, facts| {
-            let prepared = if parent.order == admitted.request.order {
+        |current, eligibility, facts, expires_at| {
+            let prepared = if matches!(admitted.request.intent, OrderIntent::Reorder)
+                && parent.order == admitted.request.order
+            {
                 None
             } else {
                 let mut request = current.request;
@@ -1273,6 +1363,7 @@ pub(crate) fn save(root: &Path, input: SaveInput) -> Result<OrderSave, Error> {
                 if updated != 1 {
                     return Err(Error::StoreUnavailable);
                 }
+                commit_with_live_authority(db, expires_at, clock())?;
                 Ok(save)
             })
         },
@@ -1340,17 +1431,14 @@ pub(super) fn require_legacy_file_claim(
     operation: &Operation,
 ) -> Result<(), Error> {
     let (_, version, _) = schema_version(db)?;
-    if version == 2 {
-        let draft_member: bool = db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM cv_draft_revisions WHERE operation=?)",
-                [operation.operation_id.to_string()],
-                |row| row.get(0),
-            )
-            .map_err(|_| Error::StoreUnavailable)?;
-        if draft_member {
-            return Err(Error::ReviewUnavailable);
-        }
+    if version == 2
+        && let Some((_, revision)) = revision_in(db, operation.operation_id)?
+    {
+        return Err(if revision.operation == *operation {
+            Error::DraftOwnsReview
+        } else {
+            Error::StoreUnavailable
+        });
     }
     Ok(())
 }
@@ -1372,13 +1460,19 @@ fn current_export(db: &Connection, input: &ExportInput) -> Result<Stored, Error>
 
 fn claimed_export(db: &Connection, input: &ExportInput) -> Result<Option<Stored>, Error> {
     let (_, stored) = export_material(db, input)?;
-    let claim: Option<(String, String)> = db.query_row(
-        "SELECT draft,review_digest FROM cv_draft_file_claims WHERE operation=? AND length(draft)=36 AND length(review_digest)=64",
-        [input.revision.operation_id.to_string()], |row| Ok((row.get(0)?, row.get(1)?)),
-    ).optional().map_err(|_| Error::StoreUnavailable)?;
+    let claim: Option<(Option<String>, Option<String>)> = db
+        .query_row(
+            "SELECT CASE WHEN length(draft)=36 THEN draft END,
+                CASE WHEN length(review_digest)=64 THEN review_digest END
+         FROM cv_draft_file_claims WHERE operation=?",
+            [input.revision.operation_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|_| Error::StoreUnavailable)?;
     match claim {
         None => Ok(None),
-        Some((draft_id, digest))
+        Some((Some(draft_id), Some(digest)))
             if draft_id == input.draft_id.to_string()
                 && digest == input.revision.review_digest
                 && stored.save_attempted =>
@@ -1411,7 +1505,8 @@ pub(crate) fn present_file(
 ) -> Result<ExportReview, Error> {
     validate_export(&input)?;
     let stored = read(root, |db| current_export(db, &input))?.ok_or(Error::ReviewUnavailable)?;
-    let current = verified_draft(root, &input.scope, &stored.draft, |_, _, _| {
+    let current = verified_draft(root, &input.scope, &stored.draft, |_, _, _, expires_at| {
+        require_current_authority(expires_at, crate::campaign::now())?;
         read(root, |db| current_export(db, &input))?.ok_or(Error::ReviewUnavailable)
     })?;
     let review = super::project(root, input.revision.clone(), current)?;
@@ -1453,6 +1548,15 @@ pub(crate) fn save_file(
     root: &Path,
     input: ExportInput,
 ) -> Result<ExportReceipt, Error> {
+    save_file_at_commit(reviews, root, input, crate::campaign::now)
+}
+
+fn save_file_at_commit(
+    reviews: &super::Reviews,
+    root: &Path,
+    input: ExportInput,
+    clock: impl FnOnce() -> i64,
+) -> Result<ExportReceipt, Error> {
     validate_export(&input)?;
     if let Some(document) = file_receipt(root, &input)? {
         return Ok(ExportReceipt {
@@ -1474,43 +1578,53 @@ pub(crate) fn save_file(
         return Err(Error::ReviewUnavailable);
     }
     let retained = read(root, |db| current_export(db, &input))?.ok_or(Error::ReviewUnavailable)?;
-    let result = verified_draft(root, &input.scope, &retained.draft, |_, _, _| {
-        // The adopted source and facts stay held through import. The Materials
-        // guard is released after committing the exact scoped file marker.
-        let mut marker = store(root, true)?.ok_or(Error::StoreUnavailable)?;
-        let tx = marker
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::StoreUnavailable)?;
-        let frozen = current_export(&tx, &input)?;
-        if frozen.save_attempted || frozen.draft != retained.draft {
-            return Err(Error::ReviewUnavailable);
-        }
-        let changed = tx.execute(
+    let result = verified_draft(
+        root,
+        &input.scope,
+        &retained.draft,
+        |_, _, _, expires_at| {
+            // The adopted source and facts stay held through import. The Materials
+            // guard is released after committing the exact scoped file marker.
+            #[cfg(test)]
+            tests::pause_at(root, "before-draft-file-marker");
+            let mut marker = store(root, true)?.ok_or(Error::StoreUnavailable)?;
+            let tx = marker
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| Error::StoreUnavailable)?;
+            let frozen = current_export(&tx, &input)?;
+            if frozen.save_attempted || frozen.draft != retained.draft {
+                return Err(Error::ReviewUnavailable);
+            }
+            let changed = tx.execute(
             "UPDATE material_reviews SET save_attempted=1 WHERE operation=? AND review_digest=? AND save_attempted=0",
             params![input.revision.operation_id.to_string(), input.revision.review_digest],
         ).map_err(|_| Error::StoreUnavailable)?;
-        if changed != 1 {
-            return Err(Error::ReviewUnavailable);
-        }
-        tx.execute(
-            "INSERT INTO cv_draft_file_claims VALUES(?,?,?)",
-            params![
-                input.revision.operation_id.to_string(),
-                input.draft_id.to_string(),
-                input.revision.review_digest,
-            ],
-        )
-        .map_err(|_| Error::StoreUnavailable)?;
-        career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
+            if changed != 1 {
+                return Err(Error::ReviewUnavailable);
+            }
+            tx.execute(
+                "INSERT INTO cv_draft_file_claims VALUES(?,?,?)",
+                params![
+                    input.revision.operation_id.to_string(),
+                    input.draft_id.to_string(),
+                    input.revision.review_digest,
+                ],
+            )
             .map_err(|_| Error::StoreUnavailable)?;
-        tx.commit().map_err(|_| Error::WriteOutcomeUnknown)?;
-        // A later writer may have its own journal. That does not undo this marker.
-        career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
-            .map_err(|_| Error::WriteOutcomeUnknown)?;
-        drop(marker);
-        super::import_frozen(root, &input.revision, frozen)
-    });
+            career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
+                .map_err(|_| Error::StoreUnavailable)?;
+            commit_with_live_authority(&tx, expires_at, clock())?;
+            tx.commit().map_err(|_| Error::WriteOutcomeUnknown)?;
+            // A later writer may have its own journal. That does not undo this marker.
+            career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
+                .map_err(|_| Error::WriteOutcomeUnknown)?;
+            drop(marker);
+            #[cfg(test)]
+            tests::pause_at(root, "after-draft-file-marker");
+            super::import_frozen(root, &input.revision, frozen)
+        },
+    );
     let document = match result {
         Ok(document) => document,
         Err(error) => file_receipt(root, &input).ok().flatten().ok_or(error)?,
@@ -1527,4 +1641,4 @@ pub(crate) fn save_file(
 
 #[cfg(test)]
 #[path = "draft_order_tests.rs"]
-mod tests;
+pub(crate) mod tests;

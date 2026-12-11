@@ -9,7 +9,7 @@ type Available<T> = { outcome: 'available'; value: T } | { outcome: 'unavailable
 export type MaterialOperation = { operationId: string; reviewDigest: string };
 export type MaterialRequest = PacketContext & { operationId?: string; kind: 'letter' | 'cv'; language: string; facts: { id: string; revision: string; wording: string }[]; narrative: { fileVersionId: string; contentDigest: string; excerpt: string } | null };
 type Paragraph = { text: string; provenance: { kind: 'opportunity' } | { kind: 'fact'; id: string; revision: string } | { kind: 'narrative'; fileVersionId: string; contentDigest: string } };
-export type MaterialReview = { operation: MaterialOperation; contentDigest: string; state: 'reviewed' | 'save_pending' | 'saved'; document: SavedDocument | null; draft: { request: MaterialRequest; eligibility: PacketReceipt['binding']['eligibility']; source: PacketReceipt['binding']['source']; facts: Fact[]; paragraphs: Paragraph[] } };
+export type MaterialReview = { operation: MaterialOperation; contentDigest: string; state: 'reviewed' | 'save_pending' | 'saved'; document: SavedDocument | null; draftOwned?: boolean; draft: { request: MaterialRequest; eligibility: PacketReceipt['binding']['eligibility']; source: PacketReceipt['binding']['source']; facts: Fact[]; paragraphs: Paragraph[] } };
 export type MaterialService = {
   facts(): Promise<Available<Fact[]>>;
   documents(before: string | null): Promise<Available<{ documents: SavedDocument[]; nextBefore: string | null }>>;
@@ -17,7 +17,7 @@ export type MaterialService = {
   list(goalId: string, before: string | null, operationId?: string): Promise<Available<{ reviews: MaterialReview[]; nextBefore: string | null }>>;
   review(request: MaterialRequest): Promise<Available<MaterialReview>>;
   present(operation: MaterialOperation): Promise<Available<MaterialReview>>;
-  save(operation: MaterialOperation): Promise<Available<{ operation: MaterialOperation; document: SavedDocument }>>;
+  save(operation: MaterialOperation): Promise<Available<{ operation: MaterialOperation; document: SavedDocument }> | { outcome: 'draft_owned' }>;
   check(operation: MaterialOperation): Promise<{ outcome: 'saved'; operation: MaterialOperation; document: SavedDocument } | { outcome: 'not_observed'; operation: MaterialOperation } | { outcome: 'unavailable' }>;
 };
 type Options = { context: PacketContext; service: MaterialService; cvDrafts?: CvDraftService; onBack: () => void; announce?: (text: string) => void; deadlineMs?: number; makeId?: () => string };
@@ -145,10 +145,15 @@ export function createCampaignReviewedMaterial(options: Options) {
       const note = doc.createElement('p'); note.textContent = 'Check the wording and sources. This text review does not preview the Word document layout.'; area.append(note);
       if (review.state === 'save_pending' && !passiveReview) { pending = review; const note = doc.createElement('p'); note.textContent = 'This save remains unconfirmed. Check the same save.'; area.append(note); }
       const currentDraftReview = savedDraft && (exactOperation(review.operation, savedDraft.root) || exactOperation(review.operation, savedDraft.head.operation));
-      if (options.cvDrafts && review.draft.request.kind === 'cv' && !savedDraft) {
+      if (review.draftOwned && review.state === 'reviewed') {
+        const detail = doc.createElement('p');
+        detail.textContent = 'This is a retained CV revision. Open the saved CV draft to save its current file.';
+        area.append(detail);
+      }
+      if (options.cvDrafts && review.draft.request.kind === 'cv' && !savedDraft && !review.draftOwned) {
         area.append(button('Take over editing', 'take-over-cv', () => void openDraft(review!), draftBusy || loading || busy || checking));
       }
-      if (review.state === 'reviewed' && !passiveReview && !currentDraftReview) area.append(button('Save this document', 'save', () => void save(), loading || busy || !!pending));
+      if (review.state === 'reviewed' && !passiveReview && !currentDraftReview && !review.draftOwned) area.append(button('Save this document', 'save', () => void save(), loading || busy || !!pending));
       else if (review.document) { const version = doc.createElement('p'); version.textContent = `Saved version: ${review.document.fileVersionId}`; area.append(version); }
       section.append(area);
     }
@@ -219,7 +224,7 @@ export function createCampaignReviewedMaterial(options: Options) {
   async function moreReviews() { if (!reviewCursor || busy || pending) return; const before = reviewCursor, ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['list']>>; try { r = await bounded(service.list(context.selection.goalId, before), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && r.value && Array.isArray(r.value.reviews) && r.value.reviews.length <= 20 && r.value.nextBefore !== before && (r.value.nextBefore === null || (uuid(r.value.nextBefore) && r.value.reviews.length === 20 && r.value.reviews.at(-1)?.operation?.operationId === r.value.nextBefore))) { for (const item of r.value.reviews) if (validReview(item, context, facts) && !reviews.some(old => old.operation.operationId === item.operation.operationId)) reviews.push(structuredClone(item)); reviewCursor = r.value.nextBefore; } else say('More saved drafts are unavailable.'); render(reviewCursor ? 'more-reviews' : 'history-heading'); }
   async function more() { if (!cursor || busy) return; const before = cursor, ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['documents']>>; try { r = await bounded(service.documents(before), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && r.value && Array.isArray(r.value.documents) && r.value.documents.length <= 100 && r.value.documents.every(item => !!item && uuid(item.fileVersionId)) && r.value.nextBefore !== before && (r.value.nextBefore === null || (uuid(r.value.nextBefore) && r.value.documents.length === 100 && r.value.documents.at(-1)?.fileVersionId === r.value.nextBefore))) { narratives.push(...structuredClone(r.value.documents.filter(item => ['text', 'markdown'].includes(item.format) && item.interpretation === 'narrative' && hash(item.contentDigest) && !narratives.some(old => old.fileVersionId === item.fileVersionId)))); cursor = r.value.nextBefore; } else say('More sources are unavailable.'); render(cursor ? 'more' : 'sources-heading'); }
   async function readNarrative(item: SavedDocument, offset = 0) { if (busy || pending) return; const ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['narrative']>>; try { r = await bounded(service.narrative(item.fileVersionId, item.contentDigest, offset), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && r.value.fileVersionId === item.fileVersionId && r.value.contentDigest === item.contentDigest && r.value.offset === offset && narrativePageText(r.value.text) && (r.value.nextOffset === null || (Number.isSafeInteger(r.value.nextOffset) && r.value.nextOffset > offset && r.value.nextOffset === offset + [...r.value.text].length))) { narrativePage = r.value.text; narrativeOffset = offset; narrativeNext = r.value.nextOffset; narrative = { fileVersionId: item.fileVersionId, contentDigest: item.contentDigest, excerpt: r.value.text }; review = null; say(r.value.nextOffset === null ? 'Review the selected narrative excerpt.' : 'Showing part of this narrative.'); render('excerpt'); } else { say('This narrative is unavailable.'); render(); } }
-  async function create() { if (!ready()) return; const input = { ...request(), operationId: (options.makeId ?? newGoalId)() }, ticket = ++epoch; busy = true; passiveReview = false; review = null; say('Preparing the local draft…'); render(); let r: Awaited<ReturnType<MaterialService['review']>>; try { r = await bounded(service.review(structuredClone(input)), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && validReview(r.value, context, facts, input)) { review = structuredClone(r.value); if (review.state === 'save_pending') pending = review; say(review.state === 'save_pending' ? 'This save is not confirmed. Check this same save.' : 'Review the text and sources before saving.'); render('review-heading'); } else { awaitingReview = input; say(`The draft is not confirmed. Check review ${input.operationId} to look for its receipt.`); render('check-review'); } }
+  async function create() { if (!ready()) return; const input = { ...request(), operationId: (options.makeId ?? newGoalId)() }, ticket = ++epoch; busy = true; passiveReview = false; review = null; say('Preparing the local draft…'); render(); let r: Awaited<ReturnType<MaterialService['review']>>; try { r = await bounded(service.review(structuredClone(input)), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && validReview(r.value, context, facts, input)) { review = structuredClone(r.value); passiveReview = review.draftOwned === true; if (review.state === 'save_pending' && !passiveReview) pending = review; say(pending ? 'This save is not confirmed. Check this same save.' : 'Review the text and sources before saving.'); render('review-heading'); } else { awaitingReview = input; say(`The draft is not confirmed. Check review ${input.operationId} to look for its receipt.`); render('check-review'); } }
   async function checkReview() {
     const input = awaitingReview;
     if (!input?.operationId || checking || busy) return;
@@ -244,8 +249,68 @@ export function createCampaignReviewedMaterial(options: Options) {
       render('check-review');
     }
   }
-  async function open(item: MaterialReview) { if (busy || pending) return; const ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['present']>>; try { r = await bounded(service.present(structuredClone(item.operation)), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && validReview(r.value, context, facts) && sameOperation(r.value.operation, item.operation) && same(r.value.draft, item.draft) && r.value.contentDigest === item.contentDigest) { passiveReview = false; review = structuredClone(r.value); if (review.state === 'save_pending') pending = review; render('review-heading'); } else { say('The saved review is unavailable or its sources changed.'); render(); } }
-  async function save() { if (passiveReview || !review || review.state !== 'reviewed' || loading || busy || pending) return; const item = structuredClone(review), ticket = ++epoch; pending = item; busy = true; say('Saving the document…'); render(); const timer = setTimeout(() => { if (pending === item && ticket === epoch && busy) { busy = false; epoch++; say('The save is not confirmed. Check this same save.'); render('check'); } }, options.deadlineMs ?? 10_000); let r: Awaited<ReturnType<MaterialService['save']>>; try { r = await service.save(item.operation); } catch { r = { outcome: 'unavailable' }; } clearTimeout(timer); if (disposed || ticket !== epoch || pending !== item) return; busy = false; if (r.outcome === 'available' && r.value && sameOperation(r.value.operation, item.operation) && validDocument(r.value.document, item)) { pending = null; review = { ...item, state: 'saved', document: structuredClone(r.value.document) }; say('Document saved on this device. Nothing was sent.'); render('review-heading'); } else { say('The save is not confirmed. Check this same save.'); render('check'); } }
+  async function open(item: MaterialReview) {
+    if (busy || pending) return;
+    const ticket = ++epoch;
+    busy = true;
+    render();
+    let result: Awaited<ReturnType<MaterialService['present']>>;
+    try { result = await bounded(service.present(structuredClone(item.operation)), options.deadlineMs ?? 10_000); }
+    catch { result = { outcome: 'unavailable' }; }
+    if (disposed || ticket !== epoch) return;
+    busy = false;
+    if (result.outcome === 'available' && validReview(result.value, context, result.value.draftOwned ? null : facts) &&
+        sameOperation(result.value.operation, item.operation) && same(result.value.draft, item.draft) &&
+        result.value.contentDigest === item.contentDigest) {
+      review = structuredClone(result.value);
+      passiveReview = review.draftOwned === true;
+      if (review.state === 'save_pending' && !passiveReview) pending = review;
+      render('review-heading');
+    } else {
+      say('The saved review is unavailable or its sources changed.');
+      render();
+    }
+  }
+
+  async function save() {
+    if (passiveReview || !review || review.draftOwned || review.state !== 'reviewed' || loading || busy || pending) return;
+    const item = structuredClone(review), ticket = ++epoch;
+    pending = item; busy = true; say('Saving the document…'); render();
+    const timer = setTimeout(() => {
+      if (pending === item && ticket === epoch && busy) {
+        busy = false; epoch++; say('The save is not confirmed. Check this same save.'); render('check');
+      }
+    }, options.deadlineMs ?? 10_000);
+    let result: Awaited<ReturnType<MaterialService['save']>>;
+    try { result = await service.save(item.operation); }
+    catch { result = { outcome: 'unavailable' }; }
+    clearTimeout(timer);
+    if (disposed || pending !== item) return;
+    if (result.outcome === 'draft_owned') {
+      epoch++;
+      pending = null;
+      busy = false;
+      checking = false;
+      review = { ...item, draftOwned: true };
+      passiveReview = true;
+      say('This review belongs to a campaign CV draft. Open the saved CV draft to save its current file.');
+      render('review-heading');
+      void probeDraft();
+      return;
+    }
+    if (ticket !== epoch) return;
+    busy = false;
+    if (result.outcome === 'available' && result.value && sameOperation(result.value.operation, item.operation) &&
+        validDocument(result.value.document, item)) {
+      pending = null;
+      review = { ...item, state: 'saved', document: structuredClone(result.value.document) };
+      say('Document saved on this device. Nothing was sent.');
+      render('review-heading');
+    } else {
+      say('The save is not confirmed. Check this same save.');
+      render('check');
+    }
+  }
   async function check() { if (!pending || busy || checking) return; const item = pending, ticket = ++epoch; checking = true; render(); let r: Awaited<ReturnType<MaterialService['check']>>; try { r = await bounded(service.check(item.operation), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch || pending !== item) return; checking = false; if (r.outcome === 'saved' && sameOperation(r.operation, item.operation) && validDocument(r.document, item)) { pending = null; review = { ...item, state: 'saved', document: structuredClone(r.document) }; say('Document saved on this device. Nothing was sent.'); render('review-heading'); } else { say('The save is not confirmed. Check again before starting another.'); render('check'); } }
   return {
     mount(target: HTMLElement) { if (disposed) return; host = target; render('heading', true); if (!pending && !busy && !checking) void load(); void probeDraft(); },

@@ -598,22 +598,24 @@ pub(super) fn draft_evidence(
         return Err(Error::ReviewUnavailable);
     }
     GoalStore::new(root)
-        .get_existing_goal(&active.goal_id.to_string())
+        .require_draft_goal(&active.goal_id.to_string())
         .map_err(|_| Error::GoalUnavailable)?;
     let plan = active.matching.ok_or(Error::StaleRevision)?;
-    match (receipt.semantic_state, &saved.interpretation) {
-        (None, None) => (),
+    let model = match (receipt.semantic_state, &saved.interpretation) {
+        (None, None) => None,
         (Some(SemanticState::Completed), Some(_)) => {
             let policy = plan.semantic.as_ref().ok_or(Error::ReviewUnavailable)?;
-            check_draft_model(root, policy)?;
+            Some((policy.connection_id, policy.connection_generation))
         }
         _ => return Err(Error::ReviewUnavailable),
-    }
+    };
     let observation =
-        verify::load_for_matching(tx, &saved.binding)?.ok_or(Error::ReviewUnavailable)?;
+        verify::load_for_draft(tx, &saved.binding)?.ok_or(Error::ReviewUnavailable)?;
     Ok(DraftEvidence {
         observation,
         adopted_selection: None,
+        expires_at: active.expires_at,
+        model,
         certify: Box::new(move |source, facts| {
             saved
                 .eligible(&saved.binding, active.expires_at, at, &plan, source, facts)
@@ -622,29 +624,84 @@ pub(super) fn draft_evidence(
     })
 }
 
-fn check_draft_model(root: &Path, policy: &Policy) -> Result<()> {
-    use crate::career_document_db::check_read_snapshot;
-    let path = root.join(CATALOG);
-    let witness = StoreFile::bind(root, CATALOG, true).map_err(|_| Error::ConnectionUnavailable)?;
-    let check =
-        || check_read_snapshot(&witness, root, CATALOG).map_err(|_| Error::ConnectionUnavailable);
-    check()?;
-    if ProviderStore::read_catalog_state(&path).map_err(|_| Error::ConnectionUnavailable)?
-        != CatalogState::CurrentOrAbsent
-    {
+pub(super) fn with_draft_model<T>(
+    root: &Path,
+    id: Uuid,
+    generation: Uuid,
+    action: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    use crate::career_document_db::{check_read_snapshot, open_bound_initialized_read};
+    let unavailable = |_| Error::ConnectionUnavailable;
+    // Older and ordinary catalogs use their existing owner-bound file mode.
+    let witness =
+        StoreFile::bind(root, CATALOG, false).map_err(|_| Error::ConnectionUnavailable)?;
+    let mut db = open_bound_initialized_read(&witness, root, CATALOG).map_err(unavailable)?;
+    let tx = db.transaction().map_err(|_| Error::ConnectionUnavailable)?;
+    let connection = ProviderStore::resolve_current_catalog(&tx, id, generation)
+        .map_err(|_| Error::ConnectionUnavailable)?;
+    if !matches!(
+        connection.route,
+        ProviderRoute::OpenAiApi { .. } | ProviderRoute::LocalServer { .. }
+    ) {
         return Err(Error::ConnectionUnavailable);
     }
-    let statuses = ProviderStore::read_snapshot(&path).map_err(|_| Error::ConnectionUnavailable)?;
-    check()?;
-    statuses
-        .iter()
-        .any(|status| {
-            status.id == policy.connection_id
-                && status.generation == policy.connection_generation
-                && matches!(status.kind, "apiKey" | "localServer")
-        })
-        .then_some(())
-        .ok_or(Error::ConnectionUnavailable)
+    check_read_snapshot(&witness, root, CATALOG).map_err(unavailable)?;
+    action()
+}
+
+#[test]
+fn draft_model_proof_requires_active_sql_and_embedded_configuration_identity() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let path = root.join(CATALOG);
+    let config = ProviderConnection {
+        id: Uuid::new_v4(),
+        generation: Uuid::new_v4(),
+        route: ProviderRoute::LocalServer {
+            port: 11434,
+            model: "synthetic-model".into(),
+        },
+    };
+    ProviderStore::open(&path)
+        .unwrap()
+        .save(&config, None)
+        .unwrap();
+    assert_eq!(
+        with_draft_model(root, config.id, config.generation, || Ok(42)),
+        Ok(42)
+    );
+    let db = Connection::open(path).unwrap();
+    let expected_id = config.id.to_string();
+    let expected_generation = config.generation.to_string();
+    let encoded = serde_json::to_string(&config).unwrap();
+    let different_id = Uuid::new_v4().to_string();
+    let different_generation = Uuid::new_v4().to_string();
+    let embedded_mismatch = serde_json::to_string(&ProviderConnection {
+        id: Uuid::new_v4(),
+        ..config.clone()
+    })
+    .unwrap();
+    for (id, generation, active, value) in [
+        (&different_id, &expected_generation, true, &encoded),
+        (&expected_id, &different_generation, true, &encoded),
+        (&expected_id, &expected_generation, false, &encoded),
+        (&expected_id, &expected_generation, true, &embedded_mismatch),
+    ] {
+        assert_eq!(
+            db.execute(
+                "UPDATE provider_connections SET id=?,generation=?,active=?,config=?",
+                params![id, generation, active, value]
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            with_draft_model(root, config.id, config.generation, || -> Result<()> {
+                panic!("no model work")
+            }),
+            Err(Error::ConnectionUnavailable)
+        );
+    }
 }
 
 pub(super) fn assessment_reference(

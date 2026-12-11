@@ -13,7 +13,8 @@ use crate::{
 use std::{
     fs,
     io::{Cursor, Read},
-    process::Command,
+    process::{Child, Command, Output, Stdio},
+    time::{Duration, Instant},
 };
 
 fn goal(root: &Path) -> Uuid {
@@ -94,14 +95,15 @@ fn request(view: &DraftView, order: Vec<FactReference>) -> StageInput {
 }
 
 fn settle(root: &Path, save_row: &OrderSave) -> Result<OrderSave, Error> {
-    save(
-        root,
-        SaveInput {
-            binding: save_row.request.binding.clone(),
-            request_id: save_row.request.request_id,
-            payload_digest: save_row.payload_digest.clone(),
-        },
-    )
+    save(root, save_input(save_row))
+}
+
+fn save_input(save_row: &OrderSave) -> SaveInput {
+    SaveInput {
+        binding: save_row.request.binding.clone(),
+        request_id: save_row.request.request_id,
+        payload_digest: save_row.payload_digest.clone(),
+    }
 }
 
 fn observe(root: &Path, save_row: &OrderSave, history: Option<HistoryAnchor>) -> OrderCheck {
@@ -162,6 +164,208 @@ fn assert_docx_order(root: &Path, revision: &Review, phrases: &[&str]) {
         offsets.windows(2).all(|pair| pair[0] < pair[1]),
         "unexpected paragraph order"
     );
+}
+
+fn reviewed_synthetic_cv(
+    root: &Path,
+    adoption: &draft_order_fixture::Adoption,
+    reviews: &Reviews,
+) -> Review {
+    reviews
+        .review(
+            root,
+            material(
+                adoption,
+                Kind::Cv,
+                vec![
+                    fact(root, "Counted test cartons.\nRecorded the total."),
+                    fact(root, "Printed destination labels."),
+                    fact(root, "Checked package weights."),
+                ],
+            ),
+        )
+        .unwrap()
+}
+
+#[test]
+fn restore_requires_the_immediate_predecessor_and_gives_equal_bytes_a_new_origin() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let adoption = draft_order_fixture::assessment_only(root, goal(root), "42").await;
+        let reviews = Reviews::default();
+        let original = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let reversed = original.head.order.iter().rev().cloned().collect();
+        let changed = stage(root, request(&original, reversed)).unwrap();
+        settle(root, &changed).unwrap();
+        let second = reopen(root, &original);
+        let back = stage(root, request(&second, original.head.order.clone())).unwrap();
+        settle(root, &back).unwrap();
+        let third = reopen(root, &original);
+        let mut wrong = request(&third, original.head.order.clone());
+        wrong.intent = OrderIntent::Restore {
+            revision: original.head.operation.clone(),
+        };
+        let refused = stage(root, wrong).unwrap();
+        assert_eq!(
+            refused.outcome,
+            SaveOutcome::Refused {
+                reason: Refusal::InvalidRestore
+            }
+        );
+        assert_eq!(settle(root, &refused).unwrap(), refused);
+        assert_eq!(reopen(root, &original).head, third.head);
+        assert!(review_is_draft_member(root, &second.review).unwrap());
+        let historical = reviews.present(root, &second.head.operation).unwrap();
+        assert_eq!(historical.operation, second.head.operation);
+        assert!(historical.document.is_none());
+
+        let mut correct = request(&third, second.head.order.clone());
+        correct.intent = OrderIntent::Restore {
+            revision: second.head.operation.clone(),
+        };
+        let restore = stage(root, correct).unwrap();
+        let receipt = settle(root, &restore).unwrap();
+        let restored = reopen(root, &original);
+        assert!(matches!(receipt.outcome, SaveOutcome::Committed { .. }));
+        assert_eq!(restored.head.ordinal, 4);
+        assert_ne!(restored.head.operation, second.head.operation);
+        assert_eq!(restored.review.content_digest, second.review.content_digest);
+        let file = export(&restored);
+        present_file(&reviews, root, file.clone()).unwrap();
+        let saved = save_file(&reviews, root, file).unwrap();
+        let FileOrigin::Generated { review } = saved.origin;
+        assert_eq!(review, restored.head.operation);
+    });
+}
+
+#[test]
+fn fresh_append_unchanged_settlement_and_file_marker_refuse_expiry_at_commit() {
+    tauri::async_runtime::block_on(async {
+        for source in 0..3 {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal_id = goal(root);
+            let adoption = match source {
+                0 => draft_order_fixture::current_campaign(root, goal_id, "42").await,
+                1 => draft_order_fixture::assessment_only(root, goal_id, "42").await,
+                _ => draft_order_fixture::retained_panta(root, goal_id).await,
+            };
+            let reviews = Reviews::default();
+            let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let expires_at = campaign::with_draft_evidence(
+                root,
+                adoption.scope,
+                adoption.assessment,
+                |evidence| Ok(evidence.expires_at),
+            )
+            .unwrap();
+            let file = export(&view);
+            present_file(&reviews, root, file.clone()).unwrap();
+            let unchanged = stage(root, request(&view, view.head.order.clone())).unwrap();
+            let changed = stage(
+                root,
+                request(&view, view.head.order.iter().rev().cloned().collect()),
+            )
+            .unwrap();
+            let store = root.join(super::super::FILE);
+            let before = fs::read(&store).unwrap();
+            for record in [&unchanged, &changed] {
+                assert!(matches!(
+                    save_at_commit(root, save_input(record), || expires_at),
+                    Err(Error::StaleEvidence)
+                ));
+                assert_eq!(observe(root, record, None).save.unwrap(), *record);
+            }
+            assert!(matches!(
+                save_file_at_commit(&reviews, root, file.clone(), || expires_at),
+                Err(Error::StaleEvidence)
+            ));
+            assert_eq!(before, fs::read(store).unwrap());
+            assert!(!root.join("career-documents.sqlite3").exists());
+            let no_change =
+                save_at_commit(root, save_input(&unchanged), || expires_at - 1).unwrap();
+            assert!(matches!(no_change.outcome, SaveOutcome::Unchanged { .. }));
+            let receipt = save_at_commit(root, save_input(&changed), || expires_at - 1).unwrap();
+            assert!(matches!(receipt.outcome, SaveOutcome::Committed { .. }));
+            let expired_clock =
+                || -> i64 { panic!("exact terminal replay must precede the clock") };
+            assert_eq!(
+                save_at_commit(root, save_input(&changed), expired_clock).unwrap(),
+                receipt
+            );
+            assert_eq!(
+                save_at_commit(root, save_input(&unchanged), expired_clock).unwrap(),
+                no_change
+            );
+            let file = export(&reopen(root, &view));
+            present_file(&reviews, root, file.clone()).unwrap();
+            save_file_at_commit(&reviews, root, file.clone(), || expires_at - 1).unwrap();
+            save_file_at_commit(&reviews, root, file, expired_clock).unwrap();
+        }
+    });
+}
+
+#[test]
+fn malformed_exact_orders_and_file_claims_are_unavailable() {
+    tauri::async_runtime::block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let adoption = draft_order_fixture::assessment_only(root, goal(root), "42").await;
+        let reviews = Reviews::default();
+        let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+        let absent = request(&view, view.head.order.clone());
+        let make_check = |id| CheckInput {
+            binding: view.binding.clone(),
+            request_id: id,
+            history: None,
+        };
+        assert!(matches!(
+            check(root, make_check(absent.request_id))
+                .unwrap()
+                .observation,
+            Observation::Unobserved
+        ));
+        let pending = stage(root, request(&view, view.head.order.clone())).unwrap();
+        let file = export(&view);
+        assert!(check_file(root, file.clone()).unwrap().document.is_none());
+        present_file(&reviews, root, file.clone()).unwrap();
+        let db_path = root.join(super::super::FILE);
+        {
+            let db = Connection::open(&db_path).unwrap();
+            db.execute(
+                "UPDATE cv_order_saves SET payload_digest='short' WHERE request=?",
+                [pending.request.request_id.to_string()],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO cv_draft_file_claims VALUES(?,'short','short')",
+                [file.revision.operation_id.to_string()],
+            )
+            .unwrap();
+        }
+        let before = fs::read(&db_path).unwrap();
+        assert!(matches!(
+            check(root, make_check(pending.request.request_id))
+                .unwrap()
+                .observation,
+            Observation::Unavailable
+        ));
+        assert!(matches!(
+            settle(root, &pending),
+            Err(Error::StoreUnavailable)
+        ));
+        assert!(matches!(
+            check_file(root, file.clone()),
+            Err(Error::StoreUnavailable)
+        ));
+        assert!(matches!(
+            save_file(&reviews, root, file),
+            Err(Error::StoreUnavailable)
+        ));
+        assert_eq!(before, fs::read(db_path).unwrap());
+        assert!(!root.join("career-documents.sqlite3").exists());
+    });
 }
 
 #[test]
@@ -440,18 +644,556 @@ fn both_retained_sources_distinguish_newer_adoption_and_unavailable_before_the_w
 
 const CHILD_ROOT: &str = "KAREERO_CAMPAIGN_ORDER_TEST_ROOT";
 const CHILD_ACTION: &str = "KAREERO_CAMPAIGN_ORDER_TEST_ACTION";
+const CHILD_BARRIER: &str = "KAREERO_CAMPAIGN_ORDER_TEST_BARRIER";
+thread_local! {
+    static PRESENTING_FILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
-fn child(root: &Path, action: &str) -> std::process::Output {
-    Command::new(std::env::current_exe().unwrap())
+fn subprocess(root: &Path, action: &str) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args([
             "--exact",
             "campaign_materials::draft_order::tests::campaign_order_subprocess",
             "--nocapture",
         ])
         .env(CHILD_ROOT, root)
-        .env(CHILD_ACTION, action)
-        .output()
+        .env(CHILD_ACTION, action);
+    command
+}
+
+fn child(root: &Path, action: &str) -> Output {
+    subprocess(root, action).output().unwrap()
+}
+
+fn wait_for_signal(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !path.is_file() {
+        assert!(
+            Instant::now() < deadline,
+            "barrier did not signal {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+pub(crate) fn pause_at(root: &Path, point: &str) {
+    if std::env::var_os(CHILD_ROOT).as_deref() != Some(root.as_os_str())
+        || std::env::var(CHILD_BARRIER).as_deref() != Ok(point)
+        || PRESENTING_FILE.get()
+    {
+        return;
+    }
+    fs::write(root.join(format!("{point}.ready")), []).unwrap();
+    wait_for_signal(&root.join(format!("{point}.release")));
+}
+
+struct PausedChild<'a> {
+    process: Child,
+    root: &'a Path,
+    point: &'a str,
+}
+
+impl<'a> PausedChild<'a> {
+    fn start(root: &'a Path, action: &str, point: &'a str) -> Self {
+        let process = subprocess(root, action)
+            .env(CHILD_BARRIER, point)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let paused = Self {
+            process,
+            root,
+            point,
+        };
+        wait_for_signal(&root.join(format!("{point}.ready")));
+        paused
+    }
+
+    fn release(mut self) {
+        fs::write(self.root.join(format!("{}.release", self.point)), []).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while self.process.try_wait().unwrap().is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "actor did not finish {}",
+                self.point
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        self.process
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        self.process
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        assert!(self.process.wait().unwrap().success(), "{stdout}\n{stderr}");
+    }
+}
+
+impl Drop for PausedChild<'_> {
+    fn drop(&mut self) {
+        if self.process.try_wait().is_ok_and(|status| status.is_none()) {
+            let _ = self.process.kill();
+            let _ = self.process.wait();
+        }
+    }
+}
+
+fn save_fixture(root: &Path, name: &str, value: &impl Serialize) {
+    fs::write(root.join(name), serde_json::to_vec(value).unwrap()).unwrap();
+}
+
+fn load_fixture<T: DeserializeOwned>(root: &Path, name: &str) -> T {
+    serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap()
+}
+
+#[derive(Serialize, Deserialize)]
+struct EarlierPacket {
+    receipt: crate::campaign_document_packet::Receipt,
+    consent: serde_json::Value,
+    documents: Vec<Vec<u8>>,
+}
+
+fn read_packet_documents(
+    root: &Path,
+    receipt: &crate::campaign_document_packet::Receipt,
+) -> Vec<Vec<u8>> {
+    use crate::career_documents::{DocumentMember, DocumentStore};
+    let members: Vec<_> = receipt
+        .members()
+        .iter()
+        .map(|member| DocumentMember {
+            file_version_id: member.file_version_id.clone(),
+            filename: member.filename.clone(),
+            content_digest: member.content_digest.clone(),
+        })
+        .collect();
+    DocumentStore::new(root)
+        .read_verified_members(&members)
         .unwrap()
+        .into_iter()
+        .map(|verified| verified.bytes)
+        .collect()
+}
+
+fn assert_earlier_packet(root: &Path, earlier: &EarlierPacket) {
+    let packet = crate::campaign_document_packet::check(root, &earlier.receipt.operation)
+        .unwrap()
+        .unwrap();
+    assert_eq!(packet, earlier.receipt);
+    assert_eq!(read_packet_documents(root, &packet), earlier.documents);
+    assert_eq!(
+        crate::goal_agent::tests::read_synthetic_campaign_consent(
+            root,
+            &packet.selection().goal_id
+        ),
+        earlier.consent
+    );
+}
+
+#[test]
+fn cold_order_and_file_receipts_preserve_an_earlier_packet_and_explicit_consent() {
+    use crate::campaign_document_packet::{self as packet, Member, Role};
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::current_campaign(root, goal_id, "42").await;
+        let Scope::Campaign(campaign_id) = adoption.scope else {
+            unreachable!()
+        };
+        let reviews = Reviews::default();
+        let cv = reviewed_synthetic_cv(root, &adoption, &reviews);
+        let letter = reviews
+            .review(
+                root,
+                material(
+                    &adoption,
+                    Kind::Letter,
+                    vec![fact(root, "Checked shipping allocations.")],
+                ),
+            )
+            .unwrap();
+        let members: Vec<_> = [(Role::Cv, &cv), (Role::CoverLetter, &letter)]
+            .into_iter()
+            .map(|(role, review)| {
+                let file = reviews.save(root, &review.operation).unwrap();
+                Member {
+                    role,
+                    file_version_id: file.file_version_id,
+                    filename: file.filename,
+                    content_digest: file.content_digest,
+                }
+            })
+            .collect();
+        let packets = packet::Reviews::default();
+        let packet = packets
+            .review(
+                root,
+                campaign_id,
+                adoption.assessment,
+                &adoption.selection,
+                &members,
+            )
+            .unwrap();
+        let receipt = packets.save(root, &packet.operation).unwrap();
+        let consent = crate::goal_agent::tests::approve_synthetic_campaign_packet(
+            root,
+            &goal_id.to_string(),
+            campaign_id,
+            adoption.assessment,
+            receipt.operation.clone(),
+        );
+        let earlier = EarlierPacket {
+            documents: read_packet_documents(root, &receipt),
+            consent,
+            receipt,
+        };
+        let view = selected(root, &cv);
+        let pending = stage(
+            root,
+            request(&view, view.head.order.iter().rev().cloned().collect()),
+        )
+        .unwrap();
+        assert!(matches!(
+            observe(root, &pending, None).advisory.unwrap().evidence,
+            SourceEligibility::Current
+        ));
+        settle(root, &pending).unwrap();
+        let successor = reopen(root, &view);
+        let file = export(&successor);
+        present_file(&reviews, root, file.clone()).unwrap();
+        save_file(&reviews, root, file.clone()).unwrap();
+        assert_earlier_packet(root, &earlier);
+        save_fixture(root, "earlier-packet.json", &earlier);
+        save_fixture(root, "file-input.json", &file);
+        succeeded(child(root, "read-earlier-packet"));
+    });
+}
+
+#[test]
+fn unsettled_goal_and_malformed_adopted_timing_keep_check_and_writes_unavailable() {
+    tauri::async_runtime::block_on(async {
+        for source in 0..3 {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path();
+            let goal_id = goal(root);
+            let adoption = match source {
+                0 => draft_order_fixture::current_campaign(root, goal_id, "42").await,
+                1 => draft_order_fixture::assessment_only(root, goal_id, "42").await,
+                _ => draft_order_fixture::retained_panta(root, goal_id).await,
+            };
+            let reviews = Reviews::default();
+            let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let pending = stage(
+                root,
+                request(&view, view.head.order.iter().rev().cloned().collect()),
+            )
+            .unwrap();
+            let file = export(&view);
+            present_file(&reviews, root, file.clone()).unwrap();
+            let materials = root.join(super::super::FILE);
+            let before = fs::read(&materials).unwrap();
+            save_fixture(root, "goal-id.json", &goal_id);
+            let writer = PausedChild::start(root, "hold-goal-journal", "goal-journal");
+            let journal = root.join("goals.sqlite3-journal");
+            let held = fs::read(&journal).unwrap();
+            assert!(matches!(
+                observe(root, &pending, None).advisory.unwrap().evidence,
+                SourceEligibility::Unavailable
+            ));
+            assert!(matches!(
+                settle(root, &pending),
+                Err(Error::GoalUnavailable)
+            ));
+            assert!(matches!(
+                save_file(&reviews, root, file.clone()),
+                Err(Error::GoalUnavailable)
+            ));
+            assert_eq!(held, fs::read(&journal).unwrap());
+            writer.release();
+
+            let vacancy = root.join("goal-vacancies.sqlite3");
+            let db = Connection::open(&vacancy).unwrap();
+            let (raw, checked): (String, i64) = db
+                .query_row(
+                    "SELECT record,checked_ns FROM vacancies WHERE vacancy_id=?",
+                    [&adoption.selection.vacancy_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            let mut malformed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            malformed["lastCheckedAt"] = "invalid date".into();
+            for (record, ns) in [(malformed.to_string(), checked), (raw.clone(), checked + 1)] {
+                db.execute(
+                    "UPDATE vacancies SET record=?,checked_ns=? WHERE vacancy_id=?",
+                    params![record, ns, adoption.selection.vacancy_id],
+                )
+                .unwrap();
+                let frozen = fs::read(&vacancy).unwrap();
+                assert!(matches!(
+                    observe(root, &pending, None).advisory.unwrap().evidence,
+                    SourceEligibility::Unavailable
+                ));
+                assert!(matches!(
+                    settle(root, &pending),
+                    Err(Error::StoreUnavailable)
+                ));
+                assert!(matches!(
+                    save_file(&reviews, root, file.clone()),
+                    Err(Error::StoreUnavailable)
+                ));
+                assert_eq!(frozen, fs::read(&vacancy).unwrap());
+            }
+            assert_eq!(before, fs::read(materials).unwrap());
+            assert!(!root.join("career-documents.sqlite3").exists());
+        }
+    });
+}
+
+#[test]
+fn draft_only_supersession_distinguishes_verified_and_malformed_newer_observations() {
+    tauri::async_runtime::block_on(async {
+        for current in [false, true] {
+            for malformed in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path();
+                let goal = goal(root);
+                let adoption = if current {
+                    draft_order_fixture::current_campaign(root, goal, "42").await
+                } else {
+                    draft_order_fixture::assessment_only(root, goal, "42").await
+                };
+                let Scope::Campaign(campaign) = adoption.scope else {
+                    unreachable!()
+                };
+                let reviews = Reviews::default();
+                let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+                let pending = stage(root, request(&view, view.head.order.clone())).unwrap();
+                draft_order_fixture::retain_newer_observation(root, campaign, malformed);
+                let advisory = observe(root, &pending, None).advisory.unwrap();
+                assert!(matches!(
+                    (malformed, advisory.evidence),
+                    (true, SourceEligibility::Unavailable)
+                        | (false, SourceEligibility::StaleEvidence)
+                ));
+            }
+        }
+    });
+}
+
+#[test]
+fn file_markers_and_editor_mutations_preserve_the_winner_in_both_process_orders() {
+    tauri::async_runtime::block_on(async {
+        for legacy in [false, true] {
+            for file_wins in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path();
+                let adoption = draft_order_fixture::assessment_only(root, goal(root), "42").await;
+                let reviews = Reviews::default();
+                let reviewed = reviewed_synthetic_cv(root, &adoption, &reviews);
+                let change = if legacy {
+                    save_fixture(root, "legacy-operation.json", &reviewed.operation);
+                    None
+                } else {
+                    let view = selected(root, &reviewed);
+                    save_fixture(root, "file-input.json", &export(&view));
+                    Some(
+                        stage(
+                            root,
+                            request(&view, view.head.order.iter().rev().cloned().collect()),
+                        )
+                        .unwrap(),
+                    )
+                };
+                let (action, point) = match (legacy, file_wins) {
+                    (true, true) => ("save-legacy-file", "after-legacy-file-marker"),
+                    (true, false) => ("outdated-legacy-file", "before-legacy-file-marker"),
+                    (false, true) => ("save-draft-file", "after-draft-file-marker"),
+                    (false, false) => ("outdated-draft-file", "before-draft-file-marker"),
+                };
+                let saver = PausedChild::start(root, action, point);
+                if let Some(record) = change {
+                    assert!(matches!(
+                        settle(root, &record).unwrap().outcome,
+                        SaveOutcome::Committed { .. }
+                    ));
+                } else {
+                    assert_eq!(selected(root, &reviewed).head.ordinal, 1);
+                }
+                assert_eq!(material_counts(root).2, i64::from(file_wins && !legacy));
+                assert!(reviews.check(root, &reviewed.operation).unwrap().is_none());
+                saver.release();
+                let receipt = reviews.check(root, &reviewed.operation).unwrap();
+                if file_wins {
+                    let saved = receipt.unwrap();
+                    let origin = super::super::document_origin(
+                        root,
+                        &saved.file_version_id,
+                        &saved.content_digest,
+                    )
+                    .unwrap();
+                    let super::super::Origin::Generated { review } = origin else {
+                        panic!("expected verified generated origin");
+                    };
+                    assert_eq!(review.operation, reviewed.operation);
+                    assert_eq!(saved.content_digest, reviewed.content_digest);
+                } else {
+                    assert!(receipt.is_none());
+                    assert!(!root.join("career-documents.sqlite3").exists());
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn adopted_read_fences_protect_append_and_file_marker_in_either_process_order() {
+    tauri::async_runtime::block_on(async {
+        for panta in [false, true] {
+            for file in [false, true] {
+                for adoption_first in [false, true] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let root = dir.path();
+                    let goal_id = goal(root);
+                    let adoption = if panta {
+                        draft_order_fixture::retained_panta(root, goal_id).await
+                    } else {
+                        draft_order_fixture::assessment_only(root, goal_id, "42").await
+                    };
+                    let reviews = Reviews::default();
+                    let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+                    let pending = stage(
+                        root,
+                        request(&view, view.head.order.iter().rev().cloned().collect()),
+                    )
+                    .unwrap();
+                    save_fixture(root, "order-request.json", &pending);
+                    save_fixture(root, "file-input.json", &export(&view));
+                    let mut next = campaign::with_draft_evidence(
+                        root,
+                        adoption.scope,
+                        adoption.assessment,
+                        |evidence| Ok(evidence.observation),
+                    )
+                    .unwrap();
+                    next.verification_id = Uuid::new_v4();
+                    next.observed_at += 1;
+                    save_fixture(root, "next-adoption.json", &(goal_id, next));
+
+                    let action = match (file, adoption_first) {
+                        (true, true) => "stale-draft-file",
+                        (true, false) => "save-draft-file",
+                        (false, true) => "stale-order",
+                        (false, false) => "settle",
+                    };
+                    // The file actor must finish presenting before its Save pauses.
+                    let point = if adoption_first {
+                        "before-adopted-read"
+                    } else {
+                        "held-adopted-read"
+                    };
+                    let editor = PausedChild::start(root, action, point);
+                    if adoption_first {
+                        succeeded(child(root, "adopt-next"));
+                        editor.release();
+                        assert_eq!(material_counts(root), (1, 1, 0));
+                        assert!(!root.join("career-documents.sqlite3").exists());
+                    } else {
+                        let writer =
+                            PausedChild::start(root, "adoption-held", "before-adoption-commit");
+                        assert!(root.join("goal-vacancies.sqlite3-journal").is_file());
+                        writer.release();
+                        editor.release();
+                        assert_eq!(
+                            material_counts(root),
+                            if file { (1, 1, 1) } else { (2, 2, 0) }
+                        );
+                        succeeded(child(root, "adopt-next"));
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn saved_panta_read_reservation_allows_bounded_append_and_file_marker() {
+    tauri::async_runtime::block_on(async {
+        for file in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let goal_id = goal(root);
+            let adoption = draft_order_fixture::retained_panta(root, goal_id).await;
+            let reviews = Reviews::default();
+            let view = selected(root, &reviewed_synthetic_cv(root, &adoption, &reviews));
+            let order = view.head.order.iter().rev().cloned().collect();
+            save_fixture(
+                root,
+                "order-request.json",
+                &stage(root, request(&view, order)).unwrap(),
+            );
+            save_fixture(root, "file-input.json", &export(&view));
+            let saved = draft_order_fixture::saved_panta_anchor(root, goal_id);
+            save_fixture(root, "saved-panta-anchor.json", &saved);
+            let vacancy = root.join("goal-vacancies.sqlite3");
+            let before = fs::read(&vacancy).unwrap();
+            let reservation = PausedChild::start(root, "hold-panta-reservation", "panta-reserved");
+            assert!(!root.join("goal-vacancies.sqlite3-journal").exists());
+            succeeded(child(root, if file { "save-draft-file" } else { "settle" }));
+            assert_eq!(before, fs::read(&vacancy).unwrap());
+            reservation.release();
+            assert_eq!(
+                material_counts(root),
+                if file { (1, 1, 1) } else { (2, 2, 0) }
+            );
+        }
+    });
+}
+
+#[test]
+fn cold_history_recovers_the_original_committed_receipt_after_source_loss() {
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let goal_id = goal(root);
+        let adoption = draft_order_fixture::assessment_only(root, goal_id, "42").await;
+        let reviews = Reviews::default();
+        let reviewed = reviewed_synthetic_cv(root, &adoption, &reviews);
+        let view = selected(root, &reviewed);
+        let pending = stage(
+            root,
+            request(&view, view.head.order.iter().rev().cloned().collect()),
+        )
+        .unwrap();
+        save_fixture(root, "order-request.json", &pending);
+        save_fixture(
+            root,
+            "history-anchor.json",
+            &HistoryAnchor {
+                goal_id,
+                review: reviewed.operation,
+            },
+        );
+        succeeded(child(root, "settle"));
+        fs::rename(
+            root.join("goal-vacancies.sqlite3"),
+            root.join("retained-synthetic-source"),
+        )
+        .unwrap();
+        succeeded(child(root, "read-committed-history"));
+    });
 }
 
 #[test]
@@ -460,7 +1202,8 @@ fn campaign_order_subprocess() {
         return;
     };
     let root = Path::new(&root);
-    match std::env::var(CHILD_ACTION).unwrap().as_str() {
+    let action = std::env::var(CHILD_ACTION).unwrap();
+    match action.as_str() {
         "observe" => {
             let save: OrderSave =
                 serde_json::from_slice(&fs::read(root.join("order-request.json")).unwrap())
@@ -470,14 +1213,104 @@ fn campaign_order_subprocess() {
                 Observation::Unavailable
             ));
         }
-        "settle" => {
-            let save: OrderSave =
-                serde_json::from_slice(&fs::read(root.join("order-request.json")).unwrap())
-                    .unwrap();
+        "settle" | "stale-order" => {
+            let save: OrderSave = load_fixture(root, "order-request.json");
+            let result = settle(root, &save);
+            if action == "stale-order" {
+                assert!(matches!(result, Err(Error::StaleEvidence)));
+                return;
+            }
             assert!(matches!(
-                settle(root, &save).unwrap().outcome,
+                result.unwrap().outcome,
                 SaveOutcome::Committed { .. }
             ));
+        }
+        "read-committed-history" => {
+            let request: OrderSave = load_fixture(root, "order-request.json");
+            let anchor: HistoryAnchor = load_fixture(root, "history-anchor.json");
+            let materials = root.join(super::super::FILE);
+            let bytes = fs::read(&materials).unwrap();
+            let recovered = observe(root, &request, Some(anchor));
+            let receipt = recovered.save.unwrap();
+            assert!(recovered.advisory.is_none());
+            assert!(matches!(receipt.outcome, SaveOutcome::Committed { .. }));
+            assert_eq!(settle(root, &request).unwrap(), receipt);
+            assert_eq!(material_counts(root), (2, 2, 0));
+            assert_eq!(bytes, fs::read(materials).unwrap());
+            assert!(!root.join("goal-vacancies.sqlite3").exists());
+        }
+        "read-earlier-packet" => {
+            let earlier: EarlierPacket = load_fixture(root, "earlier-packet.json");
+            let file: ExportInput = load_fixture(root, "file-input.json");
+            assert!(check_file(root, file).unwrap().document.is_some());
+            assert_earlier_packet(root, &earlier);
+        }
+        "save-draft-file" | "stale-draft-file" | "outdated-draft-file" => {
+            let input: ExportInput = load_fixture(root, "file-input.json");
+            let reviews = Reviews::default();
+            PRESENTING_FILE.set(true);
+            let presented = present_file(&reviews, root, input.clone());
+            PRESENTING_FILE.set(false);
+            presented.unwrap();
+            let result = save_file(&reviews, root, input.clone());
+            match action.as_str() {
+                "stale-draft-file" => assert!(matches!(result, Err(Error::StaleEvidence))),
+                "outdated-draft-file" => assert!(matches!(result, Err(Error::StaleParent))),
+                _ => {
+                    let receipt = result.unwrap();
+                    let FileOrigin::Generated { review } = receipt.origin;
+                    assert_eq!(review, input.revision);
+                }
+            }
+        }
+        "save-legacy-file" | "outdated-legacy-file" => {
+            let operation: Operation = load_fixture(root, "legacy-operation.json");
+            let reviews = Reviews::default();
+            assert!(matches!(
+                reviews.present(root, &operation).unwrap().state,
+                super::super::State::Reviewed
+            ));
+            let result = reviews.save(root, &operation);
+            if action == "outdated-legacy-file" {
+                assert!(matches!(result, Err(Error::DraftOwnsReview)));
+            } else {
+                assert!(result.is_ok());
+            }
+        }
+        "adopt-next" | "adoption-held" => {
+            let (goal, observation): (
+                Uuid,
+                crate::vacancy_assessment::official_observation::OfficialObservation,
+            ) = load_fixture(root, "next-adoption.json");
+            let result = VacancyStore::new(root).adopt_official(&goal.to_string(), &observation);
+            if action == "adoption-held" {
+                assert!(matches!(result, Err(error) if error.code == "store_unavailable"));
+            } else {
+                assert!(result.is_ok());
+            }
+        }
+        "hold-panta-reservation" => {
+            let anchor: campaign::panta_source::Anchor =
+                load_fixture(root, "saved-panta-anchor.json");
+            campaign::panta_source::with_rejoined(root, &anchor, || {
+                pause_at(root, "panta-reserved");
+                Ok(())
+            })
+            .unwrap();
+        }
+        "hold-goal-journal" => {
+            let goal: Uuid = load_fixture(root, "goal-id.json");
+            let mut db = Connection::open(root.join("goals.sqlite3")).unwrap();
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            tx.execute(
+                "UPDATE goals SET title=? WHERE id=?",
+                params!["Unsettled synthetic goal", goal.to_string()],
+            )
+            .unwrap();
+            pause_at(root, "goal-journal");
+            tx.rollback().unwrap();
         }
         "interrupt-upgrade" => {
             let mut bound = store(root, true).unwrap().unwrap();

@@ -819,7 +819,9 @@ impl Reviews {
     pub(crate) fn present(&self, root: &Path, operation: &Operation) -> Result<Review, Error> {
         let stored = lookup(root, operation)?.ok_or(Error::ReviewUnavailable)?;
         let current = project(root, operation.clone(), stored)?;
-        if matches!(current.state, State::Saved | State::SavePending) {
+        if matches!(current.state, State::Saved | State::SavePending)
+            || draft_order::review_is_draft_member(root, &current)?
+        {
             return Ok(current);
         }
         if materialize(root, &current.draft.request)? != current.draft {
@@ -942,6 +944,8 @@ impl Reviews {
                 if materialize_with_facts(root, &request, eligibility, observation, facts)? != stored.draft {
                     return Err(Error::ReviewUnavailable);
                 }
+                #[cfg(test)]
+                draft_order::tests::pause_at(root, "before-legacy-file-marker");
                 let mut marker = store(root, true)?.ok_or(Error::StoreUnavailable)?;
                 let tx = marker.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| Error::StoreUnavailable)?;
                 draft_order::require_legacy_file_claim(&tx, operation)?;
@@ -951,6 +955,8 @@ impl Reviews {
                 tx.commit().map_err(|_| Error::StoreUnavailable)?;
                 career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf).map_err(|_| Error::StoreUnavailable)?;
                 drop(marker);
+                #[cfg(test)]
+                draft_order::tests::pause_at(root, "after-legacy-file-marker");
                 import_frozen(root, operation, stored)
             }, |_| Error::StoreUnavailable)
             },
