@@ -5,27 +5,45 @@ function Confirm-OwnedWindowClose($Process, [IntPtr]$Hwnd, [scriptblock]$HasOwne
             if ($Hwnd -eq [IntPtr]::Zero -or (& $Observation.remaining) -le 0) { return $result }
             $owned = & $HasOwner $Hwnd $Process.Id
             if ($owned -isnot [bool] -or !$owned -or (& $Observation.remaining) -le 0) { return $result }
-            $result.requested = & $Observation.request
-        } catch { return $result }
+            $requested = & $Observation.request
+            if ($requested -is [bool]) { $result.requested = $requested }
+        } catch [OperationCanceledException], [System.Management.Automation.PipelineStoppedException] { throw }
+        catch { return $result }
         if ($Observation['checkpoint']) { & $Observation['checkpoint'] $result }
         if ($result.requested -ne $true) { return $result }
         while ((& $Observation.remaining) -gt 20) {
             if ($null -eq $result.normalExit) {
                 try {
-                    $result.normalExit = & $Observation.exit
-                    if ($null -ne $result.normalExit -and $Observation['checkpoint']) { & $Observation['checkpoint'] $result }
-                } catch { }
+                    # The callback reports false only for an observed nonzero exit.
+                    $exit = & $Observation.exit
+                    if ($exit -is [bool]) {
+                        $result.normalExit = $exit
+                        if ($Observation['checkpoint']) { & $Observation['checkpoint'] $result }
+                    }
+                } catch [OperationCanceledException], [System.Management.Automation.PipelineStoppedException] { throw }
+                catch { }
             }
             if ($result.normalExit -eq $false) { break }
             if ($result.normalExit -eq $true) {
                 if ($result.released -ne $true -and (& $Observation.remaining) -gt 20) {
                     try {
-                        $result.released = & $Observation.release
-                        if ($null -ne $result.released -and $Observation['checkpoint']) { & $Observation['checkpoint'] $result }
-                    } catch { }
+                        $released = & $Observation.release
+                        if ($released -is [bool]) {
+                            $result.released = $released
+                            if ($Observation['checkpoint']) { & $Observation['checkpoint'] $result }
+                        }
+                    } catch [OperationCanceledException], [System.Management.Automation.PipelineStoppedException] { throw }
+                    catch { }
                 }
                 if ($Observation['resources'] -and (& $Observation.remaining) -gt 20) {
-                    try { $result.resourcesReleased = & $Observation['resources'] } catch { }
+                    try {
+                        $resources = & $Observation['resources']
+                        if ($resources -is [bool]) {
+                            $result.resourcesReleased = $resources
+                            if ($Observation['checkpoint']) { & $Observation['checkpoint'] $result }
+                        }
+                    } catch [OperationCanceledException], [System.Management.Automation.PipelineStoppedException] { throw }
+                    catch { }
                 }
                 if ($result.released -eq $true -and (!$Observation['resources'] -or $result.resourcesReleased -eq $true)) { break }
             }

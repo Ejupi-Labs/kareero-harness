@@ -1,4 +1,4 @@
-param([switch]$WorkflowOnly, [ValidateSet('Action','Window','Resources','Deadline','Foreground','SetupMarker','LaunchSelector','InputChanges','ActionDeadline','LiveBinding','ReceiptRecovery')][string]$Regression)
+param([switch]$WorkflowOnly, [ValidateSet('Action','Window','Resources','Deadline','Foreground','SetupMarker','LaunchSelector','InputChanges','ActionDeadline','LiveBinding','ReceiptRecovery','ActionContinuity','CloseDisposition','PartialObservation','TeardownReporting')][string]$Regression)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -346,13 +346,14 @@ function Invoke-OrdinaryLiveStage($stage, $context, $deadline, $live) {
         }
         Foreground {
             $case = Invoke-SyntheticAttempt {$args[0][$foreground].foreground = $false}
-            Assert-Equal $case.final[0].lastCompleted $foreground 'foreground remains the stopping checkpoint'
+            Assert-Equal $case.final[0].lastCompleted $cleanup 'accounted background teardown reaches cleanup'
             Assert-Equal $case.final[0].stages[$cleanup] 'CONFIRMED' 'cleanup completes after the foreground stop'
         }
     }
 }
 
 function Confirm-SetupInputReceipt([string]$Case) {
+    function Read-OrdinaryStockAbsenceContinuity($Action) { $true }
     $initialFact = (New-Measurements)[$initial]
     $initialFact.localPath = [IO.Path]::GetTempPath()
     $report = (New-Measurements)[$package].members
@@ -538,6 +539,7 @@ function Confirm-StockSelectionParser {
 }
 
 function Confirm-HeldStockSelection([string]$Case) {
+    function Read-OrdinaryStockAbsenceContinuity($Action) { $true }
     $sandbox = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
     $stateWatch = @{calls = 0}
     $sample = (New-Measurements)[$initial]
@@ -852,8 +854,14 @@ function Invoke-OrdinaryLiveStage($stage, $context, $deadline, $live, $journal) 
         Assert-Equal $record.comparisons.foreground $null 'negative foreground without coverage stays unknown publicly'
         return
     }
-    Assert-Equal $record.reason 'foreground_not_observed' 'covered background retains the original reason'
-    Assert-Equal $record.lastCompleted $foreground 'covered background retains the original checkpoint'
+    $finalReason = switch ($Case) {
+        close { 'close_unconfirmed' }
+        resources { 'launch_resources_unconfirmed' }
+        cleanup { 'cleanup_unconfirmed' }
+        settled { 'foreground_not_observed' }
+    }
+    Assert-Equal $record.reason $finalReason 'covered background reports the applicable reason'
+    Assert-Equal $record.lastCompleted $(switch ($Case) { settled { $cleanup } cleanup { $close } default { $foreground } }) 'covered background reports the last completed checkpoint'
     Assert-Equal $record.comparisons.foreground $false 'covered background is conclusive'
     $next = switch ($Case) {
         close { 'normal close, exit and window release' }
@@ -876,11 +884,13 @@ function Assert-RegressionCases($Cases, [scriptblock]$Exercise) {
 
 function Assert-LiveBindingRegressions {
     # This type is used only in the separate portable process for the process and window cases.
-    Add-Type -TypeDefinition @'
+    $source = @'
 using System;
 using System.IO;
+using System.Diagnostics;
 public static class OrdinaryWindowsProbe {
     public static int Census, WindowReads, Requests, FailAt, CompetitorAt, WindowCompetitorAt, FailWindowAt;
+    public static int CompeteOnWindowRead, FailProcessOnWindowRead, FailProcessOnHistoryRead;
     public static bool Closed;
     public sealed class Entry {
         public int Id, Parent;
@@ -898,9 +908,12 @@ public static class OrdinaryWindowsProbe {
         public bool Connected = true, SameSession = true, Station = true, DefaultDesktop = true, Thread = true;
         public int ThreadId = 12;
     }
-    public sealed class WindowHistory {
+    public sealed class ForegroundWatch {
         public bool SameLifetime(IntPtr window) => true;
-        public bool CoversBackground(IntPtr window, int pid) => true;
+        public bool CoversBackground(IntPtr window, int pid) {
+            if (WindowReads == FailProcessOnHistoryRead) FailAt = Census + 1;
+            return true;
+        }
     }
     public static Entry[] Processes() {
         Census++;
@@ -911,9 +924,6 @@ public static class OrdinaryWindowsProbe {
         return new[] {child};
     }
     public static Entry[] ChildCandidates(int launcher) => Processes();
-    public static bool BindsChild(int launcher, int pid, int process, long started) {
-        return Alive(process) && Started(process) == started && ChildCandidates(launcher).Length == 1;
-    }
     public static bool Alive(int process) => !Closed;
     public static long Started(int process) => process == 2 ? 10 : 20;
     public static int ReadProcess(int id) => id;
@@ -930,36 +940,46 @@ public static class OrdinaryWindowsProbe {
     public static ConsoleBinding ReadConsole(int pid, int session) => new ConsoleBinding();
     public static WindowBinding ReadWindow(int pid) {
         WindowReads++;
+        if (WindowReads == CompeteOnWindowRead) CompetitorAt = Census + 1;
+        if (WindowReads == FailProcessOnWindowRead) FailAt = Census + 1;
         if (FailWindowAt > 0 && WindowReads >= FailWindowAt) return new WindowBinding { SearchComplete = false };
         if (WindowCompetitorAt > 0 && WindowReads >= WindowCompetitorAt) return new WindowBinding { Candidates = 2 };
         return new WindowBinding();
     }
     public static WindowBinding ReadExpectedWindow(IntPtr handle, int pid) => new WindowBinding();
-    public static bool MatchesWindow(WindowBinding sample, IntPtr window, uint thread) {
-        return sample.SearchComplete && sample.Candidates == 1 && sample.Handle == window && sample.Thread == thread;
-    }
     public static bool ReadOwner(IntPtr window, uint thread, int pid) => true;
-    public static bool? RequestClose(IntPtr window, uint thread, int pid, int process, long started, int launcher, WindowHistory watch, long deadline) {
-        if (!BindsChild(launcher, pid, process, started) || !MatchesWindow(ReadWindow(pid), window, thread)) return null;
+    static bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam) {
         Requests++;
         Closed = true;
         return true;
     }
+    // NATIVE_BINDING_METHODS
     public static int ExitCode(int process) => 0;
     public static bool Released(IntPtr window, uint thread, int pid) => true;
 }
 '@
+    $native = [IO.File]::ReadAllText($verifier)
+    $childBinding = [regex]::Match($native, '(?s)public static bool BindsChild\(.*?(?=public sealed class WindowBinding)').Value
+    $windowBinding = [regex]::Match($native, '(?s)public static bool MatchesWindow\(.*?(?=public static async Task CopyReceiverOutput)').Value
+    Assert-Equal ($childBinding.Length -gt 0 -and $windowBinding.Length -gt 0) $true 'native binding and dispatch methods are present'
+    # Compile the actual binding and close decisions over portable process and window reads.
+    Add-Type -TypeDefinition $source.Replace('// NATIVE_BINDING_METHODS',
+        ($childBinding + $windowBinding).Replace('SafeProcessHandle process', 'int process'))
     Assert-RegressionCases @('final census unavailable','competing child at rights','competing child at foreground',
-        'competing window at foreground','final window census unavailable','competing child at close',
-        'competing window at close','competing window at dispatch','unique target close') {
+        'competing window at foreground','final window census unavailable','process census lost during final history',
+        'window census recovered for close','competing child at close',
+        'competing window at close','competing window at dispatch','late competing child at dispatch',
+        'late process census unavailable at dispatch','unique target close') {
         $case = $args[0]
         [OrdinaryWindowsProbe]::Census = [OrdinaryWindowsProbe]::WindowReads = [OrdinaryWindowsProbe]::Requests = 0
         [OrdinaryWindowsProbe]::FailAt = [OrdinaryWindowsProbe]::FailWindowAt = 0
         [OrdinaryWindowsProbe]::CompetitorAt = [OrdinaryWindowsProbe]::WindowCompetitorAt = 0
+        [OrdinaryWindowsProbe]::CompeteOnWindowRead = [OrdinaryWindowsProbe]::FailProcessOnWindowRead = 0
+        [OrdinaryWindowsProbe]::FailProcessOnHistoryRead = 0
         [OrdinaryWindowsProbe]::Closed = $false
         $live = @{
             child = 4; childId = 4; childStart = 20; launchThread = 12
-            launcher = @{Id = 2}; foregroundWatch = [OrdinaryWindowsProbe+WindowHistory]::new()
+            launcher = @{Id = 2}; foregroundWatch = [OrdinaryWindowsProbe+ForegroundWatch]::new()
             window = [OrdinaryWindowsProbe+WindowBinding]::new()
         }
         $measurements = New-Measurements
@@ -998,19 +1018,37 @@ public static class OrdinaryWindowsProbe {
                 Assert-Equal $fact @{} 'new competing direct child invalidates rights'
                 Assert-Equal ([OrdinaryWindowsProbe]::Census) 3 'rights discard a token read after the competing child arrives'
             }
-            { $_ -like '* at foreground' -or $_ -eq 'final window census unavailable' } {
+            { $_ -like '* at foreground' -or $_ -cin @('final window census unavailable','process census lost during final history','window census recovered for close') } {
                 Assert-Equal (Get-OrdinaryBoundProcess $live) $true 'child was unique initially'
                 if ($case -eq 'competing child at foreground') { [OrdinaryWindowsProbe]::CompetitorAt = 4 }
                 if ($case -eq 'competing window at foreground') { [OrdinaryWindowsProbe]::WindowCompetitorAt = 2 }
-                if ($case -eq 'final window census unavailable') { [OrdinaryWindowsProbe]::FailWindowAt = 2 }
+                if ($case -cin @('final window census unavailable','window census recovered for close')) { [OrdinaryWindowsProbe]::FailWindowAt = 2 }
+                if ($case -eq 'process census lost during final history') { [OrdinaryWindowsProbe]::FailProcessOnHistoryRead = 2 }
                 $fact = Read-OrdinaryForeground $live $context (New-OrdinaryDeadline 2)
                 Assert-Equal $fact['foreground'] $null "$case makes foreground unknown"
+                $attempt = Invoke-SyntheticAttempt { $args[0][$foreground] = $fact }
+                $record = $attempt.records | Where-Object { $_.stage -ceq $foreground -and $_.state -ceq 'UNKNOWN' }
+                foreach ($key in @('owned','visible','nonMinimized','uncloaked','topLevel','onMonitor','unowned','expectedMain','coverageComplete')) {
+                    Assert-Equal $record.comparisons[$key] $null "$case cannot publish previous $key as final"
+                }
+                if ($case -ceq 'window census recovered for close') {
+                    [OrdinaryWindowsProbe]::FailWindowAt = 0
+                    $limit = New-OrdinaryDeadline 2
+                    $journal = [hashtable]::Synchronized(@{deadline = $limit; closed = $false; snapshot = $null})
+                    $closeFact = Close-OrdinaryDesktop $live $limit
+                    Assert-Equal ([OrdinaryWindowsProbe]::Requests) 1 'fresh window and process evidence authorize one normal close'
+                    Assert-Equal $closeFact.normalExit $true 'fresh close establishes normal child exit'
+                    Assert-Equal $closeFact.released $true 'fresh close establishes original window release'
+                    Assert-Equal $closeFact.resourcesReleased $null 'an independent close supplies no inventory coverage'
+                }
             }
             default {
                 Assert-Equal (Get-OrdinaryBoundProcess $live) $true 'child was unique initially'
                 if ($case -eq 'competing child at close') { [OrdinaryWindowsProbe]::CompetitorAt = 2 }
                 if ($case -eq 'competing window at close') { [OrdinaryWindowsProbe]::WindowCompetitorAt = 1 }
                 if ($case -eq 'competing window at dispatch') { [OrdinaryWindowsProbe]::WindowCompetitorAt = 2 }
+                if ($case -eq 'late competing child at dispatch') { [OrdinaryWindowsProbe]::CompeteOnWindowRead = 2 }
+                if ($case -eq 'late process census unavailable at dispatch') { [OrdinaryWindowsProbe]::FailProcessOnWindowRead = 2 }
                 $limit = New-OrdinaryDeadline 2
                 $journal = [hashtable]::Synchronized(@{deadline = $limit; closed = $false; snapshot = $null})
                 $fact = Close-OrdinaryDesktop $live $limit
@@ -1022,6 +1060,448 @@ public static class OrdinaryWindowsProbe {
                 }
             }
         }
+    }
+}
+
+function Confirm-SetupActionContinuity([string]$Case) {
+    Set-StrictMode -Off
+    $measurements = New-Measurements
+    $initialFact = $measurements[$initial]
+    $localPath = [IO.Path]::GetTempPath().TrimEnd([IO.Path]::DirectorySeparatorChar)
+    $syntheticProfile = if ($Case -ceq 'absent Programs') { Join-Path $localPath ([IO.Path]::GetRandomFileName()) }
+    if ($syntheticProfile) { $localPath = $syntheticProfile }
+    $initialFact.localPath = $localPath
+    $initialFact.folderKey = 'held:local'
+    $programsPath = Join-Path $localPath 'Programs'
+    $unpacked = Join-Path $localPath 'unpacked'
+    $setupProgram = Join-Path $unpacked 'Kareero Setup.exe'
+    $programsBinding = @{Identity = 'created'; Path = 'programs'}
+    $approvedBytes = 'synthetic Setup inputs'
+    foreach ($key in @('setupSha256','manifestSha256','desktopSha256','cliSha256')) {
+        $measurements[$package].members[$key] = Get-SyntheticHash $approvedBytes
+    }
+    $context = @{initial = $initialFact; members = $measurements[$package].members
+        preSetup = @{programsAbsent = $true}}
+    if ($Case -cnotin @('absent Programs','late Programs','unreadable Programs')) {
+        $context.preSetup = @{programsAbsent = $false; programsBinding = $programsBinding}
+    }
+    if ($Case -ceq 'conflicting Programs') {
+        $context.preSetup = @{programsAbsent = $false; programsBinding = @{Identity = 'previous'; Path = 'programs'}}
+    }
+    $stageGuard = [IO.MemoryStream]::new()
+    $stageBinding = @{Path = 'unpacked'; Identity = 'staged directory'}
+    $live = @{tree = @{entries = @{$unpacked = @{guard = $stageGuard; binding = $stageBinding}}}}
+    foreach ($member in @('Kareero Setup.exe','release.json','payload/kareero.exe','payload/kareero-cli.exe')) {
+        $live.tree.entries[(Join-Path $unpacked $member)] = @{binding = @{Path = $member; Identity = 'staged file'}}
+    }
+    $setupFacts = @{installCalls = 0; statusCalls = 0}
+    $opened = [Collections.Generic.List[IO.Stream]]::new()
+    $observed = @{intent = $false; install = 0; status = 0; marker = 0; programs = 0; context = 0}
+    $deadline = New-OrdinaryDeadline $(if ($Case -ceq 'expired intent') { 1 } else { 30 })
+    $journal = [hashtable]::Synchronized(@{deadline = $deadline; closed = $false; snapshot = $null})
+    $saveFact = ${function:Save-OrdinaryStageFact}
+    $sample = $initialFact.Clone()
+    function Save-OrdinaryStageFact($Journal, $Fact) {
+        if ($null -eq $Fact.installCalls -and !$observed.intent) {
+            $observed.intent = $true
+            if ($Case -ceq 'expired intent') { [Threading.Thread]::Sleep(1200) }
+        }
+        & $saveFact $Journal $Fact
+    }
+    function Open-OrdinaryStageFile($Tree, $Path, $Deadline) {
+        $file = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($approvedBytes))
+        $opened.Add($file)
+        $file
+    }
+    function Open-OrdinaryVerifiedImage($Path, $Directory, $Digest, $Deadline) {
+        @{file = Open-OrdinaryStageFile $live.tree $Path $Deadline; path = $Path}
+    }
+    function Test-OrdinaryImagePath($Image) { $Image.file.CanRead }
+    function Open-OrdinaryDirectoryChain($Path, $Deadline) {
+        $local = @{path = $Path; binding = @{Identity = 'held'; Path = 'local'}; handle = [IO.MemoryStream]::new()}
+        $directories = [Collections.Generic.List[object]]::new()
+        $directories.Add($local)
+        @{leaf = $local; directories = $directories}
+    }
+    function Test-OrdinaryDirectoryPath($Directory) {
+        if ($Directory.path -ceq $unpacked -and $Case -ceq 'unreadable marker parent') { throw [IO.IOException]::new() }
+        $true
+    }
+    function Open-OrdinaryBoundDirectory($Path, $Parent) {
+        if ($syntheticProfile -and ![IO.Directory]::Exists($Path)) { return }
+        if ($Path -ceq $programsPath) {
+            if ($Case -ceq 'unreadable Programs') { throw [IO.IOException]::new() }
+            if (!$observed.install -and $context.preSetup.programsAbsent -and
+                !($Case -ceq 'late Programs' -and $observed.intent)) { return }
+            $observed.programs++
+            return @{path = $Path; binding = $programsBinding; handle = [IO.MemoryStream]::new()}
+        }
+        if (!(Test-OrdinaryFileBinding $programsBinding $Parent.binding)) { throw [IO.IOException]::new() }
+        @{path = $Path; handle = [IO.MemoryStream]::new()}
+    }
+    function Read-OrdinaryBoundAbsent($Directory, $Leaf) {
+        if ($Leaf -ceq 'Programs') {
+            if ($syntheticProfile) { return ![IO.Directory]::Exists($programsPath) }
+            if ($Case -ceq 'unreadable Programs' -and $observed.intent) { return }
+            if ($Case -ceq 'late Programs' -and $observed.intent) { return $false }
+        }
+        if ($Leaf -ceq '.kareero-installation') {
+            $observed.marker++
+            Assert-Equal ($Directory.handle -eq $stageGuard) $true 'marker is read relative to the retained stage directory'
+            Assert-Equal $Directory.binding $stageBinding 'marker read uses the extracted Setup parent identity'
+            Assert-Equal @($opened | Where-Object CanRead).Count 4 'all approved package files stay held during the marker read'
+            if ($Case -ceq 'late marker' -and $observed.intent) { return $false }
+            if ($Case -ceq 'absent Programs') { Start-Sleep -Milliseconds 60 }
+            if ($Case -ceq 'long console loss') { [Threading.Thread]::Sleep(10500); $sample.consoleConnected = $false }
+            if ($Case -ceq 'short console loss') { Start-Sleep -Milliseconds 60; $sample.consoleConnected = $false }
+            if ($Case -ceq 'short token loss') { Start-Sleep -Milliseconds 60; $sample.elevated = $true }
+        }
+        if ($Leaf -ceq 'com.ejupilabs.kareero' -and $observed.intent -and $Case -ceq 'late Setup data') { return $false }
+        return $true
+    }
+    function Read-OrdinaryContext($Stage, $Deadline, [switch]$ContextOnly) {
+        $observed.context++
+        return $sample.Clone()
+    }
+    if ($Case -cne 'unproved stock continuity') {
+        # A controlled Setup double can attest continuity at its own read boundary.
+        function Read-OrdinaryStockAbsenceContinuity($Action) { $true }
+    }
+    function Invoke-OrdinarySetupProgram($Info, $Operation) {
+        Assert-Equal @($Info.ArgumentList) @($Operation) 'the Setup double receives only the stock verb'
+        $root = Join-Path $programsPath 'Kareero'
+        if ($syntheticProfile -and $Operation -ceq 'install') {
+            Assert-Equal ([IO.Directory]::Exists($programsPath)) $false 'Programs is still absent at the Setup double'
+            [void][IO.Directory]::CreateDirectory($root)
+        }
+        $observed[$Operation]++
+        $setupFacts[$Operation + 'Calls'] = 1
+        $null = Save-OrdinaryStageFact $journal $setupFacts
+        @{
+            state = 'ready'; revision = $pins.productRevision; version = $context.members.productVersion
+            applicationData = Join-Path $localPath 'com.ejupilabs.kareero'
+            desktop = Join-Path $root 'Kareero.exe'; cli = Join-Path $root 'kareero-cli.exe'
+        }
+    }
+    try {
+        if ($syntheticProfile) { [void][IO.Directory]::CreateDirectory($syntheticProfile) }
+        if ($context.preSetup.programsAbsent) {
+            $pre = $initialFact.Clone()
+            Read-OrdinaryInitialInstallRoots $pre $deadline
+            Assert-Equal $pre.programsAbsent $true 'initial Programs absence is observed under the bound LocalApplicationData'
+            Assert-Equal $pre.installationAbsent $true 'initial Programs absence proves the default installation is absent'
+            $context.preSetup = $pre
+        }
+        $null = Save-OrdinaryStageFact $journal $setupFacts
+        try {
+            $null = Invoke-OrdinarySetupCall $setupProgram install $context.members $live $context $deadline
+            if ($Case -ceq 'absent Programs') {
+                $null = Invoke-OrdinarySetupCall (Join-Path $programsPath 'Kareero/Kareero Setup.exe') status $context.members $live $context $deadline
+            }
+        } catch [IO.IOException] { }
+        catch [TimeoutException] { }
+        $fact = Read-OrdinaryStageFact $journal
+        if ($Case -ceq 'absent Programs') {
+            Assert-Equal $observed.install 1 'a continuously absent Programs parent permits the synthetic install'
+            Assert-Equal $observed.status 1 'the created Programs directory is bound before installed status'
+            Assert-Equal $observed.programs 1 'only the post-install directory was bound'
+            Assert-Equal $live.programsDirectory.binding $programsBinding 'installed readback uses the created directory identity'
+            Assert-Equal $live.programsDirectory.path $programsPath 'installed readback is under the newly created Programs directory'
+            Assert-Equal $fact.installCalls 1 'journal preserves the synthetic install count'
+            Assert-Equal $fact.statusCalls 1 'journal preserves the synthetic status count'
+            Assert-Equal $fact.installedRootVerified $true 'installed root survives the journal roundtrip'
+            return
+        }
+        Assert-Equal $observed.install 0 "$Case prevents all Setup calls"
+        Assert-Equal $observed.status 0 "$Case prevents installed readback"
+        Assert-Equal $fact.installCalls 0 "$Case retains measured zero install calls"
+        Assert-Equal $fact.statusCalls 0 "$Case retains measured zero status calls"
+        $record = (Invoke-SyntheticAttempt {
+            foreach ($gate in @($initial, $preSetup)) { $args[0][$gate].folderKey = $initialFact.folderKey }
+            $args[0][$setup] = $fact
+        }).final[0]
+        $reason = switch ($Case) {
+            'late Programs' { 'programs_parent_mismatch' }
+            'conflicting Programs' { 'programs_parent_mismatch' }
+            'unreadable Programs' { 'programs_parent_unknown' }
+            'late marker' { 'staged_marker_present' }
+            'unreadable marker parent' { 'staged_marker_unknown' }
+            'late Setup data' { 'default_roots_present' }
+            'short console loss' { 'console_binding_mismatch' }
+            'short token loss' { 'runner_elevated' }
+            'long console loss' { 'context_continuity_unknown' }
+            'unproved stock continuity' { 'setup_root_continuity_unknown' }
+            'expired intent' { 'setup_unconfirmed' }
+        }
+        Assert-Equal $record.reason $reason "$Case public prerequisite"
+        Assert-Equal $record.result $(if ($reason.EndsWith('_unknown') -or $Case -ceq 'expired intent') { 'INCOMPLETE' } else { 'HOLD' }) "$Case public outcome"
+        Assert-Equal $record.setupCount 0 "$Case confirms zero Setup"
+        Assert-Equal $record.launcherCount 0 "$Case confirms zero launcher calls"
+        if ($Case -ceq 'long console loss') {
+            Assert-Equal $observed.marker 1 'the marker read ran and crossed the ten-second context cutoff'
+            Assert-Equal ((Get-OrdinaryRemaining $deadline) -gt 1000) $true 'the larger Setup budget is still open'
+            Assert-Equal $fact['stagedMarkerAbsent'] $null 'an out-of-budget marker read contributes no sample'
+            Assert-Equal $fact.eligibility['consoleConnected'] $null 'expired context cannot project the prior console sample'
+            $fresh = Read-OrdinaryContext $preSetup $deadline
+            Assert-Equal (Get-OrdinaryContextDecision $fresh $initialFact $preSetup).reason 'console_binding_mismatch' 'a fresh sample independently observes the late console loss'
+        }
+        if ($Case -ceq 'unproved stock continuity') {
+            Assert-Equal $fact.stagedMarkerAbsent $true 'point absence survived without authorizing live Setup'
+        }
+    } finally {
+        $stageGuard.Dispose()
+        Close-OrdinaryDirectories $live.installDirectories
+        if ($syntheticProfile -and [IO.Directory]::Exists($syntheticProfile)) { [IO.Directory]::Delete($syntheticProfile, $true) }
+    }
+}
+
+function Confirm-LaunchActionContinuity([string]$Case) {
+    Set-StrictMode -Off
+    $initialFact = (New-Measurements)[$initial]
+    $initialFact.folderKey = 'held:local'
+    $initialFact.threadId = 12
+    $local = @{binding = @{Identity = 'held'; Path = 'local'}}
+    $live = @{localDirectory = $local; installDirectories = @($local); launchThread = 12
+        launcherImage = @{}; productImage = @{}; cliImage = @{}; installationMarker = @{}; activeSelection = @{}}
+    foreach ($name in @('launcherImage','productImage','cliImage','installationMarker','activeSelection')) {
+        $live[$name].name = $name
+    }
+    $context = @{initial = $initialFact}
+    $observed = @{intent = $false; calls = 0; dataReads = 0}
+    $deadline = New-OrdinaryDeadline $(if ($Case -ceq 'expired intent') { 1 } else { 3 })
+    $journal = [hashtable]::Synchronized(@{deadline = $deadline; closed = $false; snapshot = $null})
+    $saveFact = ${function:Save-OrdinaryStageFact}
+    $sample = $initialFact.Clone()
+    if ($Case -ceq 'recovering console') { $sample.consoleConnected = $false }
+    function Save-OrdinaryStageFact($Journal, $Fact) {
+        if ($null -eq $Fact.launcherCount -and !$observed.intent) {
+            $observed.intent = $true
+            if ($Case -ceq 'expired intent') { [Threading.Thread]::Sleep(1200) }
+        }
+        & $saveFact $Journal $Fact
+    }
+    function Test-OrdinaryDirectoryPath($Directory) { $true }
+    function Test-OrdinaryImagePath($Image) { $true }
+    function Read-OrdinaryBoundAbsent($Directory, $Leaf) {
+        $observed.dataReads++
+        if ($Case -ceq 'late data' -and $observed.intent) { return $false }
+        if ($Case -ceq 'unreadable data') { return }
+        if ($Case -ceq 'late token') { Start-Sleep -Milliseconds 60; $sample.elevated = $true }
+        if ($Case -ceq 'late console') { Start-Sleep -Milliseconds 60; $sample.consoleConnected = $false }
+        if ($Case -ceq 'recovering console') { $sample.consoleConnected = $true }
+        if ($Case -ceq 'expired token') { [Threading.Thread]::Sleep(1100); $sample.elevated = $true }
+        return $true
+    }
+    if ($Case -cnotin @('unproved stock continuity','recovering console')) {
+        function Read-OrdinaryStockAbsenceContinuity($Action) { $true }
+    }
+    $limit = if ($Case -ceq 'expired token') { New-OrdinaryDeadline 1 } else { $deadline }
+    $fact = Invoke-OrdinaryLaunchCall $live $context $limit @{
+        prepare = { New-OrdinaryProcessInfo 'synthetic.exe' 'synthetic' @() }
+        context = { $sample.Clone() }
+        roots = { param($fact, $cutoff) Read-OrdinaryLaunchParents $live $fact $cutoff }
+        start = { $observed.calls++; @{synthetic = $true} }
+    }
+    $saved = Read-OrdinaryStageFact $journal
+    Assert-Equal $observed.calls 0 "$Case prevents the stock launcher"
+    Assert-Equal $fact.launcherCount 0 "$Case returns no start"
+    Assert-Equal $saved.launcherCount 0 "$Case saves no start"
+    $record = (Invoke-SyntheticAttempt {
+        foreach ($gate in @($initial, $preSetup, $preLaunch)) { $args[0][$gate].folderKey = $initialFact.folderKey }
+        $args[0][$launch] = $saved
+    }).final[0]
+    $reason = switch ($Case) {
+        'late data' { 'app_data_present' }
+        'unreadable data' { 'app_data_unknown' }
+        'late token' { 'runner_elevated' }
+        'late console' { 'console_binding_mismatch' }
+        'expired token' { 'context_continuity_unknown' }
+        'unproved stock continuity' { 'app_data_continuity_unknown' }
+        'recovering console' { 'app_data_continuity_unknown' }
+        'expired intent' { 'child_binding_unknown' }
+    }
+    Assert-Equal $record.reason $reason "$Case public prerequisite"
+    Assert-Equal $record.result $(if ($reason.EndsWith('_unknown')) { 'INCOMPLETE' } else { 'HOLD' }) "$Case public verdict"
+    Assert-Equal $record.setupCount 1 "$Case preserves verified Setup"
+    Assert-Equal $record.installedRoot 'runner disposal pending' "$Case preserves installed root"
+    Assert-Equal $record.launcherCount 0 "$Case reports no launcher invocation"
+    if ($Case -ceq 'expired intent') {
+        Assert-Equal $observed.dataReads 0 'an expired intent cannot proceed to the action samples'
+    }
+}
+
+function Confirm-CloseDisposition([string]$Case) {
+    . (Join-Path $PSScriptRoot '../application-delivery/installed-process-close.ps1')
+    if ($Case -ceq 'nonzero exit' -or $Case -ceq 'unavailable exit') {
+        $exit = if ($Case -ceq 'nonzero exit') { $false }
+        $attempt = Invoke-SyntheticAttempt { $args[0][$close] = @{requested = $true; normalExit = $exit} }
+        $record = $attempt.final[0]
+        $disposition = if ($Case -ceq 'nonzero exit') { 'exited' } else { 'bound' }
+        $checkpoint = $attempt.records | Where-Object { $_.kind -ceq 'checkpoint' -and $_.stage -ceq $close -and $_.state -ceq 'UNKNOWN' }
+        Assert-Equal $checkpoint.installedProcess $disposition "$Case completion disposition"
+        Assert-Equal $record.installedProcess $disposition "$Case final disposition"
+        Assert-Equal $record.comparisons.normalExit $exit "$Case normal exit comparison"
+        Assert-Equal $record.comparisons.released $null "$Case cannot presume window release"
+        Assert-Equal $record.comparisons.resourcesReleased $null "$Case cannot presume resource release"
+        Assert-Equal $record.result 'INCOMPLETE' "$Case is not normal close"
+        return
+    }
+    foreach ($invalid in @(1, 'true', 'false', [double]1)) {
+        $calls = @{exit = 0; release = 0}
+        $observation = @{
+            remaining = { if ($calls.exit -gt 0) { 0 } else { 100 } }
+            request = { if ($Case -ceq 'requested') { $invalid } else { $true } }
+            exit = { $calls.exit++; if ($Case -ceq 'normalExit') { $invalid } else { $true } }
+            release = { $calls.release++; $invalid }
+            resources = { $invalid }
+        }
+        if ($Case -cin @('released','resourcesReleased')) {
+            $observation.remaining = { if ($calls.release -gt 1) { 0 } else { 100 } }
+            $observation.release = { $calls.release++; if ($Case -ceq 'released') { $invalid } else { $true } }
+            $observation.resources = { $calls.release++; if ($Case -ceq 'resourcesReleased') { $invalid } else { $true } }
+        }
+        $fact = Confirm-OwnedWindowClose @{Id=4} ([IntPtr]3) { $true } -Observation $observation
+        Assert-Equal $fact[$Case] $null "helper rejects $Case $($invalid.GetType().Name)"
+        if ($Case -ceq 'requested') { Assert-Equal $calls.exit 0 'an invalid request does not trigger exit sampling' }
+        if ($Case -ceq 'normalExit') { Assert-Equal $calls.release 0 'an invalid exit does not trigger release sampling' }
+        $record = (Invoke-SyntheticAttempt { $args[0][$close][$Case] = $invalid }).final[0]
+        Assert-Equal $record.result 'INCOMPLETE' "final boundary rejects $Case $($invalid.GetType().Name)"
+        Assert-Equal $record.comparisons[$Case] $null 'ill-typed final evidence stays unknown'
+        if ($Case -ceq 'normalExit') { Assert-Equal $record.installedProcess 'bound' 'ill-typed exit leaves the process unmeasured' }
+    }
+}
+
+function Confirm-PartialObservation([string]$Case) {
+    Set-StrictMode -Off
+    $stage, $failure = $Case -split '/'
+    $entry = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName() + '.ps1')
+    $observer = [hashtable]::Synchronized(@{})
+    $measurements = New-Measurements
+    $earlier = switch ($stage) {
+        'verified Setup' { @{installCalls = 1; statusCalls = 0; installedRootVerified = $true} }
+        'launch and child binding' { @{launcherCount = 1} }
+        'normal close' { @{requested = $true; normalExit = $true} }
+    }
+    if ($failure -ceq 'complete snapshot') { $earlier = $measurements[$stage].Clone() }
+    $earlier.private = $canary
+    try {
+        [IO.File]::WriteAllText($entry, @'
+function Invoke-OrdinaryLiveStage($stage, $context, $deadline, $live, $journal) {
+    . $context.verifier
+    $null = Save-OrdinaryStageFact $journal $context.earlier
+    switch ($context.failure) {
+        observer { throw [IO.IOException]::new($context.earlier.private) }
+        canceled { throw [OperationCanceledException]::new($context.earlier.private) }
+        { $_ -cin @('empty','complete snapshot') } { @{} }
+        missing { Write-Warning $context.earlier.private }
+        timeout {
+            [Threading.Thread]::Sleep(1400)
+            $null = Save-OrdinaryStageFact $journal $context.late
+            $context.late
+        }
+    }
+}
+'@)
+        $inputs = @{verifier = $verifier; earlier = $earlier; late = $measurements[$stage]; failure = $failure}
+        $limit = New-OrdinaryDeadline $(if ($failure -ceq 'timeout') { 1 } else { 4 })
+        $canceled = $false
+        try { $fact = Invoke-OrdinaryBoundedStage $stage $inputs $limit $observer $entry }
+        catch [OperationCanceledException] { $canceled = $true }
+        catch { $fact = @{} }
+        if ($failure -ceq 'canceled') {
+            Assert-Equal $canceled $true "$Case propagates actual cancellation"
+            if ($stage -eq $setup) { Assert-Equal $observer.stagingBusy $true 'canceled Setup preserves the cleanup hold' }
+            return
+        }
+        Assert-Equal $canceled $false "$Case is not cancellation"
+        foreach ($key in $earlier.Keys) { Assert-Equal $fact[$key] $earlier[$key] "$Case retains timely $key" }
+        if ($stage -eq $setup) {
+            Assert-Equal $observer.stagingBusy $true "$Case preserves the staging cleanup hold"
+        }
+        $attempt = Invoke-SyntheticAttempt { $args[0][$stage] = $fact }
+        $completed = $attempt.records | Where-Object { $_.kind -ceq 'checkpoint' -and $_.stage -ceq $stage -and $_.state -ceq 'UNKNOWN' }
+        $next = $attempt.records | Where-Object { $_.stage -ceq $cleanup -and $_.state -ceq 'STARTED' }
+        $final = $attempt.final[0]
+        Assert-Equal @($completed).Count 1 "$Case has one incomplete action observation"
+        Assert-Equal $next.lastCompleted $completed.lastCompleted "$Case next checkpoint retains completion boundary"
+        $summary = Format-OrdinaryLaunchSummary (ConvertTo-Json -InputObject $final -Depth 8 -Compress)
+        Assert-Equal ($summary -match $canary) $false "$Case summary excludes private evidence"
+        $public = ConvertFrom-Json -InputObject ($summary.Split([Environment]::NewLine)[2]) -AsHashtable
+        Assert-Equal $public.result 'INCOMPLETE' "$Case summary reports no stage success"
+        foreach ($row in @($completed, $next, $public)) {
+            if ($stage -eq $setup) {
+                Assert-Equal $row.setupInstallCount 1 "$Case preserves one install"
+                Assert-Equal $row.setupStatusCount $earlier.statusCalls "$Case preserves the observed status count"
+                Assert-Equal $row.installedRoot 'runner disposal pending' "$Case preserves the installed root"
+                Assert-Equal $row.setupCount $null "$Case does not verify Setup"
+            } elseif ($stage -eq $launch) {
+                Assert-Equal $row.setupCount 1 "$Case preserves verified Setup"
+                Assert-Equal $row.launcherCount 1 "$Case preserves one launcher call"
+                Assert-Equal $row.installedProcess 'unknown' "$Case does not bind a child"
+            } else {
+                Assert-Equal $row.installedProcess 'exited' "$Case preserves a measured exit"
+                Assert-Equal $row.comparisons.normalExit $true "$Case preserves a normal exit"
+                Assert-Equal $row.comparisons.released $earlier['released'] "$Case reports window release only when observed"
+            }
+        }
+    } finally {
+        if ($observer.observer) { $observer.observer.Dispose() }
+        [IO.File]::Delete($entry)
+    }
+}
+
+function Confirm-TeardownReporting([string]$Case) {
+    $change = {
+        $args[0][$foreground].foreground = $false
+        switch ($Case) {
+            { $_ -cin @('close unknown','canceled cleanup after close unknown') } { $args[0][$close].released = $null }
+            { $_ -cin @('resources unknown','canceled cleanup after resources unknown') } { $args[0][$close].resourcesReleased = $null }
+            'staging unknown' { $args[0][$cleanup].staging = $null }
+        }
+    }
+    $interruption = switch ($Case) {
+        'canceled close' { $close }
+        'canceled before cleanup checkpoint' { "publish/checkpoint/$cleanup" }
+        { $_ -clike 'canceled cleanup*' } { $cleanup }
+    }
+    $attempt = Invoke-SyntheticAttempt $change -InterruptAt $interruption
+    $record = $attempt.records[-1]
+    $reason, $checkpoint, $prerequisite = switch ($Case) {
+        'accounted' { 'foreground_not_observed', $cleanup, 'native foreground window' }
+        { $_ -cin @('close unknown','canceled cleanup after close unknown') } {
+            'close_unconfirmed', $foreground, 'normal close, exit and window release'
+        }
+        { $_ -cin @('resources unknown','canceled cleanup after resources unknown') } {
+            'launch_resources_unconfirmed', $foreground, 'complete launch-resource release evidence'
+        }
+        'staging unknown' { 'cleanup_unconfirmed', $close, 'accounted-for cleanup' }
+        'canceled close' { 'close_unconfirmed', $foreground, 'normal close, exit and window release' }
+        'canceled cleanup' { 'cleanup_unconfirmed', $close, 'accounted-for cleanup' }
+        'canceled before cleanup checkpoint' { 'none', $close, 'accounted-for cleanup' }
+    }
+    Assert-Equal $record.reason $reason "$Case reports the current reason"
+    Assert-Equal $record.lastCompleted $checkpoint "$Case reports the completed checkpoint"
+    Assert-Equal $record.nextPrerequisite $prerequisite "$Case names the outstanding prerequisite"
+    Assert-Equal $record.stopReason 'foreground_not_observed' "$Case retains the measured stop"
+    Assert-Equal $record['stopCheckpoint'] $foreground "$Case retains the measured foreground checkpoint"
+    Assert-Equal $record['stopForeground'] $false "$Case retains the measured background comparison"
+    $outstanding = switch ($reason) {
+        { $_ -cin @('close_unconfirmed','launch_resources_unconfirmed') } { $close }
+        'cleanup_unconfirmed' { $cleanup }
+    }
+    if ($Case -ceq 'canceled before cleanup checkpoint') { $outstanding = $cleanup }
+    Assert-Equal $record['outstandingStage'] $outstanding "$Case attributes the outstanding prerequisite to its stage"
+    if ($interruption) {
+        if ($Case -ceq 'canceled before cleanup checkpoint') {
+            Assert-Equal $record.stage $close 'the last emitted checkpoint is the completed close'
+            Assert-Equal $record.state 'CONFIRMED' 'the last emitted close checkpoint stays confirmed'
+        } else {
+            Assert-Equal $record.stage $interruption 'canceled teardown checkpoint identifies the interrupted action'
+            Assert-Equal $record.state 'STARTED' 'canceled teardown leaves an open checkpoint'
+        }
+        Assert-Equal $attempt.final.Count 0 'canceled teardown has no final record'
+    } else {
+        Assert-Equal $record.result $(if ($Case -ceq 'accounted') { 'HOLD' } else { 'INCOMPLETE' }) "$Case public outcome"
     }
 }
 
@@ -1049,6 +1529,34 @@ $additionalRegressions = @{
     ReceiptRecovery = {
         Assert-RegressionCases @('uncovered','close','resources','cleanup','settled','journal','journal launch','count types') {
             Confirm-ReceiptRecoveryRegression $args[0]
+        }
+    }
+    ActionContinuity = {
+        $setupCases = @('absent Programs','late Programs','unreadable Programs','conflicting Programs',
+            'late marker','unreadable marker parent','late Setup data','short console loss','short token loss',
+            'long console loss','unproved stock continuity','expired intent') | ForEach-Object { "Setup/$_" }
+        $launchCases = @('late data','unreadable data','late token','late console','expired token','unproved stock continuity','recovering console',
+            'expired intent') | ForEach-Object { "Launch/$_" }
+        Assert-RegressionCases @($setupCases + $launchCases) {
+            $action, $case = $args[0] -split '/'
+            if ($action -ceq 'Setup') { Confirm-SetupActionContinuity $case } else { Confirm-LaunchActionContinuity $case }
+        }
+    }
+    CloseDisposition = {
+        Assert-RegressionCases @('requested','normalExit','released','resourcesReleased','nonzero exit','unavailable exit') {
+            Confirm-CloseDisposition $args[0]
+        }
+    }
+    PartialObservation = {
+        $cases = foreach ($stage in @($setup, $launch, $close)) {
+            foreach ($ending in @('observer','empty','missing','timeout','canceled','complete snapshot')) { "$stage/$ending" }
+        }
+        Assert-RegressionCases $cases { Confirm-PartialObservation $args[0] }
+    }
+    TeardownReporting = {
+        Assert-RegressionCases @('accounted','close unknown','resources unknown','staging unknown','canceled close','canceled cleanup',
+            'canceled cleanup after close unknown','canceled cleanup after resources unknown','canceled before cleanup checkpoint') {
+            Confirm-TeardownReporting $args[0]
         }
     }
 }
@@ -1147,8 +1655,8 @@ Confirm-Case (Invoke-SyntheticAttempt {$args[0][$preLaunch].localAppData = $null
 Confirm-Case (Invoke-SyntheticAttempt {$args[0][$preLaunch].appDataAbsent = $false}) HOLD app_data_present $preLaunch 1 0
 Confirm-Case (Invoke-SyntheticAttempt {$args[0][$rights].integrity = $null}) INCOMPLETE child_token_unknown $launch 1 1
 Confirm-Case (Invoke-SyntheticAttempt {$args[0][$rights].elevated = $true}) HOLD child_rights_disqualified $rights 1 1
-Confirm-Case (Invoke-SyntheticAttempt {$args[0][$foreground].foreground = $false}) HOLD foreground_not_observed $foreground 1 1
-Confirm-Case (Invoke-SyntheticAttempt {$args[0][$foreground].foreground = $false; $args[0][$close].released = $null}) INCOMPLETE foreground_not_observed $foreground 1 1
+Confirm-Case (Invoke-SyntheticAttempt {$args[0][$foreground].foreground = $false}) HOLD foreground_not_observed $cleanup 1 1
+Confirm-Case (Invoke-SyntheticAttempt {$args[0][$foreground].foreground = $false; $args[0][$close].released = $null}) INCOMPLETE close_unconfirmed $foreground 1 1
 Confirm-Case (Invoke-SyntheticAttempt {$args[0][$foreground].foreground = $false; $args[0][$foreground].coverageComplete = $false}) INCOMPLETE foreground_unknown $rights 1 1
 Confirm-Case (Invoke-SyntheticAttempt {$args[0][$foreground].owned = $false}) INCOMPLETE foreground_unknown $rights 1 1
 Confirm-Case (Invoke-SyntheticAttempt {$args[0][$foreground] = 'throw'}) INCOMPLETE foreground_unknown $rights 1 1
@@ -1200,8 +1708,8 @@ foreach ($secondary in @(
     }
     $result = $case.final[0]
     Assert-Equal $result.result 'INCOMPLETE' "$($secondary.reason) leaves the background observation incomplete"
-    Assert-Equal $result.reason 'foreground_not_observed' 'background remains the primary observation'
-    Assert-Equal $result.lastCompleted $foreground 'teardown uncertainty retains the foreground checkpoint'
+    Assert-Equal $result.reason $secondary.reason 'the final reason names the unresolved observation'
+    Assert-Equal $result.lastCompleted $(if ($secondary.stage -eq $cleanup) { $close } else { $foreground }) 'teardown uncertainty preserves the last completed checkpoint'
     Assert-Equal $result[$secondary.key] $secondary.reason 'secondary disposition remains explicit'
     Assert-Equal $result.Contains('refusalBasis') $false 'unsettled background observation has no conclusive refusal basis'
     Assert-Equal $result.comparisons.normalExit $true 'normal exit preserved independently'
@@ -1209,7 +1717,7 @@ foreach ($secondary in @(
 $lateForeground = Invoke-SyntheticAttempt {$args[0][$foreground].foreground = $false} -InterruptAt $cleanup
 $recoveredForeground = $lateForeground.records[-1]
 Assert-Equal $lateForeground.final.Count 0 'interrupted cleanup leaves no final result'
-Assert-Equal $recoveredForeground.lastCompleted $foreground 'interrupted teardown preserves the foreground checkpoint'
+Assert-Equal $recoveredForeground.lastCompleted $close 'interrupted cleanup preserves the completed close checkpoint'
 Assert-Equal $recoveredForeground.stopReason 'foreground_not_observed' 'interrupted teardown preserves the primary observation'
 Assert-Equal $recoveredForeground.comparisons.foreground $false 'interrupted teardown retains the negative observation'
 Assert-Equal $recoveredForeground.stages[$close] 'CONFIRMED' 'interrupted teardown retains the completed close stage'
@@ -1472,6 +1980,7 @@ Assert-Equal $unsettled.final[0].comparisons.released $true 'resource uncertaint
     function Test-OrdinaryDirectoryPath($Directory) { $Directory.stable }
     function Test-OrdinaryImagePath($Image) { $order.Add($Image.name); $Image.stable }
     function Read-OrdinaryBoundAbsent($Directory, [string]$Leaf) { $order.Add($Leaf); $appDataAbsent }
+    function Read-OrdinaryStockAbsenceContinuity($Action) { $true }
     $initialFact = (New-Measurements)[$initial]
     $context = @{initial = $initialFact}
     $local = @{binding = @{Identity = 'folder'; Path = 'baseline'}; stable = $true}
@@ -1506,7 +2015,7 @@ Assert-Equal $unsettled.final[0].comparisons.released $true 'resource uncertaint
         $journal = [hashtable]::Synchronized(@{deadline = $deadline; closed = $false; snapshot = $null})
         $action = Invoke-OrdinaryLaunchCall $live $context $deadline $operations
         Assert-Equal $start.calls 0 "$($case.reason) blocks the actual launch adapter"
-        Assert-Equal $order.ToArray() @('prepare','context','launcher','payload','cli','marker','active.json','com.ejupilabs.kareero') 'absence is the last launch observation'
+        Assert-Equal $order.ToArray() @('prepare','context','launcher','payload','cli','marker','active.json','com.ejupilabs.kareero','context') 'absence is the last filesystem observation before context readback'
         $receipt = (Invoke-SyntheticAttempt {
             foreach ($gate in @($initial, $preSetup, $preLaunch)) { $args[0][$gate].folderKey = $initialFact.folderKey }
             $args[0][$launch] = $action

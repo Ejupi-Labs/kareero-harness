@@ -70,6 +70,7 @@ $script:ordinaryReasons = @{
     staged_input_unknown = 'verified extracted Setup and release members'
     staged_marker_present = 'absence of the installation marker beside staged Setup'
     staged_marker_unknown = 'absence of the installation marker beside staged Setup'
+    setup_root_continuity_unknown = 'continued absence of the staged marker through stock Setup root selection'
     installed_input_mismatch = 'approved installed Setup, launcher and release members'
     installed_input_unknown = 'verified installed Setup, launcher and release members'
     installed_status_mismatch = 'approved default installation status'
@@ -81,6 +82,7 @@ $script:ordinaryReasons = @{
     launch_marker_mismatch = 'approved installed ownership marker'
     launch_selector_unknown = 'verified active release selection'
     launch_selector_mismatch = 'approved active release selection'
+    app_data_continuity_unknown = 'continued absence of the default application-data root through stock launch'
     child_binding_unknown = 'single live child and stock launcher binding'
     child_token_unknown = 'independent live child rights'
     child_rights_disqualified = 'ordinary live child rights'
@@ -95,7 +97,7 @@ $script:ordinaryComparisons = @(
     'windows','primaryIdentity','effectiveContext','elevated','administratorEnabled',
     'profileOwner','profileLoaded','localAppData','userContinuity','sessionContinuity',
     'profileContinuity','folderContinuity','activeConsole','consoleConnected','consoleSession',
-    'interactiveStation','defaultDesktop','threadDesktop','programsParent','installationAbsent','appDataAbsent','stagedMarkerAbsent','launchInputs',
+    'interactiveStation','defaultDesktop','threadDesktop','programsParent','programsAbsent','installationAbsent','appDataAbsent','stagedMarkerAbsent','launchInputs',
     'launcherExited','singleChild','parent','start','user','session','image','nativeImage',
     'childElevated','childAdministratorEnabled','owned','visible','nonMinimized','uncloaked',
     'topLevel','onMonitor','unowned','expectedMain','foreground','coverageComplete','requested','normalExit','released','resourcesReleased'
@@ -196,6 +198,9 @@ function Get-OrdinaryContextDecision($Fact, $Initial, [string]$Stage) {
             }
         }
         return Get-OrdinaryDecision UNKNOWN launch_inputs_unknown package
+    }
+    if ($Stage -ceq 'pre-launch eligibility' -and $Fact['appDataContinuityUnproved'] -eq $true) {
+        return Get-OrdinaryDecision UNKNOWN app_data_continuity_unknown runner
     }
     if ($null -eq $Initial -and ($null -eq $Fact.userKey -or $null -eq $Fact.sessionKey -or
         $null -eq $Fact.profileKey -or $null -eq $Fact.folderKey)) {
@@ -318,6 +323,7 @@ function Get-OrdinarySetupDecision($Fact, $InstallCalls, $StatusCalls) {
             { $_ -cin @('staged_package_unknown','staged_input_unknown','staged_marker_unknown') } {
                 return Get-OrdinaryDecision UNKNOWN $_ package
             }
+            'setup_root_continuity_unknown' { return Get-OrdinaryDecision UNKNOWN $_ runner }
         }
     }
     if ($InstallCalls -eq 1) {
@@ -334,10 +340,32 @@ function Get-OrdinarySetupDecision($Fact, $InstallCalls, $StatusCalls) {
 
 function Publish-OrdinaryRecord($State, [scriptblock]$Publish, [string]$Kind, [string]$Stage, [string]$StageState, $Decision, $Fact) {
     $state.sequence++
+    $pendingReason = if ($State.teardownReason) { $State.teardownReason }
+                     elseif ($State.resourceReason) { $State.resourceReason }
+                     elseif ($State.cleanupReason) { $State.cleanupReason }
+                     elseif ($StageState -ceq 'STARTED') {
+                         if ($Stage -ceq 'normal close') { 'close_unconfirmed' }
+                         if ($Stage -ceq 'cleanup') { 'cleanup_unconfirmed' }
+                     }
+    $background = $State.stop.reason -ceq 'foreground_not_observed'
     if ($Kind -ceq 'checkpoint') {
         $State.stages[$Stage] = $StageState
         if (!$State.stop -and $StageState -cin @('CONFIRMED','REFUSED')) { $State.lastCompleted = $Stage }
-        $State.reason = if ($Decision) { $Decision.reason } else { 'none' }
+        if ($background -and $Stage -cin @('normal close','cleanup') -and $StageState -ceq 'CONFIRMED' -and !$pendingReason) {
+            $State.lastCompleted = $Stage
+        }
+    }
+    $reason = if ($pendingReason -and ($Kind -ceq 'checkpoint' -or $background)) { $pendingReason }
+              elseif ($Decision) { $Decision.reason }
+              else { 'none' }
+    $nextReason = $pendingReason
+    if (!$nextReason -and $Kind -ceq 'checkpoint') {
+        if ($Stage -ceq 'foreground' -and $background) { $nextReason = 'close_unconfirmed' }
+        if ($Stage -ceq 'normal close' -and $StageState -ceq 'CONFIRMED') { $nextReason = 'cleanup_unconfirmed' }
+    }
+    $outstandingStage = switch ($nextReason) {
+        { $_ -cin @('close_unconfirmed','launch_resources_unconfirmed') } { 'normal close' }
+        'cleanup_unconfirmed' { 'cleanup' }
     }
     $record = [ordered]@{
         schema = 'windows-ordinary-launch-v1'; operation = $script:ordinaryOperation
@@ -346,10 +374,8 @@ function Publish-OrdinaryRecord($State, [scriptblock]$Publish, [string]$Kind, [s
         runId = $State.identity.runId; attempt = $State.identity.attempt
         kind = $Kind; sequence = $State.sequence; stage = $Stage; state = $StageState
         lastCompleted = $State.lastCompleted; stages = [ordered]@{}
-        reason = $State.reason
-        nextPrerequisite = if ($Kind -ceq 'result' -and $State.teardownReason) { $script:ordinaryReasons[$State.teardownReason] }
-                           elseif ($Kind -ceq 'result' -and $State.resourceReason) { $script:ordinaryReasons[$State.resourceReason] }
-                           elseif ($Kind -ceq 'result' -and $State.cleanupReason) { $script:ordinaryReasons[$State.cleanupReason] }
+        reason = $reason
+        nextPrerequisite = if ($nextReason) { $script:ordinaryReasons[$nextReason] }
                            elseif ($Decision) { $script:ordinaryReasons[$Decision.reason] }
                            elseif ($State.stop) { $script:ordinaryReasons[$State.stop.reason] }
                            elseif ($Kind -ceq 'result') { 'none' } else { $State.nextStage }
@@ -381,21 +407,34 @@ function Publish-OrdinaryRecord($State, [scriptblock]$Publish, [string]$Kind, [s
         }
     }
     if ($State.image) { $record.runner = $State.image }
-    if ($State.stop) { $record.stopReason = $State.stop.reason }
+    if ($State.stop) {
+        $record.stopReason = $State.stop.reason
+        $record.stopCheckpoint = $State.stopCheckpoint
+    }
+    if ($background) { $record.stopForeground = $false }
+    if ($outstandingStage) { $record.outstandingStage = $outstandingStage }
     if ($State.teardownReason) { $record.teardownReason = $State.teardownReason }
     if ($State.resourceReason) { $record.resourceReason = $State.resourceReason }
     if ($State.cleanupReason) { $record.cleanupReason = $State.cleanupReason }
-    if ($State.stop.reason -ceq 'foreground_not_observed') { $record.comparisons.foreground = $false }
     if ($State.packageEvidence.Count) { $record.package = [ordered]@{} + $State.packageEvidence }
     if ($State.liveImage) { $record.liveImageSha256 = $State.liveImage }
+    if ($Kind -ceq 'result' -or $Stage -cin @('normal close','cleanup')) {
+        foreach ($key in $State.finalComparisons.Keys) { $record.comparisons[$key] = $State.finalComparisons[$key] }
+    }
     if ($Kind -ceq 'result') {
         $record.result = $State.result
         if ($State.refusalBasis) { $record.refusalBasis = $State.refusalBasis }
-        foreach ($key in @('foreground','requested','released','normalExit','resourcesReleased')) {
-            if ($State.finalComparisons.Contains($key)) { $record.comparisons[$key] = $State.finalComparisons[$key] }
-        }
     }
     & $Publish $record
+}
+
+function Test-OrdinaryCancellation([Exception]$Exception) {
+    for ($cause = $Exception; $cause; $cause = $cause.InnerException) {
+        if ($cause -is [OperationCanceledException] -or $cause -is [System.Management.Automation.PipelineStoppedException]) {
+            return $true
+        }
+    }
+    $false
 }
 
 function Invoke-OrdinaryObservation([scriptblock]$Probe, [string]$Stage, $Context, $Deadline) {
@@ -405,7 +444,7 @@ function Invoke-OrdinaryObservation([scriptblock]$Probe, [string]$Stage, $Contex
         $facts = @($captured | Where-Object { $_ -is [System.Collections.IDictionary] })
         if ($facts.Count -eq 1) { return $facts[0] }
     } catch {
-        if ($_.Exception -is [OperationCanceledException] -or $_.Exception -is [System.Management.Automation.PipelineStoppedException]) {
+        if (Test-OrdinaryCancellation $_.Exception) {
             throw [OperationCanceledException]::new()
         }
     }
@@ -503,7 +542,7 @@ function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [sc
         identity = $Identity; stages = @{}; sequence = [int]$Identity.firstSequence; lastCompleted = $null; stop = $null
         setupCount = 0; installCalls = 0; statusCalls = 0; launcherCount = 0
         installedRoot = 'not installed'; installedProcess = 'unobserved'; staging = 'not needed'
-        packageEvidence = [ordered]@{}; finalComparisons = @{}; reason = 'none'
+        packageEvidence = [ordered]@{}; finalComparisons = [ordered]@{}
     }
     $context = @{pins = $Pins; beforeEligibility = @{}}
     $stages = @($script:ordinaryStageLimits.Keys)
@@ -556,7 +595,7 @@ function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [sc
                     foreach ($key in @('sourceRevision','carrierRevision','archiveSha256','setupSha256','manifestSha256','desktopSha256','cliSha256','productVersion')) {
                         if ($fact[$key] -cne $context.members[$key]) { $same = $false }
                     }
-                    if ($State.installedRoot -ceq 'runner disposal pending' -and $fact.defaultInstallation -ceq 'PASS' -and
+                    if (!$fact.stageObservationIncomplete -and $State.installedRoot -ceq 'runner disposal pending' -and $fact.defaultInstallation -ceq 'PASS' -and
                         $same -and $State.installCalls -eq 1 -and $State.statusCalls -eq 1) {
                         $State.setupCount = 1
                         $State.packageEvidence.launcherSha256 = $context.members.setupSha256
@@ -574,7 +613,8 @@ function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [sc
                 }
                 'launch and child binding' {
                     $State.launcherCount = Select-OrdinaryCount $fact.launcherCount
-                    $context.bound = $State.launcherCount -eq 1 -and $fact.imageSha256 -ceq $context.members.desktopSha256
+                    $context.bound = !$fact.stageObservationIncomplete -and $State.launcherCount -eq 1 -and
+                        $fact.imageSha256 -ceq $context.members.desktopSha256
                     foreach ($key in @('singleChild','parent','start','user','session','image','nativeImage','launcherExited')) {
                         $context.bound = $context.bound -and $fact[$key] -is [bool] -and $fact[$key]
                     }
@@ -616,15 +656,14 @@ function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [sc
                     }
                 }
                 'normal close' {
-                    $settled = $true
-                    foreach ($key in @('requested','normalExit','released')) {
-                        $settled = $settled -and $fact[$key] -eq $true
-                    }
                     foreach ($key in @('requested','normalExit','released','resourcesReleased')) {
                         $State.finalComparisons[$key] = if ($fact[$key] -is [bool]) { $fact[$key] }
                     }
-                    if ($fact.resourcesReleased -ne $true) { $State.resourceReason = 'launch_resources_unconfirmed' }
-                    if ($fact.normalExit -eq $true) { $State.installedProcess = 'exited' }
+                    $close = $State.finalComparisons
+                    $settled = !$fact.stageObservationIncomplete -and $close.requested -eq $true -and
+                        $close.normalExit -eq $true -and $close.released -eq $true
+                    if ($close.resourcesReleased -ne $true) { $State.resourceReason = 'launch_resources_unconfirmed' }
+                    if ($close.normalExit -is [bool]) { $State.installedProcess = 'exited' }
                     if (!$settled) {
                         $State.teardownReason = 'close_unconfirmed'
                         $decision = Get-OrdinaryDecision UNKNOWN close_unconfirmed 'stock launch'
@@ -648,24 +687,26 @@ function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [sc
                 $State.lastCompleted = $context.beforeEligibility[$blockedGate]
                 $State.stop = $decision
                 if ($stageState -ceq 'REFUSED') { $State.lastCompleted = $blockedGate }
+                $State.stopCheckpoint = $State.lastCompleted
                 Publish-OrdinaryRecord $State $Publish checkpoint $blockedGate $stageState $decision $fact.eligibility
                 continue
             }
             if (!$State.stop -and $decision) {
                 if ($stageState -ceq 'REFUSED') { $State.lastCompleted = $stage }
                 $State.stop = $decision
+                $State.stopCheckpoint = $State.lastCompleted
             }
             Publish-OrdinaryRecord $State $Publish checkpoint $stage $stageState $decision $fact
         }
         $final = $State.stop
-        $State.reason = if ($final) { $final.reason } else { 'none' }
         $State.result = if (!$final) { 'PASS' }
                         elseif ($final.state -eq 'REFUSED' -and !$State.teardownReason -and !$State.resourceReason -and !$State.cleanupReason) { 'HOLD' }
                         else { 'INCOMPLETE' }
         if ($State.result -ceq 'HOLD') { $State.refusalBasis = $final.basis }
-        Publish-OrdinaryRecord $State $Publish result cleanup $State.stages.cleanup $final $null
+        $finalStage = if ($State.teardownReason -or $State.resourceReason) { 'normal close' } else { 'cleanup' }
+        Publish-OrdinaryRecord $State $Publish result $finalStage $State.stages[$finalStage] $final $null
     } catch {
-        if ($_.Exception -isnot [OperationCanceledException] -and $_.Exception -isnot [System.Management.Automation.PipelineStoppedException]) { throw }
+        if (!(Test-OrdinaryCancellation $_.Exception)) { throw }
     }
 }
 
@@ -1343,9 +1384,8 @@ public static class OrdinaryWindowsProbe
         long started, int launcher, ForegroundWatch watch, long deadline)
     {
         return DispatchClose(deadline,
-            () => BindsChild(launcher, pid, process, started) && MatchesWindow(ReadWindow(pid), window, thread) &&
-                watch.SameLifetime(window) && Alive(process) && Started(process) == started &&
-                ReadOwner(window, thread, pid) == true,
+            () => MatchesWindow(ReadWindow(pid), window, thread) && watch.SameLifetime(window) &&
+                ReadOwner(window, thread, pid) == true && BindsChild(launcher, pid, process, started),
             () => PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero));
     }
 
@@ -1533,20 +1573,10 @@ function Read-OrdinaryContext([string]$Stage, [long]$Deadline, [switch]$ContextO
         $fact.threadDesktop = $console.Thread
         $fact.threadId = $console.ThreadId
         if ($console.SameSession -eq $true) { $fact.sessionKey = $console.ActiveId }
-        if (!$ContextOnly -and $Stage -cne 'initial eligibility' -and $fact.localAppData -eq $true) {
-            $fact.appDataAbsent = Read-OrdinaryAbsent (Join-Path $fact.localPath 'com.ejupilabs.kareero')
-            $programs = Join-Path $fact.localPath 'Programs'
-            if ($Stage -ceq 'pre-Setup eligibility') {
-                $absent = Read-OrdinaryAbsent $programs
-                $fact.programsAbsent = $absent
-                if ($absent -eq $true) { $fact.installationAbsent = $true }
-                elseif ($absent -eq $false) {
-                    $resolved = [OrdinaryWindowsProbe]::Resolve($programs, $false)
-                    if ($resolved.Path -ceq ($fact.resolvedLocalPath + '\PROGRAMS') -and [IO.Directory]::Exists($programs)) {
-                        $fact.programsBinding = $resolved
-                        $fact.installationAbsent = Read-OrdinaryAbsent (Join-Path $programs 'Kareero')
-                    }
-                }
+        if (!$ContextOnly -and $fact.localAppData -eq $true) {
+            if ($Stage -ceq 'pre-Setup eligibility') { Read-OrdinaryInitialInstallRoots $fact $Deadline }
+            if ($Stage -ceq 'pre-launch eligibility') {
+                $fact.appDataAbsent = Read-OrdinaryAbsent (Join-Path $fact.localPath 'com.ejupilabs.kareero')
             }
         }
     } catch { }
@@ -1638,42 +1668,72 @@ function Close-OrdinaryDirectories($Directories) {
     for ($index = $Directories.Count - 1; $index -ge 0; $index--) { $Directories[$index].handle.Dispose() }
 }
 
+function Read-OrdinaryInitialInstallRoots($Fact, [long]$Deadline) {
+    $chain = $programs = $null
+    try {
+        $chain = Open-OrdinaryDirectoryChain $Fact.localPath $Deadline
+        $local = $chain.leaf
+        if (!(Test-OrdinaryDirectoryPath $local) -or
+            ($local.binding.Identity + ':' + $local.binding.Path) -cne $Fact.folderKey) {
+            $Fact.localAppData = $false
+            return
+        }
+        Assert-OrdinaryTime $Deadline
+        $Fact.programsAbsent = Read-OrdinaryBoundAbsent $local 'Programs'
+        if ($Fact.programsAbsent -eq $true) {
+            $Fact.installationAbsent = $true
+        } elseif ($Fact.programsAbsent -eq $false) {
+            $programs = Open-OrdinaryBoundDirectory (Join-Path $local.path 'Programs') $local
+            if (!$programs -or !(Test-OrdinaryDirectoryPath $programs)) { return }
+            $Fact.programsBinding = $programs.binding
+            $Fact.installationAbsent = Read-OrdinaryBoundAbsent $programs 'Kareero'
+        }
+        Assert-OrdinaryTime $Deadline
+        $Fact.appDataAbsent = Read-OrdinaryBoundAbsent $local 'com.ejupilabs.kareero'
+    } finally {
+        if ($programs) { $programs.handle.Dispose() }
+        if ($chain) { Close-OrdinaryDirectories $chain.directories }
+    }
+}
+
 function Read-OrdinaryInstallParents($Live, $Context, $Fact, [long]$Deadline) {
     $Fact.programsParent = $null
+    $Fact.installationAbsent = $Fact.appDataAbsent = $null
     if ($Fact.localAppData -ne $true) { return }
     $chain = $programs = $null
     try {
         $chain = Open-OrdinaryDirectoryChain $Fact.localPath $Deadline
         $local = $chain.leaf
-        if (($local.binding.Identity + ':' + $local.binding.Path) -cne $Fact.folderKey) {
+        if (!(Test-OrdinaryDirectoryPath $local) -or
+            ($local.binding.Identity + ':' + $local.binding.Path) -cne $Fact.folderKey) {
             $Fact.localAppData = $false
             return
         }
-        $programs = Open-OrdinaryBoundDirectory (Join-Path $Fact.localPath 'Programs') $local
-        if (!$programs) {
-            if ($Context.preSetup.programsBinding -and (Read-OrdinaryBoundAbsent $local 'Programs') -eq $true) {
-                $Fact.programsParent = $false
-            }
-            return
-        }
-        if ($Context.preSetup.programsAbsent -eq $true -or
-            ($Context.preSetup.programsBinding -and !(Test-OrdinaryFileBinding $Context.preSetup.programsBinding $programs.binding))) {
-            $Fact.programsParent = $false
-            return
-        }
-        if (!$Context.preSetup.programsBinding) { return }
         Assert-OrdinaryTime $Deadline
-        if (!(Test-OrdinaryDirectoryPath $local) -or !(Test-OrdinaryDirectoryPath $programs)) {
-            $Fact.programsParent = $false
-            return
+        if ($Context.preSetup.programsAbsent -eq $true) {
+            $absent = Read-OrdinaryBoundAbsent $local 'Programs'
+            $Fact.programsAbsent = $Fact.programsParent = $absent
+            if ($absent -ne $true) { return }
+            $Fact.installationAbsent = $true
+        } else {
+            if (!$Context.preSetup.programsBinding) { return }
+            $programs = Open-OrdinaryBoundDirectory (Join-Path $local.path 'Programs') $local
+            if (!$programs) {
+                if ((Read-OrdinaryBoundAbsent $local 'Programs') -eq $true) { $Fact.programsParent = $false }
+                return
+            }
+            $Fact.programsAbsent = $false
+            $Fact.programsParent = (Test-OrdinaryFileBinding $Context.preSetup.programsBinding $programs.binding) -and
+                (Test-OrdinaryDirectoryPath $programs)
+            if (!$Fact.programsParent) { return }
+            $Fact.installationAbsent = Read-OrdinaryBoundAbsent $programs 'Kareero'
         }
-        $Fact.programsParent = $true
-        $Fact.installationAbsent = Read-OrdinaryBoundAbsent $programs 'Kareero'
+        Assert-OrdinaryTime $Deadline
         $Fact.appDataAbsent = Read-OrdinaryBoundAbsent $local 'com.ejupilabs.kareero'
         $Live.localDirectory = $local
         $Live.programsDirectory = $programs
         $Live.installDirectories = $chain.directories
-        $Live.installDirectories.Add($programs)
+        if ($programs) { $Live.installDirectories.Add($programs) }
         $chain = $programs = $null
     } finally {
         if ($programs) { $programs.handle.Dispose() }
@@ -1681,13 +1741,34 @@ function Read-OrdinaryInstallParents($Live, $Context, $Fact, [long]$Deadline) {
     }
 }
 
-function Read-OrdinaryActionEligibility([string]$Stage, [long]$Deadline, $Operations) {
-    $cutoff = [Math]::Min($Deadline, (New-OrdinaryDeadline 10))
-    $fact = & $Operations.context $Stage $cutoff
+function Read-OrdinaryActionEligibility([string]$Stage, [long]$Cutoff, $Checks) {
     if ((Get-OrdinaryRemaining $cutoff) -le 0) { return @{contextTimedOut = $true} }
-    try { & $Operations.roots $fact $cutoff } catch { }
+    $fact = & $Checks.context $Stage $cutoff
     if ((Get-OrdinaryRemaining $cutoff) -le 0) { return @{contextTimedOut = $true} }
-    $fact
+    try { & $Checks.roots $fact $cutoff }
+    catch { if (Test-OrdinaryCancellation $_.Exception) { throw } }
+    if ((Get-OrdinaryRemaining $cutoff) -le 0) { return @{contextTimedOut = $true} }
+
+    # Filesystem reads can block. Read the execution context again under the same cutoff.
+    $current = & $Checks.context $Stage $cutoff
+    if ((Get-OrdinaryRemaining $cutoff) -le 0) { return @{contextTimedOut = $true} }
+    foreach ($key in @('programsParent','programsAbsent','installationAbsent','appDataAbsent','stagedMarkerAbsent',
+        'setupRootContinuityUnproved','appDataContinuityUnproved','launchInputs','launchInputReason')) {
+        if ($fact.Contains($key)) { $current[$key] = $fact[$key] }
+    }
+    if ($current.localAppData -eq $true -and $fact.localAppData -ne $true) { $current.localAppData = $fact.localAppData }
+    if ($current.threadDesktop -eq $true) {
+        if ($fact.threadDesktop -ne $true) { $current.threadDesktop = $fact.threadDesktop }
+        elseif ($fact['threadId'] -ne $current['threadId']) { $current.threadDesktop = $false }
+    }
+    $current
+}
+
+function Read-OrdinaryStockAbsenceContinuity([string]$Action) {
+    # A held directory protects its identity. It does not prevent creation of an absent leaf.
+    # Stock Setup and the desktop resolve their own paths. Under ordinary read-only access
+    # neither provides an observation spanning the check through its use of the absent leaf.
+    $null
 }
 
 function New-OrdinaryStageEntry($Tree, [string]$Path, [bool]$Directory, [long]$Deadline) {
@@ -1890,14 +1971,12 @@ function Read-OrdinaryPackage($Live, $Pins, [long]$OperationDeadline) {
     finally { $receiverToken = $null }
 }
 
-function Invoke-OrdinarySetupProgram($Info, [string]$Operation) {
+function Invoke-OrdinarySetupProgram($Info, [string]$Operation, [long]$ActionCutoff) {
     if ((Get-OrdinaryRemaining $operationDeadline) -le 100) { throw [TimeoutException]::new() }
     $callDeadline = [Math]::Min($operationDeadline - [Diagnostics.Stopwatch]::Frequency / 10, (New-OrdinaryDeadline 45))
     $count = if ($Operation -ceq 'install') { 'installCalls' } else { 'statusCalls' }
-    if ($Operation -ceq 'status') { $setupFacts.setupInputReason = 'installed_status_unknown' }
+    Assert-OrdinaryTime ([Math]::Min($callDeadline, $ActionCutoff))
     $setupFacts[$count] = $null
-    if (!(Save-OrdinaryStageFact $journal $setupFacts)) { throw [TimeoutException]::new() }
-    Assert-OrdinaryTime $callDeadline
     $live.setupActive = $true
     $process = [Diagnostics.Process]::Start($Info)
     $setupFacts[$count] = 1
@@ -2037,24 +2116,47 @@ function Invoke-OrdinarySetupCall([string]$Program, [string]$Verb, $Report, $Liv
                 if (!(Test-OrdinaryImagePath $image)) { throw [IO.InvalidDataException]::new() }
             }
         } catch [IO.InvalidDataException] { Stop-OrdinarySetupInput $setupFacts "${inputKind}_mismatch" }
-        catch { Stop-OrdinarySetupInput $setupFacts "${inputKind}_unknown" }
+        catch {
+            if (Test-OrdinaryCancellation $_.Exception) { throw }
+            Stop-OrdinarySetupInput $setupFacts "${inputKind}_unknown"
+        }
         $info = New-OrdinaryProcessInfo $Program ([IO.Path]::GetDirectoryName($Program)) @($Verb)
         $info.CreateNoWindow = $true
+
+        # Journal uncertain effects before taking the last observations. The live count changes at dispatch.
+        $actionCutoff = if ($Verb -ceq 'install') { [Math]::Min($Deadline, (New-OrdinaryDeadline 10)) } else { $Deadline }
+        $intent = $setupFacts.Clone()
+        $intent[$Verb + 'Calls'] = $null
+        if ($Verb -ceq 'status') { $intent.setupInputReason = 'installed_status_unknown' }
+        if (!(Save-OrdinaryStageFact $journal $intent)) { throw [TimeoutException]::new() }
         if ($Verb -ceq 'install') {
-            $eligibility = Read-OrdinaryActionEligibility 'pre-Setup eligibility' $Deadline @{
+            $eligibility = Read-OrdinaryActionEligibility 'pre-Setup eligibility' $actionCutoff @{
                 context = { param($stage, $limit) Read-OrdinaryContext $stage $limit -ContextOnly }
-                roots = { param($fact, $limit) Read-OrdinaryInstallParents $Live $Context $fact $limit }
+                roots = {
+                    param($fact, $limit)
+                    Read-OrdinaryInstallParents $Live $Context $fact $limit
+                    if (!(Get-OrdinaryContextDecision $fact $Context.initial 'pre-Setup eligibility')) {
+                        Assert-OrdinaryTime $limit
+                        $fact.stagedMarkerAbsent = Read-OrdinaryStagedMarkerAbsent $Program $Live
+                        if ($fact.stagedMarkerAbsent -is [bool] -and $fact.stagedMarkerAbsent) {
+                            $continuity = Read-OrdinaryStockAbsenceContinuity install
+                            $fact.setupRootContinuityUnproved = $continuity -isnot [bool] -or !$continuity
+                        }
+                    }
+                }
+            }
+            if ((Get-OrdinaryRemaining $actionCutoff) -le 0) { $eligibility = @{contextTimedOut = $true} }
+            foreach ($key in $script:ordinaryComparisons) {
+                if ($eligibility.Contains($key)) { $setupFacts[$key] = $eligibility[$key] }
             }
             if (Get-OrdinaryContextDecision $eligibility $Context.initial 'pre-Setup eligibility') {
                 $setupFacts.eligibility = $eligibility
                 $null = Save-OrdinaryStageFact $journal $setupFacts
                 throw [IO.IOException]::new()
             }
-            Assert-OrdinaryTime $Deadline
-            $setupFacts.stagedMarkerAbsent = Read-OrdinaryStagedMarkerAbsent $Program $Live
-            Assert-OrdinaryTime $Deadline
-            if ($setupFacts.stagedMarkerAbsent -eq $false) { Stop-OrdinarySetupInput $setupFacts staged_marker_present }
-            if ($setupFacts.stagedMarkerAbsent -ne $true) { Stop-OrdinarySetupInput $setupFacts staged_marker_unknown }
+            if ($eligibility['stagedMarkerAbsent'] -isnot [bool]) { Stop-OrdinarySetupInput $setupFacts staged_marker_unknown }
+            if (!$eligibility.stagedMarkerAbsent) { Stop-OrdinarySetupInput $setupFacts staged_marker_present }
+            if ($eligibility['setupRootContinuityUnproved'] -ne $false) { Stop-OrdinarySetupInput $setupFacts setup_root_continuity_unknown }
         } else {
             try {
                 foreach ($directory in $Live.installDirectories) {
@@ -2062,11 +2164,20 @@ function Invoke-OrdinarySetupCall([string]$Program, [string]$Verb, $Report, $Liv
                     if (!(Test-OrdinaryDirectoryPath $directory)) { throw [IO.InvalidDataException]::new() }
                 }
             } catch [IO.InvalidDataException] { Stop-OrdinarySetupInput $setupFacts installed_input_mismatch }
-            catch { Stop-OrdinarySetupInput $setupFacts installed_input_unknown }
+            catch {
+                if (Test-OrdinaryCancellation $_.Exception) { throw }
+                Stop-OrdinarySetupInput $setupFacts installed_input_unknown
+            }
         }
-        Assert-OrdinaryTime $Deadline
-        try { $receipt = Invoke-OrdinarySetupProgram $info $Verb }
+        if ($Verb -ceq 'install' -and (Get-OrdinaryRemaining $actionCutoff) -le 0) {
+            $setupFacts.eligibility = @{contextTimedOut = $true}
+            $null = Save-OrdinaryStageFact $journal $setupFacts
+            throw [TimeoutException]::new()
+        }
+        Assert-OrdinaryTime $actionCutoff
+        try { $receipt = Invoke-OrdinarySetupProgram $info $Verb $actionCutoff }
         catch {
+            if (Test-OrdinaryCancellation $_.Exception) { throw }
             if ($Verb -ceq 'status') { Stop-OrdinarySetupInput $setupFacts installed_status_unknown }
             throw
         }
@@ -2081,14 +2192,28 @@ function Invoke-OrdinarySetupCall([string]$Program, [string]$Verb, $Report, $Liv
             if ($status -ne $true) { throw [IO.IOException]::new() }
         }
         if ($Verb -ceq 'install') {
-            Assert-OrdinaryTime $Deadline
-            $root = Open-OrdinaryBoundDirectory (Join-Path $Live.programsDirectory.path 'Kareero') $Live.programsDirectory
-            if (!$root) { throw [IO.IOException]::new() }
-            $Live.installedDirectory = $root
-            $Live.installDirectories.Add($root)
-            if (Test-OrdinaryDirectoryPath $root) {
+            try {
+                Assert-OrdinaryTime $Deadline
+                if (!$Live.programsDirectory) {
+                    $local = $Live.localDirectory
+                    if (!(Test-OrdinaryDirectoryPath $local)) { throw [IO.InvalidDataException]::new() }
+                    $programs = Open-OrdinaryBoundDirectory (Join-Path $local.path 'Programs') $local
+                    if (!$programs) { throw [IO.IOException]::new() }
+                    $Live.installDirectories.Add($programs)
+                    if (!(Test-OrdinaryDirectoryPath $programs)) { throw [IO.InvalidDataException]::new() }
+                    $Live.programsDirectory = $programs
+                }
+                $root = Open-OrdinaryBoundDirectory (Join-Path $Live.programsDirectory.path 'Kareero') $Live.programsDirectory
+                if (!$root) { throw [IO.IOException]::new() }
+                $Live.installDirectories.Add($root)
+                if (!(Test-OrdinaryDirectoryPath $root)) { throw [IO.InvalidDataException]::new() }
+                $Live.installedDirectory = $root
                 $setupFacts.installedRootVerified = $true
                 $null = Save-OrdinaryStageFact $journal $setupFacts
+            } catch [IO.InvalidDataException] { Stop-OrdinarySetupInput $setupFacts installed_input_mismatch }
+            catch {
+                if (Test-OrdinaryCancellation $_.Exception) { throw }
+                Stop-OrdinarySetupInput $setupFacts installed_input_unknown
             }
         }
         $receipt
@@ -2173,7 +2298,7 @@ function Invoke-OrdinaryDefaultSetup($Live, $Context, [long]$OperationDeadline) 
         if ($setupFacts.installCalls -eq 0 -and $setupFacts.statusCalls -eq 0) {
             $setupFacts.setupInputReason = 'staged_package_mismatch'
         }
-    } catch { }
+    } catch { if (Test-OrdinaryCancellation $_.Exception) { throw } }
     foreach ($key in $setupFacts.Keys) { $result[$key] = $setupFacts[$key] }
     $null = Save-OrdinaryStageFact $journal $result
     $result
@@ -2373,22 +2498,37 @@ function Invoke-OrdinaryLaunchCall($Live, $Context, [long]$Deadline, $Operations
         if (!(Save-OrdinaryStageFact $journal $fact)) { return @{} }
         $info = & $Operations.prepare
         if (!$info) { return $fact }
-        $eligibility = Read-OrdinaryActionEligibility 'pre-launch eligibility' $Deadline $Operations
+        $cutoff = [Math]::Min($Deadline, (New-OrdinaryDeadline 10))
+        if (!(Save-OrdinaryStageFact $journal @{launcherCount = $null})) { return $fact }
+        $eligibility = Read-OrdinaryActionEligibility 'pre-launch eligibility' $cutoff @{
+            context = $Operations.context
+            roots = {
+                param($rootFact, $limit)
+                & $Operations.roots $rootFact $limit
+                if (!(Get-OrdinaryContextDecision $rootFact $Context.initial 'pre-launch eligibility')) {
+                    $continuity = Read-OrdinaryStockAbsenceContinuity launch
+                    $rootFact.appDataContinuityUnproved = $continuity -isnot [bool] -or !$continuity
+                }
+            }
+        }
+        if ((Get-OrdinaryRemaining $cutoff) -le 0) { $eligibility = @{contextTimedOut = $true} }
+        if (!$eligibility.Contains('appDataContinuityUnproved')) { $eligibility.appDataContinuityUnproved = $true }
         if (Get-OrdinaryContextDecision $eligibility $Context.initial 'pre-launch eligibility') {
             $fact.eligibility = $eligibility
             $null = Save-OrdinaryStageFact $journal $fact
             return $fact
         }
-        # The single stock invocation inherits the already attached desktop and primary token.
-        if (!(Save-OrdinaryStageFact $journal @{launcherCount = $null})) { return $fact }
+        Assert-OrdinaryTime $cutoff
         $fact.launcherCount = $null
-        Assert-OrdinaryTime $Deadline
         $Live.launcherUnsettled = $true
         $Live.launcher = & $Operations.start $info
         if (!$Live.launcher) { return $fact }
         $fact.launcherCount = 1
         $null = Save-OrdinaryStageFact $journal $fact
-    } catch { }
+    } catch {
+        if (Test-OrdinaryCancellation $_.Exception) { throw }
+        if ($fact.launcherCount -eq 0) { $null = Save-OrdinaryStageFact $journal $fact }
+    }
     $fact
 }
 
@@ -2504,9 +2644,20 @@ function Read-OrdinaryWindowForeground($Live, $Context, $Window) {
         $console.DefaultDesktop -ne $true -or $console.Thread -ne $true -or $console.ThreadId -ne $live.launchThread -or
         !(Get-OrdinaryBoundProcess $live) -or !$live.foregroundWatch.SameLifetime($window.Handle)) { return }
     $readback = [OrdinaryWindowsProbe]::ReadWindow($live.childId)
-    if (![OrdinaryWindowsProbe]::MatchesWindow($readback, $window.Handle, $window.Thread) -or
-        !$Live.foregroundWatch.SameLifetime($Window.Handle) -or !(Get-OrdinaryBoundProcess $Live)) { return }
-    $readback.Foreground
+    if (![OrdinaryWindowsProbe]::MatchesWindow($readback, $window.Handle, $window.Thread)) { return }
+    $coverage = $Live.foregroundWatch.CoversBackground($readback.Handle, $Live.childId)
+    if ((!$coverage -and !$Live.foregroundWatch.SameLifetime($Window.Handle)) -or !(Get-OrdinaryBoundProcess $Live)) { return }
+    $fact = Get-OrdinaryWindowFact $readback
+    $fact.coverageComplete = $coverage
+    $fact
+}
+
+function Get-OrdinaryWindowFact($Window) {
+    @{
+        owned = $Window.Owned; visible = $Window.Visible; nonMinimized = $Window.NonMinimized
+        uncloaked = $Window.Uncloaked; topLevel = $Window.TopLevel; onMonitor = $Window.OnMonitor
+        unowned = $Window.Unowned; expectedMain = $Window.ExpectedMain; foreground = $Window.Foreground
+    }
 }
 
 function Read-OrdinaryForeground($Live, $Context, [long]$Deadline) {
@@ -2527,11 +2678,7 @@ function Read-OrdinaryForeground($Live, $Context, [long]$Deadline) {
                 Start-Sleep -Milliseconds 40
                 continue
             }
-            $fact = @{
-                owned = $window.Owned; visible = $window.Visible; nonMinimized = $window.NonMinimized
-                uncloaked = $window.Uncloaked; topLevel = $window.TopLevel; onMonitor = $window.OnMonitor
-                unowned = $window.Unowned; expectedMain = $window.ExpectedMain; foreground = $window.Foreground
-            }
+            $fact = Get-OrdinaryWindowFact $window
             if ($window.Owned -ne $true -or
                 !$live.foregroundWatch.SameLifetime($window.Handle) -or
                 ($stable -and ($window.Handle -ne $stable.Handle -or $window.Thread -ne $stable.Thread))) {
@@ -2551,18 +2698,19 @@ function Read-OrdinaryForeground($Live, $Context, [long]$Deadline) {
                 $live.window = $null
                 return @{}
             }
-            $fact.coverageComplete = $live.foregroundWatch.CoversBackground($window.Handle, $live.childId)
             if ($window.Foreground -eq $true) {
-                if ((Read-OrdinaryWindowForeground $live $context $window) -ne $true) { $fact.foreground = $null }
-                return $fact
+                $final = Read-OrdinaryWindowForeground $live $context $window
+                if (!$final -or (Get-OrdinaryRemaining $Deadline) -le 0) { return @{} }
+                if ($final.foreground -ne $true) { $final.foreground = $null }
+                return $final
             }
+            $fact.coverageComplete = $live.foregroundWatch.CoversBackground($window.Handle, $live.childId)
             if ($null -eq $window.Foreground -or !$fact.coverageComplete) { return $fact }
             Start-Sleep -Milliseconds 40
         }
         if ($stableSamples -ge 2 -and (Get-OrdinaryRemaining $Deadline) -gt 50) {
-            $fact.foreground = Read-OrdinaryWindowForeground $live $context $stable
-            $fact.coverageComplete = $live.foregroundWatch.CoversBackground($stable.Handle, $live.childId)
-            return $fact
+            $final = Read-OrdinaryWindowForeground $live $context $stable
+            if ($final -and (Get-OrdinaryRemaining $Deadline) -gt 0) { return $final }
         }
     } catch { }
     @{}
@@ -2730,11 +2878,13 @@ function Invoke-OrdinaryBoundedStage([string]$Stage, $Context, [long]$Deadline, 
         $finished = $pending.AsyncWaitHandle.WaitOne((Get-OrdinaryRemaining $Deadline))
         if ($finished) {
             $rows = @($pipeline.EndInvoke($pending) | Where-Object { $_ -is [System.Collections.IDictionary] })
-            if ($rows.Count -eq 1 -and $rows[0].completed -lt $Deadline) {
+            if ($rows.Count -eq 1 -and $rows[0].completed -lt $Deadline -and $rows[0].fact.Count -gt 0) {
                 $accepted = $true
                 return $rows[0].fact
             }
         }
+    } catch {
+        if (Test-OrdinaryCancellation $_.Exception) { throw [OperationCanceledException]::new() }
     } finally {
         # Freeze the in-time partial results before asynchronous stop can resume or interrupt a writer.
         $partial = Read-OrdinaryStageFact $journal
@@ -2747,6 +2897,7 @@ function Invoke-OrdinaryBoundedStage([string]$Stage, $Context, [long]$Deadline, 
             try { $null = $pipeline.BeginStop($null, $null) } catch { }
         }
     }
+    if ($Stage -cin @('verified Setup','launch and child binding','normal close')) { $partial.stageObservationIncomplete = $true }
     $partial
 }
 
