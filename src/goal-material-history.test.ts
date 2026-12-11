@@ -187,6 +187,40 @@ it.each(['unobserved', 'unavailable'].flatMap(observation =>
   expect(Array.from(root.querySelectorAll('button')).some(node => node.textContent === 'Continue this save')).toBe(false);
 });
 
+it('does not present a delayed History row after a different typed binding replaces its ID', async () => {
+  const root = document.body.appendChild(document.createElement('main'));
+  const original = draftFixture().review;
+  const replacement = structuredClone(original);
+  replacement.operation.reviewDigest = '9'.repeat(64);
+  replacement.draft.source.listingTitle = 'Replacement role';
+  replacement.draft.paragraphs[0].text = 'Replacement role';
+  const reply = deferred<Page>();
+  let catalog = original;
+  const native = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    expect(command).toBe('list_campaign_materials');
+    const input = args?.input as { operationId?: string };
+    return input.operationId ? reply.response : { reviews: [catalog], nextBefore: null };
+  });
+  const control = () => root.querySelector<HTMLButtonElement>('ul li button')!;
+  mountGoalMaterialHistory(root, draftContext.selection.goalId, vi.fn(), native);
+  await flush();
+  const first = control();
+  first.focus(); first.click();
+  catalog = replacement;
+  const refresh = Array.from(root.querySelectorAll('button')).find(node => node.textContent === 'Refresh history')!;
+  refresh.click(); await flush();
+  expect(document.activeElement).toBe(refresh);
+  const later = control();
+  expect(later).not.toBe(first);
+  expect(later.textContent).toContain('Replacement role');
+  later.focus();
+  reply.complete({ reviews: [original], nextBefore: null }); await flush();
+  expect(document.activeElement).toBe(later);
+  expect(root.querySelector('h2')).toBeNull();
+  expect(root.textContent).toContain('This recorded review could not be confirmed.');
+  expect(native).toHaveBeenCalledTimes(3);
+});
+
 it.each(['active re-entry', 'blur before reply', 'reply queued before blur'] as const)(
   'replaces a typed History row with %s and retains only active detail ownership', async sequence => {
   const root = document.body.appendChild(document.createElement('main')), view = draftFixture();

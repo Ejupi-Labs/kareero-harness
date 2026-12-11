@@ -49,27 +49,72 @@ fn resolve(saved: &Evidence, reference: Reference, revision: i64) -> Result<Revi
     {
         return Err(Error::ReviewUnavailable);
     }
-    let target = ats_posting::target(&parent.source_url).ok_or(Error::ReviewUnavailable)?;
-    let cited = reqwest::Url::parse(&parent.source_url).map_err(|_| Error::StoreUnavailable)?;
+    let (target, digest) =
+        producer_binding(reference, revision, &parent.source_url, &parent.approval)?;
+    Ok(Review {
+        target,
+        digest,
+        html_state: parent.state,
+    })
+}
+
+fn producer_binding(
+    reference: Reference,
+    revision: i64,
+    source: &str,
+    approval: &str,
+) -> Result<(Target, String)> {
+    let target = ats_posting::target(source).ok_or(Error::ReviewUnavailable)?;
+    let cited = reqwest::Url::parse(source).map_err(|_| Error::StoreUnavailable)?;
     let host = cited.host_str().ok_or(Error::StoreUnavailable)?;
-    if parent.approval != digest(&("job_posting", &parent.source_url, host))? {
+    if approval != digest(&("job_posting", source, host))? {
         return Err(Error::ReviewUnavailable);
     }
     let digest = digest(&(
         "retained-official-api-v1",
         reference,
         revision,
-        &parent.approval,
-        &parent.source_url,
+        approval,
+        source,
         &target.api_url,
         &target.authority,
         &target.tenant,
         &target.posting_id,
     ))?;
-    Ok(Review {
-        target,
-        digest,
-        html_state: parent.state,
+    Ok((target, digest))
+}
+
+/// Resolve the API producer from the native attempt and its retained HTML parent.
+/// Malformed mutable output in any child does not affect that identification.
+pub(super) fn producer_source<'a>(
+    evidence: &'a Value,
+    attempt: Reference,
+    revision: i64,
+    approval: &str,
+) -> Option<&'a str> {
+    let parents = evidence["postings"].as_array()?;
+    let leads = evidence["leads"].as_array()?;
+    parents.iter().find_map(|parent| {
+        if !parent["officialApi"].is_null()
+            || !matches!(
+                parent["state"].as_str(),
+                Some("needs_review" | "requires_companion")
+            )
+        {
+            return None;
+        }
+        let source = parent["sourceUrl"].as_str()?;
+        if !leads.iter().any(|lead| lead["sourceUrl"] == source) {
+            return None;
+        }
+        let verification_id = Uuid::parse_str(parent["id"].as_str()?).ok()?;
+        let reference = Reference {
+            verification_id,
+            ..attempt
+        };
+        let (_, expected) =
+            producer_binding(reference, revision, source, parent["approval"].as_str()?).ok()?;
+        (expected == approval).then_some(source)
     })
 }
 

@@ -115,16 +115,16 @@ pub(crate) fn set_newest_campaign_attempt_status(root: &Path, campaign: Uuid, st
 
 pub(crate) fn alias_newest_campaign_publication(root: &Path, campaign: Uuid) {
     let db = open(root, false).unwrap().unwrap();
+    let host = "job-boards.greenhouse.io";
+    let source = "https://job-boards.greenhouse.io/synthetic/jobs/42";
+    let approval = digest(&(source, [host, "boards-api.greenhouse.io"])).unwrap();
     assert_eq!(
         db.execute(
             "UPDATE attempts SET evidence=json_set(evidence,
               '$.leads[0].sourceUrl', ?1, '$.postings[0].sourceUrl', ?1,
-              '$.postings[0].observation.sourceUrl', ?1)
-             WHERE id=(SELECT id FROM attempts WHERE campaign=?2 ORDER BY due DESC LIMIT 1)",
-            params![
-                "https://job-boards.greenhouse.io/synthetic/jobs/42",
-                campaign.to_string()
-            ],
+              '$.postings[0].observation.sourceUrl', ?1, '$.postings[0].approval', ?2)
+             WHERE id=(SELECT id FROM attempts WHERE campaign=?3 ORDER BY due DESC LIMIT 1)",
+            params![source, approval, campaign.to_string()],
         )
         .unwrap(),
         1
@@ -471,9 +471,18 @@ pub(crate) async fn retained_panta_with_content(
 }
 
 pub(crate) async fn prepare_panta_verification(root: &Path, goal: Uuid, context: Uuid) -> Value {
+    prepare_panta_verification_for_posting(root, goal, context, PANTA_FIXTURE_POSTING).await
+}
+
+pub(crate) async fn prepare_panta_verification_for_posting(
+    root: &Path,
+    goal: Uuid,
+    context: Uuid,
+    posting: &str,
+) -> Value {
     let expires = now() + 600;
     let occurrence = Uuid::new_v4().to_string();
-    let (lead, source_key) = panta_listing(&format!("{PANTA_FIXTURE_POSTING}?ref={occurrence}"));
+    let (lead, source_key) = panta_listing(&format!("{posting}?ref={occurrence}"));
     let pending = crate::pending_source_store::keep(
         root,
         &goal.to_string(),

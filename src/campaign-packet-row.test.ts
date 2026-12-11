@@ -111,8 +111,17 @@ it.each(['active re-entry', 'blur before reply', 'reply queued before blur', 'ta
     if (sequence === 'reply queued before blur') active.mockReturnValue(false);
     await wait();
     if (sequence === 'active re-entry') expect(document.activeElement).toBe(el.querySelector('[data-cv-focus="heading"]'));
-    else expect(focus).not.toHaveBeenCalled();
+    else {
+      expect(focus).not.toHaveBeenCalled();
+      expect(el.querySelector('[data-material-focus="heading"]')?.textContent).toBe('Prepare a document');
+    }
     active.mockRestore(); focus.mockRestore();
+    if (sequence !== 'active re-entry') {
+      const reopen = button(el, 'Open saved CV draft');
+      reopen.focus(); reopen.click();
+      finishDraft(retained); await wait();
+      expect(document.activeElement).toBe(el.querySelector('[data-cv-focus="heading"]'));
+    }
     expect(el.textContent).toContain('Revision 2 · Local editor');
     expect(el.querySelector('.campaign-cv-sections li')?.textContent).toContain('Loaded the van.');
     button(el, 'Back to document preparation').click(); await wait();
@@ -130,7 +139,8 @@ it.each(['active re-entry', 'blur before reply', 'reply queued before blur', 'ta
     app.dispose();
   }
   expect(candidateActions).toEqual(['get', 'get', 'adopt', 'get', 'adopt']);
-  expect(readDraftIds.filter(Boolean)).toEqual(takeOver ? [] : [retained.binding.draftId, retained.binding.draftId]);
+  const exactReads = 2 * (Number(!takeOver) + Number(sequence !== 'active re-entry'));
+  expect(readDraftIds.filter(Boolean)).toEqual(Array.from({ length: exactReads }, () => retained.binding.draftId));
 });
 
 it('offers preparation only for the scoped eligible occurrence row and restores its focus', async () => {

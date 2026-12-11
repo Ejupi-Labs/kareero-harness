@@ -187,8 +187,17 @@ describe('goal agent session through the normal desktop shell', () => {
     if (sequence === 'reply queued before blur') active.mockReturnValue(false);
     await flush();
     if (sequence === 'active re-entry') expect(document.activeElement).toBe(view.root.querySelector('[data-cv-focus="heading"]'));
-    else expect(focus).not.toHaveBeenCalled();
+    else {
+      expect(focus).not.toHaveBeenCalled();
+      expect(view.root.querySelector('[data-material-focus="heading"]')?.textContent).toBe('Prepare a document');
+    }
     active.mockRestore(); focus.mockRestore();
+    if (sequence !== 'active re-entry') {
+      const reopen = view.button('Open saved CV draft');
+      reopen.focus(); reopen.click();
+      finishDraft(retained); await flush();
+      expect(document.activeElement).toBe(view.root.querySelector('[data-cv-focus="heading"]'));
+    }
     expect(view.root.textContent).toContain('Revision 2 · Local editor');
     expect(view.root.querySelector('.campaign-cv-sections li')?.textContent).toContain('Loaded the van.');
     if (!takeOver) expect(call).toHaveBeenLastCalledWith('read_campaign_cv_draft', {

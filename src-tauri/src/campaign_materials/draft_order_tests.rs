@@ -1391,6 +1391,7 @@ fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_dra
             "pending-with-scalar-observation",
             "missing-status-with-array-posting",
             "mirrored-url-targets-different-posting",
+            "missing-source-and-both-posting-identities",
             "completed-observation-in-claimed-attempt",
             "completed-observation-in-unavailable-attempt",
             "same-id-from-another-attempt",
@@ -1524,6 +1525,14 @@ fn matching_campaign_candidates_with_missing_or_conflicting_projections_hold_dra
                             row["posting"]["apiUrl"] = wrong.into();
                             row["observation"]["apiUrl"] = wrong.into();
                         }
+                        "missing-source-and-both-posting-identities" => {
+                            row.as_object_mut().unwrap().remove("sourceUrl");
+                            row.as_object_mut().unwrap().remove("posting");
+                            row["observation"]
+                                .as_object_mut()
+                                .unwrap()
+                                .remove("identity");
+                        }
                         "same-id-from-another-attempt" => {
                             let id = view.binding.scope.publication.verification_id.to_string();
                             row["id"] = id.clone().into();
@@ -1572,6 +1581,11 @@ fn matching_panta_candidates_require_consistent_posting_recency_and_frozen_intak
             "context-invalid",
             "context-mirrored-foreign",
             "bad-official-operation",
+            "missing-intake-pointer-and-both-posting-identities",
+            "real-foreign-intake-pointer-and-both-posting-identities",
+            "pending-with-application-url",
+            "pending-with-generic-summary",
+            "pending-with-generic-channels",
             "missing-time",
             "missing-digest",
         ] {
@@ -1622,6 +1636,24 @@ fn matching_panta_candidates_require_consistent_posting_recency_and_frozen_intak
             } else {
                 &next["requestId"]
             };
+            let foreign_intake = if case
+                == "real-foreign-intake-pointer-and-both-posting-identities"
+            {
+                let other =
+                    draft_order_fixture::new_panta_context(root, goal, campaign::now() + 600).await;
+                Some(
+                    draft_order_fixture::prepare_panta_verification_for_posting(
+                        root,
+                        goal,
+                        other,
+                        "https://jobs.lever.co/fixture/d3eb4326-2a5a-45b0-962c-beef75d56f45",
+                    )
+                    .await["operationId"]
+                        .clone(),
+                )
+            } else {
+                None
+            };
             draft_order_fixture::edit_panta_request(root, id, |row| {
                 if case.starts_with("equal-time-") {
                     row["observation"]["observedAt"] =
@@ -1639,7 +1671,15 @@ fn matching_panta_candidates_require_consistent_posting_recency_and_frozen_intak
                             .unwrap()
                             .remove("verificationId");
                     }
-                    "both-posting-projections-missing" => {
+                    "both-posting-projections-missing"
+                    | "missing-intake-pointer-and-both-posting-identities"
+                    | "real-foreign-intake-pointer-and-both-posting-identities" => {
+                        if case == "missing-intake-pointer-and-both-posting-identities" {
+                            row.as_object_mut().unwrap().remove("operationId");
+                        }
+                        if let Some(foreign_intake) = foreign_intake {
+                            row["operationId"] = foreign_intake;
+                        }
                         for key in ["authority", "tenant", "postingId"] {
                             row.as_object_mut().unwrap().remove(key);
                         }
@@ -1692,6 +1732,25 @@ fn matching_panta_candidates_require_consistent_posting_recency_and_frozen_intak
                     "context-invalid" => row["scope"]["contextId"] = 42.into(),
                     "context-mirrored-foreign" => {
                         row["scope"]["contextId"] = Uuid::new_v4().to_string().into()
+                    }
+                    "pending-with-application-url"
+                    | "pending-with-generic-summary"
+                    | "pending-with-generic-channels" => {
+                        row["status"] = "pending".into();
+                        row["observation"] = serde_json::Value::Null;
+                        match case {
+                            "pending-with-application-url" => {
+                                row["applicationUrl"] =
+                                    "https://jobs.lever.co/synthetic/apply".into()
+                            }
+                            "pending-with-generic-summary" => {
+                                row["genericSummary"] = serde_json::json!({})
+                            }
+                            "pending-with-generic-channels" => {
+                                row["genericChannels"] = serde_json::json!([])
+                            }
+                            _ => unreachable!(),
+                        }
                     }
                     "bad-official-operation" => row["operationId"] = 42.into(),
                     "missing-time" => {
@@ -1843,6 +1902,21 @@ fn independently_verified_foreign_panta_context_and_campaign_posting_leave_draft
                         .unwrap()["status"],
                     "verified"
                 );
+                draft_order_fixture::edit_panta_request(root, &next["requestId"], |row| {
+                    let receipt = row.as_object_mut().unwrap();
+                    for key in [
+                        "kind",
+                        "operationId",
+                        "verificationId",
+                        "scope",
+                        "authority",
+                        "tenant",
+                        "postingId",
+                    ] {
+                        receipt.remove(key);
+                    }
+                    row["observation"] = serde_json::json!([]);
+                });
             } else {
                 draft_order_fixture::current_campaign(root, goal, "43").await;
             }

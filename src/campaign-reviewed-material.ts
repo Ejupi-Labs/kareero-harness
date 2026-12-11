@@ -103,24 +103,57 @@ export function createCampaignReviewedMaterial(options: Options) {
   let savedDraft: DraftView | null = null;
   let reviewMembership: 'member' | 'nonmember' | 'unavailable' = 'nonmember';
   let draftEditor: ReturnType<typeof mountCampaignCvDraft> | null = null;
-  let draftReadUnavailable = false, draftBusy = false, draftTicket = 0;
+  let draftReadUnavailable = false, draftBusy = false, draftTicket = 0, viewIntent = 0;
   const draftReviewIsValid = (value: MaterialReview) => validReview(value, context, null);
   const say = (value: string) => { message = value; if (host && !disposed && !draftEditor) options.announce?.(value); };
   const request = (): MaterialRequest => ({ ...structuredClone(context), kind, language, facts: facts.filter(f => selected.has(f.id)).map(f => ({ id: f.id, revision: f.revision, wording: selected.get(f.id)!.wording })), narrative: structuredClone(narrative) });
   const ready = () => sourcesAvailable && !loading && !busy && !checking && !pending && !awaitingReview && validLanguage(language) && (selected.size > 0 || !!narrative) && (!narrative || (text(narrative.excerpt, 2400) && narrativePage.includes(narrative.excerpt))) && [...selected].every(([id, choice]) => { const fact = facts.find(f => f.id === id); return !!fact && fact.revision === choice.revision && choice.wording === fact.contribution && text(choice.wording, 2000); });
+  function materialButton(doc: Document, label: string, key: string, action: () => void, disabled = false) {
+    const node = doc.createElement('button');
+    node.type = 'button'; node.className = 'button button-secondary'; node.textContent = label;
+    node.dataset.materialFocus = key;
+    if (disabled) node.setAttribute('aria-disabled', 'true');
+    node.onclick = () => {
+      if (node.getAttribute('aria-disabled') === 'true') return;
+      if (key !== 'open-cv-draft' && key !== 'take-over-cv') viewIntent++;
+      action();
+    };
+    return node;
+  }
+
+  function draftEntry(root: HTMLElement) {
+    const entry = root.querySelector<HTMLElement>('[data-material-draft-entry]');
+    if (!entry) return;
+    let open = entry.querySelector<HTMLButtonElement>('[data-material-focus="open-cv-draft"]');
+    if (savedDraft && !open) {
+      open = materialButton(root.ownerDocument, 'Open saved CV draft', 'open-cv-draft', () => void openDraft());
+      entry.append(open);
+    }
+    function setDisabled(control: HTMLElement | null, disabled: boolean) {
+      if (disabled) control?.setAttribute('aria-disabled', 'true');
+      else control?.removeAttribute('aria-disabled');
+    }
+    setDisabled(open, draftBusy || busy || checking);
+    setDisabled(entry.querySelector('[data-material-focus="read-cv-draft"]'), draftBusy);
+    setDisabled(root.querySelector('[data-material-focus="take-over-cv"]'),
+      !!savedDraft || draftBusy || loading || busy || checking);
+  }
+
   function render(focus?: string, force = false) {
     if (!host || disposed || draftEditor) return; const root = host, doc = root.ownerDocument;
     const activeDocument = root.isConnected && doc.hasFocus();
     const active = activeDocument && doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null;
     const old = active?.dataset.materialFocus;
     const caret = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement && active.type === 'text' ? { start: active.selectionStart, end: active.selectionEnd } : null;
-    const button = (label: string, key: string, action: () => void, disabled = false) => { const node = doc.createElement('button'); node.type = 'button'; node.className = 'button button-secondary'; node.textContent = label; node.dataset.materialFocus = key; if (disabled) node.setAttribute('aria-disabled', 'true'); node.onclick = () => { if (!disabled) action(); }; return node; };
+    const button = (label: string, key: string, action: () => void, disabled = false) =>
+      materialButton(doc, label, key, action, disabled);
     root.replaceChildren(); const section = doc.createElement('section'); section.className = 'profile';
     const heading = doc.createElement('h1'); heading.textContent = 'Prepare a document'; heading.tabIndex = -1; heading.dataset.materialFocus = 'heading'; section.append(heading);
     const intro = doc.createElement('p'); intro.textContent = 'Kareero assembles this starting draft on this device from the facts and narrative you choose. It does not use a model or send a document. The draft can be incomplete.'; section.append(intro);
     section.append(button('Back to packet', 'back', options.onBack, busy || checking || !!pending));
-    if (savedDraft) section.append(button('Open saved CV draft', 'open-cv-draft', () => void openDraft(), draftBusy || busy || checking));
-    else if (draftReadUnavailable) section.append(button('Check for saved CV draft', 'read-cv-draft', () => void probeDraft(true), draftBusy));
+    const entry = doc.createElement('div'); entry.dataset.materialDraftEntry = '';
+    if (!savedDraft && draftReadUnavailable) entry.append(button('Check for saved CV draft', 'read-cv-draft', () => void probeDraft(true), draftBusy));
+    section.append(entry);
     if (message) { const status = doc.createElement('p'); status.className = 'feedback'; status.textContent = message; section.append(status); }
     if (awaitingReview) section.append(button('Check this review', 'check-review', () => void checkReview(), loading || busy || checking));
     if (pending && !busy) section.append(button(checking ? 'Checking save…' : 'Check this save', 'check', () => void check(), checking));
@@ -128,18 +161,18 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (loading) { const p = doc.createElement('p'); p.textContent = 'Loading confirmed facts and saved sources…'; form.append(p); }
     const label = doc.createElement('label'); label.textContent = 'Document type '; const type = doc.createElement('select'); type.dataset.materialFocus = 'kind'; type.disabled = loading || busy || !!pending;
     for (const [value, name] of [['letter', 'Cover letter'], ['cv', 'CV variant']] as const) { const option = doc.createElement('option'); option.value = value; option.textContent = name; type.append(option); }
-    const langLabel = doc.createElement('label'); langLabel.textContent = 'Document language (language code, for example en or fr-CH)'; const lang = doc.createElement('input'); lang.dataset.materialFocus = 'language'; lang.value = language; lang.disabled = loading || busy || !!pending; lang.oninput = event => { language = lang.value.trim(); review = null; if (!(event instanceof InputEvent && event.isComposing)) render('language'); }; lang.addEventListener('compositionend', () => { language = lang.value.trim(); review = null; render('language'); }); langLabel.append(lang); form.append(langLabel);
-    type.value = kind; type.onchange = () => { kind = type.value === 'cv' ? 'cv' : 'letter'; review = null; render('kind'); }; label.append(type); form.append(label);
+    const langLabel = doc.createElement('label'); langLabel.textContent = 'Document language (language code, for example en or fr-CH)'; const lang = doc.createElement('input'); lang.dataset.materialFocus = 'language'; lang.value = language; lang.disabled = loading || busy || !!pending; lang.oninput = event => { viewIntent++; language = lang.value.trim(); review = null; if (!(event instanceof InputEvent && event.isComposing)) render('language'); }; lang.addEventListener('compositionend', () => { viewIntent++; language = lang.value.trim(); review = null; render('language'); }); langLabel.append(lang); form.append(langLabel);
+    type.value = kind; type.onchange = () => { viewIntent++; kind = type.value === 'cv' ? 'cv' : 'letter'; review = null; render('kind'); }; label.append(type); form.append(label);
     if (!loading && !facts.length) { const p = doc.createElement('p'); p.textContent = 'No confirmed facts are available. Confirm a fact or choose a saved narrative.'; form.append(p); }
     for (const fact of facts) {
       const wrapper = doc.createElement('div'), label = doc.createElement('label'), box = doc.createElement('input'); box.type = 'checkbox'; box.checked = selected.has(fact.id); box.disabled = busy || !!pending; box.dataset.materialFocus = `fact-${fact.id}`;
       label.append(box, doc.createTextNode(` ${fact.contribution} · Source: ${fact.source}`)); wrapper.append(label);
-      box.onchange = () => { if (box.checked) selected.set(fact.id, { revision: fact.revision, wording: fact.contribution }); else selected.delete(fact.id); review = null; render(`fact-${fact.id}`); };
+      box.onchange = () => { viewIntent++; if (box.checked) selected.set(fact.id, { revision: fact.revision, wording: fact.contribution }); else selected.delete(fact.id); review = null; render(`fact-${fact.id}`); };
       form.append(wrapper);
     }
     for (const item of narratives) { const line = doc.createElement('div'); line.append(doc.createTextNode(`${item.filename} `), button('Read this narrative', `narrative-${item.fileVersionId}`, () => void readNarrative(item), busy || !!pending)); form.append(line); }
     if (cursor) form.append(button('Load more sources', 'more', () => void more(), busy || loading || !!pending));
-    if (narrative) { const label = doc.createElement('label'); label.textContent = 'Selected narrative excerpt'; const area = doc.createElement('textarea'); area.value = narrative.excerpt; area.dataset.materialFocus = 'excerpt'; area.disabled = busy || !!pending; area.oninput = event => { if (narrative) narrative.excerpt = area.value; review = null; if (!(event instanceof InputEvent && event.isComposing)) render('excerpt'); }; area.addEventListener('compositionend', () => { if (narrative) narrative.excerpt = area.value; review = null; render('excerpt'); }); label.append(area); form.append(label); if (!narrativePage.includes(narrative.excerpt)) { const p = doc.createElement('p'); p.textContent = 'Choose an excerpt from the displayed source without adding new wording.'; form.append(p); } const item = narratives.find(value => value.fileVersionId === narrative?.fileVersionId && value.contentDigest === narrative?.contentDigest); if (item && narrativeOffset > 0) form.append(button('Previous part', 'previous-narrative', () => void readNarrative(item, Math.max(0, narrativeOffset - 2400)), busy || !!pending)); if (item && narrativeNext !== null) form.append(button('Next part', 'next-narrative', () => void readNarrative(item, narrativeNext!), busy || !!pending)); form.append(button('Remove narrative', 'remove-narrative', () => { narrative = null; narrativePage = ''; narrativeOffset = 0; narrativeNext = null; review = null; render('heading'); }, busy || !!pending)); }
+    if (narrative) { const label = doc.createElement('label'); label.textContent = 'Selected narrative excerpt'; const area = doc.createElement('textarea'); area.value = narrative.excerpt; area.dataset.materialFocus = 'excerpt'; area.disabled = busy || !!pending; area.oninput = event => { viewIntent++; if (narrative) narrative.excerpt = area.value; review = null; if (!(event instanceof InputEvent && event.isComposing)) render('excerpt'); }; area.addEventListener('compositionend', () => { viewIntent++; if (narrative) narrative.excerpt = area.value; review = null; render('excerpt'); }); label.append(area); form.append(label); if (!narrativePage.includes(narrative.excerpt)) { const p = doc.createElement('p'); p.textContent = 'Choose an excerpt from the displayed source without adding new wording.'; form.append(p); } const item = narratives.find(value => value.fileVersionId === narrative?.fileVersionId && value.contentDigest === narrative?.contentDigest); if (item && narrativeOffset > 0) form.append(button('Previous part', 'previous-narrative', () => void readNarrative(item, Math.max(0, narrativeOffset - 2400)), busy || !!pending)); if (item && narrativeNext !== null) form.append(button('Next part', 'next-narrative', () => void readNarrative(item, narrativeNext!), busy || !!pending)); form.append(button('Remove narrative', 'remove-narrative', () => { narrative = null; narrativePage = ''; narrativeOffset = 0; narrativeNext = null; review = null; render('heading'); }, busy || !!pending)); }
     form.append(button('Review draft text', 'review', () => void create(), !ready())); section.append(form);
     if (review) {
       const area = doc.createElement('section'), title = doc.createElement('h2'); title.tabIndex = -1; title.dataset.materialFocus = 'review-heading'; title.textContent = review.state === 'saved' ? 'Saved document' : 'Review draft text'; area.append(title);
@@ -166,7 +199,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     for (const item of reviews) { const row = doc.createElement('p'); const label = item.document ? `${item.document.filename} · ${item.draft.request.kind === 'letter' ? 'Cover letter' : 'CV'} · Version ${item.document.fileVersionId}` : `${item.draft.request.kind === 'letter' ? 'Cover letter' : 'CV variant'} · Review`; row.append(doc.createTextNode(`${label} `), button('Open', `open-${item.operation.operationId}`, () => void open(item), busy || checking || !!pending)); history.append(row); }
     if (reviewCursor) history.append(button('Load more saved drafts', 'more-reviews', () => void moreReviews(), busy || checking || !!pending || loading));
     history.append(button('Refresh saved drafts', 'refresh', () => void load(), busy || checking || !!pending || loading));
-    section.append(history); root.append(section);
+    section.append(history); root.append(section); draftEntry(root);
     const target = activeDocument && (old || force) ? focus ?? old : undefined; if (target) { const node = Array.from(root.querySelectorAll<HTMLElement>('[data-material-focus]')).find(el => el.dataset.materialFocus === target); node?.focus(); if ((node instanceof HTMLTextAreaElement || node instanceof HTMLInputElement && node.type === 'text') && caret && target === old) node.setSelectionRange(caret.start, caret.end); }
   }
   async function probeDraft(explicit = false) {
@@ -189,24 +222,36 @@ export function createCampaignReviewedMaterial(options: Options) {
 
   async function openDraft(selectedReview?: MaterialReview) {
     const drafts = options.cvDrafts, root = host;
-    if (!drafts || !root || disposed || draftEditor || draftBusy || busy || checking) return;
-    const ticket = ++draftTicket, existing = savedDraft;
+    if (!drafts || !root || disposed || draftEditor || draftBusy || busy || checking || selectedReview && savedDraft) return;
+    const ticket = ++draftTicket, existing = savedDraft, requestedView = viewIntent;
     const doc = root.ownerDocument;
     const action = selectedReview ? 'take-over-cv' : 'open-cv-draft';
-    const ownsAction = () => doc.hasFocus() && doc.activeElement instanceof HTMLElement &&
-      root.contains(doc.activeElement) && doc.activeElement.dataset.materialFocus === action;
-    const startedWithFocus = ownsAction();
-    draftBusy = true; render();
+    const panelFocus = () => doc.hasFocus() && doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement)
+      ? doc.activeElement.dataset.materialFocus : undefined;
+    const initialFocus = panelFocus();
+    draftBusy = true; draftEntry(root);
     const result = selectedReview ? await drafts.takeover(context, selectedReview.operation)
       : await drafts.read(context, existing?.binding.draftId);
     if (disposed || ticket !== draftTicket || host !== root || !root.isConnected) return;
     draftBusy = false;
+    const currentFocus = panelFocus();
+    const ownsView = doc.hasFocus() && requestedView === viewIntent &&
+      (!selectedReview || review !== null && exactOperation(review.operation, selectedReview.operation)) &&
+      (currentFocus === undefined || currentFocus === initialFocus);
     if (!result.ok || !result.value || !validDraftView(result.value, context, draftReviewIsValid, existing?.binding) ||
         (selectedReview && !exactOperation(result.value.root, selectedReview.operation))) {
-      say('The CV draft could not be opened. Check the saved draft or review its current sources.');
-      render(); return;
+      if (ownsView) {
+        say('The CV draft could not be opened. Check the saved draft or review its current sources.');
+        render();
+      } else draftEntry(root);
+      return;
     }
-    const ownsFocus = startedWithFocus && ownsAction();
+    if (!ownsView) {
+      savedDraft ??= result.value;
+      draftEntry(root);
+      return;
+    }
+    const ownsFocus = initialFocus === action && currentFocus === action;
     savedDraft = result.value;
     draftEditor = mountCampaignCvDraft(root, {
       initial: savedDraft, focusOnMount: ownsFocus, service: drafts, makeId: options.makeId ?? newGoalId,

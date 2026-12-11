@@ -61,6 +61,8 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
   host.replaceChildren(section);
   const currentHost = () => !disposed && host.isConnected && section.parentElement === host;
   const activeElement = () => currentHost() && doc.hasFocus() ? doc.activeElement : null;
+  const reviewBinding = (row: MaterialReview) =>
+    `${row.operation.operationId}:${row.operation.reviewDigest}:${row.contentDigest}`;
   if (activeElement()) heading.focus();
 
   async function loadPage(before: string | null) {
@@ -79,7 +81,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           && (nextBefore === null || (isGoalId(nextBefore) && reviews.length === 20 && ids.at(-1) === nextBefore))) {
         const focused = activeElement();
         const focusedReview = before === null && focused instanceof HTMLElement && list.contains(focused)
-          ? focused.dataset.reviewId : undefined;
+          ? focused.dataset.reviewBinding : undefined;
         if (before === null) { rows.clear(); list.replaceChildren(); }
         for (const row of reviews) {
           rows.set(row.operation.operationId, row);
@@ -88,7 +90,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
           const kind = row.draft.request.kind === 'letter' ? 'Cover letter' : 'CV variant';
           const id = row.operation.operationId;
           const control = button(`${kind} · ${row.draft.source.listingTitle} · ${source.authority} / ${source.tenant} / ${source.postingId} · ${id}`, () => void open(id, control, row));
-          control.dataset.reviewId = id;
+          control.dataset.reviewBinding = reviewBinding(row);
           item.append(control); list.append(item);
         }
         const moreHadFocus = focused === more;
@@ -96,7 +98,7 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
         more.hidden = cursor === null;
         catalogMessage.textContent = rows.size ? `${rows.size} document reviews shown.` : 'No document reviews have been recorded for this goal.';
         if (focusedReview) {
-          const restored = Array.from(list.querySelectorAll('button')).find(control => control.dataset.reviewId === focusedReview);
+          const restored = Array.from(list.querySelectorAll('button')).find(control => control.dataset.reviewBinding === focusedReview);
           (restored ?? refresh).focus();
         } else if (moreHadFocus && more.hidden) refresh.focus();
         return;
@@ -116,14 +118,16 @@ export function mountGoalMaterialHistory(host: HTMLElement, goalId: string, back
     requestedLookup = undefined;
     const page = result.outcome === 'available' ? result.value : null;
     const found = page?.nextBefore === null && page.reviews.length === 1 ? page.reviews[0] : null;
+    const listed = rows.get(id);
     if (!found || !validHistoricalMaterial(found, goalId) || found.operation.operationId !== id
-        || (row && (found.operation.reviewDigest !== row.operation.reviewDigest || found.contentDigest !== row.contentDigest))) {
+        || (row && reviewBinding(found) !== reviewBinding(row))
+        || (trigger.dataset.reviewBinding && listed && reviewBinding(listed) !== trigger.dataset.reviewBinding)) {
       reviewMessage.textContent = 'This recorded review could not be confirmed.';
       return;
     }
     const focus = activeElement();
-    const ownsFocus = focus === trigger || (!!trigger.dataset.reviewId && focus instanceof HTMLElement
-      && list.contains(focus) && focus.dataset.reviewId === trigger.dataset.reviewId);
+    const ownsFocus = focus === trigger || (!!trigger.dataset.reviewBinding && focus instanceof HTMLElement
+      && list.contains(focus) && focus.dataset.reviewBinding === trigger.dataset.reviewBinding);
     if (displayed && sameValue(displayed.review, found)) {
       reviewMessage.textContent = '';
       if (ownsFocus) displayed.title.focus();

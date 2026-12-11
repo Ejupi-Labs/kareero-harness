@@ -155,9 +155,19 @@ describe('reviewed campaign material', () => {
     if (sequence === 'reply queued before blur') active.mockReturnValue(false);
     await flush();
     const heading = app.root.querySelector('h1');
-    expect(heading?.textContent).toBe('Campaign CV draft');
-    if (sequence === 'active re-entry') expect(document.activeElement).toBe(heading);
-    else expect(focused).not.toHaveBeenCalled();
+    if (sequence === 'active re-entry') {
+      expect(heading?.textContent).toBe('Campaign CV draft');
+      expect(document.activeElement).toBe(heading);
+    } else {
+      expect(heading?.textContent).toBe('Prepare a document');
+      expect(focused).not.toHaveBeenCalled();
+      active.mockRestore(); focused.mockRestore();
+      read.mockResolvedValueOnce({ ok: true, value: draft });
+      const reopen = app.control<HTMLButtonElement>('open-cv-draft');
+      reopen.focus(); reopen.click(); await flush();
+      expect(document.activeElement).toBe(app.root.querySelector('[data-cv-focus="heading"]'));
+      expect(read).toHaveBeenLastCalledWith(draftContext, draft.binding.draftId);
+    }
     if (entry === 'takeover') expect(takeover).toHaveBeenCalledExactlyOnceWith(draftContext, draft.root);
     expect(app.service.save).not.toHaveBeenCalled();
     active.mockRestore(); focused.mockRestore(); app.view.dispose();
@@ -185,13 +195,96 @@ describe('reviewed campaign material', () => {
     (letterFirst ? settleLetter : showCv)(); await flush();
     const before = announce.mock.calls.length;
     (letterFirst ? showCv : settleLetter)(); await flush();
+    expect(app.root.querySelector('h1')?.textContent).toBe('Prepare a document');
+    expect(announce.mock.calls.slice(before)).toEqual(letterFirst ? [] : [['Document saved on this device. Nothing was sent.']]);
+    expect(app.root.textContent).toContain(saved.fileVersionId);
+    const open = app.control<HTMLButtonElement>('open-cv-draft');
+    open.focus(); open.click(); await flush();
     expect(app.root.querySelector('h1')?.textContent).toBe('Campaign CV draft');
-    expect(announce.mock.calls.slice(before)).toEqual([]);
     app.root.querySelector<HTMLButtonElement>('[data-cv-focus="back"]')!.click(); await flush();
     expect(app.root.textContent).toContain(saved.fileVersionId);
     expect(app.root.textContent).toContain('Document saved on this device. Nothing was sent.');
     expect(app.service.check).toHaveBeenCalledExactlyOnceWith(operation);
     expect(app.service.save).toHaveBeenCalledExactlyOnceWith(operation);
+    app.view.dispose();
+  });
+
+  it.each([false, true])('keeps the newer exact review when an earlier Take over settles (newer reply first = %s)', async newerFirst => {
+    const earlier = draftFixture();
+    const newer = structuredClone(earlier.review);
+    newer.operation = { operationId: id(870), reviewDigest: 'a'.repeat(64) };
+    newer.draft.request.operationId = newer.operation.operationId;
+    let finishTakeover!: () => void;
+    let finishNewerReview!: () => void;
+    const takeover = vi.fn<CvDraftService['takeover']>().mockImplementation(
+      () => new Promise(resolve => { finishTakeover = () => resolve({ ok: true, value: earlier }); }),
+    );
+    const read = vi.fn<CvDraftService['read']>().mockResolvedValue({ ok: true, value: null });
+    const app = setup(draftContext, { cvDrafts: { ...draftService(read), takeover } });
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: earlier.review.draft.facts });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [earlier.review, newer], nextBefore: null } });
+    vi.mocked(app.service.present).mockImplementation(requested =>
+      requested.operationId === newer.operation.operationId
+        ? new Promise(resolve => { finishNewerReview = () => resolve({ outcome: 'available', value: newer }); })
+        : Promise.resolve({ outcome: 'available', value: earlier.review }),
+    );
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    app.control<HTMLButtonElement>(`open-${earlier.root.operationId}`).click(); await flush();
+    const firstTakeover = app.control<HTMLButtonElement>('take-over-cv');
+    firstTakeover.focus(); firstTakeover.click();
+    app.control<HTMLButtonElement>(`open-${newer.operation.operationId}`).click(); await flush();
+    expect(app.service.present).toHaveBeenLastCalledWith(newer.operation);
+    let laterControl: HTMLButtonElement | null = null;
+    if (newerFirst) {
+      finishNewerReview(); await flush();
+      laterControl = app.control<HTMLButtonElement>('take-over-cv');
+      expect(laterControl).not.toBe(firstTakeover);
+      laterControl.focus();
+      finishTakeover(); await flush();
+      expect(document.activeElement).toBe(laterControl);
+    } else {
+      finishTakeover(); await flush();
+      expect(app.root.querySelector('h1')?.textContent).toBe('Prepare a document');
+      finishNewerReview(); await flush();
+    }
+    expect(takeover).toHaveBeenCalledExactlyOnceWith(draftContext, earlier.root);
+    expect(app.root.querySelector('h1')?.textContent).toBe('Prepare a document');
+    expect(app.root.textContent).toContain(newer.operation.operationId);
+    expect(app.control<HTMLButtonElement>('open-cv-draft').getAttribute('aria-disabled')).not.toBe('true');
+    app.view.dispose();
+  });
+
+  it.each(['open', 'takeover'] as const)('leaves a composing field and its caret intact while CV %s settles', async entry => {
+    const draft = draftFixture();
+    let finish!: () => void;
+    const pending = new Promise<{ ok: true; value: typeof draft }>(resolve => {
+      finish = () => resolve({ ok: true, value: draft });
+    });
+    const read = vi.fn<CvDraftService['read']>().mockImplementation((_scope, draftId) =>
+      draftId ? pending : Promise.resolve({ ok: true, value: entry === 'open' ? draft : null }));
+    const takeover = vi.fn<CvDraftService['takeover']>(() => pending);
+    const app = setup(draftContext, { cvDrafts: { ...draftService(read), takeover } });
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: draft.review.draft.facts });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [draft.review], nextBefore: null } });
+    vi.mocked(app.service.present).mockResolvedValue({ outcome: 'available', value: draft.review });
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    if (entry === 'takeover') {
+      app.control<HTMLButtonElement>(`open-${draft.root.operationId}`).click(); await flush();
+    }
+    const original = app.control<HTMLButtonElement>(entry === 'open' ? 'open-cv-draft' : 'take-over-cv');
+    original.focus(); original.click();
+    const field = app.control<HTMLInputElement>('language');
+    field.focus();
+    field.value = 'fr-CH';
+    field.setSelectionRange(2, 4);
+    field.dispatchEvent(new InputEvent('input', { isComposing: true }));
+    finish(); await flush();
+    expect(app.control<HTMLInputElement>('language')).toBe(field);
+    expect(document.activeElement).toBe(field);
+    expect([field.value, field.selectionStart, field.selectionEnd]).toEqual(['fr-CH', 2, 4]);
+    expect(app.control<HTMLButtonElement>('open-cv-draft').getAttribute('aria-disabled')).not.toBe('true');
+    expect(takeover).toHaveBeenCalledTimes(entry === 'takeover' ? 1 : 0);
+    expect(app.service.save).not.toHaveBeenCalled();
     app.view.dispose();
   });
 
