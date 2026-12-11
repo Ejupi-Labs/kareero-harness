@@ -1,0 +1,12 @@
+# Data Model — Campaign CV ordering and recovery
+
+The native materials database owns the order and lineage. `DocumentStore` remains the authority for explicit file versions. Field names below identify the design constraints for the implementation tasks.
+
+| Entity and fields | Invariants |
+| --- | --- |
+| `Draft.scope`, `Draft.rootReview`, `Draft.head` | Scope combines the saved goal, typed campaign or retained Panta context, eligible assessment, exact publication observation and selection revision. The opaque draft ID is scoped to an explicitly selected retained CV review. There is one active head for that scope. A selected letter or a review bound to another scope cannot become a root. |
+| `Revision.parent`, `Revision.ordinal`, `Revision.order`, `Revision.authorAndTime` | A successor names the exact prior material operation and review digest and advances the stored ordinal. Order is an immutable permutation of the eligible parent's fact groups with the same IDs, revisions and wording. Preserve the order of paragraphs within each group. Root and successor record their own native editing actor and time. Existing historical review metadata remains as recorded. |
+| `SaveRequest.idempotency`, `SaveRequest.pendingOrder`, `SaveRequest.outcome` | Bind the caller UUID to the exact scope, draft, parent, ordered fact references and a canonical payload digest. Store the pending order or an equivalent recoverable reference before append. A request can remain pending, commit one successor, or have a recorded refusal. Distinguish stale parent, request mismatch, stale evidence and unavailable/unobserved reads. A committed result identifies the original revision and document review even if the head advances. |
+| `Export.reviewBinding`, `Export.documentBinding` | The immutable review holds its operation, review digest, exact DOCX bytes, length and SHA-256. An explicit successful file Save adds a native file-version ID, filename, length, digest and matching origin. File claim eligibility for the current export uses the active draft revision. History retains exact prior material and file bindings. |
+
+Readback states follow the [native contract](contracts/campaign-cv-draft.md). The migration leaves old material rows and their serialized bindings intact. A failed operation cannot advance the head, create a second successor for one committed request or change a packet or approval.
