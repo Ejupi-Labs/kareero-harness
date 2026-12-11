@@ -1,5 +1,6 @@
 import type { MaterialReview } from './campaign-reviewed-material';
 import type { SavedDocument } from './career-documents';
+import { documentRecoveryFeedback, focusDocumentRecovery, watchDocumentRecoveryFocus } from './document-recovery-feedback';
 import {
   exactOperation, sameValue, sameOrder, sameGroups, validDraftView, validOrderCheck, validOrderPage, validOrderSave,
   type DraftView, type CvDraftService, type ExportReceipt, type ExportReference, type FactReference, type OrderAdvisory,
@@ -86,7 +87,7 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     }
   }
 
-  function render(target?: string, onlyFrom?: string, initialFocus = false) {
+  function render(target?: string, onlyFrom?: string, initialFocus = false, recoveryFocus?: 'preserve' | 'reveal') {
     if (disposed || (mountedSection && mountedSection.parentElement !== host)) return;
     const active = host.isConnected && doc.hasFocus();
     const old = active ? focused() : undefined;
@@ -118,9 +119,12 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       button('Back to document preparation', 'back', options.onBack), heading('h2', source.listingTitle, 'result'),
       text('p', `Goal ${goalTitle} · Opportunity ${publication.authority} / ${publication.tenant} / ${publication.postingId}`),
       text('p', `${refreshRequired ? 'Last known revision' : 'Revision'} ${view.head.ordinal} · ${view.head.author} · Saved ${new Date(view.head.savedAt).toLocaleString()}`));
-    const status = text('p', message); status.className = 'feedback'; status.hidden = !message;
+    const status = text('p', message); status.hidden = !message;
     if (!options.announce) status.setAttribute('role', 'status');
-    section.append(status);
+    if (!filePending) {
+      status.className = 'feedback';
+      section.append(status);
+    }
     if (refreshRequired) {
       const confirmed = unsettledHeadReceipt ? `Saved revision ${unsettledHeadReceipt.ordinal} confirmed. ` : '';
       section.append(text('p', `${confirmed}The current draft could not be refreshed.`),
@@ -228,7 +232,10 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
     const files = doc.createElement('section');
     files.append(heading('h2', 'CV file'));
     if (savedFile) files.append(text('p', `Saved file version ${savedFile.fileVersionId} · ${savedFile.filename}`));
-    if (filePending) files.append(button('Check this file save', 'file-check', () => void checkFile(), busy));
+    if (filePending) {
+      files.append(documentRecoveryFeedback(status, button('Check this file save', 'file-check', () => void checkFile(), busy),
+        'campaign-cv-file-recovery-status'));
+    }
     else if (!savedFile && !dirty()) {
       if (!fileReview) files.append(button('Review CV file', 'present-file', () => void presentFile(), editHeld));
       else if (fileReview.state === 'reviewed') files.append(button('Save this document', 'save-file', () => void saveFile(), editHeld));
@@ -243,7 +250,9 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
       const retainedFallback = focus.startsWith('select-') && savesOpen
         ? byKey('more-saves') ?? byKey('saves-heading') ?? byKey('order-check') ?? byKey('result') : undefined;
       const checkFallback = focus === 'order-check' ? byKey('result') : undefined;
-      (byKey(focus) ?? retainedFallback ?? checkFallback)?.focus();
+      const control = byKey(focus) ?? retainedFallback ?? checkFallback;
+      if (control && recoveryFocus) focusDocumentRecovery(control, recoveryFocus === 'reveal' && focus === 'file-check');
+      else control?.focus();
     }
   }
 
@@ -490,7 +499,8 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
   async function saveFile() {
     if (busy || pending || dirty() || fileReview?.state !== 'reviewed') return;
     const input = exportReference(); filePending = input; busy = true;
-    say('Saving the CV file…'); render('file-check', 'save-file');
+    say('Saving the CV file…'); render('file-check', 'save-file', false, 'preserve');
+    const ownsRecoveryFocus = watchDocumentRecoveryFocus(host, '[data-cv-focus="file-check"]');
     const result = await service.saveFile(input);
     if (disposed) return;
     busy = false;
@@ -498,12 +508,16 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         exactOperation(result.value.origin.review, input.revision) && options.documentIsValid(result.value.document, view.review)) {
       confirmedFile = structuredClone(result.value);
       savedFile = confirmedFile.document; filePending = null; say('CV file saved on this device.'); render('result', 'file-check');
-    } else { say('This file save is unconfirmed. Check this file save for its receipt.'); render(); }
+    } else {
+      say('This file save is unconfirmed. Check this file save for its receipt.');
+      render(undefined, undefined, false, ownsRecoveryFocus() ? 'reveal' : 'preserve');
+    }
   }
 
   async function checkFile() {
     if (busy || !filePending) return;
-    const input = filePending; busy = true; render();
+    const input = filePending; busy = true; render(undefined, undefined, false, 'preserve');
+    const ownsRecoveryFocus = watchDocumentRecoveryFocus(host, '[data-cv-focus="file-check"]');
     const result = await service.checkFile(input);
     if (disposed) return;
     busy = false;
@@ -511,7 +525,10 @@ export function mountCampaignCvDraft(host: HTMLElement, options: Options) {
         exactOperation(result.value.origin.review, input.revision) && result.value.document && options.documentIsValid(result.value.document, view.review)) {
       confirmedFile = structuredClone({ ...result.value, document: result.value.document, origin: result.value.origin });
       savedFile = confirmedFile.document; filePending = null; say('CV file saved on this device.'); render('result', 'file-check');
-    } else { say('This file save is unconfirmed. You can check it again.'); render(); }
+    } else {
+      say('This file save is unconfirmed. You can check it again.');
+      render(undefined, undefined, false, ownsRecoveryFocus() ? 'reveal' : 'preserve');
+    }
   }
 
   render('heading', undefined, options.focusOnMount !== false);

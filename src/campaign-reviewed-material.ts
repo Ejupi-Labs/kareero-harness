@@ -4,6 +4,7 @@ import type { SavedDocument } from './career-documents';
 import { parseFact, type Fact } from './local-profile-facts';
 import { bindingForReview, exactOperation, validDraftView, type CvDraftService, type DraftView } from './campaign-cv-draft';
 import { mountCampaignCvDraft } from './campaign-cv-draft-editor';
+import { documentRecoveryFeedback, focusDocumentRecovery, watchDocumentRecoveryFocus } from './document-recovery-feedback';
 import { observeReviewText } from './review-text-interaction';
 import { samePublication, type PacketPublication } from './campaign-packet-row';
 
@@ -151,7 +152,7 @@ export function createCampaignReviewedMaterial(options: Options) {
     }
   }
 
-  function render(focus?: string, force = false) {
+  function render(focus?: string, force = false, recoveryFocus?: 'preserve' | 'reveal') {
     if (!host || disposed || draftEditor) return; const root = host, doc = root.ownerDocument;
     const activeDocument = root.isConnected && doc.hasFocus();
     const active = activeDocument && doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement : null;
@@ -166,8 +167,16 @@ export function createCampaignReviewedMaterial(options: Options) {
     const entry = doc.createElement('div'); entry.dataset.materialDraftEntry = '';
     if (!savedDraft && draftReadUnavailable) entry.append(button('Check for saved CV draft', 'read-cv-draft', () => void probeDraft(true), draftBusy));
     section.append(entry);
-    if (message) { const status = doc.createElement('p'); status.className = 'feedback'; status.textContent = message; section.append(status); }
-    if (awaitingReview) section.append(button('Check this review', 'check-review', () => void checkReview(), loading || busy || checking));
+    const status = doc.createElement('p');
+    status.textContent = message;
+    if (awaitingReview) {
+      section.append(documentRecoveryFeedback(status,
+        button('Check this review', 'check-review', () => void checkReview(), loading || busy || checking),
+        'campaign-review-recovery-status'));
+    } else if (message) {
+      status.className = 'feedback';
+      section.append(status);
+    }
     if (pending && !busy) section.append(button(checking ? 'Checking save…' : 'Check this save', 'check', () => void check(), checking));
     const form = doc.createElement('section'); const h = doc.createElement('h2'); h.textContent = 'Choose what to include'; h.tabIndex = -1; h.dataset.materialFocus = 'sources-heading'; form.append(h);
     if (loading) { const p = doc.createElement('p'); p.textContent = 'Loading confirmed facts and saved sources…'; form.append(p); }
@@ -214,7 +223,13 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (reviewCursor) history.append(button('Load more saved drafts', 'more-reviews', () => void moreReviews(), busy || checking || !!pending || loading));
     history.append(button('Refresh saved drafts', 'refresh', () => void load(), busy || checking || !!pending || loading));
     section.append(history); root.append(section); draftEntry(root);
-    const target = activeDocument && (old || force) ? focus ?? old : undefined; if (target) { const node = Array.from(root.querySelectorAll<HTMLElement>('[data-material-focus]')).find(el => el.dataset.materialFocus === target); node?.focus(); if ((node instanceof HTMLTextAreaElement || node instanceof HTMLInputElement && node.type === 'text') && caret && target === old) node.setSelectionRange(caret.start, caret.end); }
+    const target = activeDocument && (old || force) ? focus ?? old : undefined;
+    if (target) {
+      const node = Array.from(root.querySelectorAll<HTMLElement>('[data-material-focus]')).find(el => el.dataset.materialFocus === target);
+      if (node && recoveryFocus) focusDocumentRecovery(node, recoveryFocus === 'reveal' && target === 'check-review');
+      else node?.focus();
+      if ((node instanceof HTMLTextAreaElement || node instanceof HTMLInputElement && node.type === 'text') && caret && target === old) node.setSelectionRange(caret.start, caret.end);
+    }
   }
   async function probeDraft(explicit = false) {
     const drafts = options.cvDrafts;
@@ -326,7 +341,8 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (!ready()) return;
     const input = { ...request(), operationId: (options.makeId ?? newGoalId)() }, ticket = ++epoch;
     busy = true; passiveReview = false; review = null;
-    say('Preparing the local draft…'); render();
+    say('Preparing the local draft…'); render(undefined, false, 'preserve');
+    const ownsRecoveryFocus = watchDocumentRecoveryFocus(host, '[data-material-focus="review"]');
     let result: Awaited<ReturnType<MaterialService['review']>>;
     try { result = await bounded(service.review(structuredClone(input)), options.deadlineMs ?? 10_000); }
     catch { result = { outcome: 'unavailable' }; }
@@ -340,7 +356,8 @@ export function createCampaignReviewedMaterial(options: Options) {
       busy = false;
       awaitingReview = input;
       say(`The draft is not confirmed. Check review ${input.operationId} to look for its receipt.`);
-      render('check-review');
+      const reveal = ownsRecoveryFocus();
+      render(reveal ? 'check-review' : undefined, false, reveal ? 'reveal' : 'preserve');
     }
   }
   async function checkReview() {
@@ -348,7 +365,8 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (!input?.operationId || checking || busy) return;
     const ticket = ++epoch;
     checking = true;
-    render();
+    render(undefined, false, 'preserve');
+    const ownsRecoveryFocus = watchDocumentRecoveryFocus(host, '[data-material-focus="check-review"]');
     let result: Awaited<ReturnType<MaterialService['list']>>;
     try { result = await bounded(service.list(context.selection.goalId, null, input.operationId), options.deadlineMs ?? 10_000); }
     catch { result = { outcome: 'unavailable' }; }
@@ -365,7 +383,8 @@ export function createCampaignReviewedMaterial(options: Options) {
       render('review-heading');
     } else {
       say('This exact review has not been confirmed. You can check it again.');
-      render('check-review');
+      const reveal = ownsRecoveryFocus();
+      render(reveal ? 'check-review' : undefined, false, reveal ? 'reveal' : 'preserve');
     }
   }
   async function open(item: MaterialReview) {

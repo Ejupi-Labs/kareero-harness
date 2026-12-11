@@ -425,6 +425,18 @@ describe('shared campaign CV order editor', () => {
     activate(root, 'save-file'); await wait();
     if (recover) {
       expect(editor.confirmedFileReceipt()).toBeNull();
+      const check = control(root, 'file-check');
+      const status = root.ownerDocument.getElementById(check.getAttribute('aria-describedby')!);
+      expect(root.ownerDocument.activeElement).toBe(check);
+      expect(check.parentElement?.contains(status)).toBe(true);
+      expect(status?.textContent).toContain('Check this file save for its receipt');
+      vi.mocked(fixture.service.checkFile).mockResolvedValueOnce(unknown());
+      activate(root, 'file-check'); await wait();
+      const next = control(root, 'file-check');
+      const nextStatus = root.ownerDocument.getElementById(next.getAttribute('aria-describedby')!);
+      expect(root.ownerDocument.activeElement).toBe(next);
+      expect(next.parentElement?.contains(nextStatus)).toBe(true);
+      expect(nextStatus?.textContent).toContain('You can check it again');
       vi.mocked(fixture.service.checkFile).mockResolvedValueOnce(ready(receipt));
       activate(root, 'file-check'); await wait();
     }

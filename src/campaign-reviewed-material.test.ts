@@ -337,7 +337,13 @@ describe('reviewed campaign material', () => {
       recorded = value(input);
       throw new Error('reply lost');
     });
-    app.control<HTMLButtonElement>('review').click(); await flush();
+    const request = app.control<HTMLButtonElement>('review');
+    request.focus(); request.click(); await flush();
+    const firstCheck = app.control<HTMLButtonElement>('check-review');
+    expect(document.activeElement).toBe(firstCheck);
+    const firstStatus = document.getElementById(firstCheck.getAttribute('aria-describedby')!);
+    expect(firstCheck.parentElement?.contains(firstStatus)).toBe(true);
+    expect(firstStatus?.textContent).toContain('The draft is not confirmed');
     vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'unavailable' });
     vi.mocked(app.service.documents).mockResolvedValue({ outcome: 'unavailable' });
     app.control<HTMLButtonElement>('refresh').click(); await flush();
@@ -347,8 +353,13 @@ describe('reviewed campaign material', () => {
       .mockResolvedValueOnce({ outcome: 'available', value: { reviews: [wrong], nextBefore: null } })
       .mockResolvedValueOnce({ outcome: 'available', value: { reviews: [recorded], nextBefore: null } });
     for (let attempt = 0; attempt < 2; attempt++) {
-      app.control<HTMLButtonElement>('check-review').click(); await flush();
-      expect(app.root.textContent).toContain('has not been confirmed');
+      const check = app.control<HTMLButtonElement>('check-review');
+      check.focus(); check.click(); await flush();
+      const recovery = app.control<HTMLButtonElement>('check-review');
+      const status = document.getElementById(recovery.getAttribute('aria-describedby')!);
+      expect(document.activeElement).toBe(recovery);
+      expect(recovery.parentElement?.contains(status)).toBe(true);
+      expect(status?.textContent).toContain('has not been confirmed');
     }
     app.control<HTMLButtonElement>('check-review').click(); await flush();
     expect(app.service.list).toHaveBeenLastCalledWith(context.selection.goalId, null, operation.operationId);
@@ -357,6 +368,26 @@ describe('reviewed campaign material', () => {
     expect(app.root.querySelector('[data-material-focus="save"]')).toBeNull();
     expect(app.service.review).toHaveBeenCalledTimes(1);
     expect(app.service.present).not.toHaveBeenCalled(); expect(app.service.save).not.toHaveBeenCalled();
+    app.view.dispose();
+  });
+  it('keeps later keyboard focus when a pending material receipt check settles', async () => {
+    const app = setup(); await flush(); setLanguage(app); app.control<HTMLInputElement>(`fact-${fact.id}`).click();
+    vi.mocked(app.service.review).mockResolvedValueOnce({ outcome: 'unavailable' });
+    const review = app.control<HTMLButtonElement>('review');
+    review.focus(); review.click(); await flush();
+    let settle: () => void = () => { throw new Error('Pending check did not start'); };
+    vi.mocked(app.service.list).mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { settle = resolve; });
+      return { outcome: 'available', value: { reviews: [], nextBefore: null } };
+    });
+    const check = app.control<HTMLButtonElement>('check-review');
+    check.click();
+    app.control<HTMLSelectElement>('kind').focus();
+    settle(); await flush();
+    expect(document.activeElement).toBe(app.control<HTMLSelectElement>('kind'));
+    expect(app.control<HTMLButtonElement>('check-review').parentElement?.textContent).toContain('has not been confirmed');
+    expect(app.service.review).toHaveBeenCalledTimes(1);
+    expect(app.service.save).not.toHaveBeenCalled();
     app.view.dispose();
   });
   it('reopens a cold pending save as check-only and never issues a second save', async () => {
