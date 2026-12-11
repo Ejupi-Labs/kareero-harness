@@ -11,6 +11,7 @@ on:
         options:
           - standard
           - archive-installed-documents
+          - archive-ordinary-user-launch
           - archive-installed-worker
           - archive-installed-worker-before-window
           - archive-installed-worker-quiet-bootstrap
@@ -41,7 +42,7 @@ on:
         description: Independently verified SHA-256 of the inner Windows ZIP
         type: string
       fixture_revision:
-        description: Reviewed source commit for the controlled GUI operation
+        description: Reviewed GUI fixture commit or ordinary-launch workflow commit
         type: string
         default: 0af4b80df448e9657420d0907034ca4ff352c080
       fixture_tree:
@@ -433,7 +434,9 @@ jobs:
   archive-installed-documents:
     if: >-
       github.event_name == 'workflow_dispatch' &&
-      (inputs.operation == 'archive-installed-documents' || startsWith(inputs.operation, 'archive-installed-worker'))
+      (inputs.operation == 'archive-installed-documents' || startsWith(inputs.operation, 'archive-installed-worker') ||
+       (inputs.operation == 'archive-ordinary-user-launch' && github.repository == 'Ejupi-Labs/kareero-harness' &&
+        github.event.repository.private == false && github.run_attempt == 1))
     name: Installed documents or worker from a verified Windows ZIP
     runs-on: windows-11-arm
     timeout-minutes: 18
@@ -441,26 +444,29 @@ jobs:
       contents: read
       actions: read
     env:
-      PACKAGE_REVISION: ${{ inputs.package_revision }}
-      PACKAGE_RUN_ID: ${{ inputs.archive_run_id }}
-      PACKAGE_ARTIFACT_ID: ${{ inputs.archive_artifact_id }}
-      ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
-      ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+      PACKAGE_REVISION: ${{ inputs.operation != 'archive-ordinary-user-launch' && inputs.package_revision || '' }}
+      PACKAGE_RUN_ID: ${{ inputs.operation != 'archive-ordinary-user-launch' && inputs.archive_run_id || '' }}
+      PACKAGE_ARTIFACT_ID: ${{ inputs.operation != 'archive-ordinary-user-launch' && inputs.archive_artifact_id || '' }}
+      ARTIFACT_SHA256: ${{ inputs.operation != 'archive-ordinary-user-launch' && inputs.artifact_sha256 || '' }}
+      ARCHIVE_SHA256: ${{ inputs.operation != 'archive-ordinary-user-launch' && inputs.archive_sha256 || '' }}
       REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
-      QUALIFICATION_OPERATION: ${{ inputs.operation }}
+      QUALIFICATION_OPERATION: ${{ inputs.operation != 'archive-ordinary-user-launch' && inputs.operation || '' }}
     steps:
       - name: Check out the reviewed installed document and worker controllers
+        if: inputs.operation != 'archive-ordinary-user-launch'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        if: inputs.operation != 'archive-ordinary-user-launch'
         with:
           python-version: 3.13.17
           architecture: arm64
 
       - name: Verify the official run and download the approved artifact bytes
+        if: inputs.operation != 'archive-ordinary-user-launch'
         id: package
         shell: pwsh
         env:
@@ -468,6 +474,7 @@ jobs:
         run: ./tests/hosted-desktop/receive-windows-package.ps1
 
       - name: Install the verified archive with default Setup
+        if: inputs.operation != 'archive-ordinary-user-launch'
         shell: pwsh
         env:
           PACKAGE_CARRIER: ${{ steps.package.outputs.carrier_revision }}
@@ -491,7 +498,7 @@ jobs:
         run: ./tests/application-delivery/qualify-stock-windows-worker.ps1 -Operation $env:QUALIFICATION_OPERATION
 
       - name: Upload the synthetic qualification receipts
-        if: always()
+        if: always() && inputs.operation != 'archive-ordinary-user-launch'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: installed-documents-${{ inputs.package_revision }}-${{ github.run_attempt }}
@@ -501,6 +508,143 @@ jobs:
             ${{ runner.temp }}/kareero-document-qualification/documents/ui/last-checkpoint.json
             ${{ runner.temp }}/kareero-document-qualification/installed-worker.json
           if-no-files-found: ignore
+
+      - name: Check the ordinary-user Windows launch
+        if: inputs.operation == 'archive-ordinary-user-launch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $repository = 'Ejupi-Labs/kareero-harness'
+          $workflow = '.github/workflows/hosted-desktop.yml'
+          $operation = 'archive-ordinary-user-launch'
+          $receiverToken = $env:GH_TOKEN
+          $env:GH_TOKEN = $null
+          $revision = $null
+          $runId = if ($env:GITHUB_RUN_ID -cmatch '^[1-9][0-9]{0,17}\z') { $env:GITHUB_RUN_ID }
+          $attempt = if ($env:GITHUB_RUN_ATTEMPT -cmatch '^[1-9][0-9]{0,4}\z') { $env:GITHUB_RUN_ATTEMPT }
+          $sequence = 0
+
+          function Write-SourceRecord($State, $Reason, $Next) {
+            $script:sequence++
+            $row = [ordered]@{
+              schema = 'windows-ordinary-launch-v1'; operation = $operation; workflowPath = $workflow
+              workflowRevision = $revision; runId = $runId; attempt = $attempt
+              kind = 'checkpoint'; sequence = $sequence; stage = 'source binding'; state = $State
+              reason = $Reason; nextPrerequisite = $Next
+              lastCompleted = if ($State -ceq 'REFUSED') { 'source binding' }
+              setupCount = 0; setupInstallCount = 0; setupStatusCount = 0; launcherCount = 0
+              installedRoot = 'not installed'; installedProcess = 'unobserved'; staging = 'not needed'
+            }
+            $json = ConvertTo-Json -InputObject $row -Compress
+            [Console]::WriteLine($json)
+            if ($State -in @('UNKNOWN','REFUSED')) {
+              $row.kind = 'result'
+              $row.sequence = ++$script:sequence
+              $row.result = 'INCOMPLETE'
+              $json = ConvertTo-Json -InputObject $row -Compress
+              try { [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, "$json`n") } catch { }
+              [Console]::WriteLine($json)
+            }
+          }
+
+          function Get-ReviewedSource($Event) {
+            if ($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+                $env:GITHUB_REPOSITORY -cne $repository -or $Event.repository.full_name -cne $repository -or
+                $Event.repository.private -isnot [bool] -or $Event.repository.private -or
+                $attempt -cne '1' -or !$runId -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+                $Event.inputs.operation -cne $operation) {
+              return @{ reason = 'source_selection_refused'; state = 'REFUSED' }
+            }
+            if (!$env:GITHUB_REF -or !$env:GITHUB_WORKFLOW_REF -or
+                $env:GITHUB_WORKFLOW_SHA -cnotmatch '^[a-f0-9]{40}\z' -or $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}\z') {
+              return @{ reason = 'source_provenance_unknown'; state = 'UNKNOWN' }
+            }
+            if ($env:GITHUB_WORKFLOW_REF -cne "$repository/$workflow@${env:GITHUB_REF}") {
+              return @{ reason = 'source_workflow_mismatch'; state = 'REFUSED' }
+            }
+            $reviewed = $Event.inputs.fixture_revision
+            if ($reviewed -isnot [string] -or $reviewed -cnotmatch '^[a-f0-9]{40}\z' -or
+                $reviewed -cne $env:GITHUB_WORKFLOW_SHA -or $reviewed -cne $env:GITHUB_SHA) {
+              return @{ reason = 'source_revision_mismatch'; state = 'REFUSED' }
+            }
+            @{ revision = $env:GITHUB_WORKFLOW_SHA }
+          }
+
+          function Invoke-SourceGit([string[]]$Arguments) {
+            $left = 60000 - $sourceClock.ElapsedMilliseconds
+            if ($left -le 0) { throw 'source_deadline' }
+            $info = [Diagnostics.ProcessStartInfo]::new($git)
+            $info.WorkingDirectory = $env:GITHUB_WORKSPACE
+            $info.UseShellExecute = $false
+            $info.RedirectStandardOutput = $true
+            $info.RedirectStandardError = $true
+            foreach ($key in @($info.Environment.Keys)) {
+              if ($key -match '^(GIT_|GH_|GITHUB_TOKEN$|ACTIONS_)') { [void]$info.Environment.Remove($key) }
+            }
+            $info.Environment['GIT_CONFIG_NOSYSTEM'] = '1'
+            $info.Environment['GIT_CONFIG_GLOBAL'] = 'NUL'
+            $info.Environment['GIT_TERMINAL_PROMPT'] = '0'
+            foreach ($argument in @('-c','credential.helper=','-c','core.hooksPath=NUL','-c','core.autocrlf=false') + $Arguments) {
+              $info.ArgumentList.Add($argument)
+            }
+            $process = [Diagnostics.Process]::Start($info)
+            try {
+              $stdout = $process.StandardOutput.ReadToEndAsync()
+              $stderr = $process.StandardError.ReadToEndAsync()
+              $left = [Math]::Max(0, 60000 - $sourceClock.ElapsedMilliseconds)
+              if (!$process.WaitForExit($left) -or $process.ExitCode -ne 0) { throw 'source_git_unconfirmed' }
+              $left = [Math]::Max(0, 60000 - $sourceClock.ElapsedMilliseconds)
+              if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout,$stderr), $left)) { throw 'source_deadline' }
+              $stdout.Result
+            } finally {
+              try { if (!$process.HasExited) { $process.Kill($true) } } catch { }
+              $process.Dispose()
+            }
+          }
+
+          $sourceFailure = 'source_provenance_unknown'
+          try {
+            $sourceClock = [Diagnostics.Stopwatch]::StartNew()
+            $event = [IO.File]::ReadAllText($env:GITHUB_EVENT_PATH) | ConvertFrom-Json -AsHashtable
+            $binding = Get-ReviewedSource $event
+            if ($binding.reason) {
+              Write-SourceRecord $binding.state $binding.reason 'approved official workflow revision'
+              exit 1
+            }
+            $revision = $binding.revision
+            $sourceFailure = 'source_checkout_unknown'
+            Write-SourceRecord STARTED none 'clean checkout at approved workflow revision'
+            $git = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+            if ([IO.Directory]::EnumerateFileSystemEntries($env:GITHUB_WORKSPACE).GetEnumerator().MoveNext()) {
+              throw 'source_workspace_not_empty'
+            }
+            $null = Invoke-SourceGit @('init','--quiet','--template=')
+            $null = Invoke-SourceGit @('fetch','--quiet','--no-tags','--depth=1','https://github.com/Ejupi-Labs/kareero-harness.git',$revision)
+            $null = Invoke-SourceGit @('checkout','--quiet','--detach',$revision)
+            if ((Invoke-SourceGit @('rev-parse','HEAD')).Trim() -cne $revision -or
+                (Invoke-SourceGit @('status','--porcelain','--untracked-files=all','--ignored')).Length -ne 0 -or
+                $sourceClock.ElapsedMilliseconds -ge 60000) { throw 'source_checkout_unconfirmed' }
+          } catch {
+            Write-SourceRecord UNKNOWN $sourceFailure 'approved official workflow revision and clean checkout'
+            exit 1
+          }
+
+          try {
+            Set-Location -LiteralPath $env:GITHUB_WORKSPACE
+            $env:ORDINARY_SOURCE_SEQUENCE = '1'
+            $env:ORDINARY_RECEIVER_TOKEN = $receiverToken
+            $receiverToken = $null
+            $last = @(& ./tests/hosted-desktop/check-windows-ordinary-launch.ps1 *>&1)
+            if ($last.Count -ne 1 -or $last[0] -cnotin @('PASS','HOLD')) { exit 1 }
+          } catch {
+            # Any complete checkpoints already written by the verifier remain in the attempt log.
+            exit 1
+          } finally {
+            $env:ORDINARY_RECEIVER_TOKEN = $null
+          }
 
   archive-browser:
     if: >-

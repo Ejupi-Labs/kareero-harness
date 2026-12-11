@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ArchiveSha256,
     [Parameter(Mandatory, ParameterSetName = 'Hosted')][string]$EvidenceDirectory,
     [Parameter(ParameterSetName = 'Hosted')][switch]$SetupOnly,
-    [Parameter(Mandatory, ParameterSetName = 'Inspect')][switch]$VerifyOnly
+    [Parameter(Mandatory, ParameterSetName = 'Inspect')][switch]$VerifyOnly,
+    [hashtable]$OrdinaryLaunch
 )
 
 # The hosted carrier verifies the successful run/artifact and its outer digest
@@ -15,23 +16,29 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $ArchiveSha256 = $ArchiveSha256.ToLowerInvariant()
 
+# Opt-in callbacks keep the hosted ordinary-user measurement under its own deadline and process environment.
+function Reject-StockArchive([string]$Message) {
+    if ($OrdinaryLaunch) { throw [IO.InvalidDataException]::new($Message) }
+    throw $Message
+}
+
 function Confirm-Member($Entry, $Pin) {
     if ($Entry.Length -ne $Pin.bytes -or $Entry.Length -lt 70 -or $Entry.Length -gt 150MB -or
-        $Pin.sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Unexpected program length or digest.' }
+        $Pin.sha256 -cnotmatch '^[a-f0-9]{64}$') { Reject-StockArchive 'Unexpected program length or digest.' }
     $stream = $Entry.Open()
     try {
         $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant()
     } finally { $stream.Dispose() }
-    if ($digest -cne $Pin.sha256) { throw 'Archive program digest mismatch.' }
+    if ($digest -cne $Pin.sha256) { Reject-StockArchive 'Archive program digest mismatch.' }
     $reader = [IO.BinaryReader]::new($Entry.Open())
     try {
         $header = $reader.ReadBytes(64)
-        if ($header.Length -ne 64 -or [BitConverter]::ToUInt16($header, 0) -ne 0x5a4d) { throw 'Expected a PE program.' }
+        if ($header.Length -ne 64 -or [BitConverter]::ToUInt16($header, 0) -ne 0x5a4d) { Reject-StockArchive 'Expected a PE program.' }
         $offset = [BitConverter]::ToUInt32($header, 60)
         if ($offset -lt 64 -or $offset -gt [Math]::Min(65536, $Entry.Length - 6) -or
             $reader.ReadBytes($offset - 64).Length -ne $offset - 64 -or
             $reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0xaa64) {
-            throw 'Expected an ARM64 PE program.'
+            Reject-StockArchive 'Expected an ARM64 PE program.'
         }
     } finally { $reader.Dispose() }
 }
@@ -46,6 +53,9 @@ function Invoke-VerifiedSetup(
     [string]$Evidence,
     [int]$TimeoutMs = 45000
 ) {
+    if ($OrdinaryLaunch) {
+        return & $OrdinaryLaunch.invokeSetup $Program $Operation
+    }
     $stdout = Join-Path $Evidence "setup-$Operation.stdout"
     $processArgs = @{
         FilePath = $Program
@@ -78,15 +88,15 @@ if (!$VerifyOnly -and (
 $items = @(Get-ChildItem -LiteralPath $PackageDirectory -Force)
 if ($items.Count -ne 4 -or @($items | Where-Object {
     $_.PSIsContainer -or $_.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)
-}).Count) { throw 'Expected exactly four ordinary package files.' }
+}).Count) { Reject-StockArchive 'Expected exactly four ordinary package files.' }
 $archive = @($items | Where-Object Extension -CEQ '.zip')
-if ($archive.Count -ne 1 -or $archive[0].Length -gt 450MB) { throw 'Expected one bounded Windows archive.' }
+if ($archive.Count -ne 1 -or $archive[0].Length -gt 450MB) { Reject-StockArchive 'Expected one bounded Windows archive.' }
 
 $manifestFile = Join-Path $PackageDirectory 'release.json'
 $receiptFile = Join-Path $PackageDirectory 'package-receipt.json'
 $shaFile = Join-Path $PackageDirectory 'archive.sha256'
 foreach ($path in @($manifestFile, $receiptFile, $shaFile)) {
-    if ((Get-Item -LiteralPath $path).Length -gt 32768) { throw 'Invalid package sidecar.' }
+    if ((Get-Item -LiteralPath $path).Length -gt 32768) { Reject-StockArchive 'Invalid package sidecar.' }
 }
 $manifest = Get-Content -Raw -LiteralPath $manifestFile | ConvertFrom-Json -AsHashtable
 $receipt = Get-Content -Raw -LiteralPath $receiptFile | ConvertFrom-Json -AsHashtable
@@ -99,7 +109,7 @@ if ($manifest.format -ne 1 -or $manifest.revision -cne $SourceRevision -or
     $receipt.carrierRevision -cne $CarrierRevision -or $receipt.sha256 -cne $ArchiveSha256 -or
     $receipt.signing -cne 'unsigned' -or $receipt.integrationChecks -cne 'passed' -or $receipt.installedSmoke -cne 'passed' -or
     (Get-Content -Raw -LiteralPath $shaFile).TrimEnd([char]13, [char]10) -cne "$ArchiveSha256  $archiveName") {
-    throw 'Package manifest, receipt or carrier provenance mismatch.'
+    Reject-StockArchive 'Package manifest, receipt or carrier provenance mismatch.'
 }
 Confirm-InstalledFile $archive[0].FullName $ArchiveSha256
 Confirm-InstalledFile $manifestFile $receipt.manifestSha256
@@ -108,14 +118,14 @@ $zip = [IO.Compression.ZipFile]::OpenRead($archive[0].FullName)
 try {
     $expected = @('Installation.txt', 'Kareero Setup.exe', 'payload/kareero.exe', 'payload/kareero-cli.exe', 'release.json')
     if ($zip.Entries.Count -ne $expected.Count -or (Compare-Object $expected @($zip.Entries.FullName) -CaseSensitive)) {
-        throw 'Unexpected distribution member names.'
+        Reject-StockArchive 'Unexpected distribution member names.'
     }
     $embedded = $zip.GetEntry('release.json')
-    if ($embedded.Length -ne (Get-Item -LiteralPath $manifestFile).Length) { throw 'Embedded manifest length mismatch.' }
+    if ($embedded.Length -ne (Get-Item -LiteralPath $manifestFile).Length) { Reject-StockArchive 'Embedded manifest length mismatch.' }
     $stream = $embedded.Open()
     try {
         $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant()
-        if ($hash -cne $receipt.manifestSha256) { throw 'Embedded manifest digest mismatch.' }
+        if ($hash -cne $receipt.manifestSha256) { Reject-StockArchive 'Embedded manifest digest mismatch.' }
     } finally { $stream.Dispose() }
 
     Confirm-Member $zip.GetEntry('Kareero Setup.exe') $receipt.setup
@@ -133,11 +143,13 @@ $report = [ordered]@{
 if ($VerifyOnly) { $report | ConvertTo-Json -Compress; return }
 
 $evidence = [IO.Path]::GetFullPath($EvidenceDirectory)
-$temp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
+$temp = if ($OrdinaryLaunch) { $OrdinaryLaunch.staging }
+        else { (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path }
 if ([IO.Path]::GetDirectoryName($evidence) -ine $temp -or (Test-Path -LiteralPath $evidence)) {
     throw 'Expected a new evidence directory directly under the runner temporary directory.'
 }
 $local = [Environment]::GetFolderPath('LocalApplicationData')
+if ($OrdinaryLaunch -and !(& $OrdinaryLaunch.confirmLocal $local)) { throw 'Default LocalApplicationData binding changed.' }
 $installedRoot = Join-Path $local 'Programs/Kareero'
 $profile = Join-Path $local 'com.ejupilabs.kareero'
 if (!$local -or (Test-Path -LiteralPath $installedRoot) -or (Test-Path -LiteralPath $profile)) {
