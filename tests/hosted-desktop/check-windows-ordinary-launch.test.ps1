@@ -1,4 +1,4 @@
-param([switch]$WorkflowOnly, [ValidateSet('Action','Window','Resources','Deadline','Foreground','SetupMarker','LaunchSelector','InputChanges','ActionDeadline','LiveBinding','ReceiptRecovery','ActionContinuity','CloseDisposition','PartialObservation','TeardownReporting')][string]$Regression)
+param([switch]$WorkflowOnly, [ValidateSet('Action','Window','Resources','Deadline','Foreground','SetupMarker','LaunchSelector','InputChanges','ActionDeadline','LiveBinding','ReceiptRecovery','ActionContinuity','CloseDisposition','PartialObservation','TeardownReporting','CloseTargetBinding','FinalForegroundEvidence','ActionContextEvidence')][string]$Regression)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -882,7 +882,7 @@ function Assert-RegressionCases($Cases, [scriptblock]$Exercise) {
     if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }
 }
 
-function Assert-LiveBindingRegressions {
+function Initialize-PortableOrdinaryBindingProbe {
     # This type is used only in the separate portable process for the process and window cases.
     $source = @'
 using System;
@@ -891,7 +891,10 @@ using System.Diagnostics;
 public static class OrdinaryWindowsProbe {
     public static int Census, WindowReads, Requests, FailAt, CompetitorAt, WindowCompetitorAt, FailWindowAt;
     public static int CompeteOnWindowRead, FailProcessOnWindowRead, FailProcessOnHistoryRead;
-    public static bool Closed;
+    public static int ChangeAtCensus, HistoryReads, FinalOwnerReads, ProcessCountAtPost, ExitStatus;
+    public static long Deadline;
+    public static string Change, WindowState;
+    public static bool Closed, StartedInBackground, StartChanged, FinalOwnerUnavailable;
     public sealed class Entry {
         public int Id, Parent;
         public string Name;
@@ -909,14 +912,23 @@ public static class OrdinaryWindowsProbe {
         public int ThreadId = 12;
     }
     public sealed class ForegroundWatch {
-        public bool SameLifetime(IntPtr window) => true;
+        public bool SameLifetime(IntPtr window) => WindowState != "destroyed" && WindowState != "reused";
         public bool CoversBackground(IntPtr window, int pid) {
+            HistoryReads++;
             if (WindowReads == FailProcessOnHistoryRead) FailAt = Census + 1;
-            return true;
+            if (Change == "lose child after final history" && Census >= ChangeAtCensus) StartChanged = true;
+            if (Change == "owner unavailable after final history" && Census >= ChangeAtCensus) FinalOwnerUnavailable = true;
+            return Change != "background history unavailable" && WindowState != "background after foreground" &&
+                WindowState != "foreground after background" && WindowState != "destroyed" && WindowState != "reused";
         }
     }
     public static Entry[] Processes() {
         Census++;
+        if (Census == ChangeAtCensus)
+        {
+            if (Change == "census unavailable") throw new IOException();
+            if (Change != "lose child after final history" && Change != "expire in final owner read") WindowState = Change;
+        }
         if (FailAt > 0 && Census >= FailAt) throw new IOException();
         var child = new Entry { Id = 4, Parent = 2, Name = "kareero.exe" };
         if (CompetitorAt > 0 && Census >= CompetitorAt)
@@ -925,7 +937,7 @@ public static class OrdinaryWindowsProbe {
     }
     public static Entry[] ChildCandidates(int launcher) => Processes();
     public static bool Alive(int process) => !Closed;
-    public static long Started(int process) => process == 2 ? 10 : 20;
+    public static long Started(int process) => process == 2 ? 10 : StartChanged ? 21 : 20;
     public static int ReadProcess(int id) => id;
     public static string Image(int process) => "synthetic-image";
     public static string Resolve(string path, bool owner) => path;
@@ -944,17 +956,37 @@ public static class OrdinaryWindowsProbe {
         if (WindowReads == FailProcessOnWindowRead) FailAt = Census + 1;
         if (FailWindowAt > 0 && WindowReads >= FailWindowAt) return new WindowBinding { SearchComplete = false };
         if (WindowCompetitorAt > 0 && WindowReads >= WindowCompetitorAt) return new WindowBinding { Candidates = 2 };
-        return new WindowBinding();
+        return ReadExpectedWindow(new IntPtr(3), pid);
     }
-    public static WindowBinding ReadExpectedWindow(IntPtr handle, int pid) => new WindowBinding();
-    public static bool ReadOwner(IntPtr window, uint thread, int pid) => true;
+    public static WindowBinding ReadExpectedWindow(IntPtr handle, int pid) {
+        var result = new WindowBinding { Foreground = !StartedInBackground };
+        if (WindowState == "destroyed") return new WindowBinding { Handle = IntPtr.Zero, Candidates = 0 };
+        if (WindowState == "replaced") result.Handle = new IntPtr(8);
+        if (WindowState == "reassigned") result.Owned = false;
+        if (WindowState == "owner unavailable") result.Owned = null;
+        if (WindowState == "thread changed") result.Thread = 8;
+        if (WindowState == "shape changed") result.Visible = false;
+        if (WindowState == "background after foreground") result.Foreground = false;
+        if (WindowState == "foreground after background") result.Foreground = true;
+        return result;
+    }
+    public static bool? ReadOwner(IntPtr window, uint thread, int pid) {
+        if (ChangeAtCensus > 0 && Census >= ChangeAtCensus) FinalOwnerReads++;
+        if (Census >= ChangeAtCensus && Change == "child identity changed in final owner read") StartChanged = true;
+        if (Census >= ChangeAtCensus && Change == "expire in final owner read") {
+            while (Stopwatch.GetTimestamp() < Deadline) System.Threading.Thread.Sleep(5);
+        }
+        if (FinalOwnerUnavailable || WindowState == "destroyed" || WindowState == "owner unavailable") return null;
+        return WindowState != "reassigned" && WindowState != "thread changed" && WindowState != "replaced";
+    }
     static bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam) {
         Requests++;
+        ProcessCountAtPost = Census;
         Closed = true;
         return true;
     }
     // NATIVE_BINDING_METHODS
-    public static int ExitCode(int process) => 0;
+    public static int ExitCode(int process) => ExitStatus;
     public static bool Released(IntPtr window, uint thread, int pid) => true;
 }
 '@
@@ -965,6 +997,10 @@ public static class OrdinaryWindowsProbe {
     # Compile the actual binding and close decisions over portable process and window reads.
     Add-Type -TypeDefinition $source.Replace('// NATIVE_BINDING_METHODS',
         ($childBinding + $windowBinding).Replace('SafeProcessHandle process', 'int process'))
+}
+
+function Assert-LiveBindingRegressions {
+    Initialize-PortableOrdinaryBindingProbe
     Assert-RegressionCases @('final census unavailable','competing child at rights','competing child at foreground',
         'competing window at foreground','final window census unavailable','process census lost during final history',
         'window census recovered for close','competing child at close',
@@ -1063,7 +1099,148 @@ public static class OrdinaryWindowsProbe {
     }
 }
 
-function Confirm-SetupActionContinuity([string]$Case) {
+function New-PortableOrdinaryWindowTarget {
+    [OrdinaryWindowsProbe]::Census = [OrdinaryWindowsProbe]::WindowReads = [OrdinaryWindowsProbe]::Requests = 0
+    [OrdinaryWindowsProbe]::CompetitorAt = [OrdinaryWindowsProbe]::CompeteOnWindowRead = 0
+    [OrdinaryWindowsProbe]::HistoryReads = [OrdinaryWindowsProbe]::FinalOwnerReads = 0
+    [OrdinaryWindowsProbe]::ProcessCountAtPost = [OrdinaryWindowsProbe]::ExitStatus = 0
+    [OrdinaryWindowsProbe]::Change = [OrdinaryWindowsProbe]::WindowState = ''
+    [OrdinaryWindowsProbe]::Closed = [OrdinaryWindowsProbe]::StartChanged = [OrdinaryWindowsProbe]::StartedInBackground = $false
+    [OrdinaryWindowsProbe]::FinalOwnerUnavailable = $false
+    @{
+        child = 4; childId = 4; childStart = 20; launchThread = 12; launcher = @{Id = 2}
+        foregroundWatch = [OrdinaryWindowsProbe+ForegroundWatch]::new()
+        window = [OrdinaryWindowsProbe+WindowBinding]::new()
+    }
+}
+
+function Assert-CloseTargetBinding {
+    Initialize-PortableOrdinaryBindingProbe
+    Assert-RegressionCases @('reassigned','reused','thread changed','owner unavailable','expire in final owner read',
+        'competing child during window census','child identity changed in final owner read','unique target','nonzero exit') {
+        $case = $args[0]
+        $live = New-PortableOrdinaryWindowTarget
+        $deadline = New-OrdinaryDeadline 1
+        [OrdinaryWindowsProbe]::Deadline = $deadline
+        [OrdinaryWindowsProbe]::ChangeAtCensus = 2
+        [OrdinaryWindowsProbe]::Change = $case
+        if ($case -ceq 'competing child during window census') { [OrdinaryWindowsProbe]::CompeteOnWindowRead = 2 }
+        if ($case -ceq 'nonzero exit') { [OrdinaryWindowsProbe]::ExitStatus = 3 }
+        $journal = [hashtable]::Synchronized(@{deadline = $deadline; closed = $false; snapshot = $null})
+        $fact = Close-OrdinaryDesktop $live $deadline
+        $saved = Read-OrdinaryStageFact $journal
+        $posted = $case -cin @('unique target','nonzero exit')
+        Assert-Equal ([OrdinaryWindowsProbe]::Census) 2 "$case reaches the final process census"
+        Assert-Equal ([OrdinaryWindowsProbe]::Requests) ([int]$posted) "$case post count"
+        if ($case -ceq 'expire in final owner read') {
+            Assert-Equal ((Get-OrdinaryRemaining $deadline) -eq 0) $true 'final owner read reaches the original cutoff'
+        }
+        if ($posted) {
+            Assert-Equal ([OrdinaryWindowsProbe]::ProcessCountAtPost) 2 'no additional process census after final window validation'
+            Assert-Equal ([OrdinaryWindowsProbe]::FinalOwnerReads -gt 0) $true 'native close validates the owner after the final census'
+            Assert-Equal $saved.requested $true 'journal records the actual close post'
+            Assert-Equal $saved.normalExit ($case -ceq 'unique target') 'normal exit requires a zero exit status'
+            Assert-Equal $saved.released $(if ($case -ceq 'unique target') { $true }) 'release follows a confirmed normal exit'
+        } else {
+            Assert-Equal $fact.requested $null 'an unproven binding supplies no close post evidence'
+            Assert-Equal $saved['requested'] $null 'journal has no request after loss of binding'
+        }
+        $receipt = (Invoke-SyntheticAttempt { $args[0][$close] = $fact }).final[0]
+        Assert-Equal $receipt.result 'INCOMPLETE' 'synthetic native close supplies no resource lifetime coverage'
+        Assert-Equal $receipt.reason $(if ($case -ceq 'unique target') { 'launch_resources_unconfirmed' } else { 'close_unconfirmed' }) "$case final reason"
+        Assert-Equal $receipt.lastCompleted $foreground "$case stopping checkpoint"
+    }
+}
+
+function Assert-FinalForegroundEvidence {
+    Initialize-PortableOrdinaryBindingProbe
+    Assert-RegressionCases @('destroyed','reused','replaced','reassigned','thread changed','shape changed','owner unavailable',
+        'owner unavailable after final history','background after foreground','census unavailable','lose child after final history',
+        'steady foreground','steady background','foreground after background','background history unavailable') {
+        $case = $args[0]
+        $live = New-PortableOrdinaryWindowTarget
+        $context = @{initial = (New-Measurements)[$initial]}
+        $background = $case -cin @('steady background','foreground after background')
+        [OrdinaryWindowsProbe]::StartedInBackground = $background -or $case -ceq 'background history unavailable'
+        [OrdinaryWindowsProbe]::ChangeAtCensus = if ($background) { 2 } else { 4 }
+        [OrdinaryWindowsProbe]::Change = $case
+        $deadline = New-OrdinaryDeadline 2
+        if ($background) {
+            $window = [OrdinaryWindowsProbe]::ReadWindow($live.childId)
+            $fact = Read-OrdinaryWindowForeground $live $context $window $deadline
+        } else {
+            try { $fact = Invoke-OrdinaryBoundedStage $foreground $context $deadline $live $verifier }
+            finally { if ($live['observer']) { $live.observer.Dispose() } }
+        }
+        Assert-Equal ([OrdinaryWindowsProbe]::Census) ([OrdinaryWindowsProbe]::ChangeAtCensus) "$case keeps the final child census"
+        Assert-Equal ([OrdinaryWindowsProbe]::Requests) 0 "$case is read-only"
+        $expectedForeground = switch ($case) {
+            { $_ -cin @('steady foreground','foreground after background') } { $true }
+            'steady background' { $false }
+        }
+        $attempt = Invoke-SyntheticAttempt { $args[0][$foreground] = $fact }
+        $record = $attempt.records | Where-Object { $_.stage -ceq $foreground -and $_.state -cne 'STARTED' }
+        $result = $attempt.final[0]
+        Assert-Equal $record.comparisons['foreground'] $expectedForeground "$case projects only confirmed foreground evidence"
+        Assert-Equal $result.comparisons['foreground'] $expectedForeground "$case preserves the foreground disposition in the result"
+        $reason = if ($null -eq $expectedForeground) { 'foreground_unknown' }
+                  elseif ($expectedForeground) { 'none' }
+                  else { 'foreground_not_observed' }
+        Assert-Equal $result.reason $reason "$case final reason"
+        Assert-Equal $result.lastCompleted $(if ($null -eq $expectedForeground) { $rights } else { $cleanup }) "$case completed checkpoint"
+        if ($null -eq $expectedForeground -and $case -cnotin @('background after foreground','background history unavailable')) {
+            foreach ($key in @('owned','visible','nonMinimized','uncloaked','topLevel','onMonitor','unowned','expectedMain','coverageComplete')) {
+                Assert-Equal $record.comparisons[$key] $null "$case makes $key unproven"
+            }
+        }
+        if ($case -cin @('background after foreground','foreground after background','steady background','background history unavailable')) {
+            Assert-Equal $record.comparisons['coverageComplete'] ($case -ceq 'steady background') "$case uses history through final validation"
+            Assert-Equal $record.comparisons['owned'] $true "$case preserves freshly measured ownership"
+        }
+    }
+}
+
+function Read-SyntheticActionContext($Sample, $Observation, $Observed, $Journal) {
+    if ($Observed.context -eq 2) {
+        $Observed.beforeReadback = ConvertFrom-Json -InputObject $Journal.snapshot.Item2 -AsHashtable
+    }
+    if ($Sample -ceq 'unavailable') { return }
+    if ($Sample -ceq 'unreadable') { throw [IO.IOException]::new() }
+    $current = $Observation.Clone()
+    foreach ($key in @('installationAbsent','appDataAbsent','launchInputs')) { [void]$current.Remove($key) }
+    if ($Sample -ceq 'late sample') { [Threading.Thread]::Sleep(1150) }
+    if ($Sample -is [hashtable]) {
+        foreach ($key in $Sample.Keys) { $current[$key] = $Sample[$key] }
+    }
+    $current
+}
+
+function Confirm-ActionContextEvidence($Attempt, $Pair, $Observed, [bool]$IsSetup) {
+    $gate = if ($IsSetup) { $preSetup } else { $preLaunch }
+    $previous = if ($IsSetup) { $package } else { $setup }
+    $receipt = $Attempt.final[0]
+    $record = $Attempt.records | Where-Object { $_.stage -ceq $gate -and $_.reason -ceq $Pair.reason }
+    Assert-Equal $Observed.context $Pair.reads 'both in-budget samples are attempted'
+    Assert-Equal $Observed.continuity $Pair.continuity 'only a reached stock continuity observation is made'
+    if ($IsSetup) { Assert-Equal $Observed.marker $Pair.continuity 'only a reached staged marker is read' }
+    if ($Pair.continuity -eq 0 -and $Pair.reads -eq 2) {
+        $countKey = if ($IsSetup) { 'installCalls' } else { 'launcherCount' }
+        Assert-Equal $Observed.beforeReadback[$countKey] 0 'the failed context is journaled before later sampling can block'
+        if ($Pair['key']) {
+            Assert-Equal $Observed.beforeReadback.eligibility[$Pair.key] $Pair.value 'the earlier journal keeps the original measured comparison'
+        }
+    }
+    Assert-Equal $receipt.reason $Pair.reason 'final reason comes from the actual failed execution context'
+    Assert-Equal $receipt.nextPrerequisite $Pair.next 'next prerequisite concerns the failed execution context'
+    Assert-Equal $receipt.result $Pair.outcome 'actual mismatch and unreadable context have distinct dispositions'
+    Assert-Equal $receipt.lastCompleted $(if ($Pair.outcome -ceq 'HOLD') { $gate } else { $previous }) 'completed checkpoint follows the context disposition'
+    Assert-Equal $receipt.installedProcess 'unobserved' 'failed action context leaves the process unobserved'
+    Assert-Equal $receipt.staging 'removed' 'failed action context preserves staging cleanup'
+    Assert-Equal $record.state $(if ($Pair.outcome -ceq 'HOLD') { 'REFUSED' } else { 'UNKNOWN' }) 'blocked gate records the measured disposition'
+    if ($Pair['key']) { Assert-Equal $record.comparisons[$Pair.key] $Pair.value 'the measured comparison survives projection' }
+}
+
+function Confirm-SetupActionContinuity([string]$Case, $ContextPair) {
     Set-StrictMode -Off
     $measurements = New-Measurements
     $initialFact = $measurements[$initial]
@@ -1096,7 +1273,7 @@ function Confirm-SetupActionContinuity([string]$Case) {
     }
     $setupFacts = @{installCalls = 0; statusCalls = 0}
     $opened = [Collections.Generic.List[IO.Stream]]::new()
-    $observed = @{intent = $false; install = 0; status = 0; marker = 0; programs = 0; context = 0}
+    $observed = @{intent = $false; install = 0; status = 0; marker = 0; programs = 0; context = 0; continuity = 0}
     $deadline = New-OrdinaryDeadline $(if ($Case -ceq 'expired intent') { 1 } else { 30 })
     $journal = [hashtable]::Synchronized(@{deadline = $deadline; closed = $false; snapshot = $null})
     $saveFact = ${function:Save-OrdinaryStageFact}
@@ -1161,11 +1338,15 @@ function Confirm-SetupActionContinuity([string]$Case) {
     }
     function Read-OrdinaryContext($Stage, $Deadline, [switch]$ContextOnly) {
         $observed.context++
+        if ($ContextPair) { return Read-SyntheticActionContext $ContextPair.samples[$observed.context - 1] $sample $observed $journal }
         return $sample.Clone()
     }
     if ($Case -cne 'unproved stock continuity') {
         # A controlled Setup double can attest continuity at its own read boundary.
-        function Read-OrdinaryStockAbsenceContinuity($Action) { $true }
+        function Read-OrdinaryStockAbsenceContinuity($Action) {
+            $observed.continuity++
+            if (!$ContextPair) { $true }
+        }
     }
     function Invoke-OrdinarySetupProgram($Info, $Operation) {
         Assert-Equal @($Info.ArgumentList) @($Operation) 'the Setup double receives only the stock verb'
@@ -1193,8 +1374,9 @@ function Confirm-SetupActionContinuity([string]$Case) {
             $context.preSetup = $pre
         }
         $null = Save-OrdinaryStageFact $journal $setupFacts
+        $actionDeadline = if ($ContextPair -and $ContextPair['deadline']) { New-OrdinaryDeadline 1 } else { $deadline }
         try {
-            $null = Invoke-OrdinarySetupCall $setupProgram install $context.members $live $context $deadline
+            $null = Invoke-OrdinarySetupCall $setupProgram install $context.members $live $context $actionDeadline
             if ($Case -ceq 'absent Programs') {
                 $null = Invoke-OrdinarySetupCall (Join-Path $programsPath 'Kareero/Kareero Setup.exe') status $context.members $live $context $deadline
             }
@@ -1216,10 +1398,21 @@ function Confirm-SetupActionContinuity([string]$Case) {
         Assert-Equal $observed.status 0 "$Case prevents installed readback"
         Assert-Equal $fact.installCalls 0 "$Case retains measured zero install calls"
         Assert-Equal $fact.statusCalls 0 "$Case retains measured zero status calls"
-        $record = (Invoke-SyntheticAttempt {
+        $attempt = Invoke-SyntheticAttempt {
             foreach ($gate in @($initial, $preSetup)) { $args[0][$gate].folderKey = $initialFact.folderKey }
             $args[0][$setup] = $fact
-        }).final[0]
+        }
+        $record = $attempt.final[0]
+        if ($ContextPair) {
+            Assert-Equal $record.setupCount 0 'failed Setup context preserves zero Setup'
+            Assert-Equal $record.launcherCount 0 'failed Setup context leaves launch uncalled'
+            Confirm-ActionContextEvidence $attempt $ContextPair $observed $true
+            if (!$observed.marker) { Assert-Equal $fact.Contains('stagedMarkerAbsent') $false 'skipped marker has no journal evidence' }
+            if (!$observed.continuity) {
+                Assert-Equal $fact.eligibility.Contains('setupRootContinuityUnproved') $false 'skipped Setup continuity has no journal evidence'
+            }
+            return
+        }
         $reason = switch ($Case) {
             'late Programs' { 'programs_parent_mismatch' }
             'conflicting Programs' { 'programs_parent_mismatch' }
@@ -1238,7 +1431,7 @@ function Confirm-SetupActionContinuity([string]$Case) {
         Assert-Equal $record.setupCount 0 "$Case confirms zero Setup"
         Assert-Equal $record.launcherCount 0 "$Case confirms zero launcher calls"
         if ($Case -ceq 'long console loss') {
-            Assert-Equal $observed.marker 1 'the marker read ran and crossed the ten-second context cutoff'
+            Assert-Equal @($observed.marker,$observed.continuity) @(1,0) 'the marker crossed the ten-second cutoff before continuity'
             Assert-Equal ((Get-OrdinaryRemaining $deadline) -gt 1000) $true 'the larger Setup budget is still open'
             Assert-Equal $fact['stagedMarkerAbsent'] $null 'an out-of-budget marker read contributes no sample'
             Assert-Equal $fact.eligibility['consoleConnected'] $null 'expired context cannot project the prior console sample'
@@ -1255,7 +1448,7 @@ function Confirm-SetupActionContinuity([string]$Case) {
     }
 }
 
-function Confirm-LaunchActionContinuity([string]$Case) {
+function Confirm-LaunchActionContinuity([string]$Case, $ContextPair) {
     Set-StrictMode -Off
     $initialFact = (New-Measurements)[$initial]
     $initialFact.folderKey = 'held:local'
@@ -1267,7 +1460,7 @@ function Confirm-LaunchActionContinuity([string]$Case) {
         $live[$name].name = $name
     }
     $context = @{initial = $initialFact}
-    $observed = @{intent = $false; calls = 0; dataReads = 0}
+    $observed = @{intent = $false; calls = 0; dataReads = 0; context = 0; continuity = 0}
     $deadline = New-OrdinaryDeadline $(if ($Case -ceq 'expired intent') { 1 } else { 3 })
     $journal = [hashtable]::Synchronized(@{deadline = $deadline; closed = $false; snapshot = $null})
     $saveFact = ${function:Save-OrdinaryStageFact}
@@ -1293,12 +1486,19 @@ function Confirm-LaunchActionContinuity([string]$Case) {
         return $true
     }
     if ($Case -cnotin @('unproved stock continuity','recovering console')) {
-        function Read-OrdinaryStockAbsenceContinuity($Action) { $true }
+        function Read-OrdinaryStockAbsenceContinuity($Action) {
+            $observed.continuity++
+            if (!$ContextPair) { $true }
+        }
     }
-    $limit = if ($Case -ceq 'expired token') { New-OrdinaryDeadline 1 } else { $deadline }
+    $limit = if ($Case -ceq 'expired token' -or ($ContextPair -and $ContextPair['deadline'])) { New-OrdinaryDeadline 1 } else { $deadline }
     $fact = Invoke-OrdinaryLaunchCall $live $context $limit @{
         prepare = { New-OrdinaryProcessInfo 'synthetic.exe' 'synthetic' @() }
-        context = { $sample.Clone() }
+        context = {
+            $observed.context++
+            if ($ContextPair) { return Read-SyntheticActionContext $ContextPair.samples[$observed.context - 1] $sample $observed $journal }
+            $sample.Clone()
+        }
         roots = { param($fact, $cutoff) Read-OrdinaryLaunchParents $live $fact $cutoff }
         start = { $observed.calls++; @{synthetic = $true} }
     }
@@ -1306,10 +1506,21 @@ function Confirm-LaunchActionContinuity([string]$Case) {
     Assert-Equal $observed.calls 0 "$Case prevents the stock launcher"
     Assert-Equal $fact.launcherCount 0 "$Case returns no start"
     Assert-Equal $saved.launcherCount 0 "$Case saves no start"
-    $record = (Invoke-SyntheticAttempt {
+    $attempt = Invoke-SyntheticAttempt {
         foreach ($gate in @($initial, $preSetup, $preLaunch)) { $args[0][$gate].folderKey = $initialFact.folderKey }
         $args[0][$launch] = $saved
-    }).final[0]
+    }
+    $record = $attempt.final[0]
+    if ($ContextPair) {
+        Assert-Equal $record.setupCount 1 'failed launch context preserves verified Setup'
+        Assert-Equal $record.installedRoot 'runner disposal pending' 'failed launch context preserves the verified root'
+        Assert-Equal $record.launcherCount 0 'failed launch context reports zero launch calls'
+        Confirm-ActionContextEvidence $attempt $ContextPair $observed $false
+        if (!$observed.continuity) {
+            Assert-Equal $saved.eligibility.Contains('appDataContinuityUnproved') $false 'skipped launch continuity has no journal evidence'
+        }
+        return
+    }
     $reason = switch ($Case) {
         'late data' { 'app_data_present' }
         'unreadable data' { 'app_data_unknown' }
@@ -1317,7 +1528,7 @@ function Confirm-LaunchActionContinuity([string]$Case) {
         'late console' { 'console_binding_mismatch' }
         'expired token' { 'context_continuity_unknown' }
         'unproved stock continuity' { 'app_data_continuity_unknown' }
-        'recovering console' { 'app_data_continuity_unknown' }
+        'recovering console' { 'console_binding_mismatch' }
         'expired intent' { 'child_binding_unknown' }
     }
     Assert-Equal $record.reason $reason "$Case public prerequisite"
@@ -1327,6 +1538,50 @@ function Confirm-LaunchActionContinuity([string]$Case) {
     Assert-Equal $record.launcherCount 0 "$Case reports no launcher invocation"
     if ($Case -ceq 'expired intent') {
         Assert-Equal $observed.dataReads 0 'an expired intent cannot proceed to the action samples'
+    }
+}
+
+function Assert-ActionContextEvidence {
+    $console = @{consoleConnected = $false}
+    $token = @{elevated = $true}
+    $healthy = @{}
+    $continuity = 'initial user, console and profile binding'
+    $contextPairs = @{}
+    foreach ($failure in @(
+        @{name = 'console'; sample = $console; reason = 'console_binding_mismatch'; next = 'connected active console'; key = 'consoleConnected'; value = $false},
+        @{name = 'token'; sample = $token; reason = 'runner_elevated'; next = 'non-elevated token'; key = 'elevated'; value = $true},
+        @{name = 'identity'; sample = @{userKey = 'changed-user'}; reason = 'context_continuity_mismatch'; next = $continuity; key = 'userContinuity'; value = $false},
+        @{name = 'profile'; sample = @{profileKey = 'changed-profile'}; reason = 'context_continuity_mismatch'; next = $continuity; key = 'profileContinuity'; value = $false},
+        @{name = 'desktop'; sample = @{threadDesktop = $false}; reason = 'desktop_binding_mismatch'; next = 'interactive station and actual Default desktop binding'; key = 'threadDesktop'; value = $false},
+        @{name = 'unknown profile'; sample = @{profileLoaded = $null}; reason = 'profile_loaded_unknown'; next = 'already loaded profile'; key = 'profileLoaded'; value = $null}
+    )) {
+        $outcome = if ($failure.reason.EndsWith('_unknown')) { 'INCOMPLETE' } else { 'HOLD' }
+        $expected = @{reason = $failure.reason; next = $failure.next; key = $failure.key; value = $failure.value; outcome = $outcome; reads = 2}
+        $contextPairs["$($failure.name) recovers"] = $expected + @{samples = @($failure.sample, $healthy); continuity = 0}
+        $contextPairs["$($failure.name) lost"] = $expected + @{samples = @($healthy, $failure.sample); continuity = 1}
+    }
+    $consoleStop = @{reason = 'console_binding_mismatch'; next = 'connected active console'; key = 'consoleConnected'; value = $false; outcome = 'HOLD'; reads = 2; continuity = 0}
+    $tokenStop = @{reason = 'runner_elevated'; next = 'non-elevated token'; key = 'elevated'; value = $true; outcome = 'HOLD'; reads = 2; continuity = 0}
+    $unavailable = @{reason = 'context_continuity_unknown'; next = $continuity; outcome = 'INCOMPLETE'; reads = 2}
+    $contextPairs['console then conflicting token'] = $consoleStop + @{samples = @($console,$token)}
+    $contextPairs['token then conflicting console'] = $tokenStop + @{samples = @($token,$console)}
+    $contextPairs['console then unavailable'] = $consoleStop + @{samples = @($console,'unavailable')}
+    $contextPairs['console then unreadable'] = $consoleStop + @{samples = @($console,'unreadable')}
+    $contextPairs['unavailable then healthy'] = $unavailable + @{samples = @('unavailable',$healthy); continuity = 0}
+    $contextPairs['healthy then unavailable'] = $unavailable + @{samples = @($healthy,'unavailable'); continuity = 1}
+    $contextPairs['unavailable then console'] = $unavailable + @{samples = @('unavailable',$console); continuity = 0}
+    $contextPairs['console then cutoff'] = $consoleStop + @{samples = @($console,'late sample'); deadline = $true}
+    $contextPairs['healthy then cutoff'] = $unavailable + @{samples = @($healthy,'late sample'); deadline = $true; continuity = 1}
+    $contextPairs['cutoff before healthy'] = @{samples = @('late sample',$healthy); deadline = $true; continuity = 0
+        reason = 'context_continuity_unknown'; next = $continuity; outcome = 'INCOMPLETE'; reads = 1}
+
+    $scenarios = foreach ($action in @('Setup','Launch')) {
+        foreach ($case in ($contextPairs.Keys | Sort-Object)) { "$action/$case" }
+    }
+    Assert-RegressionCases $scenarios {
+        $action, $case = $args[0] -split '/'
+        if ($action -ceq 'Setup') { Confirm-SetupActionContinuity $case $contextPairs[$case] }
+        else { Confirm-LaunchActionContinuity $case $contextPairs[$case] }
     }
 }
 
@@ -1523,6 +1778,9 @@ $additionalRegressions = @{
         }
     }
     LiveBinding = { Assert-LiveBindingRegressions }
+    CloseTargetBinding = { Assert-CloseTargetBinding }
+    FinalForegroundEvidence = { Assert-FinalForegroundEvidence }
+    ActionContextEvidence = { Assert-ActionContextEvidence }
     ActionDeadline = {
         Assert-RegressionCases @('copy','close','receiver copy','native close') { Confirm-ActionDeadlineRegression $args[0] }
     }
@@ -1568,15 +1826,18 @@ if ($Regression) {
     return
 }
 foreach ($group in @('Action','Window','Resources','Deadline','Foreground')) { Assert-OrdinaryRegression $group }
+$isolatedBindingGroups = @('LiveBinding','CloseTargetBinding','FinalForegroundEvidence')
 foreach ($name in $additionalRegressions.Keys) {
-    if ($name -eq 'LiveBinding') { continue }
+    if ($name -in $isolatedBindingGroups) { continue }
     & $additionalRegressions[$name]
 }
-$bindingResult = @(& (Get-Process -Id $PID).Path -NoLogo -NoProfile -File $PSCommandPath -Regression LiveBinding)
-if ($LASTEXITCODE -ne 0 -or $bindingResult[-1] -cnotmatch '^LiveBinding regression passed \(([0-9]+) assertions\)\.$') {
-    throw 'Portable live binding fixture failed.'
+foreach ($name in $isolatedBindingGroups) {
+    $bindingResult = @(& (Get-Process -Id $PID).Path -NoLogo -NoProfile -File $PSCommandPath -Regression $name)
+    if ($LASTEXITCODE -ne 0 -or $bindingResult[-1] -cnotmatch "^$name regression passed \(([0-9]+) assertions\)\.$") {
+        throw "Portable $name fixture failed."
+    }
+    $script:checks += [int]$Matches[1]
 }
-$script:checks += [int]$Matches[1]
 
 $pass = Invoke-SyntheticAttempt
 Confirm-Case $pass PASS none $cleanup 1 1

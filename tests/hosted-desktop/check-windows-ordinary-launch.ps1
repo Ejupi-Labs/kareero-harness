@@ -119,10 +119,12 @@ function Get-OrdinaryDecision([string]$State, [string]$Reason, [string]$Basis) {
     @{state = $State; reason = $Reason; basis = $Basis}
 }
 
-function Get-OrdinaryContextDecision($Fact, $Initial, [string]$Stage) {
+function Get-OrdinaryContextDecision($Fact, $Initial, [string]$Stage, [switch]$ContextOnly, [switch]$RequireAppDataContinuity) {
     Set-StrictMode -Off
     if ($Fact -isnot [System.Collections.IDictionary]) { return Get-OrdinaryDecision UNKNOWN context_continuity_unknown runner }
-    if ($Fact.Contains('contextTimedOut')) { return Get-OrdinaryDecision UNKNOWN context_continuity_unknown runner }
+    if ($Fact.Contains('contextTimedOut') -or $Fact.Contains('contextUnavailable')) {
+        return Get-OrdinaryDecision UNKNOWN context_continuity_unknown runner
+    }
     if ($Fact.windows -is [bool] -and !$Fact.windows -or
         (Select-OrdinaryEnum $Fact.osArchitecture @('X86','X64','Arm','Arm64')) -in @('X86','X64','Arm') -or
         (Select-OrdinaryEnum $Fact.verifierArchitecture @('X86','X64','Arm','Arm64')) -in @('X86','X64','Arm')) {
@@ -164,10 +166,12 @@ function Get-OrdinaryContextDecision($Fact, $Initial, [string]$Stage) {
     if ($Stage -cne 'initial eligibility') {
         $checks.local_app_data += 'folderContinuity'
         $checks.context_continuity = @('userContinuity','sessionContinuity','profileContinuity')
-        if ($Stage -ceq 'pre-Setup eligibility') {
-            if ($Fact.Contains('programsParent')) { $checks.programs_parent = @('programsParent') }
-            $checks.default_roots = @('installationAbsent','appDataAbsent')
-        } else { $checks.app_data = @('appDataAbsent') }
+        if (!$ContextOnly) {
+            if ($Stage -ceq 'pre-Setup eligibility') {
+                if ($Fact.Contains('programsParent')) { $checks.programs_parent = @('programsParent') }
+                $checks.default_roots = @('installationAbsent','appDataAbsent')
+            } else { $checks.app_data = @('appDataAbsent') }
+        }
     }
     foreach ($check in $checks.GetEnumerator()) {
         $unknown = $false
@@ -188,7 +192,7 @@ function Get-OrdinaryContextDecision($Fact, $Initial, [string]$Stage) {
             return Get-OrdinaryDecision UNKNOWN $reason runner
         }
     }
-    if ($Stage -ceq 'pre-launch eligibility' -and ($Fact.launchInputs -isnot [bool] -or !$Fact.launchInputs)) {
+    if (!$ContextOnly -and $Stage -ceq 'pre-launch eligibility' -and ($Fact.launchInputs -isnot [bool] -or !$Fact.launchInputs)) {
         switch -CaseSensitive ($Fact.launchInputReason) {
             { $_ -cin @('launch_inputs_mismatch','launch_marker_mismatch','launch_selector_mismatch') } {
                 if ($Fact.launchInputs -is [bool]) { return Get-OrdinaryDecision REFUSED $_ package }
@@ -199,7 +203,8 @@ function Get-OrdinaryContextDecision($Fact, $Initial, [string]$Stage) {
         }
         return Get-OrdinaryDecision UNKNOWN launch_inputs_unknown package
     }
-    if ($Stage -ceq 'pre-launch eligibility' -and $Fact['appDataContinuityUnproved'] -eq $true) {
+    if ($RequireAppDataContinuity -and
+        ($Fact['appDataContinuityUnproved'] -isnot [bool] -or $Fact.appDataContinuityUnproved)) {
         return Get-OrdinaryDecision UNKNOWN app_data_continuity_unknown runner
     }
     if ($null -eq $Initial -and ($null -eq $Fact.userKey -or $null -eq $Fact.sessionKey -or
@@ -625,7 +630,7 @@ function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [sc
                         if ($State.launcherCount -eq 0) {
                             $State.installedProcess = 'unobserved'
                             if ($fact.eligibility -is [System.Collections.IDictionary]) {
-                                $decision = Get-OrdinaryContextDecision $fact.eligibility $context.initial 'pre-launch eligibility'
+                                $decision = Get-OrdinaryContextDecision $fact.eligibility $context.initial 'pre-launch eligibility' -RequireAppDataContinuity
                                 if ($decision) { $blockedGate = 'pre-launch eligibility' }
                             }
                         }
@@ -1290,10 +1295,15 @@ public static class OrdinaryWindowsProbe
 
     public static bool BindsChild(int launcher, int pid, SafeProcessHandle process, long started)
     {
-        if (!Alive(process) || Started(process) != started) return false;
+        if (!MatchesChildLifetime(process, started)) return false;
         var candidates = ChildCandidates(launcher);
         return candidates.Length == 1 && candidates[0].Id == pid && candidates[0].Parent == launcher &&
-            Alive(process) && Started(process) == started;
+            MatchesChildLifetime(process, started);
+    }
+
+    public static bool MatchesChildLifetime(SafeProcessHandle process, long started)
+    {
+        return Alive(process) && Started(process) == started;
     }
 
     public sealed class WindowBinding
@@ -1369,24 +1379,35 @@ public static class OrdinaryWindowsProbe
 
     public static bool MatchesWindow(WindowBinding sample, IntPtr window, uint thread)
     {
-        return sample.SearchComplete && sample.Candidates == 1 && sample.Handle == window && sample.Thread == thread &&
+        return sample.SearchComplete && sample.Candidates == 1 && MatchesExpectedWindow(sample, window, thread);
+    }
+
+    public static bool MatchesExpectedWindow(WindowBinding sample, IntPtr window, uint thread)
+    {
+        return sample.Handle == window && sample.Thread == thread &&
             sample.Owned == true && sample.Visible == true && sample.NonMinimized == true && sample.Uncloaked == true &&
             sample.TopLevel == true && sample.OnMonitor == true && sample.Unowned == true && sample.ExpectedMain == true;
     }
 
     public static bool? DispatchClose(long deadline, Func<bool> binding, Func<bool> post)
     {
-        if (!binding() || Stopwatch.GetTimestamp() >= deadline) return null;
+        if (Stopwatch.GetTimestamp() >= deadline || !binding() || Stopwatch.GetTimestamp() >= deadline) return null;
         return post();
     }
 
     public static bool? RequestClose(IntPtr window, uint thread, int pid, SafeProcessHandle process,
         long started, int launcher, ForegroundWatch watch, long deadline)
     {
-        return DispatchClose(deadline,
-            () => MatchesWindow(ReadWindow(pid), window, thread) && watch.SameLifetime(window) &&
-                ReadOwner(window, thread, pid) == true && BindsChild(launcher, pid, process, started),
-            () => PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero));
+        return DispatchClose(deadline, () => {
+            if (!MatchesWindow(ReadWindow(pid), window, thread) || !watch.SameLifetime(window) ||
+                ReadOwner(window, thread, pid) != true || Stopwatch.GetTimestamp() >= deadline ||
+                !BindsChild(launcher, pid, process, started) || Stopwatch.GetTimestamp() >= deadline) return false;
+
+            // The census may block. Recheck the exact target and held child before posting.
+            // These are sequential point-in-time samples.
+            return watch.SameLifetime(window) && ReadOwner(window, thread, pid) == true &&
+                MatchesChildLifetime(process, started);
+        }, () => PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero));
     }
 
     public static async Task CopyReceiverOutput(Stream source, Stream destination, long deadline)
@@ -1741,25 +1762,48 @@ function Read-OrdinaryInstallParents($Live, $Context, $Fact, [long]$Deadline) {
     }
 }
 
-function Read-OrdinaryActionEligibility([string]$Stage, [long]$Cutoff, $Checks) {
+function Read-OrdinaryActionContext([string]$Stage, [long]$Cutoff, [scriptblock]$Read) {
     if ((Get-OrdinaryRemaining $cutoff) -le 0) { return @{contextTimedOut = $true} }
-    $fact = & $Checks.context $Stage $cutoff
-    if ((Get-OrdinaryRemaining $cutoff) -le 0) { return @{contextTimedOut = $true} }
-    try { & $Checks.roots $fact $cutoff }
+    $contextReadback = $null
+    try { $contextReadback = & $Read $Stage $cutoff }
     catch { if (Test-OrdinaryCancellation $_.Exception) { throw } }
     if ((Get-OrdinaryRemaining $cutoff) -le 0) { return @{contextTimedOut = $true} }
+    if ($contextReadback -isnot [System.Collections.IDictionary]) { return @{contextUnavailable = $true} }
+    $contextReadback
+}
 
-    # Filesystem reads can block. Read the execution context again under the same cutoff.
-    $current = & $Checks.context $Stage $cutoff
-    if ((Get-OrdinaryRemaining $cutoff) -le 0) { return @{contextTimedOut = $true} }
+function Read-OrdinaryActionEligibility([string]$Stage, [long]$Cutoff, $Initial, $Checks) {
+    $first = Read-OrdinaryActionContext $Stage $cutoff $Checks.context
+    if ($first.Contains('contextTimedOut')) { return $first }
+    $firstFailed = [bool](Get-OrdinaryContextDecision $first $Initial $Stage -ContextOnly)
+    if ($firstFailed) { & $Checks.checkpoint $first }
+
+    $inputs = @{} + $first
+    if (!$first.Contains('contextUnavailable') -and (Get-OrdinaryRemaining $cutoff) -gt 0) {
+        try { & $Checks.roots $inputs $cutoff }
+        catch { if (Test-OrdinaryCancellation $_.Exception) { throw } }
+    }
+    if ((Get-OrdinaryRemaining $cutoff) -le 0) {
+        if ($firstFailed) { return $first }
+        return @{contextTimedOut = $true}
+    }
+    if (!$firstFailed -and (Get-OrdinaryContextDecision $inputs $Initial $Stage -ContextOnly)) {
+        $first = $inputs
+        $firstFailed = $true
+        & $Checks.checkpoint $first
+    }
+
+    # Filesystem reads can block. Read back the context under the same cutoff and
+    # retain the first failed context as the evidence for stopping.
+    $current = Read-OrdinaryActionContext $Stage $cutoff $Checks.context
+    if ($firstFailed) { $current = @{} + $first }
+    elseif ($current.Contains('contextTimedOut') -or $current.Contains('contextUnavailable')) { return $current }
+    elseif ($current['threadDesktop'] -eq $true -and $first['threadId'] -ne $current['threadId']) {
+        $current.threadDesktop = if ($null -ne $first['threadId'] -and $null -ne $current['threadId']) { $false }
+    }
     foreach ($key in @('programsParent','programsAbsent','installationAbsent','appDataAbsent','stagedMarkerAbsent',
         'setupRootContinuityUnproved','appDataContinuityUnproved','launchInputs','launchInputReason')) {
-        if ($fact.Contains($key)) { $current[$key] = $fact[$key] }
-    }
-    if ($current.localAppData -eq $true -and $fact.localAppData -ne $true) { $current.localAppData = $fact.localAppData }
-    if ($current.threadDesktop -eq $true) {
-        if ($fact.threadDesktop -ne $true) { $current.threadDesktop = $fact.threadDesktop }
-        elseif ($fact['threadId'] -ne $current['threadId']) { $current.threadDesktop = $false }
+        if ($inputs.Contains($key)) { $current[$key] = $inputs[$key] }
     }
     $current
 }
@@ -2130,8 +2174,13 @@ function Invoke-OrdinarySetupCall([string]$Program, [string]$Verb, $Report, $Liv
         if ($Verb -ceq 'status') { $intent.setupInputReason = 'installed_status_unknown' }
         if (!(Save-OrdinaryStageFact $journal $intent)) { throw [TimeoutException]::new() }
         if ($Verb -ceq 'install') {
-            $eligibility = Read-OrdinaryActionEligibility 'pre-Setup eligibility' $actionCutoff @{
+            $eligibility = Read-OrdinaryActionEligibility 'pre-Setup eligibility' $actionCutoff $Context.initial @{
                 context = { param($stage, $limit) Read-OrdinaryContext $stage $limit -ContextOnly }
+                checkpoint = {
+                    param($failedContext)
+                    $setupFacts.eligibility = $failedContext
+                    $null = Save-OrdinaryStageFact $journal $setupFacts
+                }
                 roots = {
                     param($fact, $limit)
                     Read-OrdinaryInstallParents $Live $Context $fact $limit
@@ -2139,13 +2188,13 @@ function Invoke-OrdinarySetupCall([string]$Program, [string]$Verb, $Report, $Liv
                         Assert-OrdinaryTime $limit
                         $fact.stagedMarkerAbsent = Read-OrdinaryStagedMarkerAbsent $Program $Live
                         if ($fact.stagedMarkerAbsent -is [bool] -and $fact.stagedMarkerAbsent) {
+                            Assert-OrdinaryTime $limit
                             $continuity = Read-OrdinaryStockAbsenceContinuity install
                             $fact.setupRootContinuityUnproved = $continuity -isnot [bool] -or !$continuity
                         }
                     }
                 }
             }
-            if ((Get-OrdinaryRemaining $actionCutoff) -le 0) { $eligibility = @{contextTimedOut = $true} }
             foreach ($key in $script:ordinaryComparisons) {
                 if ($eligibility.Contains($key)) { $setupFacts[$key] = $eligibility[$key] }
             }
@@ -2500,25 +2549,33 @@ function Invoke-OrdinaryLaunchCall($Live, $Context, [long]$Deadline, $Operations
         if (!$info) { return $fact }
         $cutoff = [Math]::Min($Deadline, (New-OrdinaryDeadline 10))
         if (!(Save-OrdinaryStageFact $journal @{launcherCount = $null})) { return $fact }
-        $eligibility = Read-OrdinaryActionEligibility 'pre-launch eligibility' $cutoff @{
+        $eligibility = Read-OrdinaryActionEligibility 'pre-launch eligibility' $cutoff $Context.initial @{
             context = $Operations.context
+            checkpoint = {
+                param($failedContext)
+                $fact.eligibility = $failedContext
+                $null = Save-OrdinaryStageFact $journal $fact
+            }
             roots = {
                 param($rootFact, $limit)
                 & $Operations.roots $rootFact $limit
                 if (!(Get-OrdinaryContextDecision $rootFact $Context.initial 'pre-launch eligibility')) {
+                    Assert-OrdinaryTime $limit
                     $continuity = Read-OrdinaryStockAbsenceContinuity launch
                     $rootFact.appDataContinuityUnproved = $continuity -isnot [bool] -or !$continuity
                 }
             }
         }
-        if ((Get-OrdinaryRemaining $cutoff) -le 0) { $eligibility = @{contextTimedOut = $true} }
-        if (!$eligibility.Contains('appDataContinuityUnproved')) { $eligibility.appDataContinuityUnproved = $true }
-        if (Get-OrdinaryContextDecision $eligibility $Context.initial 'pre-launch eligibility') {
+        if (Get-OrdinaryContextDecision $eligibility $Context.initial 'pre-launch eligibility' -RequireAppDataContinuity) {
             $fact.eligibility = $eligibility
             $null = Save-OrdinaryStageFact $journal $fact
             return $fact
         }
-        Assert-OrdinaryTime $cutoff
+        if ((Get-OrdinaryRemaining $cutoff) -le 0) {
+            $fact.eligibility = @{contextTimedOut = $true}
+            $null = Save-OrdinaryStageFact $journal $fact
+            return $fact
+        }
         $fact.launcherCount = $null
         $Live.launcherUnsettled = $true
         $Live.launcher = & $Operations.start $info
@@ -2638,17 +2695,38 @@ function Test-OrdinaryWindowTarget($Live, $Window) {
         [OrdinaryWindowsProbe]::ReadOwner($Window.Handle, $Window.Thread, $Live.childId) -eq $true
 }
 
-function Read-OrdinaryWindowForeground($Live, $Context, $Window) {
+function Read-OrdinaryWindowForeground($Live, $Context, $Window, [long]$Deadline) {
+    if ((Get-OrdinaryRemaining $Deadline) -le 0) { return }
     $console = [OrdinaryWindowsProbe]::ReadConsole($PID, $context.initial.sessionKey)
     if ($console.Connected -ne $true -or $console.SameSession -ne $true -or $console.Station -ne $true -or
         $console.DefaultDesktop -ne $true -or $console.Thread -ne $true -or $console.ThreadId -ne $live.launchThread -or
+        (Get-OrdinaryRemaining $Deadline) -le 0 -or
         !(Get-OrdinaryBoundProcess $live) -or !$live.foregroundWatch.SameLifetime($window.Handle)) { return }
     $readback = [OrdinaryWindowsProbe]::ReadWindow($live.childId)
     if (![OrdinaryWindowsProbe]::MatchesWindow($readback, $window.Handle, $window.Thread)) { return }
     $coverage = $Live.foregroundWatch.CoversBackground($readback.Handle, $Live.childId)
-    if ((!$coverage -and !$Live.foregroundWatch.SameLifetime($Window.Handle)) -or !(Get-OrdinaryBoundProcess $Live)) { return }
-    $fact = Get-OrdinaryWindowFact $readback
-    $fact.coverageComplete = $coverage
+    if ((!$coverage -and !$Live.foregroundWatch.SameLifetime($Window.Handle)) -or
+        (Get-OrdinaryRemaining $Deadline) -le 0 -or !(Get-OrdinaryBoundProcess $Live) -or
+        (Get-OrdinaryRemaining $Deadline) -le 0) { return }
+
+    # The child census and window census are separate samples. Refresh the window
+    # and history after the child census, then check the exact target after history.
+    $current = [OrdinaryWindowsProbe]::ReadWindow($Live.childId)
+    if (![OrdinaryWindowsProbe]::MatchesWindow($current, $Window.Handle, $Window.Thread) -or
+        (Get-OrdinaryRemaining $Deadline) -le 0) { return }
+    $finalCoverage = $Live.foregroundWatch.CoversBackground($Window.Handle, $Live.childId)
+    if ((Get-OrdinaryRemaining $Deadline) -le 0) { return }
+    $final = [OrdinaryWindowsProbe]::ReadExpectedWindow($Window.Handle, $Live.childId)
+    if (![OrdinaryWindowsProbe]::MatchesExpectedWindow($final, $Window.Handle, $Window.Thread) -or
+        !$Live.foregroundWatch.SameLifetime($Window.Handle) -or
+        [OrdinaryWindowsProbe]::ReadOwner($Window.Handle, $Window.Thread, $Live.childId) -ne $true -or
+        ![OrdinaryWindowsProbe]::MatchesChildLifetime($Live.child, $Live.childStart) -or
+        (Get-OrdinaryRemaining $Deadline) -le 0) { return }
+
+    # History reaches its last read. The exact window supplies the later point sample.
+    $fact = Get-OrdinaryWindowFact $final
+    $fact.coverageComplete = $coverage -and $finalCoverage -and $Window.Foreground -eq $false -and
+        $readback.Foreground -eq $false -and $current.Foreground -eq $false -and $final.Foreground -eq $false
     $fact
 }
 
@@ -2661,7 +2739,6 @@ function Get-OrdinaryWindowFact($Window) {
 }
 
 function Read-OrdinaryForeground($Live, $Context, [long]$Deadline) {
-    $fact = @{}
     $stable = $null
     $stableSamples = 0
     try {
@@ -2678,16 +2755,14 @@ function Read-OrdinaryForeground($Live, $Context, [long]$Deadline) {
                 Start-Sleep -Milliseconds 40
                 continue
             }
-            $fact = Get-OrdinaryWindowFact $window
             if ($window.Owned -ne $true -or
                 !$live.foregroundWatch.SameLifetime($window.Handle) -or
                 ($stable -and ($window.Handle -ne $stable.Handle -or $window.Thread -ne $stable.Thread))) {
                 $live.window = $null
-                $fact.owned = $null
-                return $fact
+                return @{}
             }
             if (!(Test-OrdinaryMainWindow $window)) {
-                if ($stable) { $live.window = $null; return $fact }
+                if ($stable) { $live.window = $null; return @{} }
                 Start-Sleep -Milliseconds 40
                 continue
             }
@@ -2698,18 +2773,17 @@ function Read-OrdinaryForeground($Live, $Context, [long]$Deadline) {
                 $live.window = $null
                 return @{}
             }
-            if ($window.Foreground -eq $true) {
-                $final = Read-OrdinaryWindowForeground $live $context $window
+            if ($window.Foreground -ne $false -or !$live.foregroundWatch.CoversBackground($window.Handle, $live.childId)) {
+                $final = Read-OrdinaryWindowForeground $live $context $window $Deadline
                 if (!$final -or (Get-OrdinaryRemaining $Deadline) -le 0) { return @{} }
                 if ($final.foreground -ne $true) { $final.foreground = $null }
+                $final.coverageComplete = $false
                 return $final
             }
-            $fact.coverageComplete = $live.foregroundWatch.CoversBackground($window.Handle, $live.childId)
-            if ($null -eq $window.Foreground -or !$fact.coverageComplete) { return $fact }
             Start-Sleep -Milliseconds 40
         }
         if ($stableSamples -ge 2 -and (Get-OrdinaryRemaining $Deadline) -gt 50) {
-            $final = Read-OrdinaryWindowForeground $live $context $stable
+            $final = Read-OrdinaryWindowForeground $live $context $stable $Deadline
             if ($final -and (Get-OrdinaryRemaining $Deadline) -gt 0) { return $final }
         }
     } catch { }
