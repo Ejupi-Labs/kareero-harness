@@ -418,6 +418,9 @@ function Publish-OrdinaryRecord($State, [scriptblock]$Publish, [string]$Kind, [s
     }
     if ($background) { $record.stopForeground = $false }
     if ($outstandingStage) { $record.outstandingStage = $outstandingStage }
+    if ($State.stockObservation -and $State.closeObservationStarted -and $nextReason -ceq 'close_unconfirmed') {
+        $record.nextPrerequisite = 'action-bound normal close'
+    }
     if ($State.teardownReason) { $record.teardownReason = $State.teardownReason }
     if ($State.resourceReason) { $record.resourceReason = $State.resourceReason }
     if ($State.cleanupReason) { $record.cleanupReason = $State.cleanupReason }
@@ -661,11 +664,11 @@ function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [sc
                 foreground {
                     $qualified = Test-OrdinaryMainWindow $fact
                     if ($qualified -and $fact.foregroundPoint -is [bool] -and
-                        $fact.foregroundPointRemainingMs -is [int] -and
+                        ($fact.foregroundPointRemainingMs -is [int] -or $fact.foregroundPointRemainingMs -is [long]) -and
                         $fact.foregroundPointRemainingMs -ge 0 -and $fact.foregroundPointRemainingMs -le 25000) {
                         $State.foregroundPoint = [ordered]@{
                             foreground = $fact.foregroundPoint
-                            millisecondsBeforeLaunchDeadline = $fact.foregroundPointRemainingMs
+                            millisecondsBeforeLaunchDeadline = [int]$fact.foregroundPointRemainingMs
                         }
                     }
                     if ($StockObservation) {
@@ -687,11 +690,16 @@ function Invoke-OrdinaryLaunchAttempt($Identity, $Pins, [scriptblock]$Probe, [sc
                         $State.finalComparisons[$key] = if ($fact[$key] -is [bool]) { $fact[$key] }
                     }
                     $close = $State.finalComparisons
-                    if ($StockObservation) { $close.requested = $false }
+                    if ($StockObservation) {
+                        $close.requested = $false
+                        $close.processExited = if ($fact.processExited -is [bool] -and $fact.processExited) { $true }
+                    }
                     $settled = !$fact.stageObservationIncomplete -and $close.requested -eq $true -and
                         $close.normalExit -eq $true -and $close.released -eq $true
                     if ($close.resourcesReleased -ne $true) { $State.resourceReason = 'launch_resources_unconfirmed' }
-                    if ($close.normalExit -is [bool]) { $State.installedProcess = 'exited' }
+                    if ($close.processExited -eq $true -or $close.normalExit -is [bool]) {
+                        $State.installedProcess = 'exited'
+                    }
                     if (!$settled) {
                         $State.teardownReason = 'close_unconfirmed'
                         $decision = Get-OrdinaryDecision UNKNOWN close_unconfirmed 'stock launch'
@@ -2682,7 +2690,7 @@ function Read-OrdinaryChildRights($Live, $Context) {
 }
 
 function Test-OrdinaryMainWindow($Window) {
-    foreach ($key in @('Owned','Visible','NonMinimized','Uncloaked','TopLevel','OnMonitor','Unowned','ExpectedMain')) {
+    foreach ($key in @('owned','visible','nonMinimized','uncloaked','topLevel','onMonitor','unowned','expectedMain')) {
         $value = $Window.$key
         if ($value -isnot [bool] -or !$value) { return $false }
     }
@@ -2792,34 +2800,46 @@ function Read-OrdinaryForeground($Live, $Context, [long]$Deadline, $Journal) {
     @{}
 }
 
+function Read-OrdinaryCloseFact([long]$Deadline, [scriptblock]$Observe) {
+    if ((Get-OrdinaryRemaining $Deadline) -le 0) { return }
+    try {
+        $measured = & $Observe
+        if ((Get-OrdinaryRemaining $Deadline) -gt 0 -and $measured -is [bool]) { $measured }
+    } catch {
+        if (Test-OrdinaryCancellation $_.Exception) { throw [OperationCanceledException]::new() }
+    }
+}
+
 function Read-OrdinaryWithheldClose($Live, [long]$Deadline, $Journal) {
-    $fact = @{requested = $false; normalExit = $null; released = $null; resourcesReleased = $null}
+    $fact = @{requested = $false; processExited = $null; normalExit = $null; released = $null; resourcesReleased = $null}
     if ($Journal) { $null = Save-OrdinaryStageFact $Journal $fact }
+    $window = $Live['window']
     # Stock APIs cannot bind the same child and window at the action. Observe only.
     while ($Live.child -and (Get-OrdinaryRemaining $Deadline) -gt 20) {
-        try {
-            if ($null -eq $fact.normalExit -and ![OrdinaryWindowsProbe]::Alive($Live.child)) {
-                $exitedNormally = [OrdinaryWindowsProbe]::ExitCode($Live.child) -eq 0
-                if ((Get-OrdinaryRemaining $Deadline) -le 0) { break }
-                $fact.normalExit = $exitedNormally
-                if ($Journal) { $null = Save-OrdinaryStageFact $Journal $fact }
+        if (!$fact.processExited) {
+            $fact.processExited = Read-OrdinaryCloseFact $Deadline {
+                if (![OrdinaryWindowsProbe]::Alive($Live.child)) { $true }
             }
-            $window = $Live.window
-            if ($window -and $null -eq $fact.released -and
-                [OrdinaryWindowsProbe]::Released($window.Handle, $window.Thread, $Live.childId)) {
-                if ((Get-OrdinaryRemaining $Deadline) -le 0) { break }
-                $fact.released = $true
-                if ($Journal) { $null = Save-OrdinaryStageFact $Journal $fact }
-            }
-            if ($null -ne $fact.normalExit -and (!$window -or $fact.released)) { break }
-        } catch {
-            if (Test-OrdinaryCancellation $_.Exception) { throw [OperationCanceledException]::new() }
+            if ($Journal -and $fact.processExited) { $null = Save-OrdinaryStageFact $Journal $fact }
         }
+        if ($window -and !$fact.released) {
+            $fact.released = Read-OrdinaryCloseFact $Deadline {
+                if ([OrdinaryWindowsProbe]::Released($window.Handle, $window.Thread, $Live.childId)) { $true }
+            }
+            if ($Journal -and $fact.released) { $null = Save-OrdinaryStageFact $Journal $fact }
+        }
+        if ($fact.processExited -and $null -eq $fact.normalExit) {
+            $fact.normalExit = Read-OrdinaryCloseFact $Deadline {
+                [OrdinaryWindowsProbe]::ExitCode($Live.child) -eq 0
+            }
+            if ($Journal -and $null -ne $fact.normalExit) { $null = Save-OrdinaryStageFact $Journal $fact }
+        }
+        if ($null -ne $fact.normalExit -and (!$window -or $fact.released)) { break }
         $left = Get-OrdinaryRemaining $Deadline
         if ($left -le 20) { break }
         Start-Sleep -Milliseconds ([Math]::Min(75, $left - 15))
     }
-    # A released window and an exited child cannot establish the full launch-process lifetime.
+    # Even known child exit and window release leave full resource lifetime unresolved.
     $fact
 }
 
