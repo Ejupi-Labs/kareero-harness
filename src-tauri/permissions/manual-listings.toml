@@ -1,4 +1,4 @@
 [[permission]]
 identifier = "allow-manual-listings"
 description = "Save locally reviewed listing text and link the exact observation to a chosen saved goal."
-commands.allow = ["save_manual_listing", "get_manual_listing", "list_unassigned_manual_listings", "list_goal_manual_listings", "link_manual_listing"]
+commands.allow = ["save_manual_listing", "get_manual_listing", "get_goal_manual_listing", "list_unassigned_manual_listings", "list_goal_manual_listings", "link_manual_listing"]

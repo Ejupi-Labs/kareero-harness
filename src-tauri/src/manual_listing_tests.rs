@@ -34,6 +34,15 @@ fn link(store: &ListingStore, listing: &ManualListing, goal_id: &str) -> Result<
     })
 }
 
+fn goal_listings(store: &ListingStore, goal_id: &str) -> Result<Vec<ManualListing>> {
+    let mut rows = Vec::new();
+    store.visit_goal_listings(goal_id, |listing| {
+        rows.push(listing);
+        Ok(())
+    })?;
+    Ok(rows)
+}
+
 #[test]
 fn literal_urls_and_reviewed_unicode_text_are_validated_without_rewriting() {
     let dir = tempfile::tempdir().unwrap();
@@ -159,6 +168,12 @@ fn reads_and_failed_links_leave_missing_or_unknown_storage_untouched() {
     );
     let path = store.0.join(FILE);
     assert!(!path.exists());
+    assert!(goal_listings(&store, &explicit).unwrap().is_empty());
+    assert_eq!(
+        store.get_for_goal(&explicit, &out.listing_id).unwrap(),
+        None
+    );
+    assert!(!path.exists());
     let orphan = store.0.join(format!("{FILE}-journal"));
     fs::write(&orphan, b"existing").unwrap();
     assert_eq!(store.get(&out.listing_id), Err(ImportError::Unavailable));
@@ -167,10 +182,60 @@ fn reads_and_failed_links_leave_missing_or_unknown_storage_untouched() {
     assert_eq!(fs::read(orphan).unwrap(), b"existing");
     fs::write(&path, b"existing database of unknown format").unwrap();
     assert_eq!(store.get(&out.listing_id), Err(ImportError::Unavailable));
+    assert_eq!(
+        goal_listings(&store, &explicit),
+        Err(ImportError::Unavailable)
+    );
+    assert_eq!(
+        store.get_for_goal(&explicit, &out.listing_id),
+        Err(ImportError::Unavailable)
+    );
     assert_eq!(store.save(review()), Err(ImportError::Unavailable));
     assert_eq!(
         fs::read(path).unwrap(),
         b"existing database of unknown format"
+    );
+}
+
+#[test]
+fn scoped_read_reopens_the_exact_linked_listing_and_hides_other_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = goal(dir.path());
+    let second = goal(dir.path());
+    let store = ListingStore::new(dir.path());
+    let original = store
+        .save(ReviewedListing {
+            excerpt: None,
+            ..review()
+        })
+        .unwrap();
+    let linked = link(&store, &original, &first).unwrap();
+    let unassigned = store.save(review()).unwrap();
+
+    let reopened = ListingStore::new(dir.path());
+    assert_eq!(
+        goal_listings(&reopened, &first).unwrap().as_slice(),
+        std::slice::from_ref(&linked)
+    );
+    assert!(goal_listings(&reopened, &second).unwrap().is_empty());
+    assert_eq!(
+        reopened.get_for_goal(&first, &original.listing_id).unwrap(),
+        Some(linked)
+    );
+    for (goal, listing_id) in [
+        (&second, &original.listing_id),
+        (&first, &unassigned.listing_id),
+        (&first, &uuid()),
+    ] {
+        assert_eq!(reopened.get_for_goal(goal, listing_id).unwrap(), None);
+    }
+    assert_eq!(
+        reopened.get(&unassigned.listing_id).unwrap(),
+        Some(unassigned)
+    );
+    assert_eq!(
+        reopened.get_for_goal(&first, "invalid"),
+        Err(ImportError::InvalidInput)
     );
 }
 

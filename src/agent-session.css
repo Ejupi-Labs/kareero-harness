@@ -14,6 +14,10 @@
 .agent-check input { flex: none; width: auto; accent-color: var(--action); }
 .agent-history, .agent-record { margin-top: 1rem; }
 .agent-record { padding: .9rem 0 0; border-top: 1px solid var(--border); }
+.agent-record h3, .agent-record h4 { overflow-wrap: anywhere; }
+.agent-record .manual-listing-evidence { margin-block: .6rem 0; }
+.agent-session [data-agent-focus='manual-listing-detail']:focus-visible,
+.agent-session [data-agent-focus='saved-results']:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .agent-plan { padding-left: 1.45rem; }
 .agent-plan li + li { margin-top: .75rem; }
 .agent-plan p, .agent-state { color: var(--muted); }
@@ -27,6 +31,11 @@
 @media (max-width: 600px) {
   .agent-facts { grid-template-columns: minmax(0, 1fr); gap: .1rem; }
   .agent-facts dt:not(:first-child) { margin-top: .45rem; }
+  .agent-record .manual-listing-evidence .vacancy-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: .125rem;
+  }
+  .agent-record .manual-listing-evidence .vacancy-facts dd { margin-block-end: .5rem; }
   .agent-session select { width: 100%; }
 }
 @media (prefers-color-scheme: dark) {
