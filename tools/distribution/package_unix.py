@@ -65,7 +65,7 @@ def check_linux_desktop_dbus(desktop):
     lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     malformed = "Incomplete GNU readelf report for the Linux desktop."
     dynamic = re.fullmatch(r"Dynamic section at offset 0x[0-9a-f]+ contains (\d+) entries:", lines[0] if lines else "")
-    if not dynamic:
+    if not dynamic or not result.stdout.endswith("\n"):
         raise ValueError(malformed)
     boundary = int(dynamic[1]) + 2
     if len(lines) <= boundary + 2 or lines[1].split() != ["Tag", "Type", "Name/Value"]:
@@ -75,6 +75,10 @@ def check_linux_desktop_dbus(desktop):
         raise ValueError(malformed)
     dependencies = []
     for entry in entries:
+        # GNU readelf prints these AArch64 flags with no trailing value.
+        if re.fullmatch(r"0x0*7000000(?:1\s+\(AARCH64_BTI_PLT\)|3\s+\(AARCH64_PAC_PLT\)|"
+                        r"5\s+\(AARCH64_VARIANT_PCS\))", entry):
+            continue
         field = re.fullmatch(r"0x[0-9a-f]+\s+\(([^)]+)\)\s+(.+)", entry)
         if not field:
             raise ValueError(malformed)
@@ -95,7 +99,8 @@ def check_linux_desktop_dbus(desktop):
     for index, line in enumerate(symbols):
         fields = line.split()
         if (len(fields) < (8 if index else 7) or fields[0] != f"{index}:" or
-                not re.fullmatch(r"[0-9a-f]+", fields[1]) or (not index and fields[6] != "UND")):
+                not re.fullmatch(r"[0-9a-f]+", fields[1]) or not re.fullmatch(r"[0-9]+|0x[0-9a-f]+", fields[2]) or
+                (not index and fields[6] != "UND")):
             raise ValueError(malformed)
         # An unresolved import is expected. A definition in the executable can
         # shadow the implementation used by GTK's accessibility bridge.

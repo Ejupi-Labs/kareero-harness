@@ -44,6 +44,24 @@ class LinuxDesktopRuntimeTests(unittest.TestCase):
     def test_imported_symbols_are_allowed(self):
         self.inspect(SHARED)
 
+    def test_arm64_dynamic_markers_can_have_no_printed_value(self):
+        for tag, name in (("1", "BTI_PLT"), ("3", "PAC_PLT"), ("5", "VARIANT_PCS")):
+            marker = f" 0x000000007000000{tag} (AARCH64_{name})    "
+            report = SHARED.replace("contains 2 entries", "contains 3 entries").replace(
+                " 0x0000000000000000 (NULL)", marker + "\n 0x0000000000000000 (NULL)")
+            with self.subTest(name=name):
+                self.inspect(report)
+
+    def test_large_symbol_sizes_can_be_hexadecimal(self):
+        self.inspect(SHARED.replace("32 FUNC", "0x123456 FUNC"))
+
+    def test_a_partial_last_name_or_damaged_symbol_size_is_incomplete(self):
+        for report in (SHARED.replace("main\n", "dbu"),
+                       SHARED.replace("32 FUNC", "invalid FUNC"),
+                       SHARED.replace("Shared library: [libdbus-1.so.3]", "")):
+            with self.subTest(report=report[-40:]), self.assertRaisesRegex(ValueError, "readelf"):
+                self.inspect(report)
+
     def test_a_shared_dependency_does_not_excuse_a_private_implementation(self):
         for name in ("dbus_connection_dispatch", "_dbus_object_tree_dispatch_and_unlock",
                      "dbus_threads_init_default@@LIBDBUS_1_3"):
