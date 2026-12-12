@@ -46,6 +46,63 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def check_linux_desktop_dbus(desktop):
+    """Inspect the desktop snapshot used for the archive, without running it."""
+    with tempfile.TemporaryDirectory() as directory:
+        binary = Path(directory) / "kareero"
+        binary.write_bytes(desktop)
+        try:
+            result = subprocess.run(
+                ["readelf", "--wide", "--dynamic", "--dyn-syms", str(binary)],
+                env={**os.environ, "LC_ALL": "C"}, capture_output=True, text=True, encoding="utf-8",
+            )
+        except (OSError, UnicodeError) as error:
+            raise ValueError("Cannot inspect the Linux desktop with GNU readelf. Install binutils.") from error
+    if result.returncode or result.stderr:
+        raise ValueError("GNU readelf could not inspect the Linux desktop cleanly.")
+
+    # Check both table lengths so a partial report cannot hide a second runtime.
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    malformed = "Incomplete GNU readelf report for the Linux desktop."
+    dynamic = re.fullmatch(r"Dynamic section at offset 0x[0-9a-f]+ contains (\d+) entries:", lines[0] if lines else "")
+    if not dynamic:
+        raise ValueError(malformed)
+    boundary = int(dynamic[1]) + 2
+    if len(lines) <= boundary + 2 or lines[1].split() != ["Tag", "Type", "Name/Value"]:
+        raise ValueError(malformed)
+    entries = lines[2:boundary]
+    if not entries or not re.fullmatch(r"0x0+\s+\(NULL\)\s+0x0", entries[-1]):
+        raise ValueError(malformed)
+    dependencies = []
+    for entry in entries:
+        field = re.fullmatch(r"0x[0-9a-f]+\s+\(([^)]+)\)\s+(.+)", entry)
+        if not field:
+            raise ValueError(malformed)
+        if field[1] == "NEEDED":
+            library = re.fullmatch(r"Shared library: \[([^\]]+)\]", field[2])
+            if not library:
+                raise ValueError(malformed)
+            if library[1].startswith("libdbus-1.so"):
+                dependencies.append(library[1])
+    if dependencies != ["libdbus-1.so.3"]:
+        raise ValueError("Linux desktop must link the system libdbus-1.so.3 exactly once.")
+
+    table = re.fullmatch(r"Symbol table '\.dynsym' contains (\d+) entries:", lines[boundary])
+    symbols = lines[boundary + 2:]
+    if (not table or len(symbols) < 2 or len(symbols) != int(table[1]) or
+            lines[boundary + 1].split() != "Num: Value Size Type Bind Vis Ndx Name".split()):
+        raise ValueError(malformed)
+    for index, line in enumerate(symbols):
+        fields = line.split()
+        if (len(fields) < (8 if index else 7) or fields[0] != f"{index}:" or
+                not re.fullmatch(r"[0-9a-f]+", fields[1]) or (not index and fields[6] != "UND")):
+            raise ValueError(malformed)
+        # An unresolved import is expected. A definition in the executable can
+        # shadow the implementation used by GTK's accessibility bridge.
+        if fields[6] != "UND" and fields[7].startswith(("dbus_", "_dbus_")):
+            raise ValueError("Linux desktop defines D-Bus symbols. Check for a vendored D-Bus dependency.")
+
+
 def linux_archive(product, programs, dest, rev, version):
     machine = platform.machine()
     arch = {"aarch64": 183, "x86_64": 62}[machine]
@@ -53,6 +110,7 @@ def linux_archive(product, programs, dest, rev, version):
     for name, data in contents.items():
         if data[:6] != b"\x7fELF\x02\x01" or int.from_bytes(data[18:20], "little") != arch:
             raise ValueError(f"{name} must be a native 64-bit ELF.")
+    check_linux_desktop_dbus(contents["kareero"])
     contents.update({
         "linux_install.py": (HERE / "linux_install.py").read_bytes(),
         "pair_listing_browser.py": (product / "tools/pair_listing_browser.py").read_bytes(),

@@ -88,7 +88,9 @@ class LinuxArchiveTests(unittest.TestCase):
             return package.linux_archive(ROOT, self.root, self.root, "a" * 40, "0.1.0")
 
     def test_archive_records_the_exact_executable_helper(self):
-        archive = self.archive()
+        with patch.object(package, "check_linux_desktop_dbus") as check:
+            archive = self.archive()
+        check.assert_called_once_with((self.root / "kareero").read_bytes())
         with tarfile.open(archive, "r:gz") as tar:
             base = archive.name[:-7]
             member = tar.getmember(f"{base}/kareero-connection-secret")
@@ -99,6 +101,12 @@ class LinuxArchiveTests(unittest.TestCase):
         self.assertEqual(manifest["format"], 2)
         self.assertEqual(manifest["files"]["kareero-connection-secret"],
                          {"sha256": hashlib.sha256(payload).hexdigest(), "bytes": len(payload)})
+
+    def test_incompatible_desktop_does_not_create_an_archive(self):
+        with patch.object(package, "check_linux_desktop_dbus", side_effect=ValueError("incompatible desktop")):
+            with self.assertRaisesRegex(ValueError, "incompatible desktop"):
+                self.archive()
+        self.assertEqual(list(self.root.glob("*.tar.gz")), [])
 
     def test_wrong_architecture_helper_is_rejected(self):
         (self.root / "kareero-connection-secret").write_bytes(b"\x7fELF\x02\x01" + b"\x00" * 12 + b"\xb7\x00")
