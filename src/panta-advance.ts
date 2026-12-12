@@ -262,7 +262,7 @@ export function mountPantaAdvance(host: HTMLElement, goalId: string, source: Sou
         await mutation('adopt_panta',request,'panta_adoption_status',{version:1,goalId,adoptionId:id},'adopted');
       }), true));
     } else if (step === 'adopted' && adoption) {
-      section.append(node('p', 'Added to saved vacancies. In the agent session, choose Review campaign documents to select this vacancy and its files. No application has been sent.'));
+      section.append(node('p', 'Added to saved vacancies. Choose Prepare application in the goal’s Campaign shortlist or Review campaign documents in the agent session. No application has been sent.'));
       section.append(node('p', `Shortlist authorization expires ${new Date(adoption.expiresAt * 1000).toISOString()}.`));
       if (Date.now() >= adoption.expiresAt * 1000 && assessmentId) section.append(button('Review shortlist authorization again', () => void run('Reopening assessment…', async () => {
         const check={version:1,goalId,assessmentId}; pending={checkAction:'panta_assessment',check,next:'assessment'}; remember(pending);

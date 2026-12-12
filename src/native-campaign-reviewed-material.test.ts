@@ -20,12 +20,14 @@ describe('native reviewed campaign material adapter', () => {
       if (name === 'list_profile_facts') return { facts: [fact] };
       if (name === 'list_career_documents') return { documents: [], nextBefore: null };
       if (name === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (name === 'read_campaign_cv_draft') return null;
       if (name === 'review_campaign_material') { const input = args!.input as MaterialRequest; return { operation, contentDigest: doc.contentDigest, state: 'reviewed', document: null, draft: { request: input, facts: [fact], paragraphs: [{ text: 'Synthetic opportunity', provenance: { kind: 'opportunity' } }, { text: fact.contribution, provenance: { kind: 'fact', id: fact.id, revision: fact.revision } }], eligibility: { goalId: context.selection.goalId, assessmentId: context.assessmentId, vacancySourceIdentity: identity, observationRevision: { identity, ...version }, selectedFacts: [] }, source: { goalId: context.selection.goalId, vacancyId: context.selection.vacancyId, listingTitle: 'Synthetic opportunity', officialSource: { ...identity, ...version } } } }; }
       if (name === 'save_campaign_material') return { operation, document: doc };
       throw new Error('unexpected command');
     });
     const view = createNativeCampaignReviewedMaterial({ context, onBack: vi.fn(), call, makeId: () => operation.operationId }); view.mount(root); await flush();
-    expect(call.mock.calls.map(([name]) => name)).toEqual(['list_profile_facts', 'list_career_documents', 'list_campaign_materials']);
+    expect(call.mock.calls.map(([name]) => name)).toEqual(['list_profile_facts', 'list_career_documents', 'list_campaign_materials', 'read_campaign_cv_draft']);
+    expect(call).toHaveBeenCalledWith('read_campaign_cv_draft', { input: { context, draftId: undefined } });
     const lang = root.querySelector<HTMLInputElement>('[data-material-focus="language"]')!; lang.value = 'en'; lang.dispatchEvent(new Event('input')); root.querySelector<HTMLInputElement>(`[data-material-focus="fact-${fact.id}"]`)!.click(); root.querySelector<HTMLButtonElement>('[data-material-focus="review"]')!.click(); await flush();
     expect(call).toHaveBeenCalledWith('review_campaign_material', { input: { ...context, operationId: operation.operationId, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null } });
     expect(call.mock.calls.some(([name]) => name === 'save_campaign_material')).toBe(false);

@@ -90,6 +90,20 @@ impl ApplicationEmail {
         None
     }
 
+    pub(super) fn same_instruction(&self, other: &Self) -> bool {
+        self == other
+            || (self.mailbox == other.mailbox
+                && self.excerpt == other.excerpt
+                && self.element == other.element
+                && self.kind == other.kind
+                && matches!(
+                    (&self.cv_layout, &other.cv_layout),
+                    (Some(CvLayout::Plain { line }), Some(CvLayout::ActivePlain { line: enriched }))
+                        | (Some(CvLayout::ActivePlain { line: enriched }), Some(CvLayout::Plain { line }))
+                        if line == enriched
+                ))
+    }
+
     pub(super) fn valid(&self) -> bool {
         self.element > 0
             && mailbox(&self.mailbox).as_deref() == Some(self.mailbox.as_str())

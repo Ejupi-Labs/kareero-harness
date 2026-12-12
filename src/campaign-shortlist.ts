@@ -1,6 +1,8 @@
-import { rowPacketNavigation, type RowPacketMount } from './campaign-packet-row';
+import { rowPacketNavigation, samePublication, sameSelection, type PacketPublication, type PantaPacketRow, type RowPacketMount } from './campaign-packet-row';
+import type { PacketSelection } from './campaign-document-packet';
 import { invoke } from '@tauri-apps/api/core';
 import type { Finding } from './local-assessments';
+import { isGoalId } from './local-goals';
 import './vacancy-search.css';
 
 type Citation =
@@ -32,12 +34,18 @@ export type CampaignShortlist = {
   goalId: string;
   eligible: ShortlistEntry[];
   otherDecisions: ShortlistEntry[];
+  retainedPanta?: { unavailable: boolean; rows: RetainedPantaRow[] };
 };
 
-export type ReadCampaignShortlist = (goalId: string) => Promise<CampaignShortlist>;
+type RetainedPantaRow = {
+  contextId: string; assessmentId: string; selection: PacketSelection; eligible: boolean;
+  observation: PacketPublication & { title: string; organization: string | null; location: string | null };
+};
 
-const readLocalShortlist: ReadCampaignShortlist = goalId =>
-  invoke<CampaignShortlist>('list_goal_campaign_shortlist', { goalId });
+export type ReadCampaignShortlist = (goalId: string, includeRetainedPanta?: boolean) => Promise<CampaignShortlist>;
+
+const readLocalShortlist: ReadCampaignShortlist = (goalId, includeRetainedPanta) =>
+  invoke<CampaignShortlist>('list_goal_campaign_shortlist', includeRetainedPanta ? { goalId, includeRetainedPanta } : { goalId });
 
 const dispositionLabel: Record<Disposition, string> = {
   eligible: 'Eligible',
@@ -58,13 +66,19 @@ export function mountCampaignShortlist(
   goalId: string,
   read: ReadCampaignShortlist = readLocalShortlist,
   openPacket?: RowPacketMount,
+  includeRetainedPanta = false,
 ) {
   const document = host.ownerDocument;
   const region = host.ownerDocument.createElement('section');
   region.className = 'campaign-shortlist vacancy-search vacancy-assessment';
   region.setAttribute('aria-label', 'Campaign shortlist');
   let live = true;
-  const navigation = rowPacketNavigation(host, region, openPacket);
+  const navigation = rowPacketNavigation(host, region, openPacket, (row, ownedFocus) => {
+    if (!('contextId' in row)) return false;
+    if (ownedFocus) heading.focus();
+    void load(ownedFocus ? row : undefined);
+    return true;
+  });
 
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string) {
     const node = document.createElement(tag);
@@ -76,7 +90,9 @@ export function mountCampaignShortlist(
   const status = element('p', '', 'supporting');
   status.setAttribute('role', 'status');
   const content = element('div');
-  region.append(element('h2', 'Campaign shortlist'), status, content);
+  const heading = element('h2', 'Campaign shortlist');
+  heading.tabIndex = -1;
+  region.append(heading, status, content);
   host.replaceChildren(region);
 
   function evidence(citation: Citation) {
@@ -145,19 +161,48 @@ export function mountCampaignShortlist(
     return row;
   }
 
-  async function load() {
-    status.textContent = 'Opening saved campaign assessments…';
+  function pantaPosting(entry: RetainedPantaRow) {
+    const row = element('li', undefined, 'vacancy-item');
+    const { observation, selection, contextId, assessmentId } = entry;
+    const { title, organization, location, identity } = observation;
+    const source = [organization, location, `Panta · ${identity.authority} / ${identity.tenant} / ${identity.postingId}`]
+      .filter(Boolean).join(' · ');
+    row.append(element('h4', title), element('p', source, 'supporting'));
+    if (entry.eligible && selection.goalId === goalId) {
+      const open = navigation.button({ sourceKind: 'panta_local', goalId, contextId, assessmentId, observation, selection },
+        'Prepare application', `Prepare application · ${title} · ${source}`);
+      if (open) row.append(open);
+    } else {
+      row.append(element('p', 'This saved vacancy cannot be confirmed for editing. Earlier reviews are available in Document review history.'));
+    }
+    return row;
+  }
+
+  async function load(returningTo?: PantaPacketRow) {
+    const focusWatch = new AbortController();
+    let focusMoved = false;
+    if (returningTo) {
+      const capture = { capture: true, signal: focusWatch.signal };
+      document.addEventListener('focusin', event => { if (event.target !== heading) focusMoved = true; }, capture);
+      document.defaultView?.addEventListener('blur', () => { focusMoved = true; }, capture);
+    }
+    status.textContent = includeRetainedPanta ? 'Opening saved vacancy assessments…' : 'Opening saved campaign assessments…';
     content.replaceChildren();
     region.setAttribute('aria-busy', 'true');
     try {
-      const saved = await read(goalId);
+      const saved = await (includeRetainedPanta ? read(goalId, true) : read(goalId));
       if (!live) return;
       if (saved.goalId !== goalId) throw new Error('Different goal');
-      if (saved.eligible.length === 0) {
-        status.textContent = saved.otherDecisions.length
+      const panta = includeRetainedPanta ? saved.retainedPanta : undefined;
+      const pantaRows = panta?.rows.filter(entry => entry?.selection?.goalId === goalId &&
+        isGoalId(entry.contextId) && isGoalId(entry.assessmentId) && isGoalId(entry.observation?.verificationId) &&
+        !!entry.observation.identity) ?? [];
+      if (saved.eligible.length === 0 && !pantaRows.some(row => row.eligible)) {
+        status.textContent = saved.otherDecisions.length || pantaRows.length
           ? 'No current eligible vacancies. Open the saved decisions to see why.'
           : 'Verified vacancies appear here after Kareero assesses them for this goal.';
-      } else {
+      } else status.textContent = '';
+      if (saved.eligible.length) {
         status.textContent = '';
         const ranked = element('ol', undefined, 'shortlist-postings');
         ranked.setAttribute('role', 'list');
@@ -172,6 +217,28 @@ export function mountCampaignShortlist(
         other.append(element('h3', 'Other decisions'), list);
         content.append(other);
       }
+      if (pantaRows.length) {
+        const retained = element('section', undefined, 'vacancy-shelf');
+        const list = element('ul', undefined, 'shortlist-postings');
+        list.append(...pantaRows.map(pantaPosting));
+        retained.append(element('h3', 'Saved Panta vacancies'), list);
+        content.append(retained);
+        if (returningTo && !focusMoved && document.hasFocus() && document.activeElement === heading) {
+          const index = pantaRows.findIndex(row => row.contextId === returningTo.contextId &&
+            row.assessmentId === returningTo.assessmentId && sameSelection(row.selection, returningTo.selection) &&
+            samePublication(row.observation, returningTo.observation));
+          list.children.item(index)?.querySelector('button')?.focus();
+        }
+      }
+      if (panta?.unavailable || (panta && panta.rows.length !== pantaRows.length)) {
+        status.textContent = 'Some saved Panta vacancies could not be checked. Try checking the saved shortlist again.';
+      }
+      if (panta?.unavailable || panta?.rows.length) {
+        const retry = element('button', 'Check saved shortlist again', 'button button-secondary');
+        retry.type = 'button';
+        retry.addEventListener('click', () => { heading.focus(); void load(); }, { once: true });
+        content.append(retry);
+      }
     } catch {
       if (!live) return;
       status.textContent = 'Kareero could not open the saved shortlist.';
@@ -180,6 +247,7 @@ export function mountCampaignShortlist(
       retry.addEventListener('click', () => void load(), { once: true });
       content.replaceChildren(retry);
     } finally {
+      focusWatch.abort();
       if (live) region.removeAttribute('aria-busy');
     }
   }

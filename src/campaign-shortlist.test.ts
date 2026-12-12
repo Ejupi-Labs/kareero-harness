@@ -163,6 +163,38 @@ it('opens and reopens the shortlist from the saved goal workspace', async () => 
   const fresh = await open();
   fresh.dispose();
   const cold = await open();
-  expect(read.mock.calls).toEqual([[bakeryId], [bakeryId]]);
+  expect(read.mock.calls).toEqual([[bakeryId, true], [bakeryId, true]]);
   cold.dispose();
+});
+
+it('keeps later shell focus when the returned Panta row is revalidated', async () => {
+  const saved: CampaignShortlist = {
+    goalId: bakeryId, eligible: [], otherDecisions: [], retainedPanta: { unavailable: false, rows: [{
+      contextId: operationsId, assessmentId: '306ea06d-57f1-4f2e-b6e8-a678d0381512', eligible: true,
+      selection: { goalId: bakeryId, vacancyId: 'panta-example', postingIndex: 0, revision: 'd'.repeat(64) },
+      observation: { identity: { authority: 'lever', tenant: 'sample', postingId: 'posting-1' },
+        verificationId: 'e521c7f1-ab15-4f28-a448-f3be203fc223', responseSha256: 'a'.repeat(64),
+        contentSha256: 'b'.repeat(64), textSha256: 'c'.repeat(64), title: 'Baker', organization: null, location: null },
+    }] },
+  };
+  let release!: () => void;
+  const read = vi.fn(async () => saved).mockImplementationOnce(async () => saved)
+    .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(saved); }));
+  const host = document.body.appendChild(document.createElement('main'));
+  const other = document.body.appendChild(document.createElement('button'));
+  other.textContent = 'Back to Today';
+  const view = mountCampaignShortlist(host, bakeryId, read, (panel, _row, back) => {
+    const control = panel.appendChild(document.createElement('button'));
+    control.textContent = 'Back to candidates'; control.onclick = back; control.focus();
+    return { dispose() { panel.replaceChildren(); } };
+  }, true);
+  await loadView();
+  host.querySelector<HTMLButtonElement>('button[aria-label*="Panta"]')!.click();
+  host.querySelector<HTMLButtonElement>('button')!.click();
+  expect(document.activeElement).toBe(host.querySelector('h2'));
+  other.focus();
+  release(); await loadView();
+  expect(host.querySelector('button[aria-label*="Panta"]')).toBeTruthy();
+  expect(document.activeElement).toBe(other);
+  view.dispose();
 });

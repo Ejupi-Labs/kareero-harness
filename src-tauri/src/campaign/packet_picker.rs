@@ -156,7 +156,7 @@ fn panta_candidate(
     let mut db = open(root, false)?.ok_or(Error::ReviewUnavailable)?;
     let tx = db.transaction().map_err(database_error)?;
     let (eligibility, source, selection) =
-        panta_assessment::eligible_source(root, &tx, goal, context, assessment, at)?;
+        panta_assessment::current_packet_source(root, &tx, goal, context, assessment, at)?;
     let candidate = digest(&("panta-packet-candidate-v1", context, &eligibility))?;
     if expected.is_some_and(|value| value != candidate) {
         return Err(Error::ReviewUnavailable);

@@ -23,7 +23,7 @@ export type CampaignPacketService = {
   save(operation: PacketOperation): Promise<Available<PacketReceipt>>;
   check(operation: PacketOperation): Promise<{ outcome: 'observed'; value: PacketReceipt } | { outcome: 'not_observed' | 'unavailable' }>;
 };
-type Options = { context: PacketContext; service: CampaignPacketService; onBack: () => void; onPrepareMaterial?: () => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; announce?: (message: string) => void; deadlineMs?: number };
+type Options = { context: PacketContext; service: CampaignPacketService; onBack: () => void; onPrepareMaterial?: (refuse: (message: string) => void) => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; announce?: (message: string) => void; deadlineMs?: number };
 const uuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 export const validPacketScope = (value: {campaignId?: string; pantaContextId?: string}) =>
   (uuid(value.campaignId) && value.pantaContextId === undefined) || (uuid(value.pantaContextId) && value.campaignId === undefined);
@@ -111,7 +111,10 @@ export function createCampaignPacket(options: Options) {
     const h = doc.createElement('h1'); h.tabIndex = -1; h.dataset.packetFocus = 'heading'; h.textContent = 'Prepare documents'; section.append(h);
     const intro = doc.createElement('p'); intro.className = 'intro'; intro.textContent = 'Choose saved documents for this opportunity. Preparing a packet does not share files or submit an application.'; section.append(intro);
     const back = button(doc, 'Back', 'back', options.onBack, working || checking); section.append(back);
-    if (options.onPrepareMaterial) section.append(button(doc, 'Prepare a document from confirmed facts', 'prepare-material', options.onPrepareMaterial, !contextValid || working || checking || !!pending || loading));
+    if (options.onPrepareMaterial) section.append(button(doc, 'Prepare a document from confirmed facts', 'prepare-material', () => options.onPrepareMaterial?.(message => {
+      if (!host || disposed) return;
+      say(message); render();
+    }), !contextValid || working || checking || !!pending || loading));
     if (status) { const feedback = doc.createElement('div'); feedback.className = 'feedback'; const p = doc.createElement('p'); p.textContent = status; feedback.append(p); section.append(feedback); }
     if (pending?.kind === 'save' && !working) section.append(button(doc, 'Check this save', 'check', () => void check(), checking));
     if (pending?.kind === 'review' && !working) section.append(button(doc, 'Refresh saved reviews', 'refresh', () => void load(), loading));

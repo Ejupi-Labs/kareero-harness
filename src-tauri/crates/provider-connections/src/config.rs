@@ -454,7 +454,29 @@ impl ProviderStore {
     }
 
     pub fn resolve(&self, id: Uuid, generation: Uuid) -> Result<ProviderConnection> {
-        let encoded: Option<String> = self.db.query_row(
+        Self::resolve_in(&self.db, id, generation)
+    }
+
+    /// Resolve within a caller-held snapshot without opening or migrating the catalog.
+    pub fn resolve_current_catalog(
+        db: &Connection,
+        id: Uuid,
+        generation: Uuid,
+    ) -> Result<ProviderConnection> {
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|_| Failure::Unavailable)?;
+        let application: i64 = db
+            .pragma_query_value(None, "application_id", |row| row.get(0))
+            .map_err(|_| Failure::Unavailable)?;
+        if (version, application) != (2, 1263551566) {
+            return Err(Failure::Unavailable);
+        }
+        Self::resolve_in(db, id, generation)
+    }
+
+    fn resolve_in(db: &Connection, id: Uuid, generation: Uuid) -> Result<ProviderConnection> {
+        let encoded: Option<String> = db.query_row(
             "SELECT config FROM provider_connections WHERE id=?1 AND generation=?2 AND active=1",
             params![id.to_string(), generation.to_string()], |r| r.get(0),
         ).optional().map_err(|_| Failure::Unavailable)?;

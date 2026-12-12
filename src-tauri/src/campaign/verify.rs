@@ -8,6 +8,7 @@ use provider_connections::greenhouse::{PostingObservation, VerifyOutcome, Verify
 use provider_connections::job_posting::{ReadOutcome, ReadRequest};
 
 const API_HOST: &str = "boards-api.greenhouse.io";
+const PRODUCER_KEY: &str = "campaign-publication-producer";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -103,6 +104,263 @@ impl Posting {
             && observation.response_sha256 == self.response_sha256
             && observation.content_sha256 == self.content_sha256
             && observation.validate()
+    }
+}
+
+fn greenhouse_target_matches(posting: &Posting, source: &str) -> bool {
+    provider_connections::greenhouse::publication_identity(source).is_some_and(|(tenant, id)| {
+        posting.tenant == tenant
+            && posting.posting_id == id
+            && posting.api_url == format!("https://{API_HOST}/v1/boards/{tenant}/jobs/{id}")
+    })
+}
+
+fn source_names_publication(source: &str, authority: &str, posting: &Posting) -> bool {
+    if authority == "greenhouse" {
+        return provider_connections::greenhouse::publication_identity(source)
+            .is_some_and(|(tenant, id)| tenant == posting.tenant && id == posting.posting_id);
+    }
+    provider_connections::ats_posting::target(source).is_some_and(|target| {
+        target.authority == authority
+            && target.tenant == posting.tenant
+            && target.posting_id == posting.posting_id
+    })
+}
+
+fn greenhouse_approval_matches(source: &str, approval: &str) -> Result<bool> {
+    if provider_connections::greenhouse::publication_identity(source).is_none() {
+        return Ok(false);
+    }
+    let source_url = reqwest::Url::parse(source).map_err(|_| Error::StoreUnavailable)?;
+    let host = source_url.host_str().ok_or(Error::StoreUnavailable)?;
+    // The direct producer accepts either order of the exact approved host pair.
+    Ok(approval == digest(&(source, [host, API_HOST]))?
+        || approval == digest(&(source, [API_HOST, host]))?)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ProducerRoute {
+    Greenhouse,
+    JobPosting,
+    OfficialApi,
+}
+
+// Captured at admission with the actual receipt UUID, before its mutable result exists.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct PublicationProducer {
+    verification_id: Uuid,
+    source_url: String,
+    approval: String,
+    route: ProducerRoute,
+    admission_digest: String,
+}
+
+impl PublicationProducer {
+    pub(super) fn new(
+        campaign: Uuid,
+        operation: Uuid,
+        verification_id: Uuid,
+        source_url: &str,
+        approval: &str,
+        route: ProducerRoute,
+    ) -> Result<Self> {
+        let admission_digest = digest(&(
+            "campaign-publication-producer-v1",
+            campaign,
+            operation,
+            verification_id,
+            source_url,
+            approval,
+            route,
+        ))?;
+        Ok(Self {
+            verification_id,
+            source_url: source_url.into(),
+            approval: approval.into(),
+            route,
+            admission_digest,
+        })
+    }
+
+    fn belongs_to(&self, campaign: Uuid, operation: Uuid, receipt: Uuid) -> Result<bool> {
+        Ok(receipt == self.verification_id
+            && self.admission_digest
+                == Self::new(
+                    campaign,
+                    operation,
+                    self.verification_id,
+                    &self.source_url,
+                    &self.approval,
+                    self.route,
+                )?
+                .admission_digest)
+    }
+
+    fn matches_receipt(
+        &self,
+        campaign: Uuid,
+        operation: Uuid,
+        receipt: &Receipt,
+        route: ProducerRoute,
+    ) -> Result<bool> {
+        Ok(self.route == route
+            && self.approval == receipt.approval
+            && self.source_url == receipt.source_url
+            && self.belongs_to(campaign, operation, receipt.id)?)
+    }
+
+    pub(super) fn record(
+        &self,
+        tx: &Transaction<'_>,
+        operation: Uuid,
+        position: usize,
+    ) -> Result<()> {
+        // The attempt's posting list appends at admission and settles in place.
+        // Keep its ordinary closed JSON compatible with earlier readers. They
+        // ignore this namespaced native request row without a schema migration.
+        tx.execute(
+            "INSERT INTO requests VALUES (?1,?2,?3)",
+            params![
+                producer_key(operation, position),
+                self.admission_digest,
+                wire(self)?
+            ],
+        )
+        .map_err(database_error)?;
+        Ok(())
+    }
+}
+
+pub(super) fn producer_key(operation: Uuid, position: usize) -> String {
+    format!("{PRODUCER_KEY}:{operation}:{position}")
+}
+
+fn stored_producer(value: &Value, digest: Option<&str>) -> Option<PublicationProducer> {
+    let record: PublicationProducer = serde_json::from_value(value.clone()).ok()?;
+    (digest == Some(record.admission_digest.as_str())).then_some(record)
+}
+
+fn selected_producer(
+    tx: &Transaction<'_>,
+    evidence: &Value,
+    binding: &AssessmentBinding,
+) -> Result<Option<PublicationProducer>> {
+    let verification = binding.verification_id.to_string();
+    let position = evidence["postings"]
+        .as_array()
+        .and_then(|rows| rows.iter().position(|row| row["id"] == verification));
+    let Some(position) = position else {
+        return Ok(None);
+    };
+    let saved: Option<(String, String)> = tx
+        .query_row(
+            "SELECT digest, receipt FROM requests WHERE id=?1",
+            [producer_key(binding.operation_id, position)],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(database_error)?;
+    saved
+        .map(|(digest, raw)| {
+            stored_producer(&stored(&raw)?, Some(&digest)).ok_or(Error::StoreUnavailable)
+        })
+        .transpose()
+}
+
+fn publication_evidence(mut evidence: Value, id: &str) -> Result<Evidence> {
+    // Load only this producer and its exact prerequisite. Unrelated mutable results
+    // must not prevent a related receipt from being read.
+    if let Some(rows) = evidence.get_mut("postings") {
+        let rows = rows.as_array_mut().ok_or(Error::StoreUnavailable)?;
+        let parent = rows
+            .iter()
+            .find(|row| row["id"] == id)
+            .and_then(|row| row["officialApi"]["reference"]["verificationId"].as_str())
+            .map(str::to_owned);
+        rows.retain(|row| {
+            row["id"] == id || parent.as_deref().is_some_and(|parent| row["id"] == parent)
+        });
+    }
+    serde_json::from_value(evidence).map_err(|_| Error::StoreUnavailable)
+}
+
+fn legacy_producer(
+    evidence: &Value,
+    candidate: &Value,
+    attempt: Option<super::retained_browser::Reference>,
+    revision: i64,
+) -> Result<Option<ProducerRoute>> {
+    let (Some(source), Some(approval), Some(leads)) = (
+        candidate["sourceUrl"].as_str(),
+        candidate["approval"].as_str(),
+        evidence["leads"].as_array(),
+    ) else {
+        return Ok(None);
+    };
+    if !leads.iter().any(|lead| lead["sourceUrl"] == source) {
+        return Ok(None);
+    }
+    if !candidate["officialApi"].is_null() {
+        let parent = attempt.and_then(|attempt| {
+            official_api::producer_source(evidence, attempt, revision, approval)
+        });
+        return Ok(parent.and_then(|(approved_source, reference)| {
+            (approved_source == source
+                && serde_json::from_value(candidate["officialApi"]["reference"].clone()).ok()
+                    == Some(reference))
+            .then_some(ProducerRoute::OfficialApi)
+        }));
+    }
+    if greenhouse_approval_matches(source, approval)? {
+        return Ok(Some(ProducerRoute::Greenhouse));
+    }
+    if legacy_generic_output(candidate)
+        && evidence["postings"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .filter(|row| row["sourceUrl"] == source && row["officialApi"].is_null())
+                .take(2)
+                .count()
+                == 1
+        })
+        && let Ok(url) = reqwest::Url::parse(source)
+        && let Some(host) = url.host_str()
+        && approval == digest(&("job_posting", source, host))?
+    {
+        return Ok(Some(ProducerRoute::JobPosting));
+    }
+    Ok(None)
+}
+
+fn legacy_generic_output(candidate: &Value) -> bool {
+    let Ok(receipt) = serde_json::from_value::<Receipt>(candidate.clone()) else {
+        return false;
+    };
+    if receipt.posting.is_some() || receipt.official_api.is_some() {
+        return false;
+    }
+    match (
+        receipt.state,
+        receipt.generic_posting,
+        receipt.generic_channels,
+        receipt.observation,
+    ) {
+        (State::Verified, Some(summary), Some(_), Some(proof)) => {
+            summary.matches_observation(&receipt.source_url, receipt.id, &proof)
+        }
+        (
+            State::Pending
+            | State::NeedsReview
+            | State::RequiresCompanion
+            | State::Refused
+            | State::Unavailable
+            | State::InvalidResponse,
+            None,
+            None,
+            None,
+        ) => true,
+        _ => false,
     }
 }
 
@@ -301,6 +559,21 @@ pub(super) fn load_for_matching(
     tx: &Transaction<'_>,
     binding: &AssessmentBinding,
 ) -> Result<Option<OfficialObservation>> {
+    load_matching_observation(tx, binding, Error::ReviewUnavailable)
+}
+
+pub(super) fn load_for_draft(
+    tx: &Transaction<'_>,
+    binding: &AssessmentBinding,
+) -> Result<Option<OfficialObservation>> {
+    load_matching_observation(tx, binding, Error::StaleRevision)
+}
+
+fn load_matching_observation(
+    tx: &Transaction<'_>,
+    binding: &AssessmentBinding,
+    superseded_error: Error,
+) -> Result<Option<OfficialObservation>> {
     let evidence: Option<String> = tx.query_row(
         "SELECT attempts.evidence FROM attempts JOIN campaigns ON campaigns.id=attempts.campaign
          WHERE attempts.id=?1 AND attempts.campaign=?2 AND attempts.revision=?3 AND attempts.status='completed'
@@ -308,7 +581,19 @@ pub(super) fn load_for_matching(
         params![binding.operation_id.to_string(), binding.campaign_id.to_string(), binding.revision, binding.goal_id.to_string()],
         |row| row.get(0),
     ).optional().map_err(database_error)?;
-    let evidence: Evidence = stored(&evidence.ok_or(Error::ReviewUnavailable)?)?;
+    let raw = evidence.ok_or(Error::ReviewUnavailable)?;
+    let (evidence, selected_producer, strict_evidence) =
+        if superseded_error == Error::ReviewUnavailable {
+            (stored::<Evidence>(&raw)?, None, None)
+        } else {
+            let evidence = stored(&raw)?;
+            let producer = selected_producer(tx, &evidence, binding)?;
+            (
+                publication_evidence(evidence.clone(), &binding.verification_id.to_string())?,
+                producer,
+                Some(evidence),
+            )
+        };
     let mut receipts = evidence
         .postings
         .iter()
@@ -339,6 +624,27 @@ pub(super) fn load_for_matching(
         {
             return Err(Error::StoreUnavailable);
         }
+        if let Some(full) = strict_evidence {
+            let original_route = if let Some(producer) = &selected_producer {
+                producer.matches_receipt(
+                    binding.campaign_id,
+                    binding.operation_id,
+                    receipt,
+                    ProducerRoute::JobPosting,
+                )?
+            } else {
+                let id = receipt.id.to_string();
+                let original = full["postings"]
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+                    .ok_or(Error::StoreUnavailable)?;
+                legacy_producer(&full, original, None, binding.revision)?
+                    == Some(ProducerRoute::JobPosting)
+            };
+            if !original_route {
+                return Err(Error::StoreUnavailable);
+            }
+        }
         return Ok(Some(observation.clone()));
     }
     let authority = if let Some(api) = &receipt.official_api {
@@ -361,8 +667,7 @@ pub(super) fn load_for_matching(
     if !posting.agrees_with(observation, receipt, authority) {
         return Err(Error::StoreUnavailable);
     }
-    let superseded: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM attempts, json_each(attempts.evidence, '$.postings') AS receipts
+    const COMPETING: &str = "FROM attempts, json_each(attempts.evidence, '$.postings') AS receipts
           WHERE attempts.status='completed'
             AND json_extract(receipts.value, '$.state')='verified'
             AND json_extract(receipts.value, '$.id')<>?1
@@ -371,15 +676,252 @@ pub(super) fn load_for_matching(
             AND json_extract(receipts.value, '$.posting.postingId')=?3
             AND (json_extract(receipts.value, '$.posting.observedAt')>?4
               OR (json_extract(receipts.value, '$.posting.observedAt')=?4
-                AND json_extract(receipts.value, '$.posting.responseSha256')<>?5)))",
-        params![
-            binding.verification_id.to_string(), posting.tenant, posting.posting_id,
-            posting.observed_at, posting.response_sha256, authority,
-        ],
-        |row| row.get(0),
-    ).map_err(database_error)?;
+                AND json_extract(receipts.value, '$.posting.responseSha256')<>?5))";
+    let args = params![
+        binding.verification_id.to_string(),
+        posting.tenant,
+        posting.posting_id,
+        posting.observed_at,
+        posting.response_sha256,
+        authority,
+    ];
+    if superseded_error == Error::ReviewUnavailable {
+        let superseded: bool = tx
+            .query_row(
+                &format!("SELECT EXISTS(SELECT 1 {COMPETING})"),
+                args,
+                |row| row.get(0),
+            )
+            .map_err(database_error)?;
+        return if superseded {
+            Err(Error::ReviewUnavailable)
+        } else {
+            Ok(Some(observation.clone()))
+        };
+    }
+    if authority == "greenhouse" && !greenhouse_target_matches(posting, &receipt.source_url) {
+        return Err(Error::StoreUnavailable);
+    }
+    let route = if receipt.official_api.is_some() {
+        ProducerRoute::OfficialApi
+    } else {
+        ProducerRoute::Greenhouse
+    };
+    if route == ProducerRoute::Greenhouse
+        && !greenhouse_approval_matches(&receipt.source_url, &receipt.approval)?
+        || matches!(&selected_producer, Some(producer)
+            if !producer.matches_receipt(binding.campaign_id, binding.operation_id, receipt, route)?)
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    // Resolve the retained producer before examining status or publication
+    // output. A damaged receipt may no longer advertise that it completed.
+    let mut statement = tx
+        .prepare(
+            "WITH posting_slots(attempt, position) AS (
+                SELECT attempts.id, CAST(receipts.key AS TEXT)
+                FROM attempts CROSS JOIN json_each(attempts.evidence,'$.postings') AS receipts
+                WHERE receipts.type='object'
+                UNION
+                SELECT substr(requests.id,length(?3)+2,36), substr(requests.id,length(?3)+39)
+                FROM requests WHERE requests.id GLOB (?3 || ':*:*')
+                    AND substr(requests.id,length(?3)+38,1)=':'
+             )
+             SELECT attempts.campaign, attempts.id, attempts.revision, attempts.status,
+                COALESCE(attempts.evidence,'{}'),
+                CASE WHEN receipts.type='object' THEN receipts.value ELSE 'null' END,
+                json_extract(campaigns.plan,'$.goalId'),
+                producer.digest, producer.receipt
+         FROM posting_slots slots JOIN attempts ON attempts.id=slots.attempt
+         JOIN campaigns ON campaigns.id=attempts.campaign
+         LEFT JOIN json_each(attempts.evidence,'$.postings') AS receipts ON CAST(receipts.key AS TEXT)=slots.position
+         LEFT JOIN requests producer ON producer.id=?3 || ':' || attempts.id || ':' || slots.position
+         WHERE attempts.id IS NOT ?1
+            OR json_extract(CASE WHEN receipts.type='object' THEN receipts.value ELSE 'null' END,'$.id') IS NOT ?2",
+        )
+        .map_err(database_error)?;
+    let mut candidates = statement
+        .query(params![
+            binding.operation_id.to_string(),
+            binding.verification_id.to_string(),
+            PRODUCER_KEY,
+        ])
+        .map_err(database_error)?;
+    let mut superseded = false;
+    while let Some(row) = candidates.next().map_err(database_error)? {
+        let campaign: String = row.get(0).map_err(database_error)?;
+        let operation: String = row.get(1).map_err(database_error)?;
+        let revision = row.get(2).map_err(database_error)?;
+        let raw: String = row.get(4).map_err(database_error)?;
+        let evidence: Value = stored(&raw)?;
+        let candidate: String = row.get(5).map_err(database_error)?;
+        let candidate: Value = stored(&candidate)?;
+        let approval = candidate["approval"].as_str();
+        let embedded = &candidate["observation"];
+        let mirrored = (candidate["officialApi"]["authority"]
+            .as_str()
+            .unwrap_or("greenhouse")
+            == authority
+            && candidate["posting"]["tenant"] == posting.tenant
+            && candidate["posting"]["postingId"] == posting.posting_id)
+            || (embedded["identity"]["authority"] == authority
+                && embedded["identity"]["tenant"] == posting.tenant
+                && embedded["identity"]["postingId"] == posting.posting_id);
+
+        let source_signal = [&candidate["sourceUrl"], &embedded["sourceUrl"]]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .any(|source| source_names_publication(source, authority, posting));
+        let goal: Option<String> = row.get(6).map_err(database_error)?;
+        let attempt_reference = || {
+            Some(super::retained_browser::Reference {
+                campaign_id: Uuid::parse_str(&campaign).ok()?,
+                operation_id: Uuid::parse_str(&operation).ok()?,
+                goal_id: Uuid::parse_str(goal.as_deref()?).ok()?,
+                verification_id: Uuid::nil(),
+            })
+        };
+        let producer_digest: Option<String> = row.get(7).map_err(database_error)?;
+        let producer_receipt: Option<String> = row.get(8).map_err(database_error)?;
+        let original: Value = producer_receipt
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default();
+        let producer = stored_producer(&original, producer_digest.as_deref());
+        let original_source = original["sourceUrl"].as_str();
+        let original_signal = original_source
+            .is_some_and(|source| source_names_publication(source, authority, posting));
+        let unique_id = candidate["id"].as_str().is_some_and(|id| {
+            evidence["postings"].as_array().is_some_and(|receipts| {
+                receipts
+                    .iter()
+                    .filter(|receipt| receipt["id"] == id)
+                    .take(2)
+                    .count()
+                    == 1
+            })
+        });
+        let mut original_producer = None;
+        if unique_id
+            && let Some(producer) = &producer
+            && let (Ok(campaign), Ok(operation), Some(id)) = (
+                Uuid::parse_str(&campaign),
+                Uuid::parse_str(&operation),
+                candidate["id"]
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok()),
+            )
+            && producer.belongs_to(campaign, operation, id)?
+        {
+            original_producer = Some((producer.source_url.as_str(), producer.route));
+        }
+        let publisher = if producer_receipt.is_none() && unique_id {
+            candidate["sourceUrl"].as_str().zip(legacy_producer(
+                &evidence,
+                &candidate,
+                attempt_reference(),
+                revision,
+            )?)
+        } else {
+            original_producer
+        };
+        let Some((producer_source, route)) = publisher else {
+            if mirrored || source_signal || original_signal {
+                return Err(Error::StoreUnavailable);
+            }
+            continue;
+        };
+        if route == ProducerRoute::JobPosting {
+            continue;
+        }
+        if !source_names_publication(producer_source, authority, posting) {
+            if original_producer.is_some() || !mirrored && !source_signal {
+                continue;
+            }
+            // Legacy receipts lack an admission stamp. A conflicting embedded mirror
+            // can be discarded only when independent direct posting fields corroborate
+            // the foreign route from this candidate's own source and approval.
+            if route == ProducerRoute::Greenhouse
+                && serde_json::from_value::<Posting>(candidate["posting"].clone())
+                    .is_ok_and(|stored| greenhouse_target_matches(&stored, producer_source))
+            {
+                continue;
+            }
+            return Err(Error::StoreUnavailable);
+        }
+        let attempt_state: String = row.get(3).map_err(database_error)?;
+        if attempt_state != "completed" {
+            return Err(Error::StoreUnavailable);
+        }
+        let id = Uuid::parse_str(candidate["id"].as_str().ok_or(Error::StoreUnavailable)?)
+            .map_err(|_| Error::StoreUnavailable)?;
+        let evidence = publication_evidence(
+            evidence,
+            candidate["id"].as_str().ok_or(Error::StoreUnavailable)?,
+        )?;
+        let mut rows = evidence.postings.iter().filter(|row| row.id == id);
+        let competing = rows.next().ok_or(Error::StoreUnavailable)?;
+        if id == binding.verification_id
+            || rows.next().is_some()
+            || evidence.prior_response_rejection().is_some()
+            || !evidence
+                .leads
+                .iter()
+                .any(|lead| lead.source_url == competing.source_url)
+        {
+            return Err(Error::StoreUnavailable);
+        }
+        if competing.source_url != producer_source
+            || competing.generic_posting.is_some()
+            || competing.official_api.is_some() != (route == ProducerRoute::OfficialApi)
+            || producer
+                .as_ref()
+                .is_some_and(|producer| approval != Some(producer.approval.as_str()))
+        {
+            return Err(Error::StoreUnavailable);
+        }
+        if competing.official_api.is_some() {
+            official_api::validate_saved(
+                competing,
+                &evidence,
+                Uuid::parse_str(&campaign).map_err(|_| Error::StoreUnavailable)?,
+                Uuid::parse_str(&operation).map_err(|_| Error::StoreUnavailable)?,
+                revision,
+                None,
+            )
+            .map_err(|_| Error::StoreUnavailable)?;
+        }
+        if competing.state != State::Verified {
+            if competing.posting.is_none()
+                && competing.observation.is_none()
+                && competing.generic_channels.is_none()
+            {
+                continue;
+            }
+            return Err(Error::StoreUnavailable);
+        }
+        let changed_posting = competing.posting.as_ref().ok_or(Error::StoreUnavailable)?;
+        let changed = competing
+            .observation
+            .as_ref()
+            .ok_or(Error::StoreUnavailable)?;
+        if !changed_posting.agrees_with(changed, competing, authority)
+            || (authority == "greenhouse"
+                && !greenhouse_target_matches(changed_posting, &competing.source_url))
+            || changed.identity != observation.identity
+            || changed.conflicts_for_same_response(observation)
+        {
+            return Err(Error::StoreUnavailable);
+        }
+        if changed.observed_at > observation.observed_at
+            || (changed.observed_at == observation.observed_at
+                && changed.response_sha256 != observation.response_sha256)
+        {
+            superseded = true;
+        }
+    }
     if superseded {
-        return Err(Error::ReviewUnavailable);
+        return Err(Error::StaleRevision);
     }
     Ok(Some(observation.clone()))
 }
@@ -539,14 +1081,16 @@ where
             "operationId":input.operation_id,"sourceUrl":input.source_url}),
         );
     };
-    let approval = match &request {
+    let (approval, route) = match &request {
         RouteRequest::OfficialApi(_) => return Err(Error::InvalidRequest),
-        RouteRequest::Greenhouse(request) => {
-            digest(&(&request.source_url, &request.allowed_hosts))?
-        }
-        RouteRequest::JobPosting(request) => {
-            digest(&("job_posting", &request.source_url, &request.approved_host))?
-        }
+        RouteRequest::Greenhouse(request) => (
+            digest(&(&request.source_url, &request.allowed_hosts))?,
+            ProducerRoute::Greenhouse,
+        ),
+        RouteRequest::JobPosting(request) => (
+            digest(&("job_posting", &request.source_url, &request.approved_host))?,
+            ProducerRoute::JobPosting,
+        ),
     };
     if let Some(prior) = saved
         .postings
@@ -559,6 +1103,15 @@ where
         return Ok(view(&input, prior));
     }
     let id = Uuid::new_v4();
+    PublicationProducer::new(
+        input.campaign_id,
+        input.operation_id,
+        id,
+        &input.source_url,
+        &approval,
+        route,
+    )?
+    .record(&tx, input.operation_id, saved.postings.len())?;
     saved.postings.push(Receipt {
         id,
         approval,
@@ -1425,6 +1978,14 @@ mod tests {
             .unwrap();
             assert_eq!(saved["sourceUrl"], source);
             assert_eq!(saved["posting"]["fetchedUrl"], fetched);
+            assert_selected_generic_producer(
+                root,
+                campaign,
+                operation,
+                plan.goal_id,
+                source,
+                serde_json::from_value(verified["verificationId"].clone()).unwrap(),
+            );
             let candidates = saved["channels"]["candidates"].as_array().unwrap();
             assert_eq!(candidates.len(), 3);
             for (candidate, interpretation) in candidates.iter().zip([
@@ -1445,6 +2006,72 @@ mod tests {
             assert_eq!(saved["verificationId"], verified["verificationId"]);
             assert_eq!(reads.get(), 1);
         });
+    }
+
+    fn assert_selected_generic_producer(
+        root: &Path,
+        campaign_id: Uuid,
+        operation_id: Uuid,
+        goal_id: Uuid,
+        source: &str,
+        verification_id: Uuid,
+    ) {
+        let mut db = open(root, false).unwrap().unwrap();
+        let revision = db
+            .query_row(
+                "SELECT revision FROM attempts WHERE id=?1",
+                [operation_id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let binding = AssessmentBinding {
+            campaign_id,
+            operation_id,
+            goal_id,
+            revision,
+            verification_id,
+        };
+        let tx = db.transaction().unwrap();
+        assert!(
+            load_for_draft(&tx, &binding).unwrap().is_some(),
+            "original generic stamp"
+        );
+        let key = producer_key(operation_id, 0);
+        let raw: String = tx
+            .query_row("SELECT receipt FROM requests WHERE id=?1", [&key], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let original: PublicationProducer = stored(&raw).unwrap();
+        let other_route = PublicationProducer::new(
+            campaign_id,
+            operation_id,
+            verification_id,
+            source,
+            &original.approval,
+            ProducerRoute::Greenhouse,
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE requests SET digest=?1,receipt=?2 WHERE id=?3",
+            params![
+                other_route.admission_digest,
+                wire(&other_route).unwrap(),
+                &key
+            ],
+        )
+        .unwrap();
+        assert!(
+            matches!(load_for_draft(&tx, &binding), Err(Error::StoreUnavailable)),
+            "a self-consistent stamp from a different route cannot certify generic evidence"
+        );
+        tx.execute("DELETE FROM requests WHERE id=?1", [&key])
+            .unwrap();
+        assert!(
+            load_for_draft(&tx, &binding).unwrap().is_some(),
+            "single coherent unstamped generic shape"
+        );
+        tx.rollback().unwrap();
     }
 
     #[test]

@@ -9,6 +9,8 @@ pub(crate) struct Shortlist {
     goal_id: Uuid,
     eligible: Vec<Entry>,
     other_decisions: Vec<Entry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained_panta: Option<panta_assessment::RetainedShortlist>,
 }
 
 #[derive(Serialize)]
@@ -121,6 +123,15 @@ fn project(
 }
 
 pub(in crate::campaign) fn list(root: &Path, goal_id: Uuid, at: i64) -> Result<Shortlist> {
+    list_with_retained_panta(root, goal_id, at, false)
+}
+
+fn list_with_retained_panta(
+    root: &Path,
+    goal_id: Uuid,
+    at: i64,
+    include_retained_panta: bool,
+) -> Result<Shortlist> {
     ids(1, &[goal_id])?;
     GoalStore::new(root)
         .get_existing_goal(&goal_id.to_string())
@@ -129,6 +140,7 @@ pub(in crate::campaign) fn list(root: &Path, goal_id: Uuid, at: i64) -> Result<S
         goal_id,
         eligible: Vec::new(),
         other_decisions: Vec::new(),
+        retained_panta: include_retained_panta.then(Default::default),
     };
     let Some(mut db) = open(root, false)? else {
         return Ok(view);
@@ -188,6 +200,12 @@ pub(in crate::campaign) fn list(root: &Path, goal_id: Uuid, at: i64) -> Result<S
             .then_with(|| left.title.cmp(&right.title))
             .then_with(|| left.assessment_id.cmp(&right.assessment_id))
     });
+    if include_retained_panta {
+        view.retained_panta = Some(
+            panta_assessment::retained_shortlist(root, &tx, goal_id, at)
+                .unwrap_or_else(|_| panta_assessment::RetainedShortlist::unavailable()),
+        );
+    }
     Ok(view)
 }
 
@@ -195,12 +213,17 @@ pub(in crate::campaign) fn list(root: &Path, goal_id: Uuid, at: i64) -> Result<S
 pub(crate) fn list_goal_campaign_shortlist(
     app: tauri::AppHandle,
     goal_id: Uuid,
+    include_retained_panta: Option<bool>,
 ) -> Result<Shortlist> {
     let root = app
         .path()
         .app_local_data_dir()
         .map_err(|_| Error::StoreUnavailable)?;
-    list(&root, goal_id, now())
+    if include_retained_panta == Some(true) {
+        list_with_retained_panta(&root, goal_id, now(), true)
+    } else {
+        list(&root, goal_id, now())
+    }
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 use crate::{
     application_packet::{Paragraph, ParagraphStyle, evidence_digest},
     campaign::Error,
-    campaign_document_packet::{Scope, selection_source, with_scope},
+    campaign_document_packet::{Scope, selection_source, with_scope, with_verified_draft_source},
     career_document_db::{self, BoundDatabase, StoreKind},
     career_documents::{self, DocumentStore, StoredDocument},
     packet_export,
@@ -19,6 +19,8 @@ use std::{
     sync::Mutex,
 };
 use uuid::Uuid;
+
+pub(crate) mod draft_order;
 
 const FILE: &str = "campaign-reviewed-materials.sqlite3";
 const APP: i64 = 0x4b434d54;
@@ -232,6 +234,7 @@ pub(crate) fn narrative_page(
 #[derive(Default)]
 pub(crate) struct Reviews {
     presented: Mutex<VecDeque<(PathBuf, Operation)>>,
+    draft_presented: Mutex<VecDeque<(PathBuf, draft_order::ExportInput)>>,
 }
 
 fn text(value: &str, max: usize) -> bool {
@@ -282,6 +285,24 @@ fn materialize_with_facts(
     observation: &crate::vacancy_assessment::official_observation::OfficialObservation,
     all: &[ProfileFact],
 ) -> Result<Draft, Error> {
+    materialize_from_source(
+        root,
+        request,
+        eligibility,
+        all,
+        Error::ReviewUnavailable,
+        || selection_source(root, eligibility, observation, &request.selection),
+    )
+}
+
+fn materialize_from_source(
+    root: &Path,
+    request: &Request,
+    eligibility: &crate::vacancy_assessment::matching::Eligibility,
+    all: &[ProfileFact],
+    changed: Error,
+    source: impl FnOnce() -> Result<crate::vacancy_assessment::EvidenceSource, Error>,
+) -> Result<Draft, Error> {
     if !valid_language(&request.language)
         || request.facts.len() > 32
         || (request.facts.is_empty() && request.narrative.is_none())
@@ -294,9 +315,9 @@ fn materialize_with_facts(
         all.iter()
             .any(|fact| fact.id == selected.id && fact.revision == selected.revision)
     }) {
-        return Err(Error::ReviewUnavailable);
+        return Err(changed);
     }
-    let source = selection_source(root, eligibility, observation, &request.selection)?;
+    let source = source()?;
     if !text(&source.listing_title, 2000) {
         return Err(Error::ReviewUnavailable);
     }
@@ -312,10 +333,16 @@ fn materialize_with_facts(
         }
         let original = DocumentStore::new(root)
             .read_narrative_source(&narrative.file_version_id, &narrative.content_digest)
-            .map_err(|_| Error::ReviewUnavailable)?;
+            .map_err(|error| {
+                if changed == Error::StaleRevision && error.code != "document_conflict" {
+                    Error::StoreUnavailable
+                } else {
+                    changed
+                }
+            })?;
         let normalized = original.replace("\r\n", "\n").replace('\r', "\n");
         if !normalized.contains(&narrative.excerpt) {
-            return Err(Error::ReviewUnavailable);
+            return Err(changed);
         }
         for line in narrative
             .excerpt
@@ -339,9 +366,9 @@ fn materialize_with_facts(
             .iter()
             .find(|f| f.id == choice.id && f.revision == choice.revision)
             .cloned()
-            .ok_or(Error::ReviewUnavailable)?;
+            .ok_or(changed)?;
         if choice.wording != fact.contribution {
-            return Err(Error::ReviewUnavailable);
+            return Err(changed);
         }
         for line in choice
             .wording
@@ -370,13 +397,80 @@ fn materialize_with_facts(
     })
 }
 
-fn materialize(root: &Path, request: &Request) -> Result<Draft, Error> {
+fn with_fresh_material<T>(
+    root: &Path,
+    request: &Request,
+    committing_file_claim: bool,
+    use_draft: impl FnOnce(Draft, Option<i64>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let scope = request.scope()?;
+    if let Scope::Panta { .. } = scope {
+        return with_verified_draft_source(
+            root,
+            scope,
+            request.assessment_id,
+            &request.selection,
+            None,
+            |eligibility, source, facts, expires_at| {
+                let draft = materialize_from_source(
+                    root,
+                    request,
+                    eligibility,
+                    facts,
+                    Error::StaleRevision,
+                    || Ok(source),
+                )?;
+                use_draft(draft, Some(expires_at))
+            },
+        );
+    }
     with_scope(
         root,
-        request.scope()?,
+        scope,
         request.assessment_id,
-        |eligibility, observation| materialize_current(root, request, eligibility, observation),
+        |eligibility, observation| {
+            if committing_file_claim {
+                ProfileFactStore::new(root).with_stable_facts(
+                    |facts| {
+                        use_draft(
+                            materialize_with_facts(root, request, eligibility, observation, facts)?,
+                            None,
+                        )
+                    },
+                    |_| Error::StoreUnavailable,
+                )
+            } else {
+                use_draft(
+                    materialize_current(root, request, eligibility, observation)?,
+                    None,
+                )
+            }
+        },
     )
+}
+
+fn require_current_authorization(expires_at: Option<i64>) -> Result<(), Error> {
+    if expires_at.is_some_and(|expires_at| crate::campaign::now() >= expires_at) {
+        return Err(Error::StaleRevision);
+    }
+    Ok(())
+}
+
+fn guard_material_commit(
+    db: &rusqlite::Connection,
+    expires_at: Option<i64>,
+    clock: impl FnOnce() -> i64,
+) -> Result<(), Error> {
+    if let Some(expires_at) = expires_at {
+        draft_order::commit_with_live_authority(db, expires_at, clock).map_err(|error| {
+            if error == Error::StaleEvidence {
+                Error::StaleRevision
+            } else {
+                error
+            }
+        })?;
+    }
+    Ok(())
 }
 
 fn docx(draft: &Draft) -> Result<Vec<u8>, Error> {
@@ -413,7 +507,7 @@ fn store(root: &Path, write: bool) -> Result<Option<BoundDatabase>, Error> {
             TransactionBehavior::Deferred
         })
         .map_err(|_| Error::StoreUnavailable)?;
-    let (app, version, count): (i64, i64, i64) = tx.query_row("SELECT application_id,user_version,(SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL) FROM pragma_application_id,pragma_user_version", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_| Error::StoreUnavailable)?;
+    let (app, version, count) = schema_version(&tx)?;
     if write && (app, version, count) == (0, 0, 0) {
         tx.execute(SCHEMA, [])
             .map_err(|_| Error::StoreUnavailable)?;
@@ -421,24 +515,23 @@ fn store(root: &Path, write: bool) -> Result<Option<BoundDatabase>, Error> {
             .map_err(|_| Error::StoreUnavailable)?;
         tx.pragma_update(None, "user_version", 1)
             .map_err(|_| Error::StoreUnavailable)?;
-    } else {
-        let schema: Option<String> = tx
-            .query_row(
-                "SELECT sql FROM sqlite_schema WHERE name='material_reviews'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| Error::StoreUnavailable)?;
-        if (app, version, count) != (APP, 1, 1) || schema.as_deref() != Some(SCHEMA) {
-            return Err(Error::StoreUnavailable);
-        }
+    } else if app != APP || !draft_order::matches_schema(&tx, version, count)? {
+        return Err(Error::StoreUnavailable);
     }
     career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
         .map_err(|_| Error::StoreUnavailable)?;
     tx.commit().map_err(|_| Error::StoreUnavailable)?;
     bound.recheck().map_err(|_| Error::StoreUnavailable)?;
     Ok(Some(bound))
+}
+
+fn schema_version(db: &rusqlite::Connection) -> Result<(i64, i64, i64), Error> {
+    db.query_row(
+        "SELECT application_id,user_version,(SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL) FROM pragma_application_id,pragma_user_version",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .map_err(|_| Error::StoreUnavailable)
 }
 
 struct Stored {
@@ -566,6 +659,16 @@ fn history_view(root: &Path, operation: Operation, stored: Stored) -> Review {
 }
 
 fn lookup(root: &Path, operation: &Operation) -> Result<Option<Stored>, Error> {
+    validate_operation(operation)?;
+    let Some(bound) = store(root, false)? else {
+        return Ok(None);
+    };
+    let result = lookup_in(&bound.db, operation)?;
+    bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+    Ok(result)
+}
+
+fn validate_operation(operation: &Operation) -> Result<(), Error> {
     if !valid_id(operation.operation_id)
         || operation.review_digest.len() != 64
         || !operation
@@ -575,11 +678,12 @@ fn lookup(root: &Path, operation: &Operation) -> Result<Option<Stored>, Error> {
     {
         return Err(Error::ReviewUnavailable);
     }
-    let Some(bound) = store(root, false)? else {
-        return Ok(None);
-    };
-    let row: Option<(String,String,String,Vec<u8>,String,i64)> = bound.db.query_row("SELECT goal,token,record,docx,content_digest,save_attempted FROM material_reviews WHERE operation=? AND review_digest=? AND length(CAST(goal AS BLOB))=36 AND length(CAST(token AS BLOB))=36 AND length(CAST(content_digest AS BLOB))=64 AND length(CAST(draft_digest AS BLOB))=64 AND length(CAST(record AS BLOB))<=? AND length(docx)<=?", params![operation.operation_id.to_string(),operation.review_digest,RECORD_LIMIT as u32,DOCX_LIMIT as u32], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_| Error::StoreUnavailable)?;
-    bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+    Ok(())
+}
+
+fn lookup_in(db: &rusqlite::Connection, operation: &Operation) -> Result<Option<Stored>, Error> {
+    validate_operation(operation)?;
+    let row: Option<(String,String,String,Vec<u8>,String,i64)> = db.query_row("SELECT goal,token,record,docx,content_digest,save_attempted FROM material_reviews WHERE operation=? AND review_digest=? AND length(CAST(goal AS BLOB))=36 AND length(CAST(token AS BLOB))=36 AND length(CAST(content_digest AS BLOB))=64 AND length(CAST(draft_digest AS BLOB))=64 AND length(CAST(record AS BLOB))<=? AND length(docx)<=?", params![operation.operation_id.to_string(),operation.review_digest,RECORD_LIMIT as u32,DOCX_LIMIT as u32], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_| Error::StoreUnavailable)?;
     let Some((goal, token, record, bytes, expected_digest, save_attempted)) = row else {
         return Ok(None);
     };
@@ -667,6 +771,15 @@ impl Reviews {
         Ok(())
     }
     pub(crate) fn review(&self, root: &Path, request: Request) -> Result<Review, Error> {
+        self.review_at_commit(root, request, crate::campaign::now)
+    }
+
+    fn review_at_commit(
+        &self,
+        root: &Path,
+        request: Request,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Review, Error> {
         if let Some(id) = request.operation_id {
             let goal = Uuid::parse_str(&request.selection.goal_id)
                 .map_err(|_| Error::ReviewUnavailable)?;
@@ -676,67 +789,61 @@ impl Reviews {
                     .ok_or(Error::ReviewUnavailable);
             }
         }
-        let result = with_scope(
-            root,
-            request.scope()?,
-            request.assessment_id,
-            |eligibility, observation| {
-                let draft = materialize_current(root, &request, eligibility, observation)?;
-                let record = serde_json::to_string(&draft).map_err(|_| Error::StoreUnavailable)?;
-                if record.len() > RECORD_LIMIT {
-                    return Err(Error::ReviewUnavailable);
-                }
-                let draft_digest = evidence_digest(&draft).map_err(|_| Error::StoreUnavailable)?;
-                let mut bound = store(root, true)?.ok_or(Error::StoreUnavailable)?;
-                let tx = bound
-                    .db
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(|_| Error::StoreUnavailable)?;
-                if let Some(id) = request.operation_id
-                    && let Some(operation) = operation_in_goal(&tx, &request.selection.goal_id, id)?
-                {
-                    // A concurrent preparation won. Only the original request may read its result.
-                    return Ok((operation, None));
-                }
-                let existing: Option<(String, String, String, String)> = tx.query_row(
+        let result = with_fresh_material(root, &request, false, |draft, expires_at| {
+            let record = serde_json::to_string(&draft).map_err(|_| Error::StoreUnavailable)?;
+            if record.len() > RECORD_LIMIT {
+                return Err(Error::ReviewUnavailable);
+            }
+            let draft_digest = evidence_digest(&draft).map_err(|_| Error::StoreUnavailable)?;
+            let mut bound = store(root, true)?.ok_or(Error::StoreUnavailable)?;
+            let tx = bound
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| Error::StoreUnavailable)?;
+            if let Some(id) = request.operation_id
+                && let Some(operation) = operation_in_goal(&tx, &request.selection.goal_id, id)?
+            {
+                // A concurrent preparation won. Only the original request may read its result.
+                return Ok((operation, None));
+            }
+            let existing: Option<(String, String, String, String)> = tx.query_row(
                     "SELECT operation,review_digest,record,content_digest FROM material_reviews WHERE draft_digest=?",
                     params![draft_digest], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 ).optional().map_err(|_| Error::StoreUnavailable)?;
-                let (operation, content_digest) = if let Some((
-                    id,
-                    review_digest,
-                    existing_record,
-                    content_digest,
-                )) = existing
+            let (operation, content_digest) = if let Some((
+                id,
+                review_digest,
+                existing_record,
+                content_digest,
+            )) = existing
+            {
+                if existing_record != record
+                    || evidence_digest(&(&draft, &content_digest))
+                        .map_err(|_| Error::StoreUnavailable)?
+                        != review_digest
                 {
-                    if existing_record != record
-                        || evidence_digest(&(&draft, &content_digest))
-                            .map_err(|_| Error::StoreUnavailable)?
-                            != review_digest
-                    {
-                        return Err(Error::StoreUnavailable);
-                    }
-                    (
-                        Operation {
-                            operation_id: Uuid::parse_str(&id)
-                                .map_err(|_| Error::StoreUnavailable)?,
-                            review_digest,
-                        },
-                        content_digest,
-                    )
-                } else {
-                    let bytes = docx(&draft)?;
-                    let inspected =
-                        career_documents::inspect(filename(&request.kind), bytes.clone())
-                            .map_err(|_| Error::StoreUnavailable)?;
-                    let token = inspected.metadata().token.clone();
-                    let content_digest = inspected.metadata().content_digest.clone();
-                    let operation = Operation {
-                        operation_id: request.operation_id.unwrap_or_else(Uuid::new_v4),
-                        review_digest: evidence_digest(&(&draft, &content_digest))
-                            .map_err(|_| Error::StoreUnavailable)?,
-                    };
-                    let inserted = tx.execute(
+                    return Err(Error::StoreUnavailable);
+                }
+                (
+                    Operation {
+                        operation_id: Uuid::parse_str(&id).map_err(|_| Error::StoreUnavailable)?,
+                        review_digest,
+                    },
+                    content_digest,
+                )
+            } else {
+                let bytes = docx(&draft)?;
+                let inspected = career_documents::inspect(filename(&request.kind), bytes.clone())
+                    .map_err(|_| Error::StoreUnavailable)?;
+                let token = inspected.metadata().token.clone();
+                let content_digest = inspected.metadata().content_digest.clone();
+                let operation = Operation {
+                    operation_id: request.operation_id.unwrap_or_else(Uuid::new_v4),
+                    review_digest: evidence_digest(&(&draft, &content_digest))
+                        .map_err(|_| Error::StoreUnavailable)?,
+                };
+                require_current_authorization(expires_at)?;
+                let inserted = tx.execute(
                             "INSERT INTO material_reviews VALUES(?,?,?,?,?,?,?,?,0) ON CONFLICT(operation) DO NOTHING",
                             params![
                                 operation.operation_id.to_string(),
@@ -750,19 +857,19 @@ impl Reviews {
                             ],
                         )
                         .map_err(|_| Error::StoreUnavailable)?;
-                    if inserted != 1 {
-                        return Err(Error::ReviewUnavailable);
-                    }
-                    (operation, content_digest)
-                };
-                career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
-                    .map_err(|_| Error::StoreUnavailable)?;
-                tx.commit().map_err(|_| Error::StoreUnavailable)?;
-                bound.recheck().map_err(|_| Error::StoreUnavailable)?;
-                drop(bound);
-                Ok((operation, Some((draft, content_digest))))
-            },
-        )?;
+                if inserted != 1 {
+                    return Err(Error::ReviewUnavailable);
+                }
+                (operation, content_digest)
+            };
+            career_document_db::check_binding(&bound.witness, &bound.root, bound.leaf)
+                .map_err(|_| Error::StoreUnavailable)?;
+            guard_material_commit(&tx, expires_at, clock)?;
+            tx.commit().map_err(|_| Error::StoreUnavailable)?;
+            bound.recheck().map_err(|_| Error::StoreUnavailable)?;
+            drop(bound);
+            Ok((operation, Some((draft, content_digest))))
+        })?;
         let stored = lookup(root, &result.0)?.ok_or(Error::StoreUnavailable)?;
         if stored.draft.request != request {
             return Err(Error::ReviewUnavailable);
@@ -785,18 +892,21 @@ impl Reviews {
         if matches!(current.state, State::Saved | State::SavePending) {
             return Ok(current);
         }
-        if materialize(root, &current.draft.request)? != current.draft {
-            return Err(Error::ReviewUnavailable);
-        }
-        let latest = lookup(root, operation)?.ok_or(Error::ReviewUnavailable)?;
-        if latest.draft != current.draft {
-            return Err(Error::ReviewUnavailable);
-        }
-        let review = project(root, operation.clone(), latest)?;
-        if matches!(review.state, State::Reviewed) {
-            self.remember(root, operation)?;
-        }
-        Ok(review)
+        with_fresh_material(root, &current.draft.request, false, |fresh, expires_at| {
+            if fresh != current.draft {
+                return Err(Error::ReviewUnavailable);
+            }
+            let latest = lookup(root, operation)?.ok_or(Error::ReviewUnavailable)?;
+            if latest.draft != current.draft {
+                return Err(Error::ReviewUnavailable);
+            }
+            let review = project(root, operation.clone(), latest)?;
+            if matches!(review.state, State::Reviewed) {
+                require_current_authorization(expires_at)?;
+                self.remember(root, operation)?;
+            }
+            Ok(review)
+        })
     }
     /// Goal-scoped discovery only; this never grants a save or changes custody.
     pub(crate) fn list_goal(
@@ -880,6 +990,15 @@ impl Reviews {
         saved_document(root, operation, &stored)
     }
     pub(crate) fn save(&self, root: &Path, operation: &Operation) -> Result<StoredDocument, Error> {
+        self.save_at_commit(root, operation, crate::campaign::now)
+    }
+
+    fn save_at_commit(
+        &self,
+        root: &Path,
+        operation: &Operation,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<StoredDocument, Error> {
         let stored = lookup(root, operation)?.ok_or(Error::ReviewUnavailable)?;
         if let Some(saved) = saved_document(root, operation, &stored)? {
             return Ok(saved);
@@ -895,40 +1014,55 @@ impl Reviews {
         {
             return Err(Error::ReviewUnavailable);
         }
-        let request = &stored.draft.request;
-        with_scope(
-            root,
-            request.scope()?,
-            request.assessment_id,
-            |eligibility, observation| {
-                ProfileFactStore::new(root).with_stable_facts(|facts| {
-                if materialize_with_facts(root, request, eligibility, observation, facts)? != stored.draft {
-                    return Err(Error::ReviewUnavailable);
-                }
-                let mut marker = store(root, true)?.ok_or(Error::StoreUnavailable)?;
-                let tx = marker.db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| Error::StoreUnavailable)?;
-                let changed = tx.execute("UPDATE material_reviews SET save_attempted=1 WHERE operation=? AND review_digest=? AND save_attempted=0", params![operation.operation_id.to_string(), operation.review_digest]).map_err(|_| Error::StoreUnavailable)?;
-                if changed != 1 { return Err(Error::ReviewUnavailable); }
-                career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf).map_err(|_| Error::StoreUnavailable)?;
-                tx.commit().map_err(|_| Error::StoreUnavailable)?;
-                marker.recheck().map_err(|_| Error::StoreUnavailable)?;
-                drop(marker);
-                let inspected = career_documents::inspect(filename(&request.kind), stored.bytes)
-                    .and_then(|v| v.bind_inspection(&stored.token, &stored.digest))
-                    .map_err(|_| Error::StoreUnavailable)?;
-                DocumentStore::new(root)
-                    .import_generated(
-                        &inspected,
-                        &stored.token,
-                        &stored.digest,
-                        &operation.operation_id.to_string(),
-                        &operation.review_digest,
-                    )
-                    .map_err(|_| Error::StoreUnavailable)
-            }, |_| Error::StoreUnavailable)
-            },
-        )
+        let request = stored.draft.request.clone();
+        with_fresh_material(root, &request, true, |current, expires_at| {
+            if current != stored.draft {
+                return Err(Error::ReviewUnavailable);
+            }
+            #[cfg(test)]
+            draft_order::tests::pause_at(root, "before-legacy-file-marker");
+            let mut marker = store(root, true)?.ok_or(Error::StoreUnavailable)?;
+            let tx = marker
+                .db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|_| Error::StoreUnavailable)?;
+            draft_order::require_legacy_file_claim(&tx, operation)?;
+            require_current_authorization(expires_at)?;
+            let changed = tx.execute("UPDATE material_reviews SET save_attempted=1 WHERE operation=? AND review_digest=? AND save_attempted=0", params![operation.operation_id.to_string(), operation.review_digest]).map_err(|_| Error::StoreUnavailable)?;
+            if changed != 1 {
+                return Err(Error::ReviewUnavailable);
+            }
+            career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
+                .map_err(|_| Error::StoreUnavailable)?;
+            guard_material_commit(&tx, expires_at, clock)?;
+            tx.commit().map_err(|_| Error::StoreUnavailable)?;
+            career_document_db::check_binding(&marker.witness, &marker.root, marker.leaf)
+                .map_err(|_| Error::StoreUnavailable)?;
+            drop(marker);
+            #[cfg(test)]
+            draft_order::tests::pause_at(root, "after-legacy-file-marker");
+            import_frozen(root, operation, stored)
+        })
     }
+}
+
+fn import_frozen(
+    root: &Path,
+    operation: &Operation,
+    stored: Stored,
+) -> Result<StoredDocument, Error> {
+    let inspected = career_documents::inspect(filename(&stored.draft.request.kind), stored.bytes)
+        .and_then(|v| v.bind_inspection(&stored.token, &stored.digest))
+        .map_err(|_| Error::StoreUnavailable)?;
+    DocumentStore::new(root)
+        .import_generated(
+            &inspected,
+            &stored.token,
+            &stored.digest,
+            &operation.operation_id.to_string(),
+            &operation.review_digest,
+        )
+        .map_err(|_| Error::StoreUnavailable)
 }
 
 #[cfg(test)]
