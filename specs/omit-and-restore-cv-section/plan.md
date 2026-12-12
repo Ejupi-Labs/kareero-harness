@@ -1,0 +1,23 @@
+# Plan for saved CV section membership
+
+**Baseline** `ff4febfde1b317bfef4c4fb49151dbb6748500d6` · [Specification](spec.md) · [Ordered tasks](tasks.md)
+
+## Product and source boundaries
+
+| Interface | Existing behavior and integration work |
+| --- | --- |
+| Landed shared editor | Campaign and Agent route to the reviewed material and the same plain CV editor. Extend its Fact sections, local edit state and current draft read. Keep typed scope and the existing file review surface. [Editor](../../src/campaign-cv-draft-editor.ts) · [Reviewed material](../../src/campaign-reviewed-material.ts) · [Desktop service contract](../../src/campaign-cv-draft.ts) |
+| Landed native Materials | Rust/SQLite owns the root material, draft revisions and request history. `FactReference` identifies a fact and revision. `permutation` requires equal membership. `OrderIntent::Restore` addresses an earlier order. Introduce explicit versioned membership intents and enforce the included-set invariant for order edits. Preserve exact historical reads, idempotency, scope and native commit-time guards. [Draft writer](../../src-tauri/src/campaign_materials/draft_order.rs) · [Material composition](../../src-tauri/src/campaign_materials.rs) · [Existing order contract](../005-reorder-campaign-cv-sections/contracts/campaign-cv-draft.md) |
+| Authored wording dependency | The separately specified paragraph-editing candidate adds root/fact/revision/occurrence and original paragraph proof, exact effective bytes, authored parent checks and draft-bound file review. Integrate with its accepted representation and retained file claims. A fresh composition from today's profile would lose these edits. Those interfaces are absent from this baseline. [Sourced paragraph editing](https://github.com/Ejupi-Labs/kareero-harness/issues/61) |
+| Historical inspection dependency | The separate saved-CV inspection candidate resolves the actual immutable file, native generated origin, exact historical review and draft claim. A new membership lineage needs positive support from the inspection owner before inspection can confirm its output. Retain each earlier inspection under its original binding. [Saved CV review](https://github.com/Ejupi-Labs/kareero-harness/issues/44) |
+
+## Delivery sequence
+
+1. Freeze compatible legacy, order-only and authored examples. On the combined implementation base, identify the exact source anchors, current catalogue and file-claim reader before extending the format. Use a versioned membership record with the [invariants](data-model.md). Leave earlier serialized records and digests untouched.
+2. Extend the native stage, save, Check and current/historical read paths. Validate the original selection, current publication, source and expected head at the existing commit boundary. Keep Materials and Documents custody in their existing order. For Restore, include the final reviewed order in the typed request and digest, verify the restored occurrence against the omitted source and the remaining sequence against the exact parent, then commit that order once. In the shared editor, compute local Undo using the unsaved list. Expose source cues on the focused actions and update the Restore preview when Move changes the proposed position.
+3. Derive reviewed DOCX paragraphs from included contributions and retained overlays. Bind the resulting immutable review to membership, effective content and output digest. Keep file import explicit. Coordinate new lineage support and positive/held cases with inspection. Preserve independent packet and approval gates.
+4. Bind independent comparisons to the actual combined source and artifact. Run native compatibility, renderer keyboard and ordinary installed restart/file checks separately. Use the same independent paragraph decoder on the original and both later files. Verify cold Agent with Campaign and cold Direct with retained Panta, and read the earlier approval and selected file under their own bindings. Record the platform and any unavailable evidence. The [verification guide](quickstart.md) gives the measurement inputs and expected observations.
+
+## Constitution check
+
+The scope is one offline edit to an existing plain CV. Native code owns authority, durable writes and exact receipts. No new service, network or platform dependency is required. Architecture reviews history and recovery, Product Design reviews both keyboard routes, and both implementation leads and independent QA review the assembled candidate under the [constitution](../../.specify/memory/constitution.md). Publish reviewable written requirements before implementation. Recheck exact source, companion inputs and artifacts after any material change.
