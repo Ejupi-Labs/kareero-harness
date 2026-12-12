@@ -631,3 +631,15 @@ describe('goal-scoped Panta references', () => {
     expect(calls(view, 'prepare_vacancy_read')).toHaveLength(0);
   });
 });
+
+it('keeps the complete chosen location readable beside the native control before review', async () => {
+  const view = setup(); await flush();
+  view.button('Open Panta search').click();
+  const location = view.root.querySelector<HTMLSelectElement>('[name=location]')!;
+  location.value = 'physical_ch';
+  location.dispatchEvent(new Event('change'));
+  const label = location.selectedOptions[0].textContent!;
+  expect(location.parentElement!.querySelector('p')?.textContent).toContain(label);
+  expect(view.root.querySelector('[name=terms]')!.closest('[data-focus-context]')?.textContent).toContain('Role terms');
+  expect(calls(view, 'prepare_vacancy_read')).toHaveLength(0);
+});

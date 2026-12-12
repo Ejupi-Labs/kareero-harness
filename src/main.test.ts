@@ -1150,6 +1150,7 @@ it('starts all three saved sources independently and keeps a later selection thr
     excerpt: null, enteredAt: goal.createdAt, url: 'https://example.org/local' }], nextAfterListingId: null });
   await flush(); await flush();
   expect(entered.textContent).toContain('1 linked');
+  expect(entered.getAttribute('aria-label')).toBe('Entered manually, 1 linked');
   const title = entered.closest('details')!.querySelector('article h3')!;
   const range = document.createRange();
   range.selectNodeContents(title);
@@ -1167,4 +1168,72 @@ it('starts all three saved sources independently and keeps a later selection thr
   expect(browser).toHaveBeenCalledTimes(1);
   expect(manual).toHaveBeenCalledTimes(1);
   expect(panta).toHaveBeenCalledTimes(1);
+});
+
+describe('Returning to a pending control before it disappears', () => {
+  it.each([true, false])('provides a keyboard destination after returning to Save (accepted = %s)', async accepted => {
+    const m = mocks();
+    const held = deferred<SaveResult>();
+    m.create.mockReturnValue(held.promise);
+    mount(m.adapter); await flush(); byAction('create').click();
+    setField('goal-title', goal.title);
+    saveButton().focus(); saveButton().click(); await flush();
+    byAction('back-editor').focus(); saveButton().focus(); await flush();
+    held.resolve(accepted ? { ok: true, value: goal } : { ok: false, code: 'request_conflict' });
+    await flush();
+    expect(document.activeElement).toBe(byAction(accepted ? 'open-saved' : 'back-editor'));
+    expect(m.create).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['page', 'failed', 'collapsed'])('retains a meaningful destination and retires progress on a %s continuation', async ending => {
+    const m = mocks();
+    const prior = { ...goal, id: '123e4567-e89b-42d3-a456-426614174001' };
+    const older = { ...goal, id: '123e4567-e89b-42d3-a456-426614174002' };
+    const held = deferred<Awaited<ReturnType<GoalAdapter['listSavedGoals']>>>();
+    m.today.mockResolvedValue({ ok: true, value: goal });
+    m.listSavedGoals.mockResolvedValueOnce({ ok: true, value: { goals: [goal, prior], nextGoalId: prior.id } })
+      .mockReturnValueOnce(held.promise);
+    mount(m.adapter); await flush();
+    byAction('toggle-earlier-goals').click(); await flush();
+    byAction('load-earlier-goals').focus(); byAction('load-earlier-goals').click(); await flush();
+    byAction('open-earlier-goal').focus();
+    if (ending === 'collapsed') {
+      byAction('toggle-earlier-goals').focus(); byAction('toggle-earlier-goals').click();
+      expect(root.querySelector('[role="status"]')?.textContent).not.toContain('Checking earlier goals');
+    } else byAction('load-earlier-goals').focus();
+    held.resolve(ending === 'failed' ? { ok: false, code: 'store_unavailable' } :
+      { ok: true, value: { goals: [older], nextGoalId: null } });
+    await flush();
+    expect(root.querySelector('[role="status"]')?.textContent).not.toContain('Checking earlier goals');
+    const target = ending === 'page' ? 'earlier-goal-' + older.id :
+      ending === 'failed' ? 'retry-earlier-goals' : 'toggle-earlier-goals';
+    expect(document.activeElement?.getAttribute('data-focus')).toBe(target);
+  });
+
+  it('handles focus returning to a Today retry during the local read', async () => {
+    const m = mocks(); const held = deferred<Awaited<ReturnType<GoalAdapter['today']>>>();
+    m.today.mockResolvedValueOnce({ok:false,code:'store_unavailable'}).mockReturnValueOnce(held.promise);
+    mount(m.adapter); await flush();
+    byAction('retry-today').focus(); byAction('retry-today').click();
+    byAction('create').focus(); byAction('retry-today').focus(); await flush();
+    held.resolve({ ok: true, value: goal }); await flush();
+    expect(document.activeElement).toBe(byAction('open-recent'));
+  });
+
+  it('honors a scrollbar or assistive scroll with no wheel, touch or keyboard event when resized', async () => {
+    const m = mocks(); mount(m.adapter); await flush();
+    const target = byAction('create');
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    const y = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(0);
+    const bounds = vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 120, 130, 48));
+    try {
+      target.focus(); await flush(); scroll.mockClear();
+      y.mockReturnValue(480);
+      bounds.mockReturnValue(new DOMRect(20, -360, 130, 48));
+      window.dispatchEvent(new Event('scroll'));
+      window.dispatchEvent(new Event('resize')); await flush();
+      expect(scroll).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(target);
+    } finally { y.mockRestore(); scroll.mockRestore(); }
+  });
 });
