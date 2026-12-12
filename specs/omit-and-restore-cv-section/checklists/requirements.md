@@ -9,4 +9,7 @@ Reviewers mark these items against the exact written candidate. Marks assess req
 - [ ] Narrative-only and empty drafts have different observable results. Unavailable original evidence leaves the omission recoverable.
 - [ ] A stale parent, exact retry, conflicting request, interrupted save and late result each have an attributable outcome.
 - [ ] One independent oracle decodes the complete original, omitted and restored files. Both cold directions recover the prior inspection, packet, approval and selected file. Reusing the prior approval for an equal-byte version refuses with zero new selection, consent, mandate or delivery.
+- [ ] Partial History distinguishes a positively identified review with missing supporting evidence from an unproven identity, malformed row or failed store. Only paged discovery can carry the exact five-field alternative.
+- [ ] Both catalogue consumers preserve valid neighbors and the correct cursor and next page when the twentieth review is unavailable. Healthy responses and exact read or write permissions stay unchanged.
+- [ ] Recovery checks the original operation, review digest, content digest, goal and exact root across Find, Check and Refresh. A stale response preserves the last verified detail and later interaction.
 - [ ] Landed behavior, companion interfaces and remaining lineage qualifications are identifiable. No platform or implementation result is implied by this specification.

@@ -18,6 +18,16 @@
 3. Derive reviewed DOCX paragraphs from included contributions and retained overlays. Bind the resulting immutable review to membership, effective content and output digest. Keep file import explicit. Coordinate new lineage support and positive/held cases with inspection. Preserve independent packet and approval gates.
 4. Bind independent comparisons to the actual combined source and artifact. Run native compatibility, renderer keyboard and ordinary installed restart/file checks separately. Use the same independent paragraph decoder on the original and both later files. Verify cold Agent with Campaign and cold Direct with retained Panta, and read the earlier approval and selected file under their own bindings. Record the platform and any unavailable evidence. The [verification guide](quickstart.md) gives the measurement inputs and expected observations.
 
+## History amendment
+
+The [goal catalogue](../../src-tauri/src/campaign_materials.rs) performs a full lookup for each returned row. One unresolved membership ancestry can abort the page before History receives any reviews. A later exact root lookup in the renderer cannot repair an absent page. Extend only the catalogue result under [FR-09](spec.md#requirements). Keep the [command](../../src-tauri/src/campaign_materials_commands.rs) inputs and normal review bytes unchanged.
+
+| Boundary | Integration decision |
+| --- | --- |
+| Native Materials | Keep `Review` complete. Represent the two catalogue alternatives explicitly without changing normal serialization. Separate proof of a revision’s own immutable identity from a specific unresolved history dependency. Retain strict `lookup_in`, `recorded_review`, exact root, draft and file paths. Test both the Rust reader and the registered command, including original letters. |
+| Renderer | In the [native adapter](../../src/native-campaign-reviewed-material.ts), discriminate raw discovery items before full-review validation or root caching. Keep exact reads strict. Route the verified unavailable identity to [goal History](../../src/goal-material-history.ts). Preserve the original identity across refreshed pages. The full-review reader must continue to reject an unavailable item. Validate pagination before projecting eligible full reviews in both initial and older [saved draft lists](../../src/campaign-reviewed-material.ts). Preserve the existing held state for a separately failed root check. |
+| Integration | Review the written amendment independently before implementing its new result shape. The previously defined order, wording, recovery and file work may proceed independently. Join native result and renderer handling together, then repeat the affected checks on the same candidate. |
+
 ## Constitution check
 
 The scope is one offline edit to an existing plain CV. Native code owns authority, durable writes and exact receipts. No new service, network or platform dependency is required. Architecture reviews history and recovery, Product Design reviews both keyboard routes, and both implementation leads and independent QA review the assembled candidate under the [constitution](../../.specify/memory/constitution.md). Publish reviewable written requirements before implementation. Recheck exact source, companion inputs and artifacts after any material change.
