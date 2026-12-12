@@ -1,0 +1,19 @@
+# Tasks: Revise one sourced CV paragraph
+
+## Foundation
+
+- [ ] T001 Confirm the accepted shared editor baseline. Inventory retained order-only rows, native profile/typed assessment/Selection guards, current historical reader and first file claim. Freeze a duplicate-occurrence control and exact earlier Generated file under `src-tauri/src/campaign_materials.rs` and the shared native draft module.
+- [ ] T002 Add the versioned CV-only native paragraph anchor and wording overlay, binding the exact authored delta, rooted source, effective order/words and frozen DOCX digest to review and revision. Verify collision, corrupted overlay, foreign source graft, substituted output, 2,000/2,001-scalar boundary and exact old deterministic and letter decoding.
+
+## Review and save wording
+
+- [ ] T003 Add and test stage, one immutable revision/head CAS and exact passive receipt. Exercise both requests staged under one parent before either commit, a fresh current-parent equal-text refusal before any write, a fresh stale-parent equal-text request refused as stale, replay of an already accepted original, same-ID conflicts, warm/cold lost reply, eligible continuation and a later authored head whose exact earlier revision is independently readable before any file exists.
+- [ ] T004 Wire keyboard editor, source comparison, accuracy review, Undo, Cancel, dirty leave, Check and deliberate continuation in the shared editor. Exercise later focus/scroll, collision-safe focus return and explicit reapply from a changed head. Check the compiled permissions and allowlist if the command surface changes.
+
+## Separate file custody and acceptance
+
+- [ ] T005 Join the authored revision to the exact existing Generated file claim. Measure competing Save and passive Check after claim but before import, both claim/head winner orders, exact reviewed DOCX words, passive cold older History and identical-byte substitution refusal. Exercise generic Save against draft ownership across schemas and active new packet/approval holds based on authored provenance with passive earlier-record readback.
+- [ ] T006 Run independent controlled native and mounted comparisons, then the ordinary Direct Campaign → cold Agent and Agent retained Panta → cold direct walkthrough on the reviewed candidate. Inspect actual DOCX text and all native source/revision, claim and file bindings.
+- [ ] T007 Bind both implementation-lead verdicts, independent QA and UX to the exact base/topic/assembly and measured package. Recheck platform and protected-state claims before delivery.
+
+T001 precedes native writes and T002 precedes T003. T003 precedes UI and file integration. Acceptance reuses already qualified order-only behavior and binds the new wording and file paths separately.
