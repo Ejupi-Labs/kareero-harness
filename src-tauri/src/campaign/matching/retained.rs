@@ -37,6 +37,15 @@ impl Scope {
     }
 
     fn observation(&self, root: &Path, tx: &Transaction<'_>) -> Result<OfficialObservation> {
+        self.observation_for(root, tx, false)
+    }
+
+    fn observation_for(
+        &self,
+        root: &Path,
+        tx: &Transaction<'_>,
+        draft: bool,
+    ) -> Result<OfficialObservation> {
         let current: Option<(i64, String)> = tx
             .query_row(
                 "SELECT revision,plan FROM campaigns WHERE id=?1",
@@ -53,10 +62,20 @@ impl Scope {
         if revision != self.source_revision {
             return Err(Error::StaleRevision);
         }
-        GoalStore::new(root)
-            .get_existing_goal(&self.goal_id.to_string())
-            .map_err(|_| Error::GoalUnavailable)?;
-        verify::load_for_matching(tx, &self.binding())?
+        let goals = GoalStore::new(root);
+        let id = self.goal_id.to_string();
+        let observation = if draft {
+            goals
+                .require_draft_goal(&id)
+                .map_err(|_| Error::GoalUnavailable)?;
+            verify::load_for_draft(tx, &self.binding())?
+        } else {
+            goals
+                .get_existing_goal(&id)
+                .map_err(|_| Error::GoalUnavailable)?;
+            verify::load_for_matching(tx, &self.binding())?
+        };
+        observation
             .filter(OfficialObservation::has_adoptable_identity)
             .ok_or(Error::ReviewUnavailable)
     }

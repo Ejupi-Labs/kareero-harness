@@ -68,6 +68,33 @@ fn registered_main_commands_have_bundled_permissions() {
 }
 
 #[test]
+fn campaign_cv_draft_commands_are_local_and_scoped_to_material_review() {
+    let (capabilities, manifests) = compiled_acl();
+    let permission = "allow-campaign-reviewed-materials";
+    assert!(permission_ids(&capabilities).contains(permission));
+    let commands = BTreeSet::from([
+        "read_campaign_narrative",
+        "read_campaign_material_origin",
+        "review_campaign_material",
+        "list_campaign_materials",
+        "present_campaign_material",
+        "save_campaign_material",
+        "check_campaign_material",
+        "read_campaign_cv_draft",
+        "take_over_campaign_cv_draft",
+        "read_campaign_cv_save_recovery",
+        "stage_campaign_cv_order_save",
+        "save_campaign_cv_order",
+        "check_campaign_cv_order_save",
+        "present_campaign_cv_draft_export",
+        "save_campaign_cv_draft_export",
+        "check_campaign_cv_draft_export",
+    ]);
+    assert_eq!(commands, allow(&manifests, permission).collect());
+    assert!(commands.is_subset(&registered_main_commands()));
+}
+
+#[test]
 fn schedule_renderer_calls_match_the_bundled_schedule_permission() {
     let (capabilities, manifests) = compiled_acl();
     let granted = permission_ids(&capabilities);

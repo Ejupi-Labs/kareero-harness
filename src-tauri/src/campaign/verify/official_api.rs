@@ -35,12 +35,13 @@ struct Review {
 }
 
 fn resolve(saved: &Evidence, reference: Reference, revision: i64) -> Result<Review> {
-    let parent = saved
+    let mut parents = saved
         .postings
         .iter()
-        .find(|row| row.id == reference.verification_id)
-        .ok_or(Error::ReviewUnavailable)?;
-    if parent.official_api.is_some()
+        .filter(|row| row.id == reference.verification_id);
+    let parent = parents.next().ok_or(Error::ReviewUnavailable)?;
+    if parents.next().is_some()
+        || parent.official_api.is_some()
         || !matches!(parent.state, State::NeedsReview | State::RequiresCompanion)
         || !saved
             .leads
@@ -49,28 +50,79 @@ fn resolve(saved: &Evidence, reference: Reference, revision: i64) -> Result<Revi
     {
         return Err(Error::ReviewUnavailable);
     }
-    let target = ats_posting::target(&parent.source_url).ok_or(Error::ReviewUnavailable)?;
-    let cited = reqwest::Url::parse(&parent.source_url).map_err(|_| Error::StoreUnavailable)?;
+    let (target, digest) =
+        producer_binding(reference, revision, &parent.source_url, &parent.approval)?;
+    Ok(Review {
+        target,
+        digest,
+        html_state: parent.state,
+    })
+}
+
+fn producer_binding(
+    reference: Reference,
+    revision: i64,
+    source: &str,
+    approval: &str,
+) -> Result<(Target, String)> {
+    let target = ats_posting::target(source).ok_or(Error::ReviewUnavailable)?;
+    let cited = reqwest::Url::parse(source).map_err(|_| Error::StoreUnavailable)?;
     let host = cited.host_str().ok_or(Error::StoreUnavailable)?;
-    if parent.approval != digest(&("job_posting", &parent.source_url, host))? {
+    if approval != digest(&("job_posting", source, host))? {
         return Err(Error::ReviewUnavailable);
     }
     let digest = digest(&(
         "retained-official-api-v1",
         reference,
         revision,
-        &parent.approval,
-        &parent.source_url,
+        approval,
+        source,
         &target.api_url,
         &target.authority,
         &target.tenant,
         &target.posting_id,
     ))?;
-    Ok(Review {
-        target,
-        digest,
-        html_state: parent.state,
-    })
+    Ok((target, digest))
+}
+
+/// Resolve the API producer from the native attempt and its retained HTML parent.
+/// Malformed mutable output in any child does not affect that identification.
+pub(super) fn producer_source<'a>(
+    evidence: &'a Value,
+    attempt: Reference,
+    revision: i64,
+    approval: &str,
+) -> Option<(&'a str, Reference)> {
+    let parents = evidence["postings"].as_array()?;
+    let leads = evidence["leads"].as_array()?;
+    let mut matches = parents.iter().filter_map(|parent| {
+        if !parent["officialApi"].is_null()
+            || !matches!(
+                parent["state"].as_str(),
+                Some("needs_review" | "requires_companion")
+            )
+        {
+            return None;
+        }
+        let source = parent["sourceUrl"].as_str()?;
+        if !leads.iter().any(|lead| lead["sourceUrl"] == source) {
+            return None;
+        }
+        let id = parent["id"].as_str()?;
+        if parents.iter().filter(|row| row["id"] == id).take(2).count() != 1 {
+            return None;
+        }
+        let verification_id = Uuid::parse_str(id).ok()?;
+        let reference = Reference {
+            verification_id,
+            ..attempt
+        };
+        let (_, expected) =
+            producer_binding(reference, revision, source, parent["approval"].as_str()?).ok()?;
+        (expected == approval).then_some((source, reference))
+    });
+    let parent = matches.next()?;
+    matches.next().is_none().then_some(parent)
 }
 
 fn prior(saved: &Evidence, reference: Reference) -> Result<Option<&Receipt>> {
@@ -255,6 +307,15 @@ where
             return Err(Error::ReviewUnavailable);
         }
         let id = Uuid::new_v4();
+        PublicationProducer::new(
+            reference.campaign_id,
+            reference.operation_id,
+            id,
+            &review.target.source_url,
+            &review.digest,
+            ProducerRoute::OfficialApi,
+        )?
+        .record(&tx, reference.operation_id, evidence.postings.len())?;
         evidence.postings.push(Receipt {
             id,
             approval: review.digest,
@@ -465,6 +526,380 @@ mod tests {
             response_sha256: "d".repeat(64),
             apply_url,
         }
+    }
+
+    async fn publish_fixture_api(root: &Path) -> (Reference, Uuid) {
+        let reference = seed(root, SOURCE).await;
+        let review = call(
+            root,
+            "review-official-source",
+            review_body(reference),
+            offline,
+        )
+        .await
+        .unwrap();
+        let saved = read_official(
+            root,
+            ReadInput {
+                version: 1,
+                reference,
+                review_digest: review["reviewDigest"].as_str().unwrap().into(),
+            },
+            || 11,
+            |route| {
+                let RouteRequest::OfficialApi(target) = route else {
+                    unreachable!()
+                };
+                ready(RouteOutcome::OfficialApi(Outcome::Verified(Box::new(
+                    response(target),
+                ))))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["status"], "verified");
+        let child = serde_json::from_value(saved["verificationId"].clone()).unwrap();
+        assert_ne!(reference.verification_id, child);
+        (reference, child)
+    }
+
+    #[test]
+    fn selected_api_child_requires_its_own_admission_stamp_and_keeps_legacy_parent_evidence() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        tauri::async_runtime::block_on(async {
+            let (original, verification_id) = publish_fixture_api(root).await;
+            let (other, _) = publish_fixture_api(root).await;
+            let binding = AssessmentBinding {
+                campaign_id: original.campaign_id,
+                revision: 1,
+                goal_id: original.goal_id,
+                operation_id: original.operation_id,
+                verification_id,
+            };
+            let mut db = open(root, false).unwrap().unwrap();
+            let selected_key = producer_key(original.operation_id, 1);
+            let other_key = producer_key(other.operation_id, 1);
+            let current = {
+                let tx = db.transaction().unwrap();
+                load_for_draft(&tx, &binding).unwrap().unwrap()
+            };
+            assert_eq!(current.verification_id, verification_id);
+            assert_eq!(db.execute(
+                "UPDATE requests SET (digest,receipt)=(SELECT digest,receipt FROM requests WHERE id=?2) WHERE id=?1",
+                params![selected_key,other_key],
+            ).unwrap(), 1);
+            {
+                let tx = db.transaction().unwrap();
+                assert!(matches!(
+                    load_for_draft(&tx, &binding),
+                    Err(Error::StoreUnavailable)
+                ));
+            }
+            assert_eq!(
+                db.execute("DELETE FROM requests WHERE id=?1", [&selected_key])
+                    .unwrap(),
+                1
+            );
+            let tx = db.transaction().unwrap();
+            assert_eq!(
+                wire(&load_for_draft(&tx, &binding).unwrap().unwrap()).unwrap(),
+                wire(&current).unwrap()
+            );
+        });
+    }
+
+    #[test]
+    fn verified_legacy_api_child_cannot_disappear_into_its_unfinished_html_parent() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        tauri::async_runtime::block_on(async {
+            let (original, verification_id) = publish_fixture_api(root).await;
+            let (other, child) = publish_fixture_api(root).await;
+            let mut db = open(root, false).unwrap().unwrap();
+            let binding = AssessmentBinding {
+                campaign_id: original.campaign_id,
+                revision: 1,
+                goal_id: original.goal_id,
+                operation_id: original.operation_id,
+                verification_id,
+            };
+            assert_eq!(
+                db.execute(
+                    "DELETE FROM requests WHERE id=?1",
+                    [producer_key(other.operation_id, 1)]
+                )
+                .unwrap(),
+                1
+            );
+            {
+                let tx = db.transaction().unwrap();
+                assert!(load_for_draft(&tx, &binding).unwrap().is_some());
+            }
+            assert_eq!(db.execute(
+                "UPDATE attempts SET evidence=json_remove(json_set(evidence,'$.postings[1].approval',
+                 json_extract(evidence,'$.postings[0].approval')), '$.postings[1].officialApi',
+                 '$.postings[1].posting','$.postings[1].observation')
+                 WHERE id=?1 AND json_extract(evidence,'$.postings[1].id')=?2",
+                params![other.operation_id.to_string(),child.to_string()],
+            ).unwrap(),1);
+            let tx = db.transaction().unwrap();
+            assert!(matches!(
+                load_for_draft(&tx, &binding),
+                Err(Error::StoreUnavailable)
+            ));
+            drop(tx);
+            assert_eq!(db.execute(
+                "UPDATE attempts SET evidence=json_set(evidence,'$.postings[1].state','needs_review')
+                 WHERE id=?1 AND json_extract(evidence,'$.postings[1].id')=?2",
+                params![other.operation_id.to_string(),child.to_string()],
+            ).unwrap(),1);
+            let tx = db.transaction().unwrap();
+            assert!(
+                matches!(load_for_draft(&tx, &binding), Err(Error::StoreUnavailable)),
+                "two purported unstamped ordinary admissions for one source cannot both be genuine"
+            );
+        });
+    }
+
+    #[test]
+    fn retained_competing_api_producer_survives_missing_or_malformed_result_slot() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        tauri::async_runtime::block_on(async {
+            let (selected, verification_id) = publish_fixture_api(root).await;
+            let (competing, _) = publish_fixture_api(root).await;
+            let binding = AssessmentBinding {
+                campaign_id: selected.campaign_id,
+                revision: 1,
+                goal_id: selected.goal_id,
+                operation_id: selected.operation_id,
+                verification_id,
+            };
+            let mut db = open(root, false).unwrap().unwrap();
+            let evidence: String = db
+                .query_row(
+                    "SELECT evidence FROM attempts WHERE id=?1",
+                    [competing.operation_id.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let key = producer_key(competing.operation_id, 1);
+            let read_producer = |db: &Connection| {
+                db.query_row("SELECT receipt FROM requests WHERE id=?1", [&key], |row| {
+                    row.get::<_, String>(0)
+                })
+                .unwrap()
+            };
+            let retained = read_producer(&db);
+            for slot in [
+                Some(json!(null)),
+                Some(json!("not a receipt")),
+                Some(json!({})),
+                None,
+            ] {
+                let mut changed: Value = stored(&evidence).unwrap();
+                let rows = changed["postings"].as_array_mut().unwrap();
+                if let Some(slot) = slot {
+                    rows[1] = slot;
+                } else {
+                    rows.pop();
+                }
+                db.execute(
+                    "UPDATE attempts SET evidence=?1 WHERE id=?2",
+                    params![changed.to_string(), competing.operation_id.to_string()],
+                )
+                .unwrap();
+                let tx = db.transaction().unwrap();
+                assert!(matches!(
+                    load_for_draft(&tx, &binding),
+                    Err(Error::StoreUnavailable)
+                ));
+                drop(tx);
+                assert_eq!(read_producer(&db), retained);
+            }
+        });
+    }
+
+    #[test]
+    fn official_api_draft_refuses_duplicate_html_parents_in_both_orders() {
+        for competing in [false, true] {
+            for conflicting_first in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let root = directory.path();
+                tauri::async_runtime::block_on(async {
+                    let (selected, verification_id) = publish_fixture_api(root).await;
+                    let target = if competing {
+                        publish_fixture_api(root).await.0
+                    } else {
+                        selected
+                    };
+                    let binding = AssessmentBinding {
+                        campaign_id: selected.campaign_id,
+                        revision: 1,
+                        goal_id: selected.goal_id,
+                        operation_id: selected.operation_id,
+                        verification_id,
+                    };
+                    let mut db = open(root, false).unwrap().unwrap();
+                    let evidence: String = db
+                        .query_row(
+                            "SELECT evidence FROM attempts WHERE id=?1",
+                            [target.operation_id.to_string()],
+                            |row| row.get(0),
+                        )
+                        .unwrap();
+                    let mut evidence: Value = stored(&evidence).unwrap();
+                    let rows = evidence["postings"].as_array_mut().unwrap();
+                    let mut conflict = rows[0].clone();
+                    conflict["state"] = json!("refused");
+                    if conflicting_first {
+                        rows.insert(0, conflict);
+                    } else {
+                        rows.push(conflict);
+                    }
+                    // Legacy attempts have no separate producer stamps. The exact
+                    // parent UUID is still exclusive even for their valid API child.
+                    db.execute(
+                        "DELETE FROM requests WHERE id IN (?1,?2)",
+                        params![
+                            producer_key(target.operation_id, 0),
+                            producer_key(target.operation_id, 1),
+                        ],
+                    )
+                    .unwrap();
+                    db.execute(
+                        "UPDATE attempts SET evidence=?1 WHERE id=?2",
+                        params![evidence.to_string(), target.operation_id.to_string()],
+                    )
+                    .unwrap();
+                    let tx = db.transaction().unwrap();
+                    assert!(load_for_draft(&tx, &binding).is_err());
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_campaign_receipts_keep_a_compatible_pending_and_completed_projection() {
+        let directory = tempfile::tempdir().unwrap();
+        let external = std::env::var_os("KAREERO_CAMPAIGN_RECEIPT_COMPATIBILITY_ROOT");
+        let root = external
+            .as_deref()
+            .map(Path::new)
+            .unwrap_or(directory.path());
+        assert!(std::fs::read_dir(root).unwrap().next().is_none());
+        tauri::async_runtime::block_on(async {
+            let reference = seed(root, SOURCE).await;
+            let source = call(
+                root,
+                "posting",
+                posting_body(reference, &json!(reference.verification_id)),
+                offline,
+            )
+            .await
+            .unwrap();
+            let review = call(
+                root,
+                "review-official-source",
+                review_body(reference),
+                offline,
+            )
+            .await
+            .unwrap();
+            let request = read_body(reference, &review);
+            let snapshots = |phase: &str, result: &Value| {
+                let folder = root.join(phase);
+                std::fs::create_dir(&folder).unwrap();
+                std::fs::copy(root.join(FILE), folder.join(FILE)).unwrap();
+                std::fs::write(
+                    folder.join("reopen.json"),
+                    json!({"request":request,"reference":reference,"saved":result,"source":source})
+                        .to_string(),
+                )
+                .unwrap();
+            };
+            let completed = read_official(
+                root,
+                ReadInput {
+                    version: 1,
+                    reference,
+                    review_digest: review["reviewDigest"].as_str().unwrap().into(),
+                },
+                || 11,
+                |route| async {
+                    let RouteRequest::OfficialApi(target) = route else {
+                        unreachable!()
+                    };
+                    let pending = call(root, "read-official-source", request.clone(), offline)
+                        .await
+                        .unwrap();
+                    assert_eq!(pending["status"], "pending");
+                    snapshots("pending", &pending);
+                    RouteOutcome::OfficialApi(Outcome::Verified(Box::new(response(target))))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(completed["status"], "verified");
+            snapshots("completed", &completed);
+            let db = open(root, false).unwrap().unwrap();
+            assert_eq!(
+                db.execute(
+                    "DELETE FROM requests WHERE id LIKE 'campaign-publication-producer:%'",
+                    []
+                )
+                .unwrap(),
+                2
+            );
+            drop(db);
+            snapshots("legacy", &completed);
+            assert!(!root.join("campaign-reviewed-materials.sqlite3").exists());
+        });
+    }
+
+    #[test]
+    fn a_retained_html_parent_approval_cannot_exclude_its_official_api_child_from_draft_protection()
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        tauri::async_runtime::block_on(async {
+            let (original, verification_id) = publish_fixture_api(root).await;
+            let (competing, substitute) = publish_fixture_api(root).await;
+            let binding = AssessmentBinding {
+                campaign_id: original.campaign_id,
+                revision: 1,
+                goal_id: original.goal_id,
+                operation_id: original.operation_id,
+                verification_id,
+            };
+            let mut db = open(root, false).unwrap().unwrap();
+            let before = {
+                let tx = db.transaction().unwrap();
+                load_for_draft(&tx, &binding).unwrap().unwrap()
+            };
+            assert_eq!(before.verification_id, verification_id);
+            assert_eq!(
+                db.execute(
+                    "UPDATE attempts SET evidence=json_set(evidence,'$.postings[1].approval',
+                  json_extract(evidence,'$.postings[0].approval'))
+                 WHERE id=?1 AND json_extract(evidence,'$.postings[0].id')=?2
+                   AND json_extract(evidence,'$.postings[1].id')=?3",
+                    params![
+                        competing.operation_id.to_string(),
+                        competing.verification_id.to_string(),
+                        substitute.to_string()
+                    ],
+                )
+                .unwrap(),
+                1
+            );
+            let tx = db.transaction().unwrap();
+            assert!(matches!(
+                load_for_draft(&tx, &binding),
+                Err(Error::StoreUnavailable)
+            ));
+        });
     }
 
     #[test]

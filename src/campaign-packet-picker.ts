@@ -2,15 +2,18 @@ import { invoke } from '@tauri-apps/api/core';
 import type { PacketContext, PacketReceipt } from './campaign-document-packet';
 import { isGoalId, type Invoke } from './local-goals';
 import { createNativeCampaignPacket } from './native-campaign-document-packet';
+import { captureDocumentScroll } from './document-recovery-feedback';
+import { observeReviewText } from './review-text-interaction';
 
-import { approveAdoption, object, reviewAdoption, sameIdentity, sameRow, type PacketRow, type PublicationIdentity } from './campaign-packet-row';
+import { approveAdoption, object, reviewAdoption, sameIdentity, samePublication, sameRow, sameSelection,
+  type PacketEntryTarget, type PacketRow, type PantaPacketRow, type PublicationIdentity } from './campaign-packet-row';
 
 type Candidate = {
   campaignId?: string; contextId?: string; sourceKind?: 'panta_local'; assessmentId: string; candidateDigest: string; title: string; organization: string | null;
   officialIdentity: PublicationIdentity;
 };
 type MountDelivery = (host: HTMLElement, receipt: PacketReceipt, back: () => void) => { dispose(): void };
-type Options = { mountDelivery?: MountDelivery; goalId: string; target?: PacketRow; onBack: () => void; onReviewEmail?: (packet: PacketReceipt) => void; announce: (message: string) => void; call?: Invoke };
+type Options = { mountDelivery?: MountDelivery; goalId: string; target?: PacketEntryTarget; onBack: () => void; onReviewEmail?: (packet: PacketReceipt) => void; announce: (message: string) => void; call?: Invoke };
 
 function digest(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
@@ -40,6 +43,30 @@ function context(reply: unknown, goalId: string, selected: Candidate): PacketCon
   return { ...(selected.campaignId ? {campaignId:selected.campaignId} : {pantaContextId:selected.contextId}), assessmentId: selected.assessmentId, selection: { goalId, vacancyId, postingIndex, revision } };
 }
 
+function sameRetainedPanta(view: unknown, row: PantaPacketRow) {
+  return object(view) && view.version === 1 && view.sourceKind === 'panta_local'
+    && view.campaignId === undefined && view.goalId === row.goalId
+    && view.contextId === row.contextId && view.assessmentId === row.assessmentId
+    && view.vacancyId === row.selection.vacancyId && sameSelection(view.selection, row.selection)
+    && sameIdentity(view.officialIdentity, row.observation.identity) && object(view.eligibility)
+    && view.eligibility.goalId === row.goalId && view.eligibility.assessmentId === row.assessmentId
+    && sameIdentity(view.eligibility.vacancySourceIdentity, row.observation.identity)
+    && samePublication(view.eligibility.observationRevision, row.observation);
+}
+
+function pantaEntry(view: unknown, selected: PacketContext, identity: PublicationIdentity): PantaPacketRow | undefined {
+  if (!selected.pantaContextId || !object(view) || !object(view.eligibility)) return;
+  const observation = view.eligibility.observationRevision;
+  if (!object(observation) || !sameIdentity(observation.identity, identity) || !isGoalId(observation.verificationId) ||
+      !digest(observation.responseSha256) || !digest(observation.contentSha256) || !digest(observation.textSha256)) return;
+  return {
+    sourceKind: 'panta_local', goalId: selected.selection.goalId, contextId: selected.pantaContextId,
+    assessmentId: selected.assessmentId, selection: selected.selection,
+    observation: { identity, verificationId: observation.verificationId, responseSha256: observation.responseSha256,
+      contentSha256: observation.contentSha256, textSha256: observation.textSha256 },
+  };
+}
+
 export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
   const doc = host.ownerDocument;
   const call = options.call ?? invoke;
@@ -48,11 +75,14 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
     control.type = 'button';
     control.className = 'button button-secondary';
     control.textContent = label;
-    control.addEventListener('click', click);
+    control.addEventListener('click', () => {
+      if (!disposed && control.getAttribute('aria-disabled') !== 'true') click();
+    });
     return control;
   };
   const section = doc.createElement('section');
   section.className = 'detail';
+  const textInteraction = observeReviewText(section);
   const heading = doc.createElement('h1');
   heading.textContent = 'Campaign document packet';
   heading.tabIndex = -1;
@@ -71,12 +101,52 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
   function draw(message: string) {
     status.textContent = message;
     more.hidden = cursor === null;
-    refresh.disabled = more.disabled = busy;
-    for (const control of list.querySelectorAll('button')) control.disabled = busy;
+    for (const control of [refresh, more, ...list.querySelectorAll('button')]) {
+      if (busy) control.setAttribute('aria-disabled', 'true');
+      else control.removeAttribute('aria-disabled');
+    }
     options.announce(message);
   }
   function read() {
-    return options.target ? loadSelected(options.target) : load(null);
+    const target = options.target;
+    return target ? 'contextId' in target ? loadSelectedPanta(target) : loadSelected(target) : load(null);
+  }
+
+  async function lookupPanta(row: PantaPacketRow) {
+    const { goalId, contextId, assessmentId } = row;
+    const reply = await call('manage_goal_packet_candidate', { input: { version: 1, action: 'get_panta', goalId, contextId, assessmentId } });
+    if (!object(reply) || reply.status !== 'candidate' || !candidate(reply) || !sameRetainedPanta(reply, row)) throw new Error();
+    return reply;
+  }
+
+  async function loadSelectedPanta(row: PantaPacketRow) {
+    if (busy) return;
+    list.replaceChildren();
+    busy = true;
+    draw('Checking the saved Panta vacancy…');
+    try {
+      const { goalId, contextId, assessmentId } = row;
+      if (goalId !== options.goalId || ![goalId, contextId, assessmentId].every(isGoalId)) throw new Error();
+      const { selection, observation } = row;
+      if (selection.goalId !== goalId || !text(selection.vacancyId, 200) || !digest(selection.revision)
+          || !officialIdentity(observation.identity) || !isGoalId(observation.verificationId)
+          || ![observation.responseSha256, observation.contentSha256, observation.textSha256].every(digest)) throw new Error();
+      const reply = await lookupPanta(row);
+      if (disposed) return;
+      const identity = reply.officialIdentity;
+      const line = doc.createElement('li');
+      line.append(doc.createTextNode([reply.title, reply.organization,
+        `Panta · ${identity.authority} / ${identity.tenant} / ${identity.postingId}`].filter(Boolean).join(' · ')));
+      const open = action('Review documents for this vacancy', () => void adopt(reply, open));
+      line.append(open);
+      list.append(line);
+      busy = false;
+      draw('Current saved Panta vacancy.');
+    } catch {
+      if (disposed) return;
+      busy = false;
+      draw('This saved Panta vacancy cannot be confirmed for editing. Return to the shortlist to check again or open its earlier review in Document review history.');
+    }
   }
   async function loadSelected(row: PacketRow) {
     if (busy) return;
@@ -180,26 +250,48 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
   }
   async function adopt(item: Candidate, control: HTMLButtonElement) {
     if (busy) return;
+    const retained = options.target && 'contextId' in options.target ? options.target : undefined;
+    const panta = item.sourceKind === 'panta_local';
+    const initialFocus = doc.activeElement;
+    const laterTextInteraction = textInteraction.checkpoint();
     busy = true;
     draw('Checking the selected assessment…');
+    const scroll = captureDocumentScroll(doc);
     let selected: PacketContext | null = null;
+    let activePanta: PantaPacketRow | undefined;
     try {
       const { campaignId, contextId, assessmentId, candidateDigest } = item;
-      selected = context(await call('manage_goal_packet_candidate', {
+      const reply = await call('manage_goal_packet_candidate', {
         input: campaignId ? { version: 1, action: 'adopt', goalId: options.goalId, campaignId, assessmentId, candidateDigest }
           : { version:1, action:'adopt_panta', goalId:options.goalId, contextId, assessmentId, candidateDigest },
-      }), options.goalId, item);
+      });
+      selected = context(reply, options.goalId, item);
+      if (panta && selected) {
+        activePanta = retained ?? pantaEntry(reply, selected, item.officialIdentity);
+        if (!activePanta || !sameRetainedPanta(reply, activePanta)) selected = null;
+      }
     } catch { /* No correlated selection was received. */ }
     if (disposed) return;
     busy = false;
+    const ownsView = !panta || (doc.hasFocus() && doc.activeElement === initialFocus && scroll.unchanged() && !laterTextInteraction());
+    const laterScroll = ownsView ? undefined : captureDocumentScroll(doc);
     if (!selected) {
-      if (options.target) list.replaceChildren();
+      if (options.target && ownsView) list.replaceChildren();
       draw('Could not confirm this assessment. Check its current eligibility before choosing again.');
-      (options.target ? refresh : control).focus();
+      if (ownsView) (options.target ? refresh : control).focus();
+      laterScroll?.restore();
       return;
     }
+    if (!ownsView) {
+      draw('Current saved Panta vacancy. Choose it again to review its documents.');
+      laterScroll?.restore();
+      return;
+    }
+    const currentPanta = activePanta;
     packet = createNativeCampaignPacket({
       context: selected, announce: options.announce, onReviewEmail: options.onReviewEmail, call,
+      publication: currentPanta?.observation,
+      checkPrepareMaterial: currentPanta ? async () => (await lookupPanta(currentPanta)).candidateDigest === item.candidateDigest : undefined,
       onReviewDelivery: selected.campaignId && options.mountDelivery ? receipt => {
         if (disposed || !packet || delivery) return;
         packet.unmount();
@@ -224,5 +316,5 @@ export function mountCampaignPacketPicker(host: HTMLElement, options: Options) {
   host.replaceChildren(section);
   heading.focus();
   void read();
-  return { dispose() { disposed = true; delivery?.dispose(); packet?.dispose(); host.replaceChildren(); } };
+  return { dispose() { disposed = true; textInteraction.dispose(); delivery?.dispose(); packet?.dispose(); host.replaceChildren(); } };
 }

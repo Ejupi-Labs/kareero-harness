@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use time::OffsetDateTime;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 const APPLICATION_ID: i64 = 0x4b565343;
 const OFFICIAL_PROVIDER: &str = "official_campaign";
 const SCHEMA: &str = "CREATE TABLE vacancies(
@@ -162,29 +162,35 @@ impl VacancyStore {
             tx.commit()?;
         }
         let inspection = db.transaction()?;
-        let header: (i64, i64) = inspection.query_row(
+        Self::validate_schema(&inspection)?;
+        inspection.commit()?;
+        Ok(Some(db))
+    }
+
+    fn validate_schema(db: &Connection) -> Result<(), VacancyError> {
+        let header: (i64, i64) = db.query_row(
             "SELECT application_id,user_version FROM pragma_application_id,pragma_user_version",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let valid: i64 = inspection.query_row(
+        let valid: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_schema
              WHERE (name='vacancies' AND sql=?1) OR (name='goal_vacancies_by_check' AND sql=?2)",
             [SCHEMA, INDEX],
             |r| r.get(0),
         )?;
-        let extras: i64 = inspection.query_row(
+        let extras: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_schema
              WHERE sql IS NOT NULL AND name NOT IN ('vacancies','goal_vacancies_by_check')",
             [],
             |r| r.get(0),
         )?;
-        let snapshots: i64 = inspection.query_row(
+        let snapshots: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE name='vacancy_assessments' AND sql=?1",
             [ASSESSMENTS],
             |r| r.get(0),
         )?;
-        let browser_snapshots: i64 = inspection.query_row(
+        let browser_snapshots: i64 = db.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE name='browser_assessments' AND sql=?1",
             [BROWSER_ASSESSMENTS],
             |r| r.get(0),
@@ -199,8 +205,75 @@ impl VacancyStore {
         {
             return Err(VacancyError::store());
         }
-        inspection.commit()?;
-        Ok(Some(db))
+        Ok(())
+    }
+
+    /// Retain the SELECT's shared rollback-mode lock until the local callback finishes.
+    pub(crate) fn with_existing_adopted<T, E>(
+        &self,
+        goal: &str,
+        id: &str,
+        action: impl FnOnce(SavedVacancy) -> Result<T, E>,
+        map_error: impl Fn(VacancyError) -> E,
+    ) -> Result<T, E> {
+        use crate::career_document_db::{check_read_snapshot, open_initialized_read};
+        let leaf = "goal-vacancies.sqlite3";
+        let (mut db, witness) = open_initialized_read(&self.dir, leaf).map_err(&map_error)?;
+        let tx = db.transaction().map_err(|error| map_error(error.into()))?;
+        Self::validate_schema(&tx).map_err(&map_error)?;
+        let saved = Self::read_existing_adoption(&tx, goal, id).map_err(&map_error)?;
+        check_read_snapshot(&witness, &self.dir, leaf).map_err(&map_error)?;
+        action(saved)
+    }
+
+    fn read_existing_adoption(
+        db: &Connection,
+        goal: &str,
+        id: &str,
+    ) -> Result<SavedVacancy, VacancyError> {
+        let (provider, listing_id, checked_ns, raw): (String, String, i64, String) = db
+            .query_row(
+                "SELECT provider,listing_id,checked_ns,record FROM vacancies WHERE goal_id=?1 AND vacancy_id=?2",
+                params![goal, id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?
+            .ok_or_else(VacancyError::store)?;
+        let saved = decode(raw, goal, id)?;
+        let parsed = |value: &str| {
+            let at = OffsetDateTime::parse(value, &Rfc3339).map_err(|_| VacancyError::store())?;
+            if stamp(at)? != value {
+                return Err(VacancyError::store());
+            }
+            Ok(at)
+        };
+        let checked = parsed(&saved.last_checked_at)?;
+        let [source] = saved.lead.sources.as_slice() else {
+            return Err(VacancyError::store());
+        };
+        let valid_previous = match (&saved.state, &saved.previous_observation) {
+            (ObservationState::Observed, None) => true,
+            (ObservationState::Changed, Some(previous)) => parsed(&previous.observed_at)? < checked,
+            _ => false,
+        };
+        if provider != OFFICIAL_PROVIDER
+            || saved.provider != provider
+            || saved.lead.listing_id != listing_id
+            || checked.unix_timestamp_nanos() != i128::from(checked_ns)
+            || saved.observed_at != saved.last_checked_at
+            || saved.last_check_error_code.is_some()
+            || !valid_previous
+            || [
+                source.observed_open_at.as_deref(),
+                source.verified_open_at.as_deref(),
+                source.last_seen_at.as_deref(),
+            ]
+            .into_iter()
+            .any(|value| value != Some(saved.last_checked_at.as_str()))
+        {
+            return Err(VacancyError::store());
+        }
+        Ok(saved)
     }
     pub fn id(goal: &str, listing: &str) -> String {
         Self::typed_id(goal, panta_source::INDEX_NAME, listing)
@@ -347,6 +420,11 @@ impl VacancyStore {
             "INSERT INTO vacancies VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(goal_id,provider,listing_id) DO UPDATE SET checked_ns=excluded.checked_ns,record=excluded.record",
             params![goal,OFFICIAL_PROVIDER,saved.lead.listing_id,saved.vacancy_id,ns,record],
         )?;
+        #[cfg(test)]
+        crate::campaign_materials::draft_order::tests::pause_at(
+            &self.dir,
+            "before-adoption-commit",
+        );
         tx.commit()?;
         Ok(saved)
     }

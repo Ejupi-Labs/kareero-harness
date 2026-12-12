@@ -3,6 +3,11 @@ use crate::{
     campaign::Error,
     campaign_materials::{
         self, NarrativePage, Operation, Origin, Request, Review, ReviewPage, Reviews,
+        draft_order::{
+            self, CheckInput as OrderCheckInput, DraftView, ExportCheck, ExportInput,
+            ExportReceipt, ExportReview, HistoryInput, OrderCheck, OrderSave, OrderSavePage,
+            ReadInput, SaveInput as OrderSaveInput, StageInput, TakeOverInput,
+        },
     },
     career_documents::StoredDocument,
 };
@@ -172,4 +177,89 @@ pub(crate) async fn check_campaign_material(
         })
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn read_campaign_cv_draft(
+    app: AppHandle,
+    input: ReadInput,
+) -> Result<Option<DraftView>, Error> {
+    let path = root(&app)?;
+    local(move || draft_order::read_draft(&path, input)).await
+}
+
+#[tauri::command]
+pub(crate) async fn take_over_campaign_cv_draft(
+    app: AppHandle,
+    input: TakeOverInput,
+) -> Result<DraftView, Error> {
+    let path = root(&app)?;
+    local(move || draft_order::take_over(&path, input)).await
+}
+
+#[tauri::command]
+pub(crate) async fn read_campaign_cv_save_recovery(
+    app: AppHandle,
+    input: HistoryInput,
+) -> Result<OrderSavePage, Error> {
+    let path = root(&app)?;
+    local(move || draft_order::history(&path, input)).await
+}
+
+#[tauri::command]
+pub(crate) async fn stage_campaign_cv_order_save(
+    app: AppHandle,
+    input: StageInput,
+) -> Result<OrderSave, Error> {
+    let path = root(&app)?;
+    local(move || draft_order::stage(&path, input)).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_campaign_cv_order(
+    app: AppHandle,
+    input: OrderSaveInput,
+) -> Result<OrderSave, Error> {
+    let path = root(&app)?;
+    local(move || draft_order::save(&path, input)).await
+}
+
+#[tauri::command]
+pub(crate) async fn check_campaign_cv_order_save(
+    app: AppHandle,
+    input: OrderCheckInput,
+) -> Result<OrderCheck, Error> {
+    let path = root(&app)?;
+    local(move || draft_order::check(&path, input)).await
+}
+
+#[tauri::command]
+pub(crate) async fn present_campaign_cv_draft_export(
+    app: AppHandle,
+    state: State<'_, Arc<Reviews>>,
+    input: ExportInput,
+) -> Result<ExportReview, Error> {
+    let path = root(&app)?;
+    let reviews = state.inner().clone();
+    local(move || draft_order::present_file(&reviews, &path, input)).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_campaign_cv_draft_export(
+    app: AppHandle,
+    state: State<'_, Arc<Reviews>>,
+    input: ExportInput,
+) -> Result<ExportReceipt, Error> {
+    let path = root(&app)?;
+    let reviews = state.inner().clone();
+    local(move || draft_order::save_file(&reviews, &path, input)).await
+}
+
+#[tauri::command]
+pub(crate) async fn check_campaign_cv_draft_export(
+    app: AppHandle,
+    input: ExportInput,
+) -> Result<ExportCheck, Error> {
+    let path = root(&app)?;
+    local(move || draft_order::check_file(&path, input)).await
 }

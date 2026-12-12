@@ -76,6 +76,8 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .field-error { color: var(--action); font-weight: 600; margin-top: .4rem; }
 .feedback { margin-top: 1.25rem; padding: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: .55rem; }
 .feedback .button { margin-top: .8rem; }
+.document-recovery-feedback { scroll-margin-block: 2px; }
+.document-recovery-feedback p { margin: 0; overflow-wrap: anywhere; }
 .feedback-success { color: var(--success); font-weight: 600; }
 .form-actions { margin-top: 1.5rem; }
 .discard-panel { max-width: 42rem; background: var(--surface); border: 1px solid var(--border); border-radius: .55rem; padding: 1rem; margin-top: 1rem; }
@@ -128,6 +130,13 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .profile-fact .button { margin-top: 1rem; }
 .profile-text { margin-top: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .profile-source { margin-top: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.campaign-cv-draft { overflow-wrap: anywhere; }
+.campaign-cv-sections { padding-inline-start: 1.5rem; }
+.campaign-cv-sections .profile-fact { padding-block: 1rem; }
+.campaign-cv-sections .profile-fact .button { margin-top: 0; }
+.campaign-cv-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem; margin-block: .8rem; }
+.campaign-cv-actions .button { max-width: 100%; }
+.campaign-cv-actions > p { flex-basis: 100%; margin: 0; }
 .profile-discard { margin-top: 1rem; }
 .profile select { width: 100%; max-width: 100%; border: 1px solid #85756b; border-radius: .4rem; padding: .7rem .8rem; background: var(--surface); color: var(--ink); font: inherit; }
 .profile select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }

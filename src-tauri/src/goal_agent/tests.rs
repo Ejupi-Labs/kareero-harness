@@ -1619,6 +1619,71 @@ pub(crate) async fn exercise_campaign_gmail(
     .await;
 }
 
+pub(crate) fn approve_synthetic_campaign_packet(
+    root: &Path,
+    goal: &str,
+    campaign_id: uuid::Uuid,
+    assessment_id: uuid::Uuid,
+    operation: crate::campaign_document_packet::Operation,
+) -> serde_json::Value {
+    let store = Store::new(root);
+    let mail = CampaignMailFixture {
+        sent: Mutex::default(),
+        lost: false,
+    };
+    let apply = |action| {
+        update(
+            root,
+            &mail,
+            UpdateInput {
+                goal_id: goal.into(),
+                request_id: new_id(),
+                expected_revision: store.read(goal).unwrap().revision,
+                action,
+            },
+        )
+        .unwrap()
+    };
+    let binding = CampaignMailPacket {
+        campaign_id,
+        assessment_id,
+        operation,
+    };
+    let reviewed = apply(UpdateAction::ReviewApplication {
+        account_id: "synthetic-account".into(),
+        account_generation: "original-generation".into(),
+        recipient: "hiring@example.invalid".into(),
+        subject: "Application for the synthetic vacancy".into(),
+        body: "Please find both reviewed documents.".into(),
+        campaign_packet: Some(Box::new(binding.clone())),
+        panta_packet: None,
+    });
+    let application = reviewed.applications.last().unwrap();
+    assert_eq!(
+        application.review.campaign_mail.as_ref().unwrap().packet,
+        MailPacketBinding::Campaign(binding)
+    );
+    assert_eq!(application.review.attachments.len(), 2);
+    apply(UpdateAction::ApproveApplication {
+        application_id: application.id.clone(),
+        review_digest: application.review_digest.clone(),
+    });
+    assert!(mail.sent.lock().unwrap().is_empty());
+    read_synthetic_campaign_consent(root, goal)
+}
+
+pub(crate) fn read_synthetic_campaign_consent(root: &Path, goal: &str) -> serde_json::Value {
+    let session = Store::new(root).read(goal).unwrap();
+    let [application] = session.applications.as_slice() else {
+        panic!("expected exactly one original approval");
+    };
+    assert_eq!(application.status, DeliveryStatus::Approved);
+    assert!(application.mandate_id.is_some());
+    assert!(application.receipt.is_none() && application.attempt_id.is_none());
+    assert!(session.batches.is_empty() && session.turns.is_empty());
+    serde_json::to_value(application).unwrap()
+}
+
 pub(crate) async fn exercise_panta_gmail(
     root: &Path,
     goal: &str,

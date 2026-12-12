@@ -1,6 +1,8 @@
 use crate::{
     BootstrapFailure, BootstrapStage, Error, Registration, RegistrationState, Result, Scheduler,
     WORKER_ARGUMENT,
+    powershell_wait::{PollDecision, decode_reply, poll_decision},
+    scheduler_progress::{TimeoutInput, UnavailableSnapshot},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -14,6 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::System::{Pipes::PeekNamedPipe, SystemInformation::GetSystemDirectoryW};
+
+#[cfg(test)]
+mod timing_fixtures;
 
 const SCRIPT: &str = include_str!("task_scheduler.ps1");
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -51,7 +56,14 @@ impl<'a> WindowsScheduler<'a> {
         } else {
             COMMAND_TIMEOUT
         };
-        powershell_reply(SCRIPT, &bytes, timeout, entry)
+        powershell_reply(
+            SCRIPT,
+            &bytes,
+            timeout,
+            entry,
+            #[cfg(test)]
+            None,
+        )
     }
 }
 
@@ -60,12 +72,18 @@ fn powershell_reply<T: serde::de::DeserializeOwned>(
     bytes: &[u8],
     timeout: Duration,
     track_entry: bool,
+    #[cfg(test)] mut trace: Option<&mut timing_fixtures::NativeTrace>,
 ) -> std::result::Result<T, BootstrapStage> {
     let script = script
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
         .collect::<Vec<_>>();
-    let mut child = Command::new(system_powershell().map_err(|_| BootstrapStage::SchedulerLaunch)?)
+    let executable = system_powershell().map_err(|_| BootstrapStage::SchedulerLaunch)?;
+    #[cfg(test)]
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.spawn_requested = Some(Instant::now());
+    }
+    let mut child = Command::new(executable)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -82,45 +100,100 @@ fn powershell_reply<T: serde::de::DeserializeOwned>(
         })
         .spawn()
         .map_err(|_| BootstrapStage::SchedulerLaunch)?;
+    #[cfg(test)]
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.spawned(&mut child);
+    }
     let wrote = child.stdin.take().is_some_and(|mut input| {
         input
             .write_all(bytes)
             .and_then(|_| input.write_all(b"\n"))
             .is_ok()
     });
-    let deadline = Instant::now() + timeout;
+    let origin = Instant::now();
+    let deadline = origin + timeout;
+    #[cfg(test)]
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.input = Some((wrote, origin, deadline));
+    }
     let failure = if wrote {
         loop {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    if !status.success() {
-                        return Err(BootstrapStage::SchedulerExit);
-                    }
+            let status = child.try_wait();
+            #[cfg(test)]
+            let observed = trace.as_ref().map(|_| Instant::now());
+            #[cfg(test)]
+            if let (Some(trace), Some(at), Ok(Some(status))) =
+                (trace.as_deref_mut(), observed, &status)
+            {
+                trace.exit = Some((at, status.code()));
+            }
+            match poll_decision(
+                status.map(|status| status.map(|value| value.success())),
+                deadline,
+                Instant::now,
+            ) {
+                PollDecision::ReadReply => {
                     // The writer has exited. Inspect its reply without waiting for
                     // any inherited write handle to close in another process.
                     let mut reply = [0; 512];
-                    let reply = child
-                        .stdout
-                        .as_ref()
-                        .and_then(|pipe| pipe_snapshot(pipe, &mut reply))
-                        .ok_or(BootstrapStage::SchedulerReply)?;
-                    return serde_json::from_slice(reply)
-                        .map_err(|_| BootstrapStage::SchedulerReply);
+                    let stdout = child.stdout.as_ref();
+                    #[cfg(test)]
+                    let stdout = trace.as_ref().and_then(|trace| trace.stdout()).or(stdout);
+                    let reply = stdout.and_then(|pipe| pipe_snapshot(pipe, &mut reply).ok());
+                    let outcome = decode_reply(reply);
+                    #[cfg(test)]
+                    if let Some(trace) = trace.as_deref_mut() {
+                        trace.reply = Some((Instant::now(), reply.is_some(), outcome.is_ok()));
+                    }
+                    return outcome;
                 }
-                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
-                Ok(None) => break entry_timeout(child.stderr.as_ref()),
-                Err(_) => break BootstrapStage::SchedulerWait,
+                PollDecision::Sleep => thread::sleep(Duration::from_millis(25)),
+                PollDecision::ClassifyTimeout {
+                    threshold: _threshold,
+                } => {
+                    #[cfg(test)]
+                    if let Some(trace) = trace.as_deref_mut() {
+                        let input = timeout_input(trace.progress().or(child.stderr.as_ref()));
+                        if let Some(pending) = observed {
+                            trace.timeout = Some(timing_fixtures::TimeoutObservation {
+                                pending,
+                                threshold: _threshold,
+                                classified: Instant::now(),
+                                input,
+                            });
+                        }
+                        break input.stage();
+                    }
+                    break timeout_input(child.stderr.as_ref()).stage();
+                }
+                PollDecision::NonzeroExit => return Err(BootstrapStage::SchedulerExit),
+                PollDecision::WaitFailed => break BootstrapStage::SchedulerWait,
             }
         }
     } else {
         BootstrapStage::SchedulerInput
     };
+    #[cfg(not(test))]
     let _ = child.kill();
-    let _ = child.wait();
+    #[cfg(test)]
+    if let Some(trace) = trace.as_deref_mut() {
+        trace.request_stop(&child);
+    } else {
+        let _ = child.kill();
+    }
+    let reap = child.wait();
+    #[cfg(test)]
+    if let Some(trace) = trace {
+        trace.observe_reap(&reap);
+    }
+    let _ = reap;
     Err(failure)
 }
 
-fn pipe_snapshot<'a>(pipe: &impl AsRawHandle, buffer: &'a mut [u8]) -> Option<&'a [u8]> {
+fn pipe_snapshot<'a>(
+    pipe: &impl AsRawHandle,
+    buffer: &'a mut [u8],
+) -> std::result::Result<&'a [u8], UnavailableSnapshot> {
     let mut read = 0;
     let mut available = 0;
     // The borrowed handle and output buffer remain valid for this non-consuming call.
@@ -134,29 +207,22 @@ fn pipe_snapshot<'a>(pipe: &impl AsRawHandle, buffer: &'a mut [u8]) -> Option<&'
             std::ptr::null_mut(),
         )
     };
-    (ok != 0 && read == available).then(|| &buffer[..read as usize])
+    if ok == 0 {
+        return Err(UnavailableSnapshot::ReadFailed);
+    }
+    if read != available {
+        return Err(UnavailableSnapshot::OverLimit);
+    }
+    Ok(&buffer[..read as usize])
 }
 
-fn entry_timeout(stderr: Option<&std::process::ChildStderr>) -> BootstrapStage {
+fn timeout_input(stderr: Option<&std::process::ChildStderr>) -> TimeoutInput {
     let mut progress = [0; 256];
-    let bytes = stderr
-        .and_then(|pipe| pipe_snapshot(pipe, &mut progress))
-        .unwrap_or_default();
-    let mut stage = BootstrapStage::SchedulerTimeout;
-    for record in bytes.split_inclusive(|byte| *byte == b'\n') {
-        stage = match record
-            .strip_suffix(b"\r\n")
-            .or_else(|| record.strip_suffix(b"\n"))
-        {
-            Some(b"input") => BootstrapStage::SchedulerInputTimeout,
-            Some(b"account") => BootstrapStage::SchedulerAccountTimeout,
-            Some(b"connect") => BootstrapStage::SchedulerConnectTimeout,
-            Some(b"lookup") => BootstrapStage::SchedulerLookupTimeout,
-            Some(b"ownership") => BootstrapStage::SchedulerOwnershipTimeout,
-            _ => continue,
-        };
+    match stderr.map(|pipe| pipe_snapshot(pipe, &mut progress)) {
+        None => TimeoutInput::Disabled,
+        Some(Ok(bytes)) => TimeoutInput::Complete(crate::scheduler_progress::last_stage(bytes)),
+        Some(Err(error)) => TimeoutInput::Unavailable(error),
     }
-    stage
 }
 
 fn system_powershell() -> Result<PathBuf> {
@@ -294,20 +360,12 @@ impl Observation {
 
 #[cfg(test)]
 #[test]
-fn powershell_timeout_exit_and_reply_are_distinct() {
+fn powershell_replies_preserve_protocol_classifications() {
     let response = |script: &str, timeout: Duration| {
-        powershell_reply::<Observation>(script, b"{}", timeout, false)
+        powershell_reply::<Observation>(script, b"{}", timeout, false, None)
             .and_then(Observation::into_state)
     };
     let bound = Duration::from_secs(8);
-    assert_eq!(
-        response("Start-Sleep -Seconds 10", Duration::from_millis(50)),
-        Err(BootstrapStage::SchedulerTimeout)
-    );
-    assert_eq!(
-        response("exit 7", bound),
-        Err(BootstrapStage::SchedulerExit)
-    );
     assert_eq!(
         response("'unknown_reply'", bound),
         Err(BootstrapStage::SchedulerReply)
@@ -327,30 +385,6 @@ fn powershell_timeout_exit_and_reply_are_distinct() {
         response(&script, bound),
         Err(BootstrapStage::SchedulerReply)
     );
-}
-
-#[cfg(test)]
-#[test]
-fn cold_entry_can_finish_after_the_command_budget_and_identifies_a_stalled_phase() {
-    let script = r#"
-        $request = [Console]::In.ReadLine() | ConvertFrom-Json
-        if ($request.action -ne 'observe_worker') { exit 7 }
-        Start-Sleep -Milliseconds 8200
-        [Console]::WriteLine('"owned"')
-    "#;
-    let request = br#"{"action":"observe_worker"}"#;
-    let started = Instant::now();
-    let reply: Observation = powershell_reply(script, request, ENTRY_TIMEOUT, true).unwrap();
-    assert_eq!(reply.into_state(), Ok((RegistrationState::Owned, None)));
-    assert!(started.elapsed() > COMMAND_TIMEOUT);
-
-    let stall = "[Console]::Error.WriteLine('lookup'); Start-Sleep -Seconds 60";
-    let timeout = powershell_reply::<Observation>(stall, request, COMMAND_TIMEOUT, true);
-    assert_eq!(timeout.err(), Some(BootstrapStage::SchedulerLookupTimeout));
-    let code = BootstrapStage::SchedulerLookupTimeout.exit_code(COMMAND_TIMEOUT);
-    let failure = crate::from_task_result(code as u32).unwrap();
-    assert_eq!(failure.stage, BootstrapStage::SchedulerLookupTimeout);
-    assert_eq!(failure.elapsed_ms, 8000);
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ import { createAgentAdapter, createAgentChoices, type AgentAction, type AgentAda
 import { createOnlineDiscovery, type OnlineDiscovery } from './local-online-discovery';
 import { mountOnlineDiscovery } from './online-discovery';
 import { mountApplicationPacket } from './application-packet';
-import type { PacketRow } from './campaign-packet-row';
+import { samePublication, sameSelection, type PacketEntryTarget } from './campaign-packet-row';
 import { mountGoalMaterialHistory } from './goal-material-history';
 import { mountCampaignPacketPicker } from './campaign-packet-picker';
 import { mountCampaignGmailMandate } from './campaign-gmail-mandate';
@@ -460,7 +460,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         (panel, row, back) => {
           if (origin.kind !== 'detail') throw new Error('Goal detail unavailable');
           return mountSessionPacket(panel, { kind: 'agent', from: origin, goal: searchGoal, view: {} }, back, row);
-        });
+        }, true);
       const listings = doc.createElement('div');
       host.before(listings);
       vacancies = mountVacancySearch(listings, searchGoal.id, options.vacancyAdapter);
@@ -582,12 +582,18 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     render();
   }
 
-  function mountSessionPacket(host: HTMLElement, from: AgentRoute, onBack: () => void, target?: PacketRow) {
+  function mountSessionPacket(host: HTMLElement, from: AgentRoute, onBack: () => void, target?: PacketEntryTarget) {
     const origin = route;
     function reviewCampaignEmail(receipt: PacketReceipt) {
       if (route !== origin || receipt.state !== 'saved' || receipt.binding.selection.goalId !== from.goal.id) return;
       const { campaignId, pantaContextId, assessmentId, source } = receipt.binding;
-      if (target && (target.campaignId !== campaignId || target.assessmentId !== assessmentId)) return;
+      if (target) {
+        if (target.assessmentId !== assessmentId) return;
+        if ('contextId' in target) {
+          if (campaignId || pantaContextId !== target.contextId || !sameSelection(receipt.binding.selection, target.selection)
+              || !samePublication(receipt.binding.eligibility.observationRevision, target.observation)) return;
+        } else if (target.campaignId !== campaignId) return;
+      }
       const handback = () => {
         if (!campaignId && !pantaContextId) return;
         from.view.campaignMail = { packet: campaignId ? { campaignId, assessmentId, operation: receipt.operation }
