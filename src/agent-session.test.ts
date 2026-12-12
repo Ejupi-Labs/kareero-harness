@@ -1450,3 +1450,15 @@ it.each([
   else expect((document.activeElement as HTMLElement).dataset.agentFocus).toBe('application-' + applicationId);
   expect(native.mock.calls.filter(([name]) => name === 'send_goal_agent_application')).toHaveLength(1);
 });
+
+it('retains the original official campaign result in the goal session without providing Panta actions', async () => {
+  const official = { ...vacancy, id: '1'.repeat(64), provider: 'official_campaign', title: 'Field studies in Bern' };
+  const native = vi.fn<Call>(async () => ({ ...empty(), vacancies: [official, vacancy] }));
+  const view = setup(native);
+  await view.open();
+  const record = [...view.root.querySelectorAll('article')].find(row => row.querySelector('h4')?.textContent === official.title)!;
+  expect(record.textContent).toMatch(/official[ _]campaign/i);
+  expect(record.textContent).not.toContain('Panta');
+  expect(record.textContent).toContain('Use ' + official.title);
+  expect(native.mock.calls.map(([name]) => name)).toEqual(['get_goal_agent_session']);
+});

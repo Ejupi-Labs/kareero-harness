@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createManualListings } from './local-manual-listings';
+import { createBrowserInbox } from './browser-listings';
+import { createVacancyAdapter } from './vacancy-reads';
 import { mountApp } from './main';
 import { createGoalAdapter, isGoalId } from './local-goals';
 import type { Goal, GoalAdapter, ReadResult, SaveResult } from './local-goals';
@@ -1109,4 +1112,59 @@ it('keeps visible workspace focus on resize but respects a later deliberate read
     expect(scroll).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(target);
   } finally { scroll.mockRestore(); }
+});
+
+it('starts all three saved sources independently and keeps a later selection through another source settling', async () => {
+  const { adapter, today, get } = mocks();
+  const saved = { ...goal, aim: null };
+  today.mockResolvedValue({ ok: true, value: saved });
+  get.mockResolvedValue({ ok: true, value: saved });
+  const manualRead = deferred<unknown>();
+  const pantaRead = deferred<unknown>();
+  const browser = vi.fn(async () => { throw new Error('Unavailable on this device'); });
+  const manual = vi.fn(async () => manualRead.promise);
+  const panta = vi.fn(async () => pantaRead.promise);
+  dispose = mountApp(root, {
+    adapter, entrance: false, inboxAdapter: createBrowserInbox(browser),
+    manualListingsAdapter: createManualListings(manual), vacancyAdapter: createVacancyAdapter(panta),
+  }).dispose;
+  await flush();
+  byAction('open-recent').click();
+  await flush(); await flush();
+  expect(root.querySelector('h1')?.textContent).toBe(goal.title);
+  expect(root.textContent).not.toContain('No aim added');
+  expect(root.textContent).toContain('Saved opportunities');
+  expect(root.textContent).toContain('Search saved vacancies');
+  expect(root.textContent).toContain('Local example');
+  expect(browser.mock.calls).toEqual([['get_goal_browser_listings', { goalId: id }]]);
+  expect(manual.mock.calls).toEqual([['list_goal_manual_listings', { goalId: id, afterListingId: null }]]);
+  expect(panta.mock.calls).toEqual([['list_goal_vacancies', { input: { goalId: id } }]]);
+  const summaries = Array.from(root.querySelectorAll('details > summary'));
+  const group = (name: string) => summaries.find(node => node.textContent?.includes(name))!;
+  const received = group('From your browser');
+  expect(received.textContent).toMatch(/unavailable/i);
+  expect(group('Saved with Panta').textContent).toContain('Checking');
+  const entered = group('Entered manually');
+  entered.closest('details')!.open = true;
+  manualRead.resolve({ listings: [{ listingId: id, goalId: id, title: 'Water research placement', employer: null,
+    excerpt: null, enteredAt: goal.createdAt, url: 'https://example.org/local' }], nextAfterListingId: null });
+  await flush(); await flush();
+  expect(entered.textContent).toContain('1 linked');
+  const title = entered.closest('details')!.querySelector('article h3')!;
+  const range = document.createRange();
+  range.selectNodeContents(title);
+  const selection = document.getSelection()!;
+  byAction('open-agent').focus();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  pantaRead.resolve({ vacancies: [] });
+  await flush(); await flush();
+  expect(entered.closest('details')!.open).toBe(true);
+  expect(selection.toString()).toBe('Water research placement');
+  expect(document.activeElement).toBe(byAction('open-agent'));
+  expect(group('Saved with Panta').textContent).toContain('No Panta references');
+  expect(received.textContent).toMatch(/unavailable/i);
+  expect(browser).toHaveBeenCalledTimes(1);
+  expect(manual).toHaveBeenCalledTimes(1);
+  expect(panta).toHaveBeenCalledTimes(1);
 });

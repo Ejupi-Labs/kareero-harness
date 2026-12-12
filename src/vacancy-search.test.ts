@@ -523,7 +523,7 @@ describe('Swiss vacancy review and local goal references', () => {
     const b = setup(localReplies(), otherGoal, a.root); await flush();
     slow.resolve(review); await flush();
     expect(calls(a, 'dismiss_vacancy_read')).toEqual([['dismiss_vacancy_read', { input: { goalId: goal, reviewId: review.reviewId } }]]);
-    expect(b.root.textContent).toContain('No vacancies saved with this goal yet.');
+    expect(b.root.textContent).toContain('No Panta references saved for this goal.');
     expect(calls(b, 'confirm_vacancy_read')).toHaveLength(0);
   });
 
@@ -533,5 +533,101 @@ describe('Swiss vacancy review and local goal references', () => {
     expect(view.root.textContent).toContain('could not check');
     expect(view.root.textContent).not.toContain(lead.title);
     expect(calls(view, 'confirm_vacancy_read')).toHaveLength(0);
+  });
+});
+
+describe('goal-scoped Panta references', () => {
+  const source = {
+    authority: 'example', tenant: 'coastal', postingId: 'inv-41', verificationId: otherGoal,
+    responseSha256: '1'.repeat(64), contentSha256: '2'.repeat(64), textSha256: '3'.repeat(64),
+  };
+  const officialLead = (time: string) => {
+    const jobUrl = 'https://careers.example.org/inv-41';
+    return {
+      ...lead, title: 'Official laboratory placement', listingId: 'a'.repeat(64), jobUrl,
+      employmentType: null, activeInIndex: null, locationClass: 'unknown', matchedLocation: null,
+      sources: [{
+        sourceName: source.authority, sourceId: source.tenant, postingId: source.postingId,
+        sourceKind: 'official', sourceUrl: jobUrl, openKey: null, linkStatus: 'verified',
+        availability: 'open', observedOpenAt: time, verifiedOpenAt: time, lastSeenAt: time,
+        freshness: null, publishedAt: null, active: null, sourceEnabled: null,
+      }],
+    };
+  };
+  const official = { ...kept, provider: 'official_campaign', lead: officialLead(at),
+    vacancyId: '9'.repeat(64), officialSource: source };
+  const before = '2026-10-08T11:23:48Z';
+  const changed = { ...official, state: 'changed', previousObservation: { lead: officialLead(before), observedAt: before } };
+  const other = { ...kept, vacancyId: 'saved:2', lead: { ...lead, listingId: 'data-46' } };
+  const read = (...vacancies: unknown[]) => createVacancyAdapter(async () => ({ vacancies })).list(goal);
+
+  it('projects a validated mixed response in source order and keeps individual reads Panta-only', async () => {
+    expect(await read(kept)).toEqual([kept]);
+    expect(await read(official)).toEqual([]);
+    expect(await read(other, changed, kept)).toEqual([other, kept]);
+    const adapter = createVacancyAdapter(async () => official);
+    await expect(adapter.get(goal, official.vacancyId)).rejects.toThrow();
+    await expect(adapter.keep(goal, 'review:1', official.lead.listingId)).rejects.toThrow();
+    const view = setup({ ...localReplies(), list_goal_vacancies: { vacancies: [official] } });
+    await flush();
+    expect(view.root.textContent).toContain('No Panta references saved for this goal.');
+    expect(view.root.textContent).not.toContain(official.lead.title);
+    expect(view.call.mock.calls.map(([name]) => name)).toEqual(['list_goal_vacancies']);
+  });
+
+  it('makes the whole Panta group unavailable on malformed or crossed evidence', async () => {
+    for (const row of [
+      { ...official, goalId: otherGoal }, { ...kept, goalId: otherGoal }, { ...official, provider: 'another' },
+      { ...official, officialSource: undefined }, { ...kept, officialSource: source },
+      ...['verificationId', 'authority', 'postingId', 'tenant', 'textSha256', 'contentSha256', 'responseSha256']
+        .map(field => ({ ...official, officialSource: { ...source, [field]: '' } })),
+      { ...official, vacancyId: kept.vacancyId }, { ...official, lead }, { ...official, state: 'changed' },
+      { ...official, lastCheckedAt: before }, { ...official, lastCheckErrorCode: 'unavailable' },
+      { ...official, officialSource: { ...source, tenant: 'elsewhere' } },
+      { ...changed, previousObservation: { lead, observedAt: before } },
+      { ...changed, previousObservation: { lead: official.lead, observedAt: at } },
+      { ...official, lead: { ...official.lead, sources: [] } },
+      { ...official, lead: { ...official.lead, sources: [{ ...official.lead.sources[0], openKey: 'wrong' }] } },
+      { ...other, observedAt: 'tomorrow' }, { ...other, state: 'unexpected' }, { ...other, previousObservation: {} },
+      { ...other, lead: { ...lead, sources: official.lead.sources } }, kept,
+    ]) await expect(read(kept, row)).rejects.toThrow();
+    const view = setup({ ...localReplies(), list_goal_vacancies: { vacancies: [kept, { ...official, goalId: otherGoal }] } });
+    await flush();
+    expect(view.root.querySelector('summary')?.textContent).toMatch(/Saved with Panta.*unavailable/i);
+    expect(view.root.textContent).not.toContain(lead.title);
+    view.replies.list_goal_vacancies = { vacancies: [other, official, kept] };
+    const group = view.root.querySelector('details')!;
+    group.open = true;
+    const retry = view.button('Check saved vacancies');
+    retry.focus();
+    retry.click(); retry.click();
+    await flush();
+    expect(group.open).toBe(true);
+    expect(group.querySelector('summary')?.textContent).toContain('2 saved');
+    expect(calls(view, 'list_goal_vacancies')).toHaveLength(2);
+    const actions = Array.from(group.querySelectorAll('button'));
+    expect(actions).toHaveLength(2);
+    expect(actions[0].getAttribute('aria-label')).toContain('Open ' + lead.title);
+    expect(actions[0].getAttribute('aria-label')).toContain('Panta');
+    expect(actions[0].getAttribute('aria-label')).not.toBe(actions[1].getAttribute('aria-label'));
+    expect(group.textContent).toContain(kept.vacancyId);
+    expect(group.textContent).not.toContain(official.lead.title);
+  });
+
+  it('leaves an unfinished request alone when the earlier local list returns', async () => {
+    const late = deferred();
+    const view = setup({ ...localReplies(), list_goal_vacancies: late.promise });
+    view.button('Open Panta search').click();
+    const field = view.root.querySelector<HTMLInputElement>('[name=terms]')!;
+    field.focus();
+    field.value = 'coastal trials'; field.setSelectionRange(3, 8);
+    late.resolve({ vacancies: [kept] });
+    await flush();
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe('coastal trials');
+    expect(field.selectionStart).toBe(3);
+    expect(field.selectionEnd).toBe(8);
+    expect(view.root.textContent).not.toContain(lead.title);
+    expect(calls(view, 'prepare_vacancy_read')).toHaveLength(0);
   });
 });

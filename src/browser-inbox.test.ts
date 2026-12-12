@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
-import { mountBrowserInbox } from './browser-inbox';
+import { mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
 import { createBrowserInbox, type BrowserListing } from './browser-listings';
 import type { Goal, GoalAdapter } from './local-goals';
 
@@ -167,5 +167,75 @@ describe('reviewing a listing received from the browser', () => {
     finishGoals({ ok: true, value: { goals: [first], nextGoalId: null } }); await settle();
     expect(host.querySelector('select')).not.toBeNull();
     expect(document.activeElement).toBe(today);
+  });
+});
+
+describe('saved listings from the browser', () => {
+  function mount(native: (name: string, args?: Record<string, unknown>) => Promise<unknown>) {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const call = vi.fn(native);
+    const { dispose } = mountGoalBrowserListings(host, first.id, createBrowserInbox(call), vi.fn());
+    cleanup.push(dispose);
+    return { host, call, dispose, group: host.querySelector('details')!, summary: host.querySelector('summary')! };
+  }
+  it('reads the exact goal before expansion and distinguishes linked lookalikes without starting an action', async () => {
+    const sibling = { ...listing, commitReceiptId: first.id, operationId: second.id };
+    const { call, group, summary } = mount(async () => [listing, sibling]);
+    expect(summary.textContent).toContain('From your browser');
+    expect(summary.textContent).toContain('Checking');
+    await settle();
+    expect(group.open).toBe(false);
+    expect(summary.textContent).toContain('2 linked');
+    group.open = true;
+    summary.focus();
+    await settle();
+    for (const action of ['Assess for this goal', 'Prepare application packet']) {
+      const controls = [...group.querySelectorAll('button')].filter(button => button.textContent === action);
+      expect(controls).toHaveLength(2);
+      const names = controls.map(button => button.getAttribute('aria-label'));
+      expect(new Set(names).size).toBe(2);
+      for (const name of names) {
+        expect(name).toContain(action);
+        expect(name).toContain(listing.payload.title);
+        expect(name).toMatch(/browser/i);
+      }
+    }
+    expect(group.textContent).toContain(listing.commitReceiptId);
+    expect(document.activeElement).toBe(summary);
+    expect(call.mock.calls).toEqual([['get_goal_browser_listings', { goalId: first.id }]]);
+  });
+
+  it('refuses a repeated receipt or operation and retries only this source', async () => {
+    for (const other of [{ ...listing, operationId: first.id }, { ...listing, commitReceiptId: first.id }]) {
+      let rows = [listing, other];
+      const { host, call, group, summary, dispose } = mount(async () => rows);
+      await settle();
+      expect(summary.textContent).toMatch(/unavailable/i);
+      expect(host.textContent).not.toContain(listing.payload.title);
+      rows = [listing];
+      group.open = true;
+      const retry = group.querySelector('button')!;
+      retry.focus();
+      retry.click(); retry.click();
+      await settle();
+      expect(summary.textContent).toContain('1 linked');
+      expect(group.open).toBe(true);
+      expect(call).toHaveBeenCalledTimes(2);
+      dispose();
+    }
+  });
+
+  it('leaves a new goal alone when the old local read finishes', async () => {
+    let release!: (rows: BrowserListing[]) => void;
+    const { host, dispose } = mount(() => new Promise<BrowserListing[]>(resolve => { release = resolve; }));
+    await settle();
+    dispose();
+    const other = mountGoalBrowserListings(host, second.id, createBrowserInbox(async () => []), vi.fn());
+    cleanup.push(other.dispose);
+    release([listing]);
+    await settle();
+    expect(host.textContent).not.toContain(listing.payload.title);
+    expect(host.querySelector('summary')?.textContent).toMatch(/No browser listings linked/);
   });
 });

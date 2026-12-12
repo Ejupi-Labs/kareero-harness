@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createManualListings, reviewListing, type ManualListing, type ManualListingInput } from './local-manual-listings';
+import { mountGoalManualListings } from './manual-listings';
 import { mountApp } from './main';
 import { createBrowserInbox, type BrowserListing } from './browser-listings';
 import type { Goal, GoalAdapter } from './local-goals';
@@ -194,7 +195,7 @@ describe('manual listing import in the normal desktop renderer', () => {
     expect(f.records.get(uuid(11))?.goalId).toBeNull();
     await app.click('Link to selected goal'); await app.click('Return to this goal');
     expect(app.root.querySelector('h1')?.textContent).toBe(recent.title);
-    const shelf = [...app.root.querySelectorAll('details')].find(item => item.querySelector('summary')?.textContent === 'Manually entered listings')!;
+    const shelf = [...app.root.querySelectorAll('details')].find(item => item.querySelector('summary')?.textContent?.includes('Entered manually'))!;
     shelf.open = true;
     await vi.waitFor(() => expect(shelf.textContent).toContain(fields.title));
     expect(shelf.textContent).toContain('Entered manually');
@@ -381,5 +382,67 @@ describe('reviewing the literal original URL', () => {
       'https:///host.test/path', 'https://host.test/one\ntwo', 'https://host.test\\@other.test/']) {
       expect(reviewListing({ ...draft, url })).toMatchObject({ field: 'url' });
     }
+  });
+});
+
+describe('linked manual listing pages', () => {
+  const first = { ...fields, goalId: recent.id, listingId: uuid(13), enteredAt };
+  const second = { ...first, title: 'Second observation', listingId: uuid(14) };
+  const head = { listings: [first], nextAfterListingId: first.listingId };
+  function mount(read: () => Promise<unknown>) {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const call = vi.fn(async (_command: string, _args?: Record<string, unknown>) => read());
+    const api = createManualListings(call);
+    const { dispose } = mountGoalManualListings(host, recent.id, api, vi.fn());
+    cleanup.push(dispose);
+    return { host, call, dispose, group: host.querySelector('details')!, summary: host.querySelector('summary')! };
+  }
+
+  it('retains the original page, identity and cursor after invalid, crossed and unavailable continuations', async () => {
+    let reply: unknown = head;
+    const { call, group, summary } = mount(async () => reply);
+    expect(summary.textContent).toContain('Checking');
+    await settle();
+    expect(group.open).toBe(false);
+    expect(summary.textContent).toMatch(/Entered manually.*1 loaded/);
+    group.open = true;
+    const original = group.querySelector('article')!;
+    const action = () => group.querySelector('button')!;
+    const expected = ['list_goal_manual_listings', { goalId: recent.id, afterListingId: first.listingId }];
+    for (const failed of [
+      { listings: [second, first], nextAfterListingId: null },
+      { listings: [{ ...second, goalId: earlier.id }], nextAfterListingId: null },
+      { listings: [second], nextAfterListingId: first.listingId }, head, null,
+    ]) {
+      reply = failed;
+      const next = action();
+      next.focus(); next.click(); next.click();
+      await settle();
+      expect(summary.textContent).toMatch(/1 loaded.*unavailable/i);
+      expect(group.querySelector('article')).toBe(original);
+      expect(group.textContent).not.toContain(second.title);
+      expect(call.mock.calls.at(-1)).toEqual(expected);
+      expect(document.activeElement).toBe(action());
+    }
+    reply = { listings: [second], nextAfterListingId: null };
+    action().click();
+    await settle();
+    expect(summary.textContent).toContain('2 linked');
+    expect(group.querySelectorAll('article')).toHaveLength(2);
+    expect(group.querySelector('article')).toBe(original);
+    expect(call.mock.calls).toEqual([['list_goal_manual_listings', { goalId: recent.id, afterListingId: null }],
+      ...Array(6).fill(expected)]);
+  });
+
+  it('ignores the late completion of an earlier goal', async () => {
+    let release!: (result: unknown) => void;
+    const { host, dispose } = mount(() => new Promise(resolve => { release = resolve; }));
+    await settle();
+    dispose();
+    host.replaceChildren('Different goal');
+    release(head);
+    await settle();
+    expect(host.textContent).toBe('Different goal');
   });
 });
