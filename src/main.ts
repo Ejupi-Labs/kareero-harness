@@ -1,7 +1,7 @@
 import './styles.css';
 import { button, escapeHtml } from './workspace-controls';
-import { earlierGoalFocus, editorMarkup, renderToday, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
-import { focusWorkspaceControl } from './workspace-focus';
+import { earlierGoalFocus, renderGoalEditor, renderToday, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
+import { focusWorkspaceControl, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { createConnectionSettings, createNativeConnectionSettingsService } from './connection-settings';
 import { createPortalCredentialSettings } from './portal-credentials';
 import { createNativeConnectionStatusReader } from './local-connection-status';
@@ -105,6 +105,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let disposed = false;
   let restoringFocus = false;
   let focusVersion = 0;
+  let todayPosition = 0;
+  const reading = watchReadingPosition(doc);
 
   root.innerHTML = `<div class="app-shell"><header class="app-header"><div class="brand"><img src="${markUrl}" alt="" width="40" height="40"><span>Kareero</span></div><nav class="workspace-nav" aria-label="Workspace"><button type="button" class="nav-current" data-action="today" data-focus="nav-today" aria-current="page">Today</button><button type="button" class="nav-link" data-action="settings" data-focus="nav-settings">Settings</button></nav></header><div class="workspace"><main id="main-content" class="content"></main><div class="entrance" aria-hidden="true"></div></div><footer class="app-footer"><details><summary>Artwork notice</summary><p>${escapeHtml(artworkNotice.replace(/^# Kareero artwork\s*/, ''))}</p></details></footer></div>`;
   const shell = root.querySelector<HTMLElement>('.app-shell')!;
@@ -181,13 +183,14 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (live.textContent !== message) live.textContent = message;
   }
 
-  function restoreFocus(key: string | null, selection?: [number | null, number | null, 'backward' | 'forward' | 'none' | null]) {
+  function restoreFocus(key: string | null, selection?: [number | null, number | null, 'backward' | 'forward' | 'none' | null], preserveScroll = false) {
     if (!key) return;
     const target = root.querySelector<HTMLElement>(`[data-focus="${key}"]`);
     if (!target || target === doc.activeElement) return;
     restoringFocus = true;
     try {
-      if (route.kind === 'today' || route.kind === 'editor' || route.kind === 'detail') {
+      if (preserveScroll) target.focus({ preventScroll: true });
+      else if (route.kind === 'today' || route.kind === 'editor' || route.kind === 'detail') {
         focusWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));
       } else {
         target.focus();
@@ -205,7 +208,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">${escapeHtml(view.goal.title)}</h1><p class="supporting">Saved on this device</p><div class="detail-body"><h2>Aim</h2><p class="goal-aim">${view.goal.aim === null ? 'No aim added.' : escapeHtml(view.goal.aim)}</p></div><div class="actions agent-entry">${button('Open agent session', 'open-agent')}${button('Document review history', 'open-material-history', { secondary: true })}</div><div class="goal-search-host"></div>${back}</section>`;
   }
 
-  function render(focus: string | null = null) {
+  function render(focus: string | null = null, position: { top?: number; preserve?: boolean } = {}) {
     if (disposed) return;
     const searchGoal = route.kind === 'detail' && route.state === 'ready' ? route.goal ?? null : null;
     if (searchGoal && searchGoal.id === mountedSearchGoal) {
@@ -358,19 +361,17 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     }
     if (route.kind === 'today') {
       renderToday(content, { draft, recent, confirmed, earlier, todayRead, todayRetryVisible, notice });
-      if (oldKey?.startsWith('earlier-goal-') && !content.querySelector('[data-focus="' + oldKey + '"]')) {
-        oldKey = 'toggle-earlier-goals';
+      const identity = active instanceof HTMLElement ? active.dataset.goalId : null;
+      if (identity && oldKey) {
+        const same = Array.from(content.querySelectorAll<HTMLElement>('[data-goal-id]'))
+          .find(control => control.dataset.goalId === identity && (!oldKey?.startsWith('earlier-goal-') || control.dataset.focus === oldKey));
+        oldKey = same?.dataset.focus ?? (recent || confirmed ? 'toggle-earlier-goals' : 'create');
       }
+    } else if (route.kind === 'editor') {
+      if (draft) renderGoalEditor(content, draft, !!position.preserve);
     } else {
-      content.innerHTML = route.kind === 'editor' ? editorMarkup(draft) : detailMarkup(route);
+      content.innerHTML = detailMarkup(route);
     }
-    if (route.kind === 'editor' && draft) {
-      const title = content.querySelector<HTMLInputElement>('#goal-title');
-      const aim = content.querySelector<HTMLTextAreaElement>('#goal-aim');
-      if (title) title.value = draft.title;
-      if (aim) aim.value = draft.aim;
-    }
-    if (oldKey === 'open-confirmed' && confirmed && recent?.id === confirmed.id) oldKey = 'open-recent';
     if (searchGoal) {
       const host = content.querySelector<HTMLElement>('.goal-search-host')!;
       const shortlist = doc.createElement('div');
@@ -399,7 +400,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       mountedSearchGoal = searchGoal.id;
       search.mount(host, searchGoal);
     }
-    restoreFocus(focus ?? oldKey, focus ? undefined : selection);
+    if (position.top !== undefined && doc.scrollingElement) doc.scrollingElement.scrollTop = position.top;
+    restoreFocus(focus ?? oldKey, focus ? undefined : selection, position.preserve);
   }
 
   async function loadEarlierGoals(afterGoalId?: string) {
@@ -412,6 +414,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     earlier = { state: 'loading', goals: before, nextGoalId: afterGoalId ?? null, retrying: earlier.state === 'unavailable' };
     announce('Checking earlier goals…');
     render();
+    const stillReadingHere = reading.capture();
     let result;
     try { result = await adapter.listSavedGoals(afterGoalId); }
     catch { result = { ok: false as const, code: 'store_unavailable' as const }; }
@@ -420,9 +423,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const loadedIds = new Set(before.map(({ id }) => id));
     const page = result.ok && !result.value.goals.some(({ id }) => loadedIds.has(id)) ? result.value : null;
     const retainsFocus = (doc.activeElement as HTMLElement | null)?.dataset.focus === key && focusVersion === initialFocus;
+    const preserve = !retainsFocus || !stillReadingHere();
     if (!page) {
       earlier.state = 'unavailable';
-      render(retainsFocus && key === 'load-earlier-goals' ? 'retry-earlier-goals' : null);
+      render(retainsFocus && key === 'load-earlier-goals' ? 'retry-earlier-goals' : null, { preserve });
       announce('Can’t check earlier goals right now.');
       return;
     }
@@ -431,7 +435,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     announce(count === 1 ? 'One earlier goal shown.' : count || page.nextGoalId ? count + ' earlier goals shown.' : 'No earlier goals to open.');
     const added = page.goals.find(({ id }) => id !== recent?.id);
     const fromPageControl = key === 'load-earlier-goals' || key === 'retry-earlier-goals';
-    render(retainsFocus && fromPageControl ? (added ? earlierGoalFocus(added.id) : 'toggle-earlier-goals') : null);
+    render(retainsFocus && fromPageControl ? (added ? earlierGoalFocus(added.id) : 'toggle-earlier-goals') : null, { preserve });
   }
 
   async function loadToday() {
@@ -439,9 +443,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const owner = epoch;
     const focusedRetry = (doc.activeElement as HTMLElement | null)?.dataset.focus === 'retry-today';
     const retryFocusVersion = focusVersion;
+    const retrying = todayRead === 'unavailable';
+    if (retrying) announce('Checking saved goals…');
     todayInFlightEpoch = owner;
     todayRead = 'loading';
     render();
+    const stillReadingHere = reading.capture();
     let result;
     try { result = await adapter.today(); } catch { result = { ok: false as const, code: 'store_unavailable' as const }; }
     if (disposed || seq !== todaySequence || owner !== epoch || route.kind !== 'today') return;
@@ -451,8 +458,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const active = doc.activeElement as HTMLElement | null;
     const retryOwnedFocus = focusedRetry && active?.dataset.focus === 'retry-today' && focusVersion === retryFocusVersion;
     const nextFocus = result.ok && retryOwnedFocus ? (draft ? 'resume' : recent ? 'open-recent' : confirmed ? 'open-confirmed' : 'create') : null;
-    render(nextFocus);
+    render(nextFocus, { preserve: !stillReadingHere() || focusVersion !== retryFocusVersion });
     if (!result.ok) announce('Can’t check saved goals right now.');
+    else if (retrying) announce(recent ? 'Most recent goal, ' + recent.title + '.'
+      : confirmed ? 'No recent goal was returned. Your confirmed goal is still here.' : 'No saved goals yet.');
     if (refreshAfterToday) { refreshAfterToday = false; void loadToday(); }
   }
 
@@ -628,7 +637,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       void openGoal(from.id, from.origin);
       return;
     }
-    render(focus ?? 'nav-settings');
+    if (from.kind === 'editor' && draft?.saved) render('open-saved', { top: 0 });
+    else render(focus ?? 'nav-settings');
     if (from.kind === 'today') void loadToday();
   }
 
@@ -647,7 +657,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const previous = route;
     epoch++;
     refreshAfterToday = false;
-    if (draft?.saved) draft = null;
+    const saved = draft?.saved;
+    if (saved) draft = null;
     route = { kind: 'today' };
     if (mountedSearchGoal) announce('');
     let detailFocus = previous.kind === 'detail' && previous.origin !== 'recent' && confirmed && recent?.id !== confirmed.id
@@ -656,8 +667,13 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       detailFocus = earlier.goals.some(({ id }) => id === previous.id && id !== recent?.id)
         ? earlierGoalFocus(previous.id) : 'toggle-earlier-goals';
     }
-    const focus = origin === 'detail' ? detailFocus : origin === 'directions' ? 'compare-directions' : origin === 'inbox' ? 'browser-inbox' : origin === 'listings' || origin === 'applications' ? origin : origin === 'goal-draft' ? 'open-goal-draft' : origin === 'profile' ? 'open-profile' : draft ? 'resume' : origin === 'editor' ? 'create' : null;
-    render(focus);
+    const destinations = {
+      detail: detailFocus, directions: 'compare-directions', inbox: 'browser-inbox',
+      listings: 'listings', applications: 'applications', 'goal-draft': 'open-goal-draft', profile: 'open-profile',
+      editor: draft ? 'resume' : saved ? (recent?.id === saved.id ? 'open-recent' : 'open-confirmed') : 'create',
+      nav: draft ? 'resume' : null,
+    };
+    render(destinations[origin], { top: origin === 'detail' ? todayPosition : 0 });
     void loadToday();
   }
 
@@ -670,15 +686,18 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     epoch++;
     refreshAfterToday = false;
     route = { kind: 'editor' };
-    render(draft.conflict ? 'back-editor' : draft.uncertain ? 'save' : 'title');
+    render(draft.conflict ? 'back-editor' : draft.uncertain ? 'save' : 'title', { top: 0 });
   }
 
   async function openGoal(id: string, origin: DetailOrigin, returnFocus?: string) {
     epoch++;
     const owner = epoch;
     refreshAfterToday = false;
+    if (route.kind === 'today') todayPosition = doc.scrollingElement?.scrollTop ?? 0;
+    if (route.kind === 'editor' || route.kind === 'goal-draft') todayPosition = 0;
     route = { kind: 'detail', id, origin, state: 'loading' };
-    render('detail-heading');
+    render('detail-heading', { top: 0 });
+    const stillReadingHere = reading.capture();
     let result;
     try { result = await adapter.get(id); } catch { result = { ok: false as const, code: 'store_unavailable' as const }; }
     if (disposed || epoch !== owner || route.kind !== 'detail' || route.id !== id) return;
@@ -687,7 +706,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     else route = { kind: 'detail', id, origin, state: !result.ok && result.code === 'goal_not_found' ? 'missing' : 'unavailable' };
     const active = doc.activeElement as HTMLElement | null;
     const shouldFocusRetry = !opened && active?.dataset.focus === 'detail-heading';
-    render(shouldFocusRetry ? 'retry-detail' : opened && active?.dataset.focus === 'detail-heading' ? returnFocus ?? null : null);
+    render(shouldFocusRetry ? 'retry-detail' : opened && active?.dataset.focus === 'detail-heading' ? returnFocus ?? null : null,
+      { preserve: !stillReadingHere() });
     if (!opened) announce(!result.ok && result.code === 'goal_not_found' ? 'This goal could not be found.' : 'Can’t open this goal right now.');
   }
 
@@ -722,13 +742,16 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     current.message = 'Saving…';
     current.discardPrompt = false;
     render(); announce(current.message);
+    const stillReadingHere = reading.capture();
     let result;
     try { result = await adapter.create(input); } catch { result = { ok: false as const, code: 'save_outcome_unknown' as const }; }
     if (disposed || draft !== current) return;
     current.saving = false;
     const inEditor = route.kind === 'editor';
     const active = doc.activeElement as HTMLElement | null;
-    const ownsFocus = inEditor && (initiatingKey === 'save' || initiatingKey === 'title' || initiatingKey === 'aim') && active?.dataset.focus === initiatingKey && focusVersion === initiatingVersion;
+    const ownsFocus = inEditor && (initiatingKey === 'save' || initiatingKey === 'title' || initiatingKey === 'aim')
+      && active?.dataset.focus === initiatingKey && focusVersion === initiatingVersion && stillReadingHere();
+    const canRender = inEditor || route.kind === 'today';
     if (result.ok) {
       const resumeOwnedFocus = route.kind === 'today' && active?.dataset.focus === 'resume';
       current.saved = result.value;
@@ -736,8 +759,12 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       current.message = 'Goal saved on this device';
       confirmed = result.value;
       notice = current.message;
-      if (!inEditor) draft = null;
-      render(ownsFocus ? 'open-saved' : resumeOwnedFocus ? (recent?.id === confirmed.id ? 'open-recent' : 'open-confirmed') : null);
+      const editorInSettings = isSettingsRoute(route) && route.from.kind === 'editor';
+      if (!inEditor && !editorInSettings) draft = null;
+      if (canRender) {
+        const next = resumeOwnedFocus ? (recent?.id === confirmed.id ? 'open-recent' : 'open-confirmed') : null;
+        render(ownsFocus ? 'open-saved' : next, ownsFocus ? { top: 0 } : { preserve: true });
+      }
       announce(current.message);
       if (route.kind === 'today') {
         if (todayInFlightEpoch === epoch) refreshAfterToday = true;
@@ -755,14 +782,15 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       const messages: Record<Exclude<Field, 'id'>, string> = { title: 'Check the goal title and try again.', aim: 'Check the aim and try again.' };
       current.error = { field: result.field, message: messages[result.field] };
       current.message = '';
-      render(ownsFocus ? result.field : null); announce(current.error.message); return;
+      if (canRender) render(ownsFocus ? result.field : null, { preserve: !ownsFocus });
+      announce(current.error.message); return;
     } else if (result.code === 'validation') {
       current.conflict = true;
       current.message = 'This goal could not be prepared. Your entries are still here. Return or discard this draft before starting another.';
     } else {
       current.message = 'Couldn’t save this goal. Your entries are still here.';
     }
-    render(ownsFocus ? (current.conflict ? 'back-editor' : 'save') : null);
+    if (canRender) render(ownsFocus ? (current.conflict ? 'back-editor' : 'save') : null, { preserve: !ownsFocus });
     announce(current.message);
   }
 
@@ -837,7 +865,17 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   root.addEventListener('input', onInput);
   root.addEventListener('submit', onSubmit);
   root.addEventListener('click', onClick);
-  function onFocusIn() { if (!restoringFocus) focusVersion++; }
+  function onFocusIn(event: FocusEvent) {
+    if (restoringFocus) return;
+    const version = ++focusVersion;
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || !root.contains(target)) return;
+    if (!target.closest('.today-summary, .today-destinations, .goal-editor, .app-header, [data-action="back-detail"]')) return;
+    queueMicrotask(() => {
+      if (disposed || version !== focusVersion || doc.activeElement !== target) return;
+      revealWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));
+    });
+  }
   doc.addEventListener('focusin', onFocusIn, true);
   render();
   void loadToday();
@@ -865,6 +903,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     profile.dispose();
     draftReview?.dispose();
     stopEntrance();
+    reading.dispose();
     doc.removeEventListener('focusin', onFocusIn, true);
     root.removeEventListener('input', onInput);
     root.removeEventListener('submit', onSubmit);

@@ -161,7 +161,7 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .earlier-goals ul { padding: 0; margin: .75rem 0 0; list-style: none; }
 .earlier-goals li { padding: .8rem 0; border-top: 1px solid var(--border); }
 .earlier-goals li > .button { text-align: start; }
-.earlier-goals li > .hint { margin-bottom: 0; }
+.earlier-goals li > .hint { margin: .6rem 0 0; }
 .earlier-goals [data-action="load-earlier-goals"] { margin-top: .75rem; }
 
 .goal-search-host:not(:empty) { margin: 2rem 0 1rem; }
@@ -254,10 +254,17 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .workspace-link button:focus-visible { outline: none; }
 .workspace-link button:focus-visible::before { outline: 3px solid var(--focus); outline-offset: 3px; border-radius: .2rem; }
 .goal-editor { max-width: 44rem; }
-.goal-editor .field { margin-top: 1.25rem; }
+.goal-editor .field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: .85rem;
+  margin-top: 1.25rem;
+}
+.goal-editor .field :is(input, textarea) { flex: 1 0 100%; min-width: 0; }
 .goal-editor form { margin-block-start: 1.45rem; }
 .goal-editor .field:first-child { margin: 0; }
-.goal-editor .hint { margin: .15rem 0 .5rem; }
+.goal-editor .hint { margin: 0 0 .55rem; }
 .goal-editor textarea { display: block; min-height: 5.5rem; }
 .goal-editor .field-error { margin-top: .6rem; }
 .goal-editor .field, .goal-submit, .today-summary button, .goal-editor button, .workspace-link { scroll-margin-block: .8rem; }
@@ -273,6 +280,8 @@ input[readonly], textarea[readonly] { background: var(--soft); }
   .goal-choice, .goal-receipt { padding: 1.05rem; }
   .today-destinations { margin-block-start: 1.8rem; }
   .goal-editor .intro { margin-block-start: .5rem; }
+  .goal-editor textarea { min-height: 4.5rem; }
+  .goal-editor :is(input, textarea) { padding-block: .6rem; }
   .goal-editor .field, .goal-editor form, .goal-submit { margin-block-start: 1rem; }
 }
 @media (forced-colors: active) {

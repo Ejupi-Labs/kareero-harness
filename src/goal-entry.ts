@@ -29,7 +29,6 @@ export function earlierGoalFocus(id: string): string {
 
 const savedDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 
-
 type TodayState = {
   draft: Draft | null;
   recent: GoalSummary | null;
@@ -112,7 +111,7 @@ function draftMarkup(draft: Draft): string {
 function savedGoal(goal: GoalSummary, action: string, description: string, primary: boolean, notice: string) {
   const title = escapeHtml(goal.title);
   const open = button('Open goal', action, {
-    secondary: !primary, extra: `aria-label="Open goal, ${title}, ${description}" aria-describedby="${action}-date"`,
+    secondary: !primary, extra: `data-goal-id="${goal.id}" aria-label="Open goal, ${title}, ${description}" aria-describedby="${action}-date"`,
   });
   return `<article class="saved-goal ${primary ? 'goal-choice' : 'goal-alternative'}" data-focus-context>
     <div>
@@ -132,7 +131,7 @@ function goalChoices({ recent, confirmed, draft, todayRead, notice }: TodayState
   if (!draft && !current && !other) {
     return `<div class="goal-choice" data-focus-context>
       <h2>What work would you like to find?</h2>
-      <p>A title is enough to start. Try a role or a direction, such as “Materials research”.</p>
+      <p>A title is enough to start. Try “Materials research”.</p>
       <div class="actions">${button('Create a goal', 'create')}</div>
     </div>`;
   }
@@ -206,52 +205,74 @@ export function renderToday(content: HTMLElement, state: TodayState) {
   updateRegion(content, '.goal-read-state', readStatus(state));
 }
 
-function editorField(draft: Draft, field: 'title' | 'aim', locked: boolean) {
+function editorField(field: 'title' | 'aim') {
   const title = field === 'title';
-  const error = draft.error?.field === field ? draft.error.message : '';
   const label = title ? 'Goal title' : 'Aim <span class="optional">(optional)</span>';
-  const hint = title ? 'One line, up to 200 characters.' : 'Up to 2,000 characters. You can use more than one line.';
-  const attrs = `id="goal-${field}" data-focus="${field}" name="${field}" aria-describedby="${field}-hint${error ? ' ' + field + '-error' : ''}"
-    ${error ? 'aria-invalid="true"' : ''} ${locked ? 'readonly' : ''}`;
+  const hint = title ? 'One line, up to 200 characters.' : 'Up to 2,000 characters across one or more lines.';
+  const attrs = `id="goal-${field}" data-focus="${field}" name="${field}" aria-describedby="${field}-hint"`;
   return `<div class="field" data-focus-context>
     <label for="goal-${field}">${label}</label>
     <p id="${field}-hint" class="hint">${hint}</p>
-    ${title ? `<input ${attrs} type="text">` : `<textarea ${attrs} rows="3"></textarea>`}
-    ${error ? `<p id="${field}-error" class="field-error">${escapeHtml(error)}</p>` : ''}
+    ${title ? `<input ${attrs} type="text">` : `<textarea ${attrs} rows="2"></textarea>`}
+    <p id="${field}-error" class="field-error" hidden></p>
   </div>`;
 }
 
-export function editorMarkup(draft: Draft | null) {
-  if (!draft) return '';
-  const back = button('Back to Today', 'back-editor', { secondary: true });
-  if (draft.saved) {
-    const saved = draft.saved;
-    return `<section class="goal-editor">
-      <article class="goal-receipt" data-focus-context>
-        <h1><bdi>${escapeHtml(saved.title)}</bdi></h1>
-        <p class="goal-confirmed" id="goal-receipt">${escapeHtml(draft.message)}</p>
-        <div class="actions">
-          ${button('Open goal', 'open-saved', { extra: 'aria-describedby="goal-receipt"' })}${back}
-        </div>
-      </article>
-      ${saved.aim ? `<section class="goal-aim-review"><h2>Aim</h2><p class="goal-aim">${escapeHtml(saved.aim)}</p></section>` : ''}
-    </section>`;
-  }
-  const locked = draft.saving || draft.uncertain || draft.conflict;
+function goalReceipt(saved: Goal, outcome: string, back: string, inline: boolean) {
+  const heading = inline ? 'h2' : 'h1';
+  return `<article class="goal-receipt" data-focus-context>
+    <${heading}><bdi>${escapeHtml(saved.title)}</bdi></${heading}>
+    <p class="goal-confirmed" id="goal-receipt">${escapeHtml(outcome)}</p>
+    <div class="actions">
+      ${button('Open goal', 'open-saved', { extra: 'aria-describedby="goal-receipt"' })}${back}
+    </div>
+  </article>`;
+}
+
+function submitControls(draft: Draft, back: string) {
   const submitLabel = draft.saving ? 'Saving…' : draft.uncertain ? 'Check and try again' : draft.message ? 'Try saving again' : 'Save goal';
   const save = draft.conflict ? '' : `<button class="button button-primary" type="submit" data-focus="save"
     ${draft.saving ? 'aria-disabled="true"' : ''}${draft.message ? ' aria-describedby="goal-outcome"' : ''}>${submitLabel}</button>`;
-  return `<section class="goal-editor" aria-labelledby="editor-heading">
-    <h1 id="editor-heading">Create a goal</h1>
-    <p class="intro">A title is enough to start. You can leave the aim blank.</p>
-    <form id="goal-form" novalidate>
-      ${editorField(draft, 'title', locked)}
-      ${editorField(draft, 'aim', locked)}
-      <div class="goal-submit" data-focus-context>
-        ${draft.message ? `<p class="feedback" id="goal-outcome">${escapeHtml(draft.message)}</p>` : ''}
-        <div class="actions">${save}${back}${discardControls(draft)}</div>
-      </div>
-      <p class="supporting">Your draft stays here while the app is open. Saved goals stay on this device.</p>
-    </form>
-  </section>`;
+  return `${draft.message ? `<p class="feedback" id="goal-outcome">${escapeHtml(draft.message)}</p>` : ''}
+    <div class="actions">${save}${back}${discardControls(draft)}</div>`;
+}
+
+/** Keep live fields, their directional selections and their own scroll across save and validation. */
+export function renderGoalEditor(content: HTMLElement, draft: Draft, keepReading: boolean) {
+  const back = button('Back to Today', 'back-editor', { secondary: true });
+  const saved = draft.saved;
+  const existing = content.querySelector('#goal-form');
+  if (saved && (!existing || !keepReading)) {
+    content.innerHTML = `<section class="goal-editor">
+      ${goalReceipt(saved, draft.message, back, false)}
+      ${saved.aim ? `<section class="goal-aim-review"><h2>Aim</h2><p class="goal-aim">${escapeHtml(saved.aim)}</p></section>` : ''}
+    </section>`;
+    return;
+  }
+  if (!existing) {
+    content.innerHTML = `<section class="goal-editor" aria-labelledby="editor-heading">
+      <h1 id="editor-heading">Create a goal</h1>
+      <p class="intro">A title is enough to start. You can leave the aim blank.</p>
+      <form id="goal-form" novalidate>
+        ${editorField('title')}
+        ${editorField('aim')}
+        <div class="goal-submit" data-focus-context></div>
+        <p class="supporting">Your draft stays here while the app is open. Saved goals stay on this device.</p>
+      </form>
+    </section>`;
+  }
+  for (const name of ['title', 'aim'] as const) {
+    const field = content.querySelector<HTMLInputElement | HTMLTextAreaElement>('#goal-' + name)!;
+    if (!existing) field.value = draft[name];
+    field.readOnly = draft.saving || draft.uncertain || draft.conflict || !!saved;
+    const error = content.querySelector<HTMLElement>('#' + name + '-error')!;
+    const message = draft.error?.field === name ? draft.error.message : '';
+    if (error.textContent !== message) error.textContent = message;
+    error.hidden = !message;
+    field.setAttribute('aria-describedby', name + '-hint' + (message ? ' ' + error.id : ''));
+    if (message) field.setAttribute('aria-invalid', 'true');
+    else field.removeAttribute('aria-invalid');
+  }
+  updateRegion(content, '.goal-submit', saved ? goalReceipt(saved, draft.message, back, true) : submitControls(draft, back));
+  if (saved) content.querySelector<HTMLElement>('form .supporting')!.hidden = true;
 }
