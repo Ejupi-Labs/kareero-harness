@@ -1,0 +1,19 @@
+# Research — Company identity and local goal recovery
+
+## Existing goal and permission paths
+
+The saved goal view mounts Shortlist, Opportunities and saved listing surfaces in [the main renderer](../../src/main.ts). The goal's existing Agent session returns through that workspace. [Saved listing rendering](../../src/agent-session.ts) exposes distinct action names for apparent duplicates. Reuse the route and naming pattern. A separate model or background collection entry would add a second authority path with no need in the first journey.
+
+The native goal commands in [the Tauri entry](../../src-tauri/src/lib.rs) resolve app-local paths. [Goal storage](../../src-tauri/src/goals.rs), [the native store guard](../../src-tauri/src/store_file.rs) and [main window capabilities](../../src-tauri/capabilities/main.json) support the shape of the proposed commands. Goal existence, a renderer-held goal ID, a window label, an OS username or a path alone cannot establish the active applicant and native selected-goal authority. A passive call must use a non-initializing exact read. Validate actual custody, applicable sole applicant and the native accepted current goal as a feature-specific gate, leaving older general routes intact. An installed workspace where native proof is unavailable can continue its existing routes and shows a held company shelf. The [applicant enrollment issue](https://github.com/Ejupi-Labs/kareero-harness/issues/59) supplies the separate multi-applicant enrollment/generation dependency.
+
+## Employer attribution and dated source evidence
+
+The [vacancy adoption contract](../persistent-campaigns/contracts/vacancy-adoption.md) binds official vacancy identity to an authority, tenant and posting. [Official vacancy evidence](../../src-tauri/src/vacancy_assessment/official_observation.rs) preserves timestamps, exact source URL and digests, with safe projection of verbatim evidence. [Generic structured postings](../../src-tauri/src/campaign/job_posting.rs) carry a separate unverified organization binding. [Application email extraction](../../src-tauri/src/vacancy_assessment/official_observation/application_email.rs) limits its evidence to a particular posting.
+
+Reuse the source attribution, immutable readback and plain text projection patterns. Give companies their own stable identity and exact authority proof. When available, a corroborated named registry authority and record ID can support equivalence. A qualifying organization-specific official authority and attributable entity evidence can support distinct companies without requiring a registry for every source. A domain or registry-looking string by itself is insufficient. Shared hosting needs an organization qualifier. Another page or a later affiliation claim cannot overwrite the original proof.
+
+## Recovery and compatibility
+
+Use a feature-owned additive store so the first Follow can atomically associate the private reason and the reviewed evidence while preserving existing SQLite and file behavior. This also lets older builds omit the feature while continuing to open their existing goals, vacancies and applications. A known fresh feature store can be initialized on an authorized Follow. An unreadable, substituted, incompatible or uncertain existing store must stay held. Version and rollback compatibility need native transaction evidence on enabled ordinary platforms.
+
+The source is a public HTTPS page chosen by the person. A deliberate read sends the selected URL plus ordinary transport headers within bounded native policy. Request state contains no applicant/goal metadata, credentials or reason. Persist only bounded evidence and its provenance. Retain the identity and current evidence revision at source Check admission and revalidate both before updating. Local reopen can be exact even when the source has moved, is unreachable or has removed its instructions.
