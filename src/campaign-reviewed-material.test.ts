@@ -512,7 +512,7 @@ describe('document review history from the goal detail', () => {
 });
 
 describe('delayed CV entry keeps later local interaction', () => {
-  async function prepare(entry: 'open' | 'takeover') {
+  async function prepare(entry: 'open' | 'takeover', checkDraftEntry?: () => Promise<boolean>) {
     const draft = draftFixture();
     let complete!: (result?: Result<DraftView>) => void;
     const pending = new Promise<Result<DraftView>>(resolve => {
@@ -521,7 +521,7 @@ describe('delayed CV entry keeps later local interaction', () => {
     const read = vi.fn<CvDraftService['read']>().mockImplementation((_scope, draftId) =>
       draftId ? pending : Promise.resolve({ ok: true, value: entry === 'open' ? draft : null }));
     const takeover = vi.fn<CvDraftService['takeover']>(() => pending);
-    const app = setup(draftContext, { cvDrafts: { ...draftService(read), takeover } });
+    const app = setup(draftContext, { cvDrafts: { ...draftService(read), takeover }, checkDraftEntry });
     vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: draft.review.draft.facts });
     vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [draft.review], nextBefore: null } });
     vi.mocked(app.service.present).mockResolvedValue({ outcome: 'available', value: draft.review });
@@ -533,12 +533,17 @@ describe('delayed CV entry keeps later local interaction', () => {
   it.each([
     ['open', 'available', 'still owned'], ['takeover', 'available', 'still owned'],
     ['open', 'unavailable', 'still owned'], ['takeover', 'unavailable', 'still owned'],
+    ['open', 'stale Panta', 'still owned'], ['takeover', 'stale Panta', 'still owned'],
     ['open', 'available', 'later scroll'], ['takeover', 'available', 'later scroll'],
     ['open', 'unavailable', 'later scroll'], ['takeover', 'unavailable', 'later scroll'],
+    ['open', 'stale Panta', 'later scroll'], ['takeover', 'stale Panta', 'later scroll'],
   ] as const)('settles delayed CV %s when %s and %s', async (entry, outcome, intent) => {
-    const { app, draft, read, takeover, complete, initiator } = await prepare(entry);
+    const checkDraftEntry = vi.fn(async () => outcome !== 'stale Panta');
+    const { app, draft, read, takeover, complete, initiator } = await prepare(entry, checkDraftEntry);
     const doc = app.root.ownerDocument, scroll = doc.scrollingElement ?? doc.documentElement;
     const initialTop = scroll.scrollTop;
+    const refusal = outcome === 'stale Panta' ? 'This saved Panta vacancy has changed or cannot be checked.'
+      : 'The CV draft could not be opened.';
     try {
       initiator.focus(); initiator.click();
       expect(initiator.getAttribute('aria-disabled')).toBe('true');
@@ -552,29 +557,52 @@ describe('delayed CV entry keeps later local interaction', () => {
         expect(heading?.textContent).toBe('Prepare a document');
         expect(doc.activeElement).toBe(initiator);
         expect(scroll.scrollTop).toBe(initialTop + 211);
+        const status = doc.getElementById(initiator.getAttribute('aria-describedby')!);
+        expect(initiator.nextElementSibling).toBe(status);
         if (outcome === 'available') {
+          expect(status?.textContent).toContain('The saved CV draft is ready');
           read.mockResolvedValueOnce({ ok: true, value: draft });
           const reopen = app.control<HTMLButtonElement>('open-cv-draft');
           expect(reopen.getAttribute('aria-disabled')).not.toBe('true');
+          expect(reopen.getAttribute('aria-describedby')).toBe(status?.id);
+          if (entry === 'takeover') expect(status?.nextElementSibling).toBe(reopen);
           reopen.focus(); reopen.click(); await flush();
           expect(doc.activeElement).toBe(app.root.querySelector('[data-cv-focus="heading"]'));
           expect(read).toHaveBeenLastCalledWith(draftContext, draft.binding.draftId);
         } else {
           expect(initiator.getAttribute('aria-disabled')).not.toBe('true');
+          expect(status?.textContent).toContain(refusal);
         }
       } else if (outcome === 'available') {
         expect(heading?.textContent).toBe('Campaign CV draft');
         expect(doc.activeElement).toBe(heading);
       } else {
         expect(heading?.textContent).toBe('Prepare a document');
-        expect(app.root.textContent).toContain('The CV draft could not be opened.');
+        expect(app.root.textContent).toContain(refusal);
       }
       if (entry === 'takeover') expect(takeover).toHaveBeenCalledExactlyOnceWith(draftContext, draft.root);
+      if (outcome === 'stale Panta') expect(checkDraftEntry).toHaveBeenCalledOnce();
       expect(app.service.save).not.toHaveBeenCalled();
     } finally {
       scroll.scrollTop = initialTop;
       app.view.dispose();
     }
+  });
+
+  it('leaves superseded Panta entry feedback out of the later source form', async () => {
+    const { app, complete, initiator } = await prepare('open', async () => false);
+    try {
+      initiator.focus(); initiator.click();
+      const language = app.control<HTMLInputElement>('language');
+      language.focus();
+      language.value = 'fr-CH';
+      language.dispatchEvent(new Event('input'));
+      complete(); await flush();
+      expect(document.activeElement).toBe(app.control<HTMLInputElement>('language'));
+      expect(app.control<HTMLInputElement>('language').value).toBe('fr-CH');
+      expect(app.root.textContent).not.toContain('This saved Panta vacancy has changed');
+      expect(app.root.querySelector('#campaign-saved-cv-entry-feedback')).toBeNull();
+    } finally { app.view.dispose(); }
   });
 
   it.each(['open', 'takeover'] as const)('keeps a later text range when the delayed %s settles', async entry => {
@@ -593,6 +621,7 @@ describe('delayed CV entry keeps later local interaction', () => {
       expect(text).toContain('Check the wording');
       complete(); await flush();
       expect([app.root.querySelector('h1')?.textContent, paragraph.isConnected, range.toString()]).toEqual(['Prepare a document', true, text]);
+      expect(app.root.querySelector('#campaign-saved-cv-entry-feedback')).toBeNull();
       const open = app.control<HTMLButtonElement>('open-cv-draft');
       open.focus(); open.click(); await flush();
       expect(document.activeElement).toBe(app.root.querySelector('[data-cv-focus="heading"]'));

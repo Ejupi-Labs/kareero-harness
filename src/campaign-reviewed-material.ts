@@ -109,6 +109,7 @@ export function createCampaignReviewedMaterial(options: Options) {
   let textInteraction: ReturnType<typeof observeReviewText> | undefined;
   let draftReadUnavailable = false, draftBusy = false, draftTicket = 0, viewIntent = 0;
   const expectedPublication = structuredClone(options.publication);
+  const draftEntryFeedbackId = 'campaign-saved-cv-entry-feedback';
   const validCurrentReview = (value: MaterialReview, facts: Fact[] | null, input?: MaterialRequest) =>
     validReview(value, context, facts, input) &&
     (!expectedPublication || samePublication(value.draft.eligibility.observationRevision, expectedPublication));
@@ -134,7 +135,7 @@ export function createCampaignReviewedMaterial(options: Options) {
   function draftEntry(root: HTMLElement) {
     const entry = root.querySelector<HTMLElement>('[data-material-draft-entry]');
     if (!entry) return;
-    let open = entry.querySelector<HTMLButtonElement>('[data-material-focus="open-cv-draft"]');
+    let open = root.querySelector<HTMLButtonElement>('[data-material-focus="open-cv-draft"]');
     if (savedDraft && !open) {
       open = materialButton(root.ownerDocument, 'Open saved CV draft', 'open-cv-draft', () => void openDraft());
       entry.append(open);
@@ -150,6 +151,21 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (review && draftOwnsReview(review)) {
       setDisabled(root.querySelector('[data-material-focus="save"]'), true);
     }
+    return open;
+  }
+
+  function reportDraftEntry(control: HTMLButtonElement, text: string, followUp?: HTMLButtonElement | null) {
+    const feedback = control.ownerDocument.createElement('p');
+    feedback.id = draftEntryFeedbackId;
+    feedback.className = 'feedback';
+    feedback.textContent = text;
+    control.after(feedback);
+    control.setAttribute('aria-describedby', draftEntryFeedbackId);
+    if (followUp && followUp !== control) {
+      feedback.after(followUp);
+      followUp.setAttribute('aria-describedby', draftEntryFeedbackId);
+    }
+    options.announce?.(text);
   }
 
   function render(focus?: string, force = false, recoveryFocus?: 'preserve' | 'reveal') {
@@ -259,6 +275,13 @@ export function createCampaignReviewedMaterial(options: Options) {
     const action = selectedReview ? 'take-over-cv' : 'open-cv-draft';
     const initialFocus = doc.activeElement;
     const laterTextInteraction = textInteraction?.checkpoint();
+    const priorFeedback = root.querySelector(`#${draftEntryFeedbackId}`);
+    if (priorFeedback) {
+      const position = captureDocumentScroll(doc);
+      priorFeedback.remove();
+      root.querySelectorAll(`[aria-describedby="${draftEntryFeedbackId}"]`).forEach(control => control.removeAttribute('aria-describedby'));
+      position.restore();
+    }
     draftBusy = true; draftEntry(root);
     const scroll = captureDocumentScroll(doc);
     const result = selectedReview ? await drafts.takeover(context, selectedReview.operation)
@@ -268,33 +291,38 @@ export function createCampaignReviewedMaterial(options: Options) {
       await options.checkDraftEntry().catch(() => false);
     if (disposed || ticket !== draftTicket || host !== root || !root.isConnected) return;
     draftBusy = false;
-    const ownsView = doc.hasFocus() && doc.activeElement === initialFocus && scroll.unchanged() && !laterTextInteraction?.() &&
+    const ownsAction = doc.hasFocus() && doc.activeElement === initialFocus && !laterTextInteraction?.() &&
       requestedView === viewIntent &&
       (!selectedReview || review !== null && exactOperation(review.operation, selectedReview.operation));
+    const ownsView = ownsAction && scroll.unchanged();
+    const feedbackControl = ownsAction && initialFocus instanceof HTMLButtonElement && root.contains(initialFocus) &&
+      initialFocus.dataset.materialFocus === action ? initialFocus : null;
     const laterScroll = ownsView ? undefined : captureDocumentScroll(doc);
     if (!current || !result.ok || !result.value || !validDraftView(result.value, context, draftReviewIsValid, existing?.binding) ||
         (selectedReview && !exactOperation(result.value.root, selectedReview.operation))) {
+      const refusal = current ? 'The CV draft could not be opened. Check the saved draft or review its current sources.'
+        : 'This saved Panta vacancy has changed or cannot be checked. Return to the shortlist or open Document review history.';
       if (ownsView) {
-        say(current ? 'The CV draft could not be opened. Check the saved draft or review its current sources.'
-          : 'This saved Panta vacancy has changed or cannot be checked. Return to the shortlist or open Document review history.');
+        say(refusal);
         render();
       } else {
         draftEntry(root);
+        if (feedbackControl) reportDraftEntry(feedbackControl, refusal);
         laterScroll?.restore();
       }
       return;
     }
     if (!ownsView) {
       savedDraft ??= result.value;
-      draftEntry(root);
+      const open = draftEntry(root);
+      if (feedbackControl) reportDraftEntry(feedbackControl,
+        'The saved CV draft is ready. Choose Open saved CV draft to continue.', open);
       laterScroll?.restore();
       return;
     }
-    const ownsFocus = initialFocus instanceof HTMLElement && root.contains(initialFocus) &&
-      initialFocus.dataset.materialFocus === action;
     savedDraft = result.value;
     draftEditor = mountCampaignCvDraft(root, {
-      initial: savedDraft, focusOnMount: ownsFocus, service: drafts, makeId: options.makeId ?? newGoalId,
+      initial: savedDraft, focusOnMount: feedbackControl !== null, service: drafts, makeId: options.makeId ?? newGoalId,
       announce: options.announce, reviewIsValid: draftReviewIsValid, documentIsValid: validDocument,
       onBack() {
         draftEditor?.dispose(); draftEditor = null;
