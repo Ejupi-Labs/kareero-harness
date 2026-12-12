@@ -32,6 +32,7 @@ import { createDraftAdapter, type DraftAdapter } from './local-goal-drafts';
 import { createCareerProfile } from './career-profile';
 import { createDirectionComparison } from './compare-directions';
 import type { DirectionAdapter } from './local-directions';
+import { savedTime } from './saved-opportunities';
 import { createBrowserInbox, type BrowserInbox } from './browser-listings';
 import { mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
 import { createManualListings, type ManualListings } from './local-manual-listings';
@@ -208,7 +209,39 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const back = button('Back to Today', 'back-detail', { secondary: true, focus: 'back-detail' });
     if (view.state === 'loading') return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">Opening goal</h1><p class="supporting">Loading saved goal…</p>${back}</section>`;
     if (view.state !== 'ready' || !view.goal) return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">Goal unavailable</h1><div class="feedback"><p>${view.state === 'missing' ? 'This goal could not be found. Your saved work has not been changed.' : 'Can’t open this goal right now. Your saved work has not been changed.'}</p>${button('Try opening again', 'retry-detail', { focus: 'retry-detail' })}</div>${back}</section>`;
-    return `<section class="detail"><h1 tabindex="-1" data-focus="detail-heading">${escapeHtml(view.goal.title)}</h1><p class="supporting">Saved on this device</p><div class="detail-body"><h2>Aim</h2><p class="goal-aim">${view.goal.aim === null ? 'No aim added.' : escapeHtml(view.goal.aim)}</p></div><div class="actions agent-entry">${button('Open agent session', 'open-agent')}${button('Document review history', 'open-material-history', { secondary: true })}</div><div class="goal-search-host"></div>${back}</section>`;
+    const { title, aim, createdAt } = view.goal;
+    return `<section class="goal-workspace">
+      <header class="goal-heading" data-focus-context>
+        <div>
+          <h1 tabindex="-1" data-focus="detail-heading">${escapeHtml(title)}</h1>
+          <p class="goal-date">Saved on this device · <time datetime="${escapeHtml(createdAt)}">${escapeHtml(savedTime(createdAt))}</time></p>
+        </div>
+        ${back}
+      </header>
+      ${aim ? `<p class="goal-aim">${escapeHtml(aim)}</p>` : ''}
+      <section class="saved-opportunities" aria-labelledby="saved-opportunities-heading">
+        <h2 id="saved-opportunities-heading">Saved opportunities</h2>
+        <div class="saved-sources">
+          <div class="browser-shelf"></div>
+          <div class="manual-shelf"></div>
+          <div class="panta-shelf"></div>
+        </div>
+      </section>
+      <div class="goal-next">
+        <div class="goal-task" data-focus-context>
+          <div><h2>Work on this goal</h2><p>Search saved vacancies in the agent session or return to a document.</p></div>
+          <div class="actions">${button('Open agent session', 'open-agent')}${button('Document review history', 'open-material-history', { secondary: true })}</div>
+        </div>
+        <div class="goal-task" data-focus-context>
+          <div><h2>Add a listing</h2><p>Review a waiting browser listing or enter a posting yourself.</p></div>
+          <div class="actions listing-entry"></div>
+        </div>
+      </div>
+      <div class="goal-shortlist"></div>
+      <div class="goal-panta"></div>
+      <section class="local-search-schedule"></section>
+      <div class="goal-search-host"></div>
+    </section>`;
   }
 
   function render(focus: string | null = null, position: { top?: number; preserve?: boolean } = {}) {
@@ -377,32 +410,21 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       content.innerHTML = detailMarkup(route);
     }
     if (searchGoal) {
-      const host = content.querySelector<HTMLElement>('.goal-search-host')!;
-      const shortlist = doc.createElement('div');
-      host.before(shortlist);
+      const place = (selector: string) => content.querySelector<HTMLElement>(selector)!;
+      const shortlist = place('.goal-shortlist');
       const origin = route;
       campaignShortlist = mountCampaignShortlist(shortlist, searchGoal.id, options.readCampaignShortlist,
         (panel, row, back) => {
           if (origin.kind !== 'detail') throw new Error('Goal detail unavailable');
           return mountSessionPacket(panel, { kind: 'agent', from: origin, goal: searchGoal, view: {} }, back, row);
         }, true);
-      const listings = doc.createElement('div');
-      host.before(listings);
-      vacancies = mountVacancySearch(listings, searchGoal.id, options.vacancyAdapter);
-      const received = doc.createElement('section');
-      received.className = 'browser-shelf';
-      host.before(received);
-      goalListings = mountGoalBrowserListings(received, searchGoal.id, inboxApi, openInbox);
-      const manual = doc.createElement('section');
-      manual.className = 'browser-shelf';
-      host.before(manual);
-      goalManualListings = mountGoalManualListings(manual, searchGoal.id, manualApi, () => openListingRoute('listings'));
-      const localSchedule = doc.createElement('section');
-      localSchedule.className = 'browser-shelf local-search-schedule';
-      host.before(localSchedule);
-      schedule = mountLocalSearchSchedule(localSchedule, searchGoal);
+      const entry = place('.listing-entry');
+      goalListings = mountGoalBrowserListings(place('.browser-shelf'), searchGoal.id, inboxApi, openInbox, entry);
+      goalManualListings = mountGoalManualListings(place('.manual-shelf'), searchGoal.id, manualApi, () => openListingRoute('listings'), entry);
+      vacancies = mountVacancySearch(place('.goal-panta'), searchGoal.id, options.vacancyAdapter, undefined, place('.panta-shelf'));
+      schedule = mountLocalSearchSchedule(place('.local-search-schedule'), searchGoal);
       mountedSearchGoal = searchGoal.id;
-      search.mount(host, searchGoal);
+      search.mount(place('.goal-search-host'), searchGoal);
     }
     if (position.top !== undefined && doc.scrollingElement) doc.scrollingElement.scrollTop = position.top;
     restoreFocus(focus ?? oldKey, focus ? undefined : selection, position.preserve);
@@ -874,7 +896,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function onFocusIn(event: FocusEvent) {
     const target = event.target;
     const tracked = target instanceof HTMLElement && root.contains(target) &&
-      target.closest('.today-summary, .today-destinations, .goal-editor, .app-header, [data-action="back-detail"]');
+      target.closest('.today-summary, .today-destinations, .goal-editor, .app-header, [data-action="back-detail"], ' +
+        '.goal-heading, .goal-task, .saved-group > summary, .saved-actions, .saved-pagination, .vacancy-saved-row, .panta-start');
     reading.trackFocus(tracked ? target : null);
     if (restoringFocus) return;
     const version = ++focusVersion;

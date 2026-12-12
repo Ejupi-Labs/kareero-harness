@@ -84,12 +84,59 @@ function validVacancy(v: unknown): v is Vacancy {
     && [m.locationText, m.sourceId, m.sourceJobId, m.sourceUrl].every(nullableText);
 }
 function validSaved(v: unknown, goalId: string): v is SavedVacancy {
-  return object(v) && v.goalId === goalId && text(v.vacancyId, 512) && v.provider === 'Panta'
+  return object(v) && v.goalId === goalId && text(v.vacancyId, 512) && v.provider === 'Panta' && !Object.hasOwn(v, 'officialSource')
     && validVacancy(v.lead) && timestamp(v.observedAt) && timestamp(v.lastCheckedAt)
     && oneOf(v.state, ['observed', 'changed', 'inactive', 'unavailable']) && nullableText(v.lastCheckErrorCode)
     && (v.previousObservation === null || object(v.previousObservation) && timestamp(v.previousObservation.observedAt)
       && validVacancy(v.previousObservation.lead) && v.previousObservation.lead.listingId === v.lead.listingId);
 }
+
+const digest = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
+
+function validOfficialLead(value: unknown, reference: ObjectValue, observedAt: string) {
+  if (!object(value) || !digest(value.listingId) || !text(value.title) || !nullableText(value.employer)
+    || !nullableText(value.locationText) || value.locationClass !== 'unknown' || value.matchedLocation !== null
+    || value.employmentType !== null || value.activeInIndex !== null || value.jobOpenKey !== null
+    || !text(value.jobUrl) || !/^https?:\/\//iu.test(value.jobUrl) || !URL.canParse(value.jobUrl)
+    || !Array.isArray(value.countries) || value.countries.length !== 0
+    || !Array.isArray(value.sources) || value.sources.length !== 1) return false;
+  const posting = value.sources[0];
+  return object(posting) && posting.sourceKind === 'official' && posting.sourceUrl === value.jobUrl
+    && posting.sourceName === reference.authority && posting.sourceId === reference.tenant && posting.postingId === reference.postingId
+    && posting.linkStatus === 'verified' && posting.openKey === null && posting.availability === 'open'
+    && [posting.observedOpenAt, posting.verifiedOpenAt, posting.lastSeenAt].every(time => time === observedAt)
+    && [posting.freshness, posting.active, posting.sourceEnabled, posting.publishedAt].every(field => field === null);
+}
+
+// Official observations share the native catalogue. Their verified postings never grant Panta actions.
+function validOfficial(row: ObjectValue, goalId: string) {
+  const reference = row.officialSource;
+  if (row.provider !== 'official_campaign' || row.goalId !== goalId || !digest(row.vacancyId)
+    || !object(reference) || Object.keys(reference).length !== 7
+    || ![reference.authority, reference.tenant, reference.postingId].every(value => text(value) && value.trim())
+    || !isGoalId(reference.verificationId) || ![reference.responseSha256, reference.contentSha256, reference.textSha256].every(digest)
+    || !timestamp(row.observedAt) || row.lastCheckedAt !== row.observedAt || row.lastCheckErrorCode !== null
+    || !object(row.lead) || !validOfficialLead(row.lead, reference, row.observedAt)) return false;
+  const prior = row.previousObservation;
+  if (row.state === 'observed') return prior === null;
+  return row.state === 'changed' && object(prior) && timestamp(prior.observedAt)
+    && Date.parse(prior.observedAt) < Date.parse(row.observedAt) && object(prior.lead)
+    && prior.lead.listingId === row.lead.listingId && validOfficialLead(prior.lead, reference, prior.observedAt);
+}
+
+function pantaReferences(value: unknown, goalId: string) {
+  if (!object(value) || !Array.isArray(value.vacancies)) throw new VacancyError('invalid_response');
+  const seen = new Set<string>();
+  const references: SavedVacancy[] = [];
+  for (const row of value.vacancies) {
+    if (!object(row) || !text(row.vacancyId, 512) || seen.has(row.vacancyId)) throw new VacancyError('invalid_response');
+    seen.add(row.vacancyId);
+    if (validSaved(row, goalId)) references.push(row);
+    else if (!validOfficial(row, goalId)) throw new VacancyError('invalid_response');
+  }
+  return references;
+}
+
 const reasonsValid = (v: unknown): v is UnresolvedReason[] => Array.isArray(v) && v.length > 0 && v.length <= 4
   && v.every(r => oneOf(r, ['source_status','workplace','region','engagement'])) && new Set(v).size === v.length;
 function validPending(v: unknown, goalId: string): v is PendingSource {
@@ -191,9 +238,7 @@ export function createVacancyAdapter(call: NativeInvoke = invoke) {
       return v;
     },
     async list(goalId: string): Promise<SavedVacancy[]> {
-      const v = await local('list_goal_vacancies', { goalId });
-      if (!object(v) || !Array.isArray(v.vacancies) || !v.vacancies.every(s => validSaved(s, goalId))) throw new VacancyError('invalid_response');
-      return v.vacancies;
+      return pantaReferences(await local('list_goal_vacancies', { goalId }), goalId);
     },
     async get(goalId: string, vacancyId: string): Promise<SavedVacancy | null> {
       const v = await local('get_goal_vacancy', { goalId, vacancyId });

@@ -1,3 +1,4 @@
+import { displayTime as savedDate } from './saved-opportunities';
 import type { Goal, GoalInput, GoalSummary } from './local-goals';
 import { button, escapeHtml } from './workspace-controls';
 
@@ -27,7 +28,6 @@ export function earlierGoalFocus(id: string): string {
   return 'earlier-goal-' + id;
 }
 
-const savedDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 
 type TodayState = {
   draft: Draft | null;

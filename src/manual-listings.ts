@@ -1,12 +1,12 @@
+import { savedGroup, displayTime, readReturn } from './saved-opportunities';
 import { newGoalId, type GoalAdapter, type GoalSummary } from './local-goals';
 import {
-  isPendingListingAction, reviewListing, sameListingInput, sameManualObservation,
+  isManualListing, isPendingListingAction, reviewListing, sameListingInput, sameManualObservation,
   type ListingDraft, type ListingFields, type ManualListing, type ManualListings, type PendingListingAction,
 } from './local-manual-listings';
 
 const recoveryKey = 'kareero.manual-listing.pending';
 const blankDraft = (): ListingDraft => ({ title: '', url: '', employer: '', excerpt: '' });
-const displayTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 
 function node<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, text?: string) {
   const element = doc.createElement(tag);
@@ -434,38 +434,64 @@ export function mountManualListings(
   return { dispose() { live = false; revision++; doc.removeEventListener('focusin', countFocus, true); } };
 }
 
-export function mountGoalManualListings(host: HTMLElement, goalId: string, api: ManualListings, open: () => void) {
+export function mountGoalManualListings(
+  host: HTMLElement, goalId: string, api: ManualListings, open: () => void, entry: HTMLElement = host,
+) {
   const doc = host.ownerDocument;
-  const section = node(doc, 'details');
-  const status = node(doc, 'p');
-  status.setAttribute('role', 'status');
+  const { group, summary, body, report } = savedGroup(doc, 'Entered manually');
   const list = node(doc, 'div');
-  section.append(node(doc, 'summary', 'Manually entered listings'), status, list);
-  host.append(section, button(doc, 'Add listing manually', open));
+  const controls = node(doc, 'div');
+  controls.className = 'saved-pagination';
+  body.append(list, controls);
+  host.replaceChildren(group);
+  const add = button(doc, 'Add listing manually', open);
+  add.dataset.focus = 'add-listing';
+  entry.append(add);
+  const seen = new Set<string>();
   let live = true;
-  let loaded = false;
   let busy = false;
-  async function load(after: string | null) {
+
+  function pageAction(label: string, after: string | null) {
+    const action = button(doc, label, () => {
+      if (controls.contains(action)) void load(after, action);
+    });
+    controls.replaceChildren(action);
+    return action;
+  }
+
+  async function load(after: string | null, owner?: HTMLButtonElement) {
     if (!live || busy) return;
     busy = true;
-    status.textContent = 'Checking this goal…';
+    const finish = readReturn(owner);
+    owner?.setAttribute('aria-disabled', 'true');
+    const loaded = seen.size ? `${seen.size} loaded · ` : '';
+    report(loaded + 'Checking linked listings…', 'checking');
+    let target: HTMLElement = summary;
     try {
-      const result = await api.list(goalId, after);
+      const { listings, nextAfterListingId: next } = await api.list(goalId, after);
       if (!live) return;
-      for (const item of result.listings) list.append(evidence(doc, item, item.enteredAt));
-      status.textContent = list.childElementCount ? '' : 'No manually entered listings linked to this goal.';
-      if (result.nextAfterListingId) {
-        const more = button(doc, 'Load more linked listings', () => { more.remove(); void load(result.nextAfterListingId); });
-        list.append(more);
-      }
+      if (!listings.every(item => isManualListing(item) && item.goalId === goalId && !seen.has(item.listingId))
+          || new Set(listings.map(item => item.listingId)).size !== listings.length
+          || (next !== null && next !== listings.at(-1)?.listingId)) throw new Error('Inconsistent manual listing page');
+      const records = listings.map(item => evidence(doc, item, item.enteredAt));
+      for (const item of listings) seen.add(item.listingId);
+      list.append(...records);
+      controls.replaceChildren();
+      if (next) pageAction('Load more linked listings', next);
+      report(next ? `${seen.size} loaded` : seen.size ? `${seen.size} linked` : 'No manually entered listings linked to this goal.');
+      if (!seen.size) list.append('Add a listing manually, then choose this goal to link it.');
+      const title = records[0]?.querySelector('h3');
+      if (title) { title.tabIndex = -1; target = title; }
     } catch {
-      if (live) {
-        status.textContent = 'Linked listings could not be read.';
-        const retry = button(doc, 'Try reading linked listings again', () => { retry.remove(); void load(after); });
-        list.append(retry);
-      }
-    } finally { busy = false; }
+      if (!live) return;
+      report(loaded + (seen.size ? 'Next page unavailable' : 'Linked listings unavailable'), 'failed');
+      target = pageAction('Try reading linked listings again', after);
+    } finally {
+      busy = false;
+      finish(live ? (group.open ? target : summary) : undefined);
+    }
   }
-  section.ontoggle = () => { if (section.open && !loaded) { loaded = true; void load(null); } };
-  return { dispose() { live = false; section.ontoggle = null; } };
+
+  void load(null);
+  return { dispose() { live = false; } };
 }

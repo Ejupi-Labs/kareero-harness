@@ -41,3 +41,14 @@
 .packet-editor .button { margin: .25rem .4rem .5rem 0; }
 .packet-editor :is(input,textarea,summary):focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .packet-editor [role=status]:empty { display: none; }
+
+.panta-start .actions { margin-block-start: 1rem; }
+.saved-group .vacancy-saved-row {
+  gap: .8rem 1.2rem;
+  padding-block: 1rem;
+  margin: 0;
+  border-block-start: 1px solid var(--border);
+}
+.vacancy-saved-row .button { white-space: normal; text-align: start; }
+.vacancy-saved-row .saved-caption { margin: 0; }
+.vacancy-search > div > section > .saved-group { margin-block-start: 1rem; }
