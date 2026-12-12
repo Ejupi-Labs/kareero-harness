@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountCampaignPacketPicker } from './campaign-packet-picker';
+import type { PacketEntryTarget } from './campaign-packet-row';
 import { mountCandidateReview } from './campaign-candidate-review';
 import type { CampaignShortlist } from './campaign-shortlist';
 import type { CandidateState } from './local-online-discovery';
 import { mountApp } from './main';
 import type { Goal, GoalAdapter, Invoke } from './local-goals';
+import { draftFixture } from './campaign-cv-draft.test-fixture';
 
 const id = (n: number) => 'aa010000-0000-4000-8000-' + String(n).padStart(12, '0');
 const row = { goalId: id(1), campaignId: id(2), assessmentId: id(3) };
@@ -28,10 +30,17 @@ const button = (el: HTMLElement, label: string) => { const b = controls(el, labe
 const wait = () => new Promise(resolve => setTimeout(resolve, 0));
 afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
 
-it('opens the selected one of two equal titles from the saved goal and rechecks its current packet after reopening', async () => {
+it.each(['active re-entry', 'blur before reply', 'reply queued before blur', 'take over while inactive'] as const)(
+  'opens the selected shortlist draft with %s and rechecks the same current packet', async sequence => {
   const candidateActions: unknown[] = [];
   let lookup: unknown = { ...selected, goalId: id(7) };
-  const selection = { goalId: row.goalId, vacancyId: 'official-42', revision: 'b'.repeat(64), postingIndex: null };
+  const selection = { goalId: row.goalId, vacancyId: '4'.repeat(64), revision: 'b'.repeat(64), postingIndex: null };
+  const draftScope = { campaignId: row.campaignId, assessmentId: row.assessmentId, selection };
+  const rootDraft = draftFixture(draftScope, publication);
+  const retained = draftFixture(draftScope, publication, 2, [...rootDraft.head.order].reverse(), rootDraft.head);
+  const takeOver = sequence === 'take over while inactive';
+  let finishDraft!: (value: typeof retained) => void;
+  const readDraftIds: (string | undefined)[] = [];
   const operation = { packetVersionId: id(12), reviewDigest: 'f'.repeat(64) };
   const observation = { verificationId: id(9), responseSha256: 'c'.repeat(64), contentSha256: 'd'.repeat(64), textSha256: 'e'.repeat(64) };
   const saved = { operation, state: 'saved', binding: {
@@ -45,6 +54,19 @@ it('opens the selected one of two equal titles from the saved goal and rechecks 
     if (name === 'list_campaign_document_packets') return { packets: [saved], nextBefore: null };
     if (name === 'present_campaign_document_packet') { expect(args).toEqual({ input: { operation } }); return saved; }
     if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+    if (name === 'list_campaign_materials') return { reviews: takeOver ? [rootDraft.review] : [], nextBefore: null };
+    if (name === 'present_campaign_material') return rootDraft.review;
+    if (name === 'take_over_campaign_cv_draft') {
+      expect(args).toEqual({ input: { context: draftScope, review: rootDraft.root } });
+      return new Promise(resolve => { finishDraft = resolve; });
+    }
+    if (name === 'list_profile_facts') return { facts: retained.review.draft.facts };
+    if (name === 'read_campaign_cv_draft') {
+      const input = args?.input as { context: typeof draftScope; draftId?: string };
+      expect(input.context).toEqual(draftScope); readDraftIds.push(input.draftId);
+      if (input.draftId) return new Promise(resolve => { finishDraft = resolve; });
+      return takeOver ? null : retained;
+    }
     expect(name).toBe('manage_goal_packet_candidate');
     const input = args?.input as Record<string, unknown>;
     candidateActions.push(input.action);
@@ -52,8 +74,8 @@ it('opens the selected one of two equal titles from the saved goal and rechecks 
       expect(input).toEqual({ version: 1, action: 'get', ...row }); return lookup;
     }
     expect(input).toEqual({ version: 1, action: 'adopt', ...row, candidateDigest: selected.candidateDigest });
-    return { version: 1, ...row, status: 'adopted', candidateDigest: selected.candidateDigest, vacancyId: 'official-42',
-      eligibility: { vacancySourceIdentity: publication }, selection: { goalId: row.goalId, vacancyId: 'official-42', revision: 'b'.repeat(64), postingIndex: null } };
+    return { version: 1, ...row, status: 'adopted', candidateDigest: selected.candidateDigest, vacancyId: selection.vacancyId,
+      eligibility: { vacancySourceIdentity: publication }, selection };
   };
   const el = host();
   for (let cycle = 0; cycle < 2; cycle++) {
@@ -79,6 +101,32 @@ it('opens the selected one of two equal titles from the saved goal and rechecks 
     expect(el.textContent).toContain('greenhouse / sample / 42');
     button(el, 'Review documents for this vacancy').click(); await wait();
     expect(el.querySelector('[data-packet-focus="heading"]')?.textContent).toBe('Prepare documents');
+    el.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!.click(); await wait();
+    if (takeOver) { button(el, 'Open').click(); await wait(); }
+    const entry = button(el, takeOver ? 'Take over editing' : 'Open saved CV draft');
+    entry.focus(); entry.click();
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    const active = vi.spyOn(document, 'hasFocus');
+    if (sequence !== 'active re-entry' && sequence !== 'reply queued before blur') active.mockReturnValue(false);
+    finishDraft(retained);
+    if (sequence === 'reply queued before blur') active.mockReturnValue(false);
+    await wait();
+    if (sequence === 'active re-entry') expect(document.activeElement).toBe(el.querySelector('[data-cv-focus="heading"]'));
+    else {
+      expect(focus).not.toHaveBeenCalled();
+      expect(el.querySelector('[data-material-focus="heading"]')?.textContent).toBe('Prepare a document');
+    }
+    active.mockRestore(); focus.mockRestore();
+    if (sequence !== 'active re-entry') {
+      const reopen = button(el, 'Open saved CV draft');
+      reopen.focus(); reopen.click();
+      finishDraft(retained); await wait();
+      expect(document.activeElement).toBe(el.querySelector('[data-cv-focus="heading"]'));
+    }
+    expect(el.textContent).toContain('Revision 2 · Local editor');
+    expect(el.querySelector('.campaign-cv-sections li')?.textContent).toContain('Loaded the van.');
+    button(el, 'Back to document preparation').click(); await wait();
+    button(el, 'Back to packet').click(); await wait();
     button(el, 'Open review').click(); await wait();
     expect(el.textContent).toContain('This packet is saved.');
     button(el, 'Review application channels').click(); await wait();
@@ -92,6 +140,8 @@ it('opens the selected one of two equal titles from the saved goal and rechecks 
     app.dispose();
   }
   expect(candidateActions).toEqual(['get', 'get', 'adopt', 'get', 'adopt']);
+  const exactReads = 2 * (Number(!takeOver) + Number(sequence !== 'active re-entry'));
+  expect(readDraftIds.filter(Boolean)).toEqual(Array.from({ length: exactReads }, () => retained.binding.draftId));
 });
 
 it('offers preparation only for the scoped eligible occurrence row and restores its focus', async () => {
@@ -102,7 +152,7 @@ it('offers preparation only for the scoped eligible occurrence row and restores 
     reviewDigest: 'c'.repeat(64), expiresAt: 9999999999, candidates: [candidate, { ...candidate, stage: 'needs_review', assessmentId: id(7) }],
     shortlist: [row.assessmentId] };
   const el = host();
-  const open = vi.fn((panel: HTMLElement, reference: typeof row, back: () => void) => mountCampaignPacketPicker(panel, {
+  const open = vi.fn((panel: HTMLElement, reference: PacketEntryTarget, back: () => void) => mountCampaignPacketPicker(panel, {
     goalId: reference.goalId, target: reference, onBack: back, announce: vi.fn(), call: async () => selected,
   }));
   const view = mountCandidateReview(el, scope, { candidates: async () => state }, vi.fn(),
@@ -113,6 +163,315 @@ it('offers preparation only for the scoped eligible occurrence row and restores 
   button(el, 'Back to candidates').click(); expect(document.activeElement).toBe(target);
   view.dispose();
 });
+
+it.each(['exact retained revision', 'stale selection lookup', 'stale selection readback',
+  'other official receipt', 'changed before Materials', 'different draft publication', 'later packet focus',
+  'later picker focus', 'refusal preserves picker focus', 'later Prepare text selection',
+  'later Prepare pointer before a range', 'changed before active Open',
+  'held historical row'] as const)(
+  'keeps the normal goal shortlist Panta choice scoped to the %s', async fixture => {
+    const contextId = id(20), assessmentId = id(21);
+    const selection = { goalId: goal.id, vacancyId: '4'.repeat(64), revision: 'b'.repeat(64), postingIndex: 2 };
+    const scope = { pantaContextId: contextId, assessmentId, selection };
+    const eligible = fixture !== 'held historical row';
+    const identity = { ...publication, postingId: '41' };
+    const rootDraft = draftFixture(scope, identity);
+    const retained = draftFixture(scope, fixture === 'different draft publication' ? publication : identity,
+      2, [...rootDraft.head.order].reverse(), rootDraft.head);
+    const observation = rootDraft.binding.scope.publication;
+    const expected = { version: 1, sourceKind: 'panta_local', goalId: goal.id, contextId, assessmentId,
+      title: 'Inspector', organization: 'Panta Works', officialIdentity: observation.identity, vacancyId: selection.vacancyId,
+      selection, eligibility: { goalId: goal.id, assessmentId, vacancySourceIdentity: observation.identity, observationRevision: observation },
+      candidateDigest: 'a'.repeat(64) };
+    const currentShortlist: CampaignShortlist = { goalId: goal.id, eligible: [item], otherDecisions: [],
+      retainedPanta: { unavailable: false, rows: [{ contextId, assessmentId, selection, eligible,
+        observation: { ...observation, title: expected.title, organization: expected.organization, location: 'Zurich' } }] } };
+    const readShortlist = vi.fn(async () => currentShortlist);
+    const laterPrepareGesture = fixture === 'later Prepare text selection' || fixture === 'later Prepare pointer before a range';
+    const picks: string[] = [];
+    const draftReads: Array<string | undefined> = [];
+    let releaseLookup: (() => void) | undefined;
+    const call: Invoke = async (name, args) => {
+      if (name === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (name === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (name === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
+      if (name === 'list_profile_facts') return { facts: retained.review.draft.facts };
+      if (name === 'read_campaign_cv_draft') {
+        const input = args?.input as { context: typeof scope; draftId?: string };
+        expect(input.context).toEqual(scope);
+        draftReads.push(input.draftId);
+        return retained;
+      }
+      expect(name).toBe('manage_goal_packet_candidate');
+      const input = args?.input as { action: string };
+      picks.push(input.action);
+      const target = { version: 1, goalId: goal.id, contextId, assessmentId };
+      if (input.action === 'get_panta') {
+        expect(input).toEqual({ ...target, action: 'get_panta' });
+        if (picks.length > 1 && fixture === 'changed before Materials') throw new Error('Current publication changed');
+        if (picks.length === 4 && fixture === 'changed before active Open') throw new Error('Publication changed after Prepare');
+        if (picks.length === 3 && (fixture === 'later packet focus' || laterPrepareGesture)) {
+          await new Promise<void>(resolve => { releaseLookup = resolve; });
+        }
+        return { ...expected, status: 'candidate',
+          selection: fixture === 'stale selection lookup' ? { ...selection, postingIndex: 1 } : selection };
+      }
+      expect(input).toEqual({ ...target, action: 'adopt_panta', candidateDigest: expected.candidateDigest });
+      if (picks.length === 2 && (fixture === 'later picker focus' || fixture === 'refusal preserves picker focus')) {
+        await new Promise<void>(resolve => { releaseLookup = resolve; });
+        if (fixture === 'refusal preserves picker focus') throw new Error('Current proof not available');
+      }
+      return { ...expected, status: 'adopted',
+        selection: fixture === 'stale selection readback' ? { ...selection, revision: 'f'.repeat(64) } : selection,
+        eligibility: fixture === 'other official receipt' ? { ...expected.eligibility,
+          observationRevision: { ...observation, verificationId: id(23) } } : expected.eligibility };
+    };
+    const el = host();
+    const app = mountApp(el, { entrance: false, adapter, readCampaignShortlist: readShortlist, careerDocumentsInvoke: call });
+    await vi.waitFor(() => expect(el.querySelector('[data-action="open-recent"]')).toBeTruthy());
+    el.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click(); await wait();
+    expect(readShortlist).toHaveBeenCalledWith(goal.id, true);
+    const panta = el.querySelector<HTMLButtonElement>('button[aria-label*="Panta Works"]');
+    expect(controls(el, 'Prepare application')).toHaveLength(eligible ? 2 : 1);
+    if (!eligible) {
+      expect(panta).toBeNull();
+      expect(el.textContent).toContain('Earlier reviews are available in Document review history.');
+    } else {
+      expect(panta?.getAttribute('aria-label')).toContain('Inspector · Panta Works · Zurich · Panta · greenhouse / sample / 41');
+      panta!.click(); await wait();
+      if (fixture === 'stale selection lookup') {
+        expect(el.textContent).toContain('This saved Panta vacancy cannot be confirmed for editing');
+        expect(controls(el, 'Review documents for this vacancy')).toHaveLength(0);
+      } else {
+        const review = button(el, 'Review documents for this vacancy');
+        review.focus(); review.click();
+        if (fixture === 'later picker focus' || fixture === 'refusal preserves picker focus') {
+          const back = button(el, 'Back to candidates');
+          back.focus();
+          expect(releaseLookup).toBeDefined();
+          releaseLookup!();
+          await wait();
+          expect(document.activeElement).toBe(back);
+          expect(el.querySelector('[data-packet-focus="heading"]')).toBeNull();
+          if (fixture === 'refusal preserves picker focus') expect(el.textContent).toContain('Could not confirm this assessment');
+          review.focus(); review.click();
+        }
+        await wait();
+        if (fixture === 'exact retained revision' || fixture === 'changed before Materials' ||
+            fixture === 'different draft publication' || fixture === 'later packet focus' ||
+            fixture === 'later picker focus' || fixture === 'refusal preserves picker focus' ||
+            laterPrepareGesture || fixture === 'changed before active Open') {
+          expect(el.querySelector('[data-packet-focus="heading"]')?.textContent).toBe('Prepare documents');
+          const prepare = el.querySelector<HTMLButtonElement>('[data-packet-focus="prepare-material"]')!;
+          prepare.focus(); prepare.click();
+          if (fixture === 'later packet focus') {
+            const back = el.querySelector<HTMLButtonElement>('[data-packet-focus="back"]')!;
+            back.focus();
+            expect(releaseLookup).toBeDefined();
+            releaseLookup!();
+            await wait();
+            expect(document.activeElement).toBe(back);
+            expect(el.querySelector('[data-material-focus="heading"]')).toBeNull();
+            prepare.focus(); prepare.click();
+          }
+          if (laterPrepareGesture) {
+            const intro = el.querySelector('.campaign-document-packet .intro')!;
+            const selection = document.getSelection()!;
+            const pointer = (kind: 'pointerdown' | 'pointerup') => Object.assign(new Event(kind, { bubbles: true }),
+              { pointerId: 7, isPrimary: true, button: 0 });
+            selection.removeAllRanges();
+            if (fixture === 'later Prepare text selection') {
+              const range = document.createRange();
+              range.selectNodeContents(intro);
+              selection.addRange(range);
+              expect(selection.toString()).toBe(intro.textContent);
+            } else {
+              intro.dispatchEvent(pointer('pointerdown'));
+              expect(selection.isCollapsed).toBe(true);
+            }
+            expect(releaseLookup).toBeDefined();
+            releaseLookup!();
+            await wait();
+            expect(document.activeElement).toBe(prepare);
+            expect(intro.isConnected).toBe(true);
+            expect(selection.toString()).toBe(fixture === 'later Prepare text selection' ? intro.textContent : '');
+            selection.removeAllRanges();
+            intro.dispatchEvent(pointer('pointerup'));
+            prepare.click();
+          }
+          await wait();
+          if (fixture === 'changed before Materials') {
+            expect(el.textContent).toContain('This saved Panta vacancy has changed or cannot be checked');
+            expect(el.querySelector('[data-material-focus="heading"]')).toBeNull();
+          } else {
+            if (fixture === 'changed before active Open') {
+              const openDraft = button(el, 'Open saved CV draft');
+              openDraft.focus(); openDraft.click(); await wait();
+              expect(el.textContent).toContain('This saved Panta vacancy has changed or cannot be checked');
+              expect(el.querySelector('[data-cv-focus="heading"]')).toBeNull();
+            } else if (fixture !== 'different draft publication') {
+              const openDraft = button(el, 'Open saved CV draft');
+              openDraft.focus(); openDraft.click(); await wait();
+              expect(el.textContent).toContain('Revision 2 · Local editor');
+              expect(el.querySelector('.campaign-cv-sections li')?.textContent).toContain('Loaded the van.');
+              expect(draftReads.filter(Boolean)).toEqual([retained.binding.draftId]);
+              button(el, 'Back to document preparation').click(); await wait();
+            } else {
+              expect(controls(el, 'Open saved CV draft')).toHaveLength(0);
+              expect(button(el, 'Check for saved CV draft')).toBeTruthy();
+            }
+            button(el, 'Back to packet').click(); await wait();
+          }
+          el.querySelector<HTMLButtonElement>('[data-packet-focus="back"]')!.click();
+        } else {
+          expect(el.textContent).toContain('Could not confirm this assessment');
+          expect(document.activeElement).toBe(button(el, 'Check selected assessment'));
+        }
+      }
+      const opened = ['exact retained revision', 'later packet focus', 'later picker focus',
+        'refusal preserves picker focus'].includes(fixture) || laterPrepareGesture;
+      if (!opened) readShortlist.mockResolvedValueOnce({
+        ...currentShortlist, retainedPanta: { unavailable: false, rows: currentShortlist.retainedPanta!.rows.map(row => ({ ...row, eligible: false })) },
+      });
+      button(el, 'Back to candidates').click(); await wait();
+      const restored = el.querySelector<HTMLButtonElement>('button[aria-label*="Panta Works"]');
+      if (opened) {
+        expect(restored).toBeTruthy();
+        expect(document.activeElement).toBe(restored);
+      } else {
+        expect(restored).toBeNull();
+        expect(document.activeElement).toBe(el.querySelector('.campaign-shortlist h2'));
+      }
+    }
+    if (fixture === 'changed before active Open') {
+      expect(draftReads).toEqual([undefined, retained.binding.draftId]);
+    } else if (!['exact retained revision', 'later packet focus', 'later picker focus',
+      'refusal preserves picker focus'].includes(fixture) && !laterPrepareGesture) {
+      expect(draftReads).toEqual(fixture === 'different draft publication' ? [undefined] : []);
+    }
+    const expectedPicks = eligible ? ['get_panta'] : [];
+    if (eligible && fixture !== 'stale selection lookup') expectedPicks.push('adopt_panta');
+    if (fixture === 'later picker focus' || fixture === 'refusal preserves picker focus') expectedPicks.push('adopt_panta');
+    if (['changed before Materials', 'different draft publication'].includes(fixture)) expectedPicks.push('get_panta');
+    if (['exact retained revision', 'later picker focus', 'refusal preserves picker focus',
+      'changed before active Open'].includes(fixture)) expectedPicks.push('get_panta', 'get_panta');
+    if (fixture === 'later packet focus' || laterPrepareGesture) expectedPicks.push('get_panta', 'get_panta', 'get_panta');
+    expect(picks).toEqual(expectedPicks);
+    app.dispose();
+});
+
+it.each(['ordinary success', 'later focus', 'later selection', 'later scroll', 'refusal after later focus',
+  'refusal after later selection', 'refusal after later scroll', 'Prepare after supersession', 'Open after supersession'] as const)(
+  'keeps the Agent Panta choice scoped through %s', async decision => {
+    const goalId = goal.id, contextId = id(20), assessmentId = id(21);
+    const selection = { goalId, vacancyId: '4'.repeat(64), revision: 'b'.repeat(64), postingIndex: 2 };
+    const scope = { pantaContextId: contextId, assessmentId, selection };
+    const retained = draftFixture(scope, publication);
+    const observation = retained.binding.scope.publication;
+    const candidate = { sourceKind: 'panta_local', contextId, assessmentId, title: 'Inspector',
+      organization: 'Panta Works', officialIdentity: observation.identity, candidateDigest: 'a'.repeat(64) };
+    const binding = { version: 1, goalId, ...candidate, vacancyId: selection.vacancyId, selection,
+      eligibility: { goalId, assessmentId, vacancySourceIdentity: observation.identity, observationRevision: observation } };
+    const picks: string[] = [], draftReads: Array<string | undefined> = [];
+    let superseded = false;
+    const laterFocus = decision.endsWith('later focus');
+    const laterSelection = decision.endsWith('later selection');
+    const laterScroll = decision.endsWith('later scroll');
+    const refusal = decision.startsWith('refusal');
+    let settleAdoption: () => void = () => { throw new Error('Panta adoption was not started'); };
+    const call: Invoke = async (command, args) => {
+      if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (command === 'list_career_documents') return { documents: [], nextBefore: null };
+      if (command === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
+      if (command === 'list_profile_facts') return { facts: retained.review.draft.facts };
+      if (command === 'read_campaign_cv_draft') {
+        const input = args?.input as { context: typeof scope; draftId?: string };
+        expect(input.context).toEqual(scope);
+        draftReads.push(input.draftId);
+        return retained;
+      }
+      expect(command).toBe('manage_goal_packet_candidate');
+      const input = args?.input as { action: string };
+      picks.push(input.action);
+      if (input.action === 'list') return { version: 1, status: 'candidates', goalId, candidates: [candidate], nextBefore: null };
+      if (input.action === 'get_panta') {
+        expect(input).toEqual({ version: 1, action: 'get_panta', goalId, contextId, assessmentId });
+        if (superseded) throw new Error('The publication changed');
+        return { ...binding, status: 'candidate' };
+      }
+      expect(input).toEqual({ version: 1, action: 'adopt_panta', goalId, contextId, assessmentId,
+        candidateDigest: candidate.candidateDigest });
+      await new Promise<void>(resolve => { settleAdoption = resolve; });
+      if (refusal) throw new Error('No current proof');
+      return { ...binding, status: 'adopted' };
+    };
+    const el = host();
+    const scroll = document.scrollingElement ?? document.documentElement;
+    const announce = (message: string) => {
+      if (laterScroll && message.startsWith('Could not confirm')) scroll.scrollTop += 24;
+    };
+    const picker = mountCampaignPacketPicker(el, { goalId, onBack: vi.fn(), announce, call });
+    await wait();
+    const choose = button(el, 'Inspector · Panta Works · Publication greenhouse / sample / 42');
+    const back = button(el, 'Back to agent session');
+    choose.focus();
+    choose.click();
+    expect(choose.disabled).toBe(false);
+    expect(choose.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(choose);
+    choose.click();
+    button(el, 'Refresh assessments').click();
+    expect(picks).toEqual(['list', 'adopt_panta']);
+    if (laterFocus) back.focus();
+    if (laterScroll) scroll.scrollTop = 90;
+    if (laterSelection) {
+      const range = document.createRange();
+      range.selectNodeContents(choose.firstChild!);
+      const selectedText = document.getSelection()!;
+      selectedText.removeAllRanges();
+      selectedText.addRange(range);
+      expect(selectedText.toString()).toBe(choose.textContent);
+    }
+    settleAdoption();
+    await wait();
+    if (laterFocus || laterSelection || laterScroll) {
+      expect(el.querySelector('[data-packet-focus="heading"]')).toBeNull();
+      expect(choose.getAttribute('aria-disabled')).toBeNull();
+      expect(document.activeElement).toBe(laterFocus ? back : choose);
+      if (laterScroll) {
+        expect(scroll.scrollTop).toBe(90);
+        scroll.scrollTop = 0;
+      }
+      if (laterSelection) {
+        expect(document.getSelection()!.toString()).toBe(choose.textContent);
+        document.getSelection()!.removeAllRanges();
+      }
+      if (refusal) expect(el.textContent).toContain('Could not confirm this assessment');
+    } else {
+      expect(document.activeElement?.textContent).toBe('Prepare documents');
+      if (decision === 'Prepare after supersession') superseded = true;
+      const prepare = button(el, 'Prepare a document from confirmed facts');
+      prepare.focus();
+      prepare.click();
+      await wait();
+      if (decision === 'Prepare after supersession') {
+        expect(el.textContent).toContain('This saved Panta vacancy has changed or cannot be checked');
+        expect(draftReads).toEqual([]);
+      } else {
+        if (decision === 'Open after supersession') superseded = true;
+        const open = button(el, 'Open saved CV draft');
+        open.focus();
+        open.click();
+        await wait();
+        expect(draftReads).toEqual([undefined, retained.binding.draftId]);
+        expect(Boolean(el.querySelector('[data-cv-focus="heading"]'))).toBe(!superseded);
+        if (superseded) expect(document.activeElement?.textContent).toBe('Open saved CV draft');
+      }
+      expect(picks).toEqual(['list', 'adopt_panta', 'get_panta',
+        ...(decision === 'Prepare after supersession' ? [] : ['get_panta'])]);
+    }
+    picker.dispose();
+  });
 
 it('requires a separate adoption approval and recovers its lost reply with a passive lookup', async () => {
   let adopted = false;

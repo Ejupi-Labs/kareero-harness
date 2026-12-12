@@ -349,20 +349,40 @@ fn eligible(
     crate::vacancy_assessment::matching::Eligibility,
     crate::vacancy_assessment::official_observation::OfficialObservation,
 )> {
-    let review = read_review(tx, assessment.review_id)?;
-    let (_, binding, plan, source) = evidence(root, tx, &review.input, at)?;
-    if binding != review.binding
-        || plan != review.matching
-        || ObservationVersion::from(&source) != review.observation
-    {
-        return Err(Error::ReviewUnavailable);
-    }
+    let (binding, plan, source) =
+        eligibility_inputs(root, tx, assessment, at, Error::ReviewUnavailable)?;
     let facts = matching::selected_snapshot(root)?;
     let eligible = assessment
         .assessment
         .eligible_local(&binding, expires_at, at, &plan, &source, &facts)
         .ok_or(Error::ReviewUnavailable)?;
     Ok((eligible, source))
+}
+
+fn eligibility_inputs(
+    root: &Path,
+    tx: &Transaction<'_>,
+    assessment: &AssessmentReceipt,
+    at: i64,
+    changed: Error,
+) -> Result<(
+    LocalAssessmentBinding,
+    MatchingPlan,
+    vacancy_assessment::official_observation::OfficialObservation,
+)> {
+    let review = read_review(tx, assessment.review_id)?;
+    let (_, binding, plan, source) = evidence(root, tx, &review.input, at)?;
+    let current = ObservationVersion::from(&source);
+    if changed == Error::StaleRevision
+        && current.verification_id == review.observation.verification_id
+        && current != review.observation
+    {
+        return Err(Error::StoreUnavailable);
+    }
+    if binding != review.binding || plan != review.matching || current != review.observation {
+        return Err(changed);
+    }
+    Ok((binding, plan, source))
 }
 
 fn adoption_digest(
@@ -553,6 +573,79 @@ pub(super) fn eligible_source(
     crate::vacancy_assessment::official_observation::OfficialObservation,
     crate::vacancy_assessment::Selection,
 )> {
+    packet_source(root, tx, goal, context, assessment_id, at, false)
+}
+
+pub(super) fn current_packet_source(
+    root: &Path,
+    tx: &Transaction<'_>,
+    goal: Uuid,
+    context: Uuid,
+    assessment_id: Uuid,
+    at: i64,
+) -> Result<(
+    crate::vacancy_assessment::matching::Eligibility,
+    crate::vacancy_assessment::official_observation::OfficialObservation,
+    crate::vacancy_assessment::Selection,
+)> {
+    packet_source(root, tx, goal, context, assessment_id, at, true)
+}
+
+fn packet_source(
+    root: &Path,
+    tx: &Transaction<'_>,
+    goal: Uuid,
+    context: Uuid,
+    assessment_id: Uuid,
+    at: i64,
+    require_current: bool,
+) -> Result<(
+    crate::vacancy_assessment::matching::Eligibility,
+    crate::vacancy_assessment::official_observation::OfficialObservation,
+    crate::vacancy_assessment::Selection,
+)> {
+    let (assessment, expires_at, selection) = retained_adoption(tx, goal, context, assessment_id)?;
+    if !expires(expires_at, at) {
+        return Err(Error::ReviewUnavailable);
+    }
+    let (eligibility, source) = eligible(root, tx, &assessment, expires_at, at)?;
+    let choice = if require_current {
+        panta_official::require_current_for_draft(tx, goal, context, &source)?;
+        crate::assessment_store::existing_adopted_choice(root, &selection)
+            .map_err(|_| Error::ReviewUnavailable)?
+    } else {
+        let choices = crate::assessment_store::choices(
+            root,
+            crate::vacancies::GetInput {
+                goal_id: goal.to_string(),
+                vacancy_id: selection.vacancy_id.clone(),
+            },
+        )
+        .map_err(|_| Error::ReviewUnavailable)?;
+        let [choice] = <[_; 1]>::try_from(choices).map_err(|_| Error::ReviewUnavailable)?;
+        choice
+    };
+    let expected = crate::vacancies::OfficialVacancySource {
+        authority: source.identity.authority.clone(),
+        tenant: source.identity.tenant.clone(),
+        posting_id: source.identity.posting_id.clone(),
+        verification_id: source.verification_id,
+        response_sha256: source.response_sha256.clone(),
+        content_sha256: source.content_sha256.clone(),
+        text_sha256: source.text_sha256.clone(),
+    };
+    if choice.selection != selection || choice.source.official_source.as_ref() != Some(&expected) {
+        return Err(Error::ReviewUnavailable);
+    }
+    Ok((eligibility, source, selection))
+}
+
+fn retained_adoption(
+    tx: &Transaction<'_>,
+    goal: Uuid,
+    context: Uuid,
+    assessment_id: Uuid,
+) -> Result<(AssessmentReceipt, i64, vacancy_assessment::Selection)> {
     let assessment = load(tx, goal, assessment_id)?;
     if assessment.assessment.binding.context_id != context {
         return Err(Error::ReviewUnavailable);
@@ -579,9 +672,9 @@ pub(super) fn eligible_source(
         review_id,
         review_digest: review.review_digest.clone(),
     };
-    if review.input.goal_id != goal
+    if value.get("version") != Some(&json!(1))
+        || review.input.goal_id != goal
         || review.input.assessment_id != assessment_id
-        || !expires(review.input.expires_at, at)
         || *hash != digest(&(ADOPTION, &request))?
         || review.assessment_digest != digest(&assessment)?
         || value.get("status") != Some(&json!("adopted"))
@@ -591,7 +684,6 @@ pub(super) fn eligible_source(
     {
         return Err(Error::ReviewUnavailable);
     }
-    let (eligibility, source) = eligible(root, tx, &assessment, review.input.expires_at, at)?;
     let selection: crate::vacancy_assessment::Selection = serde_json::from_value(
         value
             .get("selection")
@@ -606,30 +698,127 @@ pub(super) fn eligible_source(
     if selection.goal_id != goal.to_string() || selection.vacancy_id != vacancy_id {
         return Err(Error::ReviewUnavailable);
     }
-    let choices = crate::assessment_store::choices(
-        root,
-        crate::vacancies::GetInput {
-            goal_id: goal.to_string(),
-            vacancy_id: vacancy_id.to_owned(),
-        },
-    )
-    .map_err(|_| Error::ReviewUnavailable)?;
-    let [choice] = choices.as_slice() else {
-        return Err(Error::ReviewUnavailable);
-    };
-    let expected = crate::vacancies::OfficialVacancySource {
-        authority: source.identity.authority.clone(),
-        tenant: source.identity.tenant.clone(),
-        posting_id: source.identity.posting_id.clone(),
-        verification_id: source.verification_id,
-        response_sha256: source.response_sha256.clone(),
-        content_sha256: source.content_sha256.clone(),
-        text_sha256: source.text_sha256.clone(),
-    };
-    if choice.selection != selection || choice.source.official_source.as_ref() != Some(&expected) {
-        return Err(Error::ReviewUnavailable);
+    Ok((assessment, review.input.expires_at, selection))
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RetainedShortlist {
+    rows: Vec<RetainedShortlistRow>,
+    unavailable: bool,
+}
+
+impl RetainedShortlist {
+    pub(super) fn unavailable() -> Self {
+        Self {
+            unavailable: true,
+            ..Self::default()
+        }
     }
-    Ok((eligibility, source, selection))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RetainedShortlistRow {
+    context_id: Uuid,
+    assessment_id: Uuid,
+    observation: ObservationVersion,
+    selection: vacancy_assessment::Selection,
+    eligible: bool,
+}
+
+pub(super) fn retained_shortlist(
+    root: &Path,
+    tx: &Transaction<'_>,
+    goal: Uuid,
+    at: i64,
+) -> Result<RetainedShortlist> {
+    let rows = tx
+        .prepare(
+            "SELECT DISTINCT json_extract(adoption.receipt,'$.assessmentId'),
+            json_extract(assessment.receipt,'$.assessment.binding.contextId')
+         FROM requests adoption LEFT JOIN requests assessment
+            ON assessment.id=json_extract(adoption.receipt,'$.assessmentId')
+         WHERE json_extract(adoption.receipt,'$.kind')=?1
+           AND json_extract(adoption.receipt,'$.goalId')=?2 ORDER BY 1",
+        )
+        .and_then(|mut query| {
+            query
+                .query_map(params![ADOPTION, goal.to_string()], |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(database_error)?;
+    let mut list = RetainedShortlist::default();
+    for (assessment, context) in rows {
+        let parse = |value: Option<String>| value.and_then(|id| Uuid::parse_str(&id).ok());
+        let (Some(assessment_id), Some(context_id)) = (parse(assessment), parse(context)) else {
+            list.unavailable = true;
+            continue;
+        };
+        let row = match current_packet_source(root, tx, goal, context_id, assessment_id, at) {
+            Ok((eligible, _, selection)) => Some((eligible.observation_revision, selection, true)),
+            Err(_) => retained_adoption(tx, goal, context_id, assessment_id)
+                .ok()
+                .and_then(|(receipt, _, selection)| {
+                    receipt
+                        .assessment
+                        .observation
+                        .map(|observation| (observation, selection, false))
+                }),
+        };
+        if let Some((observation, selection, eligible)) = row {
+            list.rows.push(RetainedShortlistRow {
+                context_id,
+                assessment_id,
+                observation,
+                selection,
+                eligible,
+            });
+        } else {
+            list.unavailable = true;
+        }
+    }
+    Ok(list)
+}
+
+pub(super) fn draft_evidence(
+    root: &Path,
+    tx: &Transaction<'_>,
+    goal: Uuid,
+    context: Uuid,
+    assessment_id: Uuid,
+    at: i64,
+) -> Result<DraftEvidence> {
+    let (assessment, expires_at, selection) = retained_adoption(tx, goal, context, assessment_id)?;
+    if expires_at <= at {
+        return Err(Error::StaleRevision);
+    }
+    if !expires(expires_at, at) {
+        return Err(Error::StoreUnavailable);
+    }
+    GoalStore::new(root)
+        .require_draft_goal(&goal.to_string())
+        .map_err(|_| Error::GoalUnavailable)?;
+    let (binding, plan, observation) =
+        eligibility_inputs(root, tx, &assessment, at, Error::StaleRevision)?;
+    panta_official::require_current_for_draft(tx, goal, context, &observation)?;
+    Ok(DraftEvidence {
+        observation,
+        adopted_selection: Some(selection),
+        expires_at,
+        model: None,
+        certify: Box::new(move |source, facts| {
+            assessment
+                .assessment
+                .eligible_local(&binding, expires_at, at, &plan, source, facts)
+                .ok_or(Error::StaleRevision)
+        }),
+    })
 }
 
 #[cfg(test)]

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCampaignReviewedMaterial, type MaterialRequest, type MaterialReview, type MaterialService } from './campaign-reviewed-material';
+import type { CvDraftService, DraftView, Result } from './campaign-cv-draft';
+import { draftContext, draftFixture } from './campaign-cv-draft.test-fixture';
 import type { PacketContext } from './campaign-document-packet';
 import type { Fact } from './local-profile-facts';
 
@@ -13,9 +15,9 @@ const operation = { operationId: id(8), reviewDigest: 'e'.repeat(64) };
 const saved = { fileVersionId: id(9), filename: 'Cover letter.docx', format: 'docx' as const, interpretation: 'document' as const, contentDigest: 'f'.repeat(64), byteLength: 300, parentVersionId: null };
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 function value(input: MaterialRequest, sourceFacts: Fact[] = [fact]): MaterialReview {
-  return { operation, contentDigest: saved.contentDigest, state: 'reviewed', document: null, draft: { request: structuredClone(input), facts: sourceFacts.filter(f => input.facts.some(item => item.id === f.id)), paragraphs: [{ text: 'Synthetic opportunity', provenance: { kind: 'opportunity' } }, ...(input.narrative ? input.narrative.excerpt.split('\n').filter(Boolean).map(line => ({ text: line, provenance: { kind: 'narrative' as const, fileVersionId: input.narrative!.fileVersionId, contentDigest: input.narrative!.contentDigest } })) : []), ...input.facts.flatMap(item => item.wording.split('\n').filter(Boolean).map(line => ({ text: line, provenance: { kind: 'fact' as const, id: item.id, revision: item.revision } })))], eligibility: { goalId: context.selection.goalId, assessmentId: context.assessmentId, vacancySourceIdentity: identity, observationRevision: { identity, ...version }, selectedFacts: [] }, source: { goalId: context.selection.goalId, vacancyId: context.selection.vacancyId, listingTitle: 'Synthetic opportunity', officialSource: { ...identity, ...version } } } };
+  return { operation, contentDigest: saved.contentDigest, state: 'reviewed', document: null, draft: { request: structuredClone(input), facts: sourceFacts.filter(f => input.facts.some(item => item.id === f.id)), paragraphs: [{ text: 'Synthetic opportunity', provenance: { kind: 'opportunity' } }, ...(input.narrative ? input.narrative.excerpt.split('\n').filter(Boolean).map(line => ({ text: line, provenance: { kind: 'narrative' as const, fileVersionId: input.narrative!.fileVersionId, contentDigest: input.narrative!.contentDigest } })) : []), ...input.facts.flatMap(item => item.wording.split('\n').filter(Boolean).map(line => ({ text: line, provenance: { kind: 'fact' as const, id: item.id, revision: item.revision } })))], eligibility: { goalId: input.selection.goalId, assessmentId: input.assessmentId, vacancySourceIdentity: identity, observationRevision: { identity, ...version }, selectedFacts: [] }, source: { goalId: input.selection.goalId, vacancyId: input.selection.vacancyId, listingTitle: 'Synthetic opportunity', officialSource: { ...identity, ...version } } } };
 }
-function setup(scope: PacketContext = context) {
+function setup(scope: PacketContext = context, extra: Partial<Parameters<typeof createCampaignReviewedMaterial>[0]> = {}) {
   const service: MaterialService = {
     facts: vi.fn<MaterialService['facts']>(async () => ({ outcome: 'available', value: [fact] })),
     documents: vi.fn<MaterialService['documents']>(async () => ({ outcome: 'available', value: { documents: [], nextBefore: null } })),
@@ -27,9 +29,14 @@ function setup(scope: PacketContext = context) {
     check: vi.fn<MaterialService['check']>(async () => ({ outcome: 'not_observed', operation })),
   };
   const root = document.createElement('main'); document.body.append(root);
-  const view = createCampaignReviewedMaterial({ context: scope, service, onBack: vi.fn(), makeId: () => operation.operationId, deadlineMs: 20 }); view.mount(root);
+  const view = createCampaignReviewedMaterial({ context: scope, service, onBack: vi.fn(), makeId: () => operation.operationId, deadlineMs: 20, ...extra }); view.mount(root);
   const control = <T extends HTMLElement>(name: string) => root.querySelector<T>(`[data-material-focus="${name}"]`)!;
   return { root, service, view, control };
+}
+function draftService(read: CvDraftService['read']): CvDraftService {
+  const unavailable = async () => ({ ok: false as const, reason: 'unavailable' });
+  return { read, takeover: unavailable, stage: unavailable, save: unavailable, check: unavailable,
+    history: unavailable, presentFile: unavailable, saveFile: unavailable, checkFile: unavailable };
 }
 function setLanguage(app: ReturnType<typeof setup>) { const input = app.control<HTMLInputElement>('language'); input.value = 'en'; input.dispatchEvent(new Event('input')); }
 afterEach(() => { vi.useRealTimers(); document.body.replaceChildren(); });
@@ -93,6 +100,199 @@ describe('reviewed campaign material', () => {
     const outside = document.createElement('button'); document.body.append(outside); outside.focus(); complete({ outcome: 'unavailable' }); await flush();
     expect(document.activeElement).toBe(outside); app.view.dispose();
   });
+  it('keeps outside focus while a saved CV draft opens after an exact native read', async () => {
+    const draft = draftFixture();
+    let resolve!: (value: Awaited<ReturnType<CvDraftService['read']>>) => void;
+    const read = vi.fn<CvDraftService['read']>().mockResolvedValueOnce({ ok: true, value: draft })
+      .mockImplementationOnce(() => new Promise(complete => { resolve = complete; }));
+    const app = setup(draftContext, { cvDrafts: draftService(read) });
+    await flush();
+    const open = app.control<HTMLButtonElement>('open-cv-draft');
+    open.focus(); open.click();
+    const outside = document.body.appendChild(document.createElement('button'));
+    outside.focus();
+    resolve({ ok: true, value: draft }); await flush();
+    expect(app.root.querySelector('h1')?.textContent).toBe('Prepare a document');
+    expect(document.activeElement).toBe(outside);
+    read.mockResolvedValueOnce({ ok: true, value: draft });
+    const reopen = app.control<HTMLButtonElement>('open-cv-draft');
+    reopen.focus(); reopen.click(); await flush();
+    expect(document.activeElement).toBe(app.root.querySelector('[data-cv-focus="heading"]'));
+    expect(read).toHaveBeenLastCalledWith(draftContext, draft.binding.draftId);
+    app.view.dispose();
+  });
+
+  it.each([
+    ['open', 'blur before reply'], ['open', 'reply queued before blur'], ['open', 'active re-entry'],
+    ['takeover', 'blur before reply'], ['takeover', 'reply queued before blur'], ['takeover', 'active re-entry'],
+  ] as const)('settles exact CV %s with %s and only active action focus', async (entry, sequence) => {
+    const draft = draftFixture();
+    let resolve!: (result: Awaited<ReturnType<CvDraftService['read']>>) => void;
+    const pending = new Promise<Awaited<ReturnType<CvDraftService['read']>>>(complete => { resolve = complete; });
+    const read = vi.fn<CvDraftService['read']>().mockResolvedValue({ ok: true, value: entry === 'open' ? draft : null });
+    if (entry === 'open') read.mockImplementation((_scope, draftId) =>
+      draftId ? pending : Promise.resolve({ ok: true, value: draft }));
+    const takeover = vi.fn<CvDraftService['takeover']>().mockImplementation(async () => {
+      const result = await pending;
+      if (!result.ok || !result.value) return { ok: false, reason: 'unavailable' };
+      return { ok: true, value: result.value };
+    });
+    const app = setup(draftContext, { cvDrafts: { ...draftService(read), takeover } });
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: draft.review.draft.facts });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [draft.review], nextBefore: null } });
+    vi.mocked(app.service.present).mockResolvedValue({ outcome: 'available', value: draft.review });
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    if (entry === 'takeover') {
+      app.control<HTMLButtonElement>(`open-${draft.root.operationId}`).click();
+      await flush();
+    }
+    const key = entry === 'open' ? 'open-cv-draft' : 'take-over-cv';
+    const action = app.control<HTMLButtonElement>(key);
+    action.focus(); action.click();
+    const focused = vi.spyOn(HTMLElement.prototype, 'focus');
+    const active = vi.spyOn(document, 'hasFocus');
+    if (sequence === 'blur before reply') active.mockReturnValue(false);
+    if (sequence === 'active re-entry') {
+      active.mockReturnValue(false);
+      active.mockRestore();
+    }
+    resolve({ ok: true, value: draft });
+    if (sequence === 'reply queued before blur') active.mockReturnValue(false);
+    await flush();
+    const heading = app.root.querySelector('h1');
+    if (sequence === 'active re-entry') {
+      expect(heading?.textContent).toBe('Campaign CV draft');
+      expect(document.activeElement).toBe(heading);
+    } else {
+      expect(heading?.textContent).toBe('Prepare a document');
+      expect(focused).not.toHaveBeenCalled();
+      active.mockRestore(); focused.mockRestore();
+      read.mockResolvedValueOnce({ ok: true, value: draft });
+      const reopen = app.control<HTMLButtonElement>('open-cv-draft');
+      reopen.focus(); reopen.click(); await flush();
+      expect(document.activeElement).toBe(app.root.querySelector('[data-cv-focus="heading"]'));
+      expect(read).toHaveBeenLastCalledWith(draftContext, draft.binding.draftId);
+    }
+    if (entry === 'takeover') expect(takeover).toHaveBeenCalledExactlyOnceWith(draftContext, draft.root);
+    expect(app.service.save).not.toHaveBeenCalled();
+    active.mockRestore(); focused.mockRestore(); app.view.dispose();
+  });
+
+  it.each([false, true])('retains the parent letter receipt across CV entry (letter first = %s)', async letterFirst => {
+    vi.useFakeTimers();
+    const draft = draftFixture(), announce = vi.fn();
+    let openCv!: (result: Awaited<ReturnType<CvDraftService['read']>>) => void;
+    let foundLetter!: (result: Awaited<ReturnType<MaterialService['check']>>) => void;
+    const read = vi.fn<CvDraftService['read']>().mockResolvedValue({ ok: true, value: draft })
+      .mockResolvedValueOnce({ ok: true, value: draft })
+      .mockImplementationOnce(() => new Promise(resolve => { openCv = resolve; }));
+    const app = setup(draftContext, { cvDrafts: draftService(read), announce });
+    vi.mocked(app.service.save).mockResolvedValueOnce({ outcome: 'unavailable' });
+    vi.mocked(app.service.check).mockImplementationOnce(() => new Promise(resolve => { foundLetter = resolve; }));
+    await flush();
+    setLanguage(app); app.control<HTMLInputElement>(`fact-${fact.id}`).click();
+    app.control<HTMLButtonElement>('review').click(); await flush();
+    app.control<HTMLButtonElement>('save').click(); await flush();
+    app.control<HTMLButtonElement>('open-cv-draft').click();
+    app.control<HTMLButtonElement>('check').click();
+    const showCv = () => openCv({ ok: true, value: draft });
+    const settleLetter = () => foundLetter({ outcome: 'saved', operation, document: saved });
+    (letterFirst ? settleLetter : showCv)(); await flush();
+    const before = announce.mock.calls.length;
+    (letterFirst ? showCv : settleLetter)(); await flush();
+    expect(app.root.querySelector('h1')?.textContent).toBe('Prepare a document');
+    expect(announce.mock.calls.slice(before)).toEqual(letterFirst ? [] : [['Document saved on this device. Nothing was sent.']]);
+    expect(app.root.textContent).toContain(saved.fileVersionId);
+    const open = app.control<HTMLButtonElement>('open-cv-draft');
+    open.focus(); open.click(); await flush();
+    expect(app.root.querySelector('h1')?.textContent).toBe('Campaign CV draft');
+    app.root.querySelector<HTMLButtonElement>('[data-cv-focus="back"]')!.click(); await flush();
+    expect(app.root.textContent).toContain(saved.fileVersionId);
+    expect(app.root.textContent).toContain('Document saved on this device. Nothing was sent.');
+    expect(app.service.check).toHaveBeenCalledExactlyOnceWith(operation);
+    expect(app.service.save).toHaveBeenCalledExactlyOnceWith(operation);
+    app.view.dispose();
+  });
+
+  it.each([false, true])('keeps the newer exact review when an earlier Take over settles (newer reply first = %s)', async newerFirst => {
+    const earlier = draftFixture();
+    const newer = structuredClone(earlier.review);
+    newer.operation = { operationId: id(870), reviewDigest: 'a'.repeat(64) };
+    newer.draft.request.operationId = newer.operation.operationId;
+    let finishTakeover!: () => void;
+    let finishNewerReview!: () => void;
+    const takeover = vi.fn<CvDraftService['takeover']>().mockImplementation(
+      () => new Promise(resolve => { finishTakeover = () => resolve({ ok: true, value: earlier }); }),
+    );
+    const read = vi.fn<CvDraftService['read']>().mockResolvedValue({ ok: true, value: null });
+    const app = setup(draftContext, { cvDrafts: { ...draftService(read), takeover } });
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: earlier.review.draft.facts });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [earlier.review, newer], nextBefore: null } });
+    vi.mocked(app.service.present).mockImplementation(requested =>
+      requested.operationId === newer.operation.operationId
+        ? new Promise(resolve => { finishNewerReview = () => resolve({ outcome: 'available', value: newer }); })
+        : Promise.resolve({ outcome: 'available', value: earlier.review }),
+    );
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    app.control<HTMLButtonElement>(`open-${earlier.root.operationId}`).click(); await flush();
+    const firstTakeover = app.control<HTMLButtonElement>('take-over-cv');
+    firstTakeover.focus(); firstTakeover.click();
+    app.control<HTMLButtonElement>(`open-${newer.operation.operationId}`).click(); await flush();
+    expect(app.service.present).toHaveBeenLastCalledWith(newer.operation);
+    let laterControl: HTMLButtonElement | null = null;
+    if (newerFirst) {
+      finishNewerReview(); await flush();
+      laterControl = app.control<HTMLButtonElement>('take-over-cv');
+      expect(laterControl).not.toBe(firstTakeover);
+      laterControl.focus();
+      finishTakeover(); await flush();
+      expect(document.activeElement).toBe(laterControl);
+    } else {
+      finishTakeover(); await flush();
+      expect(app.root.querySelector('h1')?.textContent).toBe('Prepare a document');
+      finishNewerReview(); await flush();
+    }
+    expect(takeover).toHaveBeenCalledExactlyOnceWith(draftContext, earlier.root);
+    expect(app.root.querySelector('h1')?.textContent).toBe('Prepare a document');
+    expect(app.root.textContent).toContain(newer.operation.operationId);
+    expect(app.control<HTMLButtonElement>('open-cv-draft').getAttribute('aria-disabled')).not.toBe('true');
+    app.view.dispose();
+  });
+
+  it.each(['open', 'takeover'] as const)('leaves a composing field and its caret intact while CV %s settles', async entry => {
+    const draft = draftFixture();
+    let finish!: () => void;
+    const pending = new Promise<{ ok: true; value: typeof draft }>(resolve => {
+      finish = () => resolve({ ok: true, value: draft });
+    });
+    const read = vi.fn<CvDraftService['read']>().mockImplementation((_scope, draftId) =>
+      draftId ? pending : Promise.resolve({ ok: true, value: entry === 'open' ? draft : null }));
+    const takeover = vi.fn<CvDraftService['takeover']>(() => pending);
+    const app = setup(draftContext, { cvDrafts: { ...draftService(read), takeover } });
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: draft.review.draft.facts });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [draft.review], nextBefore: null } });
+    vi.mocked(app.service.present).mockResolvedValue({ outcome: 'available', value: draft.review });
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    if (entry === 'takeover') {
+      app.control<HTMLButtonElement>(`open-${draft.root.operationId}`).click(); await flush();
+    }
+    const original = app.control<HTMLButtonElement>(entry === 'open' ? 'open-cv-draft' : 'take-over-cv');
+    original.focus(); original.click();
+    const field = app.control<HTMLInputElement>('language');
+    field.focus();
+    field.value = 'fr-CH';
+    field.setSelectionRange(2, 4);
+    field.dispatchEvent(new InputEvent('input', { isComposing: true }));
+    finish(); await flush();
+    expect(app.control<HTMLInputElement>('language')).toBe(field);
+    expect(document.activeElement).toBe(field);
+    expect([field.value, field.selectionStart, field.selectionEnd]).toEqual(['fr-CH', 2, 4]);
+    expect(app.control<HTMLButtonElement>('open-cv-draft').getAttribute('aria-disabled')).not.toBe('true');
+    expect(takeover).toHaveBeenCalledTimes(entry === 'takeover' ? 1 : 0);
+    expect(app.service.save).not.toHaveBeenCalled();
+    app.view.dispose();
+  });
+
   it('refuses a response for another opportunity', async () => {
     const app = setup(); vi.mocked(app.service.review).mockImplementation(async input => { const changed = value(input); changed.draft.source.officialSource.postingId = 'other'; return { outcome: 'available', value: changed }; });
     await flush(); setLanguage(app); app.control<HTMLInputElement>(`fact-${fact.id}`).click(); app.control<HTMLButtonElement>('review').click(); await flush();
@@ -137,7 +337,13 @@ describe('reviewed campaign material', () => {
       recorded = value(input);
       throw new Error('reply lost');
     });
-    app.control<HTMLButtonElement>('review').click(); await flush();
+    const request = app.control<HTMLButtonElement>('review');
+    request.focus(); request.click(); await flush();
+    const firstCheck = app.control<HTMLButtonElement>('check-review');
+    expect(document.activeElement).toBe(firstCheck);
+    const firstStatus = document.getElementById(firstCheck.getAttribute('aria-describedby')!);
+    expect(firstCheck.parentElement?.contains(firstStatus)).toBe(true);
+    expect(firstStatus?.textContent).toContain('The draft is not confirmed');
     vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'unavailable' });
     vi.mocked(app.service.documents).mockResolvedValue({ outcome: 'unavailable' });
     app.control<HTMLButtonElement>('refresh').click(); await flush();
@@ -147,8 +353,13 @@ describe('reviewed campaign material', () => {
       .mockResolvedValueOnce({ outcome: 'available', value: { reviews: [wrong], nextBefore: null } })
       .mockResolvedValueOnce({ outcome: 'available', value: { reviews: [recorded], nextBefore: null } });
     for (let attempt = 0; attempt < 2; attempt++) {
-      app.control<HTMLButtonElement>('check-review').click(); await flush();
-      expect(app.root.textContent).toContain('has not been confirmed');
+      const check = app.control<HTMLButtonElement>('check-review');
+      check.focus(); check.click(); await flush();
+      const recovery = app.control<HTMLButtonElement>('check-review');
+      const status = document.getElementById(recovery.getAttribute('aria-describedby')!);
+      expect(document.activeElement).toBe(recovery);
+      expect(recovery.parentElement?.contains(status)).toBe(true);
+      expect(status?.textContent).toContain('has not been confirmed');
     }
     app.control<HTMLButtonElement>('check-review').click(); await flush();
     expect(app.service.list).toHaveBeenLastCalledWith(context.selection.goalId, null, operation.operationId);
@@ -158,6 +369,56 @@ describe('reviewed campaign material', () => {
     expect(app.service.review).toHaveBeenCalledTimes(1);
     expect(app.service.present).not.toHaveBeenCalled(); expect(app.service.save).not.toHaveBeenCalled();
     app.view.dispose();
+  });
+  it.each([
+    ['unconfirmed', 'focus'],
+    ['confirmed', 'focus'],
+    ['confirmed', 'scroll'],
+    ['confirmed', 'no later input'],
+  ] as const)('settles a delayed %s review Check with %s', async (settlement, intent) => {
+    const app = setup(); await flush(); setLanguage(app); app.control<HTMLInputElement>(`fact-${fact.id}`).click();
+    let recorded!: MaterialReview;
+    vi.mocked(app.service.review).mockImplementationOnce(async input => {
+      recorded = value(input);
+      return { outcome: 'unavailable' };
+    });
+    const review = app.control<HTMLButtonElement>('review');
+    review.focus(); review.click(); await flush();
+    let settle: () => void = () => { throw new Error('Pending check did not start'); };
+    vi.mocked(app.service.list).mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { settle = resolve; });
+      return { outcome: 'available', value: { reviews: settlement === 'confirmed' ? [recorded] : [], nextBefore: null } };
+    });
+    const check = app.control<HTMLButtonElement>('check-review');
+    check.focus(); check.click();
+    expect(app.control<HTMLButtonElement>('check-review').getAttribute('aria-disabled')).toBe('true');
+    const scroll = document.scrollingElement ?? document.documentElement;
+    const previousTop = scroll.scrollTop;
+    if (intent === 'focus') app.control<HTMLSelectElement>('kind').focus();
+    if (intent === 'scroll') scroll.scrollTop = 90;
+    const focusResult = vi.spyOn(HTMLElement.prototype, 'focus');
+    try {
+      settle(); await flush();
+      const target = intent === 'focus' ? 'kind' : 'review-heading';
+      expect(document.activeElement).toBe(app.control<HTMLElement>(target));
+      expect(focusResult.mock.calls.at(-1)).toEqual(intent === 'no later input' ? [] : [{ preventScroll: true }]);
+      expect(scroll.scrollTop).toBe(intent === 'scroll' ? 90 : previousTop);
+      if (settlement === 'confirmed') {
+        expect(app.root.textContent).toContain('Recovered the recorded review');
+        expect(app.root.textContent).toContain(fact.contribution);
+        expect(app.root.querySelector('[data-material-focus="check-review"]')).toBeNull();
+      } else {
+        expect(app.control<HTMLButtonElement>('check-review').parentElement?.textContent).toContain('has not been confirmed');
+      }
+      expect(vi.mocked(app.service.list).mock.calls.filter(([, , id]) => id === recorded.operation.operationId)).toHaveLength(1);
+      expect(app.service.review).toHaveBeenCalledTimes(1);
+      expect(app.service.present).not.toHaveBeenCalled();
+      expect(app.service.save).not.toHaveBeenCalled();
+    } finally {
+      focusResult.mockRestore();
+      scroll.scrollTop = previousTop;
+      app.view.dispose();
+    }
   });
   it('reopens a cold pending save as check-only and never issues a second save', async () => {
     const app = setup(); const input: MaterialRequest = { ...context, kind: 'letter', language: 'en', facts: [{ id: fact.id, revision: fact.revision, wording: fact.contribution }], narrative: null };
@@ -247,5 +508,227 @@ describe('document review history from the goal detail', () => {
     }
     expect(call.mock.calls.map(([command]) => command)).toEqual(Array(4).fill('list_campaign_materials'));
     expect(call.mock.calls[1][1]).toEqual({ input: { goalId: goal.id, before: null, operationId: operation.operationId } });
+  });
+});
+
+describe('delayed CV entry keeps later local interaction', () => {
+  async function prepare(entry: 'open' | 'takeover', checkDraftEntry?: () => Promise<boolean>) {
+    const draft = draftFixture();
+    let complete!: (result?: Result<DraftView>) => void;
+    const pending = new Promise<Result<DraftView>>(resolve => {
+      complete = (result = { ok: true, value: draft }) => resolve(result);
+    });
+    const read = vi.fn<CvDraftService['read']>().mockImplementation((_scope, draftId) =>
+      draftId ? pending : Promise.resolve({ ok: true, value: entry === 'open' ? draft : null }));
+    const takeover = vi.fn<CvDraftService['takeover']>(() => pending);
+    const app = setup(draftContext, { cvDrafts: { ...draftService(read), takeover }, checkDraftEntry });
+    vi.mocked(app.service.facts).mockResolvedValue({ outcome: 'available', value: draft.review.draft.facts });
+    vi.mocked(app.service.list).mockResolvedValue({ outcome: 'available', value: { reviews: [draft.review], nextBefore: null } });
+    vi.mocked(app.service.present).mockResolvedValue({ outcome: 'available', value: draft.review });
+    app.view.unmount(); app.view.mount(app.root); await flush();
+    app.control<HTMLButtonElement>(`open-${draft.root.operationId}`).click(); await flush();
+    return { app, draft, read, takeover, complete, initiator: app.control<HTMLButtonElement>(entry === 'open' ? 'open-cv-draft' : 'take-over-cv') };
+  }
+
+  it.each([
+    ['open', 'available', 'still owned'], ['takeover', 'available', 'still owned'],
+    ['open', 'unavailable', 'still owned'], ['takeover', 'unavailable', 'still owned'],
+    ['open', 'stale Panta', 'still owned'], ['takeover', 'stale Panta', 'still owned'],
+    ['open', 'available', 'later scroll'], ['takeover', 'available', 'later scroll'],
+    ['open', 'unavailable', 'later scroll'], ['takeover', 'unavailable', 'later scroll'],
+    ['open', 'stale Panta', 'later scroll'], ['takeover', 'stale Panta', 'later scroll'],
+  ] as const)('settles delayed CV %s when %s and %s', async (entry, outcome, intent) => {
+    const checkDraftEntry = vi.fn(async () => outcome !== 'stale Panta');
+    const { app, draft, read, takeover, complete, initiator } = await prepare(entry, checkDraftEntry);
+    const doc = app.root.ownerDocument, scroll = doc.scrollingElement ?? doc.documentElement;
+    const initialTop = scroll.scrollTop;
+    const refusal = outcome === 'stale Panta' ? 'This saved Panta vacancy has changed or cannot be checked.'
+      : 'The CV draft could not be opened.';
+    try {
+      initiator.focus(); initiator.click();
+      expect(initiator.getAttribute('aria-disabled')).toBe('true');
+      if (intent === 'later scroll') scroll.scrollTop = initialTop + 211;
+      if (outcome === 'unavailable') complete({ ok: false, reason: 'unavailable' });
+      else complete();
+      await flush();
+
+      const heading = app.root.querySelector('h1');
+      if (intent === 'later scroll') {
+        expect(heading?.textContent).toBe('Prepare a document');
+        expect(doc.activeElement).toBe(initiator);
+        expect(scroll.scrollTop).toBe(initialTop + 211);
+        const status = doc.getElementById(initiator.getAttribute('aria-describedby')!);
+        expect(initiator.nextElementSibling).toBe(status);
+        if (outcome === 'available') {
+          expect(status?.textContent).toContain('The saved CV draft is ready');
+          read.mockResolvedValueOnce({ ok: true, value: draft });
+          const reopen = app.control<HTMLButtonElement>('open-cv-draft');
+          expect(reopen.getAttribute('aria-disabled')).not.toBe('true');
+          expect(reopen.getAttribute('aria-describedby')).toBe(status?.id);
+          if (entry === 'takeover') expect(status?.nextElementSibling).toBe(reopen);
+          reopen.focus(); reopen.click(); await flush();
+          expect(doc.activeElement).toBe(app.root.querySelector('[data-cv-focus="heading"]'));
+          expect(read).toHaveBeenLastCalledWith(draftContext, draft.binding.draftId);
+        } else {
+          expect(initiator.getAttribute('aria-disabled')).not.toBe('true');
+          expect(status?.textContent).toContain(refusal);
+        }
+      } else if (outcome === 'available') {
+        expect(heading?.textContent).toBe('Campaign CV draft');
+        expect(doc.activeElement).toBe(heading);
+      } else {
+        expect(heading?.textContent).toBe('Prepare a document');
+        expect(app.root.textContent).toContain(refusal);
+      }
+      if (entry === 'takeover') expect(takeover).toHaveBeenCalledExactlyOnceWith(draftContext, draft.root);
+      if (outcome === 'stale Panta') expect(checkDraftEntry).toHaveBeenCalledOnce();
+      expect(app.service.save).not.toHaveBeenCalled();
+    } finally {
+      scroll.scrollTop = initialTop;
+      app.view.dispose();
+    }
+  });
+
+  it('leaves superseded Panta entry feedback out of the later source form', async () => {
+    const { app, complete, initiator } = await prepare('open', async () => false);
+    try {
+      initiator.focus(); initiator.click();
+      const language = app.control<HTMLInputElement>('language');
+      language.focus();
+      language.value = 'fr-CH';
+      language.dispatchEvent(new Event('input'));
+      complete(); await flush();
+      expect(document.activeElement).toBe(app.control<HTMLInputElement>('language'));
+      expect(app.control<HTMLInputElement>('language').value).toBe('fr-CH');
+      expect(app.root.textContent).not.toContain('This saved Panta vacancy has changed');
+      expect(app.root.querySelector('#campaign-saved-cv-entry-feedback')).toBeNull();
+    } finally { app.view.dispose(); }
+  });
+
+  it.each(['open', 'takeover'] as const)('keeps a later text range when the delayed %s settles', async entry => {
+    const { app, draft, read, complete, initiator } = await prepare(entry);
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      initiator.click();
+      const paragraph = [...app.root.querySelectorAll('p')].find(p => p.textContent?.includes('Check the wording and sources'))!;
+      expect(paragraph.isConnected).toBe(true);
+      paragraph.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      const selected = document.createRange(); selected.selectNodeContents(paragraph);
+      const range = document.getSelection()!;
+      range.removeAllRanges(); range.addRange(selected);
+      paragraph.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+      const text = range.toString();
+      expect(text).toContain('Check the wording');
+      complete(); await flush();
+      expect([app.root.querySelector('h1')?.textContent, paragraph.isConnected, range.toString()]).toEqual(['Prepare a document', true, text]);
+      expect(app.root.querySelector('#campaign-saved-cv-entry-feedback')).toBeNull();
+      const open = app.control<HTMLButtonElement>('open-cv-draft');
+      open.focus(); open.click(); await flush();
+      expect(document.activeElement).toBe(app.root.querySelector('[data-cv-focus="heading"]'));
+      expect(read).toHaveBeenLastCalledWith(draftContext, draft.binding.draftId);
+    } finally { hasFocus.mockRestore(); app.view.dispose(); }
+  });
+
+  it.each(['open', 'takeover'] as const)('keeps the active text anchor before a range forms during %s', async entry => {
+    const { app, draft, read, complete, initiator } = await prepare(entry);
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const selection = document.getSelection()!;
+    try {
+      initiator.focus(); initiator.click();
+      const paragraph = [...app.root.querySelectorAll('p')].find(p => p.textContent?.includes('Check the wording and sources'))!;
+      paragraph.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, buttons: 1 }));
+      const anchor = document.createRange();
+      anchor.selectNodeContents(paragraph); anchor.collapse(true);
+      selection.removeAllRanges(); selection.addRange(anchor);
+      expect(selection.isCollapsed).toBe(true);
+      expect(document.activeElement).toBe(initiator);
+      complete(); await flush();
+      expect(paragraph.isConnected).toBe(true);
+      expect(selection.anchorNode).toBe(paragraph);
+      anchor.selectNodeContents(paragraph);
+      selection.removeAllRanges(); selection.addRange(anchor);
+      paragraph.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+      expect(selection.toString()).toContain('Check the wording');
+      const open = app.control<HTMLButtonElement>('open-cv-draft');
+      open.focus(); open.click(); await flush();
+      expect(document.activeElement).toBe(app.root.querySelector('[data-cv-focus="heading"]'));
+      expect(read).toHaveBeenLastCalledWith(draftContext, draft.binding.draftId);
+    } finally { selection.removeAllRanges(); hasFocus.mockRestore(); app.view.dispose(); }
+  });
+
+  it.each((['open', 'takeover'] as const).flatMap(entry =>
+    (['moves', 'stays still', 'moves then cancels', 'moves while another pointer releases'] as const)
+      .map(gesture => ({ entry, gesture })),
+  ))('resolves $entry when an already pressed pointer $gesture', async ({ entry, gesture }) => {
+    const { app, draft, complete, initiator, read } = await prepare(entry);
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const selection = document.getSelection()!;
+    const pointer = (target: EventTarget, name: string, id: number, buttons: number) => {
+      const event = new MouseEvent(name, { bubbles: true, button: name === 'pointermove' ? -1 : 0, buttons });
+      Object.defineProperty(event, 'pointerId', { value: id });
+      target.dispatchEvent(event);
+    };
+    try {
+      const paragraph = [...app.root.querySelectorAll('p')].find(p => p.textContent?.includes('Check the wording and sources'))!;
+      initiator.focus();
+      pointer(paragraph, 'pointerdown', 5, 1);
+      const anchor = document.createRange();
+      anchor.selectNodeContents(paragraph); anchor.collapse(true);
+      selection.removeAllRanges(); selection.addRange(anchor);
+      initiator.click();
+      if (gesture !== 'stays still') pointer(paragraph, 'pointermove', 5, 1);
+      if (gesture === 'moves then cancels') pointer(document, 'pointercancel', 5, 0);
+      if (gesture === 'moves while another pointer releases') pointer(document, 'pointerup', 19, 0);
+      expect(selection.isCollapsed).toBe(true);
+      complete(); await flush();
+      if (gesture === 'stays still' || gesture === 'moves then cancels') {
+        expect(app.root.querySelector('h1')?.textContent).toBe('Campaign CV draft');
+      } else {
+        expect(paragraph.isConnected).toBe(true);
+        expect(selection.anchorNode).toBe(paragraph);
+        pointer(document, 'pointerup', 5, 0);
+        const open = app.control<HTMLButtonElement>('open-cv-draft');
+        open.focus(); open.click(); await flush();
+        expect(read).toHaveBeenLastCalledWith(draftContext, draft.binding.draftId);
+        expect(app.root.querySelector('h1')?.textContent).toBe('Campaign CV draft');
+      }
+    } finally { selection.removeAllRanges(); hasFocus.mockRestore(); app.view.dispose(); }
+  });
+
+  it.each(['open', 'takeover'] as const)('keeps the existing panel when a shell control gains focus during %s', async entry => {
+    const { app, draft, read, complete, initiator } = await prepare(entry);
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      initiator.focus(); initiator.click();
+      const shell = document.createElement('button'); shell.textContent = 'Shell Settings'; document.body.append(shell); shell.focus();
+      expect(document.activeElement).toBe(shell);
+      complete(); await flush();
+      expect(document.activeElement).toBe(shell);
+      expect(app.root.querySelector('h1')?.textContent).toBe('Prepare a document');
+      const open = app.control<HTMLButtonElement>('open-cv-draft');
+      open.focus(); open.click(); await flush();
+      expect(document.activeElement).toBe(app.root.querySelector('[data-cv-focus="heading"]'));
+      expect(read).toHaveBeenLastCalledWith(draftContext, draft.binding.draftId);
+    } finally { hasFocus.mockRestore(); app.view.dispose(); }
+  });
+
+  it('holds the focused generic Save after its exact review becomes owned by the delayed CV takeover', async () => {
+    const { app, draft, complete, initiator } = await prepare('takeover');
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    try {
+      vi.mocked(app.service.save).mockResolvedValue({ outcome: 'draft_owned' });
+      initiator.focus(); initiator.click();
+      const oldSave = app.control<HTMLButtonElement>('save'); oldSave.focus();
+      complete(); await flush();
+      expect(app.control<HTMLButtonElement>('save')).toBe(oldSave);
+      expect(document.activeElement).toBe(oldSave);
+      expect(app.control<HTMLButtonElement>('open-cv-draft')?.getAttribute('aria-disabled')).not.toBe('true');
+      expect(oldSave.getAttribute('aria-disabled')).toBe('true');
+      oldSave.click(); await flush();
+      oldSave.removeAttribute('aria-disabled');
+      oldSave.click(); await flush();
+      expect(app.service.save).not.toHaveBeenCalled();
+      expect(app.root.textContent).toContain(draft.root.operationId);
+    } finally { hasFocus.mockRestore(); app.view.dispose(); }
   });
 });

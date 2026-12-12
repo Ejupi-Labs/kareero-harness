@@ -9,4 +9,13 @@ commands.allow = [
   "present_campaign_material",
   "save_campaign_material",
   "check_campaign_material",
+  "read_campaign_cv_draft",
+  "take_over_campaign_cv_draft",
+  "read_campaign_cv_save_recovery",
+  "stage_campaign_cv_order_save",
+  "save_campaign_cv_order",
+  "check_campaign_cv_order_save",
+  "present_campaign_cv_draft_export",
+  "save_campaign_cv_draft_export",
+  "check_campaign_cv_draft_export",
 ]

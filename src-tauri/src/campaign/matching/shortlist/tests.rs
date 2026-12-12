@@ -5,6 +5,183 @@ use provider_connections::{
     greenhouse::{PostingObservation, VerifyOutcome},
 };
 
+#[tokio::test]
+async fn goal_shortlist_projects_only_the_exact_retained_panta_adoption() {
+    use crate::{campaign::draft_order_fixture, campaign_document_packet::Scope};
+
+    let profile = tempfile::tempdir().unwrap();
+    let root = profile.path();
+    let create_goal = || {
+        let id = Uuid::new_v4();
+        GoalStore::new(root)
+            .create_goal(crate::goals::CreateGoalInput {
+                id: id.to_string(),
+                title: "Warehouse search".into(),
+                aim: None,
+            })
+            .unwrap();
+        id
+    };
+    let goal = create_goal();
+    let other_goal = create_goal();
+    let campaign = draft_order_fixture::current_campaign(root, goal, "87242").await;
+    let panta = draft_order_fixture::retained_panta(root, goal).await;
+    let Scope::Panta { context, .. } = panta.scope else {
+        panic!("expected retained Panta scope");
+    };
+    let at = now();
+    let vacancy_store = root.join("goal-vacancies.sqlite3");
+    let store_bytes = || {
+        (
+            std::fs::read(root.join(FILE)).unwrap(),
+            std::fs::read(&vacancy_store).unwrap(),
+        )
+    };
+    let before = store_bytes();
+    let ordinary = serde_json::to_value(list(root, goal, at).unwrap()).unwrap();
+    assert!(ordinary.get("retainedPanta").is_none());
+    assert_eq!(
+        ordinary["eligible"][0]["assessmentId"],
+        json!(campaign.assessment)
+    );
+    let direct =
+        serde_json::to_value(list_with_retained_panta(root, goal, at, true).unwrap()).unwrap();
+    assert_eq!(direct["eligible"], ordinary["eligible"]);
+    assert_eq!(direct["otherDecisions"], ordinary["otherDecisions"]);
+    let saved = &direct["retainedPanta"];
+    assert_eq!(saved["unavailable"], false);
+    assert_eq!(saved["rows"].as_array().unwrap().len(), 1);
+    let row = &saved["rows"][0];
+    assert_eq!(row["assessmentId"], json!(panta.assessment));
+    assert_eq!(row["contextId"], json!(context));
+    assert_eq!(row["selection"], json!(panta.selection));
+    assert_eq!(
+        row["observation"]["title"],
+        ordinary["eligible"][0]["title"]
+    );
+    assert_eq!(row["eligible"], true);
+    let lookup = packet_picker::execute(
+        root,
+        packet_picker::Input::GetPanta {
+            version: 1,
+            goal_id: goal,
+            context_id: context,
+            assessment_id: panta.assessment,
+        },
+        at,
+    )
+    .unwrap();
+    assert_eq!(
+        row["observation"],
+        lookup["eligibility"]["observationRevision"]
+    );
+    let readback = packet_picker::execute(
+        root,
+        packet_picker::Input::AdoptPanta {
+            version: 1,
+            goal_id: goal,
+            context_id: context,
+            assessment_id: panta.assessment,
+            candidate_digest: lookup["candidateDigest"].as_str().unwrap().into(),
+        },
+        at,
+    )
+    .unwrap();
+    assert_eq!(readback["selection"], row["selection"]);
+    assert_eq!(
+        readback["eligibility"]["observationRevision"],
+        row["observation"]
+    );
+    let foreign =
+        serde_json::to_value(list_with_retained_panta(root, other_goal, at, true).unwrap())
+            .unwrap();
+    assert_eq!(foreign["retainedPanta"]["rows"], json!([]));
+    let later = serde_json::to_value(list_with_retained_panta(root, goal, at + 601, true).unwrap())
+        .unwrap();
+    let mut historical = row.clone();
+    historical["eligible"] = json!(false);
+    assert_eq!(
+        later["retainedPanta"],
+        json!({"unavailable":false,"rows":[historical]})
+    );
+    assert_eq!(store_bytes(), before);
+
+    let saved_vacancies = root.join("adopted-vacancies-backup.sqlite3");
+    std::fs::rename(&vacancy_store, &saved_vacancies).unwrap();
+    // A readable but uninitialized SQLite header used to be initialized by the
+    // write-capable vacancy reader. A passive shortlist must leave it untouched.
+    let blank = rusqlite::Connection::open(&vacancy_store).unwrap();
+    blank.execute_batch("VACUUM").unwrap();
+    drop(blank);
+    let uninitialized = store_bytes();
+    let paused =
+        serde_json::to_value(list_with_retained_panta(root, goal, at, true).unwrap()).unwrap();
+    assert_eq!(paused["retainedPanta"], later["retainedPanta"]);
+    assert_eq!(store_bytes(), uninitialized);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        assert!(
+            !root
+                .join(format!("goal-vacancies.sqlite3{suffix}"))
+                .exists()
+        );
+    }
+    std::fs::rename(saved_vacancies, &vacancy_store).unwrap();
+
+    let distinct = draft_order_fixture::prepare_panta_verification_for_posting(
+        root,
+        goal,
+        context,
+        "https://jobs.lever.co/fixture/d3eb4326-2a5a-45b0-962c-beef75d56f45",
+    )
+    .await;
+    draft_order_fixture::persist_panta_verification(root, &distinct, &"c".repeat(64))
+        .await
+        .unwrap();
+    let listed = || {
+        serde_json::to_value(list_with_retained_panta(root, goal, now(), true).unwrap()).unwrap()
+    };
+    assert_eq!(listed()["retainedPanta"], *saved);
+
+    let newer = draft_order_fixture::prepare_panta_verification(root, goal, context).await;
+    let current_time = row["observation"]["observedAt"].as_i64().unwrap();
+    draft_order_fixture::persist_panta_verification(root, &newer, &"d".repeat(64))
+        .await
+        .unwrap();
+    draft_order_fixture::edit_panta_request(root, &newer["requestId"], |receipt| {
+        receipt["observation"]["observedAt"] = json!(current_time + 1);
+    });
+    let before_refusal = store_bytes();
+    assert_eq!(listed()["retainedPanta"], later["retainedPanta"]);
+    assert!(matches!(
+        packet_picker::execute(
+            root,
+            packet_picker::Input::GetPanta {
+                version: 1,
+                goal_id: goal,
+                context_id: context,
+                assessment_id: panta.assessment,
+            },
+            now()
+        ),
+        Err(Error::StaleRevision)
+    ));
+    assert!(matches!(
+        packet_picker::execute(
+            root,
+            packet_picker::Input::AdoptPanta {
+                version: 1,
+                goal_id: goal,
+                context_id: context,
+                assessment_id: panta.assessment,
+                candidate_digest: lookup["candidateDigest"].as_str().unwrap().into(),
+            },
+            now()
+        ),
+        Err(Error::StaleRevision)
+    ));
+    assert_eq!(store_bytes(), before_refusal);
+}
+
 struct Fixture {
     profile: &'static str,
     hours: &'static str,

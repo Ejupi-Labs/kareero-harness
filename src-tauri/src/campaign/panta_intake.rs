@@ -6,7 +6,7 @@ use super::{
 };
 
 const REVIEW: &str = "panta_intake_review";
-const INTAKE: &str = "panta_source_occurrence";
+pub(super) const INTAKE: &str = "panta_source_occurrence";
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(
