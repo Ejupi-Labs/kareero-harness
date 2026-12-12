@@ -446,3 +446,39 @@ describe('linked manual listing pages', () => {
     expect(host.textContent).toBe('Different goal');
   });
 });
+
+it.each(['selected', 'scrolled', 'focused'])('keeps the later %s position and a usable successor when a page control goes away', async movement => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const first = { ...fields, goalId: recent.id, listingId: uuid(45), enteredAt };
+  let complete!: (answer: unknown) => void;
+  const more = new Promise(resolve => { complete = resolve; });
+  const read = createManualListings(async (_name, args) => args?.afterListingId
+    ? more : { listings: [first], nextAfterListingId: first.listingId });
+  cleanup.push(mountGoalManualListings(host, recent.id, read, vi.fn()).dispose);
+  await settle();
+  const group = host.querySelector('details')!;
+  group.open = true;
+  const control = group.querySelector('button')!;
+  control.focus();
+  control.click();
+  const summary = group.querySelector('summary')!;
+  if (movement === 'focused') summary.focus();
+  if (movement === 'scrolled') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 160 }));
+  const selection = document.getSelection()!;
+  if (movement === 'selected') {
+    const text = group.querySelector('h3')!.firstChild!;
+    selection.setBaseAndExtent(text, 6, text, 1);
+  }
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  complete({ listings: [{ ...first, listingId: uuid(46), title: 'Second listing' }], nextAfterListingId: null });
+  await settle();
+  expect(document.activeElement).toBe(movement === 'focused' ? summary : group.querySelectorAll('h3')[1]);
+  expect(scroll).not.toHaveBeenCalled();
+  if (movement === 'selected') {
+    expect(selection.toString()).toBe(first.title.slice(1, 6));
+    expect(selection.anchorOffset).toBe(6);
+    expect(selection.focusOffset).toBe(1);
+    selection.removeAllRanges();
+  }
+});

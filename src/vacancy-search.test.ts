@@ -614,6 +614,30 @@ describe('goal-scoped Panta references', () => {
     expect(group.textContent).not.toContain(official.lead.title);
   });
 
+  it('checks the native observation chronology without rounding sub-millisecond changes', async () => {
+    const earlier = '2026-11-29T13:40:00.123455999Z';
+    const after = '2026-11-29T13:40:00.123456001Z';
+    const invalid = '2026-02-31T11:00:00Z';
+    const prior = { lead: { ...lead, title: 'Earlier placement' }, observedAt: earlier };
+    for (const valid of [
+      { ...kept, previousObservation: prior },
+      { ...kept, state: 'changed', previousObservation: prior },
+      { ...kept, state: 'inactive', lead: { ...lead, activeInIndex: false } },
+      { ...kept, state: 'unavailable', lastCheckedAt: after, lastCheckErrorCode: 'missing_detail' },
+    ]) expect(await read(official, valid)).toEqual([valid]);
+    for (const bad of [
+      { ...kept, state: 'unavailable', lastCheckedAt: earlier, lastCheckErrorCode: 'missing_detail' },
+      { ...kept, state: 'unavailable', lastCheckedAt: after },
+      { ...kept, state: 'changed' }, { ...kept, lastCheckErrorCode: 'missing_detail' },
+      { ...kept, state: 'inactive' }, { ...kept, lead: { ...lead, activeInIndex: false } },
+      { ...kept, lastCheckedAt: earlier }, { ...kept, lastCheckedAt: after },
+      { ...kept, previousObservation: { ...prior, observedAt: after } },
+      { ...kept, previousObservation: { ...prior, observedAt: at } },
+      { ...kept, observedAt: invalid, lastCheckedAt: invalid },
+      { ...official, observedAt: invalid, lastCheckedAt: invalid, lead: officialLead(invalid) },
+    ]) await expect(read(other, bad)).rejects.toThrow();
+  });
+
   it('leaves an unfinished request alone when the earlier local list returns', async () => {
     const late = deferred();
     const view = setup({ ...localReplies(), list_goal_vacancies: late.promise });
