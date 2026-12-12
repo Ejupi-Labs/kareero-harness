@@ -87,12 +87,19 @@ export function watchReadingPosition(doc: Document) {
   };
 }
 
+const passiveFocus = new WeakSet<HTMLElement>();
+export function restoringReadingPosition(target: HTMLElement) {
+  return passiveFocus.has(target);
+}
+
 /** Native focus changes can collapse a document selection even when both endpoints remain mounted. */
 export function focusWithoutMovingReadingPosition(control: HTMLElement) {
   const selection = control.ownerDocument.getSelection();
   const range = selection && !selection.isCollapsed && selection.anchorNode && selection.focusNode
     ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const : null;
-  control.focus({ preventScroll: true });
+  passiveFocus.add(control);
+  try { control.focus({ preventScroll: true }); }
+  finally { passiveFocus.delete(control); }
   if (range && selection?.isCollapsed && range[0].isConnected && range[2].isConnected) {
     selection.setBaseAndExtent(...range);
   }

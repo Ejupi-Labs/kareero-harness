@@ -355,6 +355,7 @@ export function mountVacancySearch(
         control.append(option);
       }
       const value = el('p', undefined, 'hint selected-filter');
+      value.setAttribute('aria-hidden', 'true');
       wrap.dataset.focusContext = '';
       const display = () => {
         value.hidden = !control.value;

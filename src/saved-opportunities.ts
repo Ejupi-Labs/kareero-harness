@@ -1,4 +1,4 @@
-import { focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
+import { focusWithoutMovingReadingPosition, focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
 
 export const displayTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 export const savedTime = (at: string) => displayTime.format(new Date(at)) + ' UTC';
@@ -50,11 +50,15 @@ export function readReturn(control?: HTMLElement) {
   const doc = control.ownerDocument;
   const reading = watchReadingPosition(doc);
   const stillReading = reading.capture();
+  let ownsFocus = true;
+  const trackFocus = (event: FocusEvent) => { ownsFocus = event.target === control; };
+  doc.addEventListener('focusin', trackFocus, true);
   return (target?: HTMLElement) => {
+    doc.removeEventListener('focusin', trackFocus, true);
     reading.dispose();
-    if (!target || !stillReading() || doc.getSelection()?.isCollapsed === false) return;
-    if (doc.activeElement === control || (!control.isConnected && doc.activeElement === doc.body)) {
-      focusWorkspaceControl(target);
-    }
+    if (!target || !ownsFocus || !target.isConnected) return;
+    if (doc.activeElement !== control && (control.isConnected || doc.activeElement !== doc.body)) return;
+    if (stillReading() && doc.getSelection()?.isCollapsed !== false) focusWorkspaceControl(target);
+    else focusWithoutMovingReadingPosition(target);
   };
 }

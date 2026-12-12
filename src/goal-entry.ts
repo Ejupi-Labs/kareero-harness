@@ -28,7 +28,6 @@ export function earlierGoalFocus(id: string): string {
   return 'earlier-goal-' + id;
 }
 
-
 type TodayState = {
   draft: Draft | null;
   recent: GoalSummary | null;

@@ -1,7 +1,7 @@
 import './styles.css';
 import { button, escapeHtml } from './workspace-controls';
 import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
-import { focusWithoutMovingReadingPosition, focusWorkspaceControl, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
+import { focusWithoutMovingReadingPosition, focusWorkspaceControl, restoringReadingPosition, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { createConnectionSettings, createNativeConnectionSettingsService } from './connection-settings';
 import { createPortalCredentialSettings } from './portal-credentials';
 import { createNativeConnectionStatusReader } from './local-connection-status';
@@ -905,8 +905,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       target.closest('.today-summary, .today-destinations, .goal-editor, .app-header, [data-action="back-detail"], ' +
         '.goal-heading, .goal-task, .saved-group > summary, .saved-actions, .saved-pagination, .vacancy-saved-row, ' +
         '.panta-start, .goal-panta .panta-fields, .goal-panta .panta-review');
-    reading.trackFocus(tracked ? target : null);
-    if (restoringFocus) return;
+    const preserve = target instanceof HTMLElement && restoringReadingPosition(target);
+    reading.trackFocus(tracked && !preserve ? target : null);
+    if (restoringFocus || preserve) return;
     const version = ++focusVersion;
     if (!tracked) return;
     queueMicrotask(() => {

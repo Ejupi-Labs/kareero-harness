@@ -61,7 +61,20 @@ type ObjectValue = Record<string, unknown>;
 const object = (v: unknown): v is ObjectValue => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown, limit = 4096): v is string => typeof v === 'string' && v.length > 0 && v.length <= limit && !/[\u0000-\u001f\u007f]/u.test(v);
 const nullableText = (v: unknown) => v === null || text(v);
-const timestamp = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/u.test(v) && Number.isFinite(Date.parse(v));
+function timestamp(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/u.test(value)
+      || !Number.isFinite(Date.parse(value))) return false;
+  const wall = value.slice(0, 19);
+  return new Date(wall + 'Z').toISOString().slice(0, 19) === wall;
+}
+
+// A native observation can follow another within the same JavaScript millisecond.
+function earlierThan(left: string, right: string) {
+  const difference = Date.parse(left) - Date.parse(right);
+  if (difference) return difference < 0;
+  const fraction = (value: string) => (/\.(\d+)/u.exec(value)?.[1] ?? '').padEnd(9, '0');
+  return fraction(left) < fraction(right);
+}
 const maybeTime = (v: unknown) => v === null || timestamp(v);
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const oneOf = (v: unknown, choices: string[]) => typeof v === 'string' && choices.includes(v);
@@ -84,11 +97,15 @@ function validVacancy(v: unknown): v is Vacancy {
     && [m.locationText, m.sourceId, m.sourceJobId, m.sourceUrl].every(nullableText);
 }
 function validSaved(v: unknown, goalId: string): v is SavedVacancy {
-  return object(v) && v.goalId === goalId && text(v.vacancyId, 512) && v.provider === 'Panta' && !Object.hasOwn(v, 'officialSource')
-    && validVacancy(v.lead) && timestamp(v.observedAt) && timestamp(v.lastCheckedAt)
-    && oneOf(v.state, ['observed', 'changed', 'inactive', 'unavailable']) && nullableText(v.lastCheckErrorCode)
-    && (v.previousObservation === null || object(v.previousObservation) && timestamp(v.previousObservation.observedAt)
-      && validVacancy(v.previousObservation.lead) && v.previousObservation.lead.listingId === v.lead.listingId);
+  if (!object(v) || v.goalId !== goalId || !text(v.vacancyId, 512) || v.provider !== 'Panta' || Object.hasOwn(v, 'officialSource')
+    || !validVacancy(v.lead) || !timestamp(v.observedAt) || !timestamp(v.lastCheckedAt)) return false;
+  const prior = v.previousObservation;
+  if (prior !== null && (!object(prior) || !timestamp(prior.observedAt) || !earlierThan(prior.observedAt, v.observedAt)
+    || !validVacancy(prior.lead) || prior.lead.listingId !== v.lead.listingId)) return false;
+  if (v.state === 'unavailable') return text(v.lastCheckErrorCode) && earlierThan(v.observedAt, v.lastCheckedAt);
+  if (v.lastCheckErrorCode !== null || v.observedAt !== v.lastCheckedAt) return false;
+  if (v.lead.activeInIndex === false) return v.state === 'inactive';
+  return v.state === 'observed' || (v.state === 'changed' && prior !== null);
 }
 
 const digest = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
@@ -120,7 +137,7 @@ function validOfficial(row: ObjectValue, goalId: string) {
   const prior = row.previousObservation;
   if (row.state === 'observed') return prior === null;
   return row.state === 'changed' && object(prior) && timestamp(prior.observedAt)
-    && Date.parse(prior.observedAt) < Date.parse(row.observedAt) && object(prior.lead)
+    && earlierThan(prior.observedAt, row.observedAt) && object(prior.lead)
     && prior.lead.listingId === row.lead.listingId && validOfficialLead(prior.lead, reference, prior.observedAt);
 }
 
