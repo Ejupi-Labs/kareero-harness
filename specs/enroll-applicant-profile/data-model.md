@@ -1,5 +1,7 @@
 # Data model for local applicant enrollment
 
+The [first committed registry format proposal](contracts/registry-record-format.md) specifies how recognized earlier preparation records, exact physical custody and the writing-namespace intent join the first binding, current selection and original receipt. The proposed format requires independent review before implementation.
+
 ## Retained native records
 
 | Record | Fields and meaning | Custody and uniqueness |
