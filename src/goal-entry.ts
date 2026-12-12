@@ -58,24 +58,62 @@ function savedTime(goal: GoalSummary): string {
   return `<time datetime="${escapeHtml(goal.createdAt)}">${escapeHtml(savedDate.format(new Date(goal.createdAt)))} UTC</time>`;
 }
 
-function earlierGoalsMarkup({ recent, confirmed, earlier }: TodayState): string {
-  if (!recent && !confirmed) return '';
+export function isEarlierGoal(id: string, recent: GoalSummary | null, confirmed: Goal | null) {
+  return id !== recent?.id && id !== confirmed?.id;
+}
+
+function renderEarlierGoals(content: HTMLElement, { recent, confirmed, earlier }: TodayState) {
+  const host = content.querySelector<HTMLElement>('.earlier-goals')!;
+  if (!recent && !confirmed) { host.replaceChildren(); return; }
+  if (!host.firstElementChild) {
+    host.innerHTML = `<div class="earlier-toggle"></div>
+      <div id="earlier-goals">
+        <ul aria-label="Earlier saved goals"></ul>
+        <div class="earlier-actions"></div>
+      </div>`;
+  }
   const expanded = earlier.state !== 'closed';
-  const others = earlier.goals.filter(goal => goal.id !== recent?.id);
+  const group = host.querySelector<HTMLElement>('#earlier-goals')!;
+  group.hidden = !expanded;
+  group.setAttribute('aria-busy', String(earlier.state === 'loading'));
+  const others = earlier.goals.filter(goal => isEarlierGoal(goal.id, recent, confirmed));
   const names = new Map<string, number>();
   for (const { title } of earlier.goals) names.set(title, (names.get(title) ?? 0) + 1);
-  const rows = earlier.goals.map((goal, index) => {
-    if (goal.id === recent?.id) return '';
+  // Later pages append. Leave the loaded date and title nodes in place while they are being read.
+  const rows = group.querySelector('ul')!;
+  rows.hidden = !others.length;
+  const loaded = new Set(others.map(goal => goal.id));
+  for (const row of Array.from(rows.children)) {
+    const id = row.getAttribute('data-saved-row');
+    if (!id || !loaded.has(id)) row.remove();
+  }
+  const retained = new Map(Array.from(rows.children, el => [el.getAttribute('data-saved-row'), el]));
+  let position = 0;
+  earlier.goals.forEach((goal, index) => {
+    if (!loaded.has(goal.id)) return;
     const focus = earlierGoalFocus(goal.id);
     const title = escapeHtml(goal.title);
     const context = (names.get(goal.title) ?? 0) > 1 ? ' · Saved goal ' + (index + 1) : '';
-    const name = `Open ${title}, ${escapeHtml(savedDate.format(new Date(goal.createdAt)))} UTC${context}`;
+    const name = `Open ${goal.title}, ${savedDate.format(new Date(goal.createdAt))} UTC${context}`;
+    const at = position++;
+    const row = retained.get(goal.id);
+    if (row) {
+      const label = row.querySelector('span')!;
+      if (label.textContent !== context) label.textContent = context;
+      const open = row.querySelector('button')!;
+      if (open.getAttribute('aria-label') !== name) open.setAttribute('aria-label', name);
+      return;
+    }
     const open = button('Open ' + title, 'open-earlier-goal', {
       secondary: true, focus,
-      extra: `data-goal-id="${goal.id}" aria-label="${name}" aria-describedby="${focus}-context"`,
+      extra: `data-goal-id="${goal.id}" aria-label="${escapeHtml(name)}" aria-describedby="${focus}-context"`,
     });
-    return `<li data-focus-context>${open}<p class="hint" id="${focus}-context">Saved ${savedTime(goal)}${context}</p></li>`;
-  }).join('');
+    const entry = content.ownerDocument.createElement('li');
+    entry.dataset.focusContext = '';
+    entry.dataset.savedRow = goal.id;
+    entry.innerHTML = `${open}<p class="hint" id="${focus}-context">Saved ${savedTime(goal)}<span>${context}</span></p>`;
+    rows.insertBefore(entry, rows.children[at] ?? null);
+  });
   const retrying = earlier.state === 'loading' && earlier.retrying;
   const note = retrying ? button('Checking earlier goals…', 'retry-earlier-goals', { secondary: true, extra: 'aria-disabled="true"' })
     : earlier.state === 'loading' ? '<p class="supporting">Checking earlier goals…</p>'
@@ -88,9 +126,8 @@ function earlierGoalsMarkup({ recent, confirmed, earlier }: TodayState): string 
   const toggle = button(expanded ? 'Hide earlier goals' : 'Find an earlier goal', 'toggle-earlier-goals', {
     secondary: true, extra: `aria-expanded="${expanded}" aria-controls="earlier-goals"`,
   });
-  return `${toggle}<div id="earlier-goals"${expanded ? '' : ' hidden'}${earlier.state === 'loading' ? ' aria-busy="true"' : ''}>
-    ${rows ? '<ul aria-label="Earlier saved goals">' + rows + '</ul>' : ''}${note}${more}
-  </div>`;
+  updateRegion(host, '.earlier-toggle', toggle);
+  updateRegion(host, '.earlier-actions', note + more);
 }
 
 function draftMarkup(draft: Draft): string {
@@ -199,7 +236,7 @@ export function renderToday(content: HTMLElement, state: TodayState) {
     </div>${todayDestinations()}`;
   }
   updateRegion(content, '.goal-choices', goalChoices(state));
-  updateRegion(content, '.earlier-goals', earlierGoalsMarkup(state));
+  renderEarlierGoals(content, state);
   updateRegion(content, '.new-goal', !state.draft && (state.recent || state.confirmed)
     ? button('Create a goal', 'create', { secondary: true }) : '');
   updateRegion(content, '.goal-read-state', readStatus(state));

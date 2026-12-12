@@ -16,7 +16,8 @@ export function revealWorkspaceControl(control: HTMLElement, context?: HTMLEleme
     if (end - start <= max - min) { top = start; bottom = end; }
   }
   const distance = top < min ? Math.floor(top - min) : bottom > max ? Math.ceil(bottom - max) : 0;
-  if (distance) view.scrollBy({ top: distance, behavior: 'instant' });
+  // Absolute coordinates keep the painted position aligned with the DOM at enlarged GTK text scales.
+  if (distance) view.scrollTo({ top: view.scrollY + distance, behavior: 'instant' });
 }
 
 export function focusWorkspaceControl(control: HTMLElement, context?: HTMLElement | null) {
@@ -28,13 +29,20 @@ export function focusWorkspaceControl(control: HTMLElement, context?: HTMLElemen
 export function watchReadingPosition(doc: Document) {
   const view = doc.defaultView!;
   let movement = 0;
-  const moved = () => { movement++; };
+  let resizeOwner: HTMLElement | null = null;
+  const moved = () => { movement++; resizeOwner = null; };
+  const onResize = () => {
+    const active = resizeOwner;
+    if (!active || doc.activeElement !== active || doc.getSelection()?.isCollapsed === false) return;
+    revealWorkspaceControl(active, active.closest<HTMLElement>('[data-focus-context]'));
+  };
   const scrollingKey = (event: KeyboardEvent) => {
     if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(event.key)) moved();
   };
   view.addEventListener('wheel', moved, { capture: true, passive: true });
   view.addEventListener('touchmove', moved, { capture: true, passive: true });
   view.addEventListener('keydown', scrollingKey, true);
+  view.addEventListener('resize', onResize);
 
   function capture() {
     const initial = movement;
@@ -56,10 +64,24 @@ export function watchReadingPosition(doc: Document) {
 
   return {
     capture,
+    trackFocus(target: HTMLElement | null) { resizeOwner = target; },
     dispose() {
+      resizeOwner = null;
+      view.removeEventListener('resize', onResize);
       view.removeEventListener('wheel', moved, true);
       view.removeEventListener('touchmove', moved, true);
       view.removeEventListener('keydown', scrollingKey, true);
     },
   };
+}
+
+/** Native focus changes can collapse a document selection even when both endpoints remain mounted. */
+export function focusWithoutMovingReadingPosition(control: HTMLElement) {
+  const selection = control.ownerDocument.getSelection();
+  const range = selection && !selection.isCollapsed && selection.anchorNode && selection.focusNode
+    ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const : null;
+  control.focus({ preventScroll: true });
+  if (range && selection?.isCollapsed && range[0].isConnected && range[2].isConnected) {
+    selection.setBaseAndExtent(...range);
+  }
 }

@@ -1091,3 +1091,22 @@ describe('Independent keyboard and reading choices', () => {
     expect(document.activeElement?.id).toBe('goal-title');
   });
 });
+
+it('keeps visible workspace focus on resize but respects a later deliberate reading position', async () => {
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  try {
+    const m = mocks(); mount(m.adapter); await flush();
+    const target = byAction('create');
+    const bounds = vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 150, 130, 48));
+    target.focus(); await flush();
+    bounds.mockReturnValue(new DOMRect(20, window.innerHeight + 40, 130, 48));
+    window.dispatchEvent(new Event('resize')); await flush();
+    expect(scroll).toHaveBeenCalledWith({ top: 98, behavior: 'instant' });
+    scroll.mockClear();
+    window.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
+    window.dispatchEvent(new Event('scroll'));
+    window.dispatchEvent(new Event('resize')); await flush();
+    expect(scroll).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(target);
+  } finally { scroll.mockRestore(); }
+});
