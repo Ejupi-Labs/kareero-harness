@@ -920,18 +920,18 @@ describe('Workspace reading position', () => {
   });
 
   it('clears the focused outline at the lower edge and cancels a reveal after a later focus', async () => {
-    const scrollBy = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
     try {
       const m = mocks(); mount(m.adapter); await flush();
       const settings = byAction('settings');
       const create = byAction('create');
       vi.spyOn(create, 'getBoundingClientRect').mockReturnValue(new DOMRect(40, window.innerHeight - 48, 100, 48));
       create.focus(); settings.focus(); await flush();
-      expect(scrollBy).not.toHaveBeenCalled();
+      expect(scrollTo).not.toHaveBeenCalled();
       create.focus(); await flush();
-      expect(scrollBy).toHaveBeenCalledTimes(1);
-      expect(scrollBy).toHaveBeenCalledWith({ top: 10, behavior: 'instant' });
-    } finally { scrollBy.mockRestore(); }
+      expect(scrollTo).toHaveBeenCalledTimes(1);
+      expect(scrollTo).toHaveBeenCalledWith({ top: 10, behavior: 'instant' });
+    } finally { scrollTo.mockRestore(); }
   });
 });
 
@@ -1018,7 +1018,7 @@ describe('Later input while saving and refreshing goals', () => {
       .mockReturnValueOnce(pending.promise);
     mount(m.adapter); await flush(); byAction('toggle-earlier-goals').click(); await flush();
     byAction('load-earlier-goals').focus(); byAction('load-earlier-goals').click(); await flush();
-    const scroll = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
     const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 1150, 90, 48));
     try {
       window.dispatchEvent(new WheelEvent('wheel', { deltaY: -420 }));
@@ -1026,5 +1026,68 @@ describe('Later input while saving and refreshing goals', () => {
       expect(scroll).not.toHaveBeenCalled();
       expect(root.querySelectorAll('[data-action="open-earlier-goal"]')).toHaveLength(2);
     } finally { bounds.mockRestore(); scroll.mockRestore(); }
+  });
+});
+
+describe('Independent keyboard and reading choices', () => {
+  const previous = { ...goal, id: '123e4567-e89b-42d3-a456-426614174001' };
+  const oldest = { ...goal, id: '123e4567-e89b-42d3-a456-426614174002' };
+
+  it.each([true, false])('keeps keyboard focus when a scrolled-away Save disappears (accepted = %s)', async accepted => {
+    const m = mocks(); const pending = deferred<SaveResult>(); m.create.mockReturnValue(pending.promise);
+    mount(m.adapter); await flush();
+    byAction('create').click(); setField('goal-title', goal.title);
+    saveButton().focus(); saveButton().click(); await flush();
+    window.dispatchEvent(new WheelEvent('wheel', {deltaY: -183}));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      pending.resolve(accepted ? {ok:true,value:goal} : {ok:false,code:'request_conflict'}); await flush();
+      expect(document.activeElement).toBe(byAction(accepted ? 'open-saved' : 'back-editor'));
+      expect(scroll).not.toHaveBeenCalled();
+    } finally { scroll.mockRestore(); }
+  });
+
+  it.each(['open-recent', 'open-earlier-goal'])('preserves the later selected date beside %s while appending a page', async action => {
+    const m = mocks(); m.today.mockResolvedValue({ok:true,value:goal});
+    const pending = deferred<Awaited<ReturnType<GoalAdapter['listSavedGoals']>>>();
+    m.listSavedGoals.mockResolvedValueOnce({ok:true,value:{goals:[goal,previous],nextGoalId:previous.id}})
+      .mockReturnValueOnce(pending.promise);
+    mount(m.adapter); await flush(); byAction('toggle-earlier-goals').click(); await flush();
+    byAction('load-earlier-goals').focus(); byAction('load-earlier-goals').click();
+    const time = byAction(action).parentNode!.querySelector('time')!.firstChild!;
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(time, 6, time, 1);
+    const text = selection.toString();
+    pending.resolve({ok:true,value:{goals:[oldest],nextGoalId:null}}); await flush();
+    expect(root.querySelectorAll('[data-action="open-earlier-goal"]')).toHaveLength(2);
+    expect(time.isConnected).toBe(true);
+    expect(selection.toString()).toBe(text);
+    expect([selection.anchorNode, selection.anchorOffset, selection.focusOffset]).toEqual([time, 6, 1]);
+    selection.removeAllRanges();
+  });
+
+  it('excludes the independently confirmed item from the earlier list when recency is unavailable', async () => {
+    const m = mocks();
+    m.today.mockResolvedValueOnce({ok:true,value:null}).mockResolvedValue({ok:false,code:'store_unavailable'});
+    m.create.mockResolvedValue({ok:true,value:goal});
+    m.listSavedGoals.mockResolvedValue({ok:true,value:{goals:[goal],nextGoalId:null}});
+    mount(m.adapter); await flush(); byAction('create').click(); setField('goal-title',goal.title);
+    saveButton().focus(); saveButton().click(); await flush();
+    byAction('back-editor').click(); await flush(); byAction('toggle-earlier-goals').click(); await flush();
+    expect(byAction('open-confirmed').dataset.goalId).toBe(goal.id);
+    expect(root.querySelector('[data-action="open-earlier-goal"]')).toBeNull();
+    expect(root.querySelector('[role="status"]')?.textContent).toBe('No earlier goals to open.');
+  });
+
+  it('retires loading feedback on leaving a pending page, even when its read later fails', async () => {
+    const m = mocks(); m.today.mockResolvedValue({ok:true,value:goal});
+    const pending = deferred<Awaited<ReturnType<GoalAdapter['listSavedGoals']>>>();
+    m.listSavedGoals.mockReturnValue(pending.promise);
+    mount(m.adapter); await flush(); byAction('toggle-earlier-goals').click();
+    const status = root.querySelector('[role="status"]')!;
+    expect(status.textContent).toContain('Checking earlier goals');
+    byAction('create').click(); pending.resolve({ok:false,code:'store_unavailable'}); await flush();
+    expect(status.textContent).not.toContain('earlier goals');
+    expect(document.activeElement?.id).toBe('goal-title');
   });
 });
