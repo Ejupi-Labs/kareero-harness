@@ -3733,6 +3733,11 @@ fn generated_letter_uses_confirmed_sources_and_joins_the_original_cv_for_two_occ
                         .is_some()
                 );
             }
+            if let Some(output) = std::env::var_os("KAREERO_RETAINED_CV_SAVE_WITNESS") {
+                assert!(cold_root.is_some());
+                assert_eq!(title, "Bakery role");
+                save_synthetic_retained_cvs(root, goal, &reviews, &request, Path::new(&output));
+            }
             if let Ok(id) = std::env::var("KAREERO_MATERIALS_LOST_REVIEW") {
                 // Only the ID allocated before the request survives the simulated lost reply.
                 let mut unacknowledged = request;
@@ -3749,6 +3754,272 @@ fn generated_letter_uses_confirmed_sources_and_joins_the_original_cv_for_two_occ
             }
         }
     });
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RetainedCvWitness {
+    specimen: String,
+    goal: Uuid,
+    operation: crate::campaign_materials::Operation,
+    file_version_id: String,
+    filename: String,
+    format: String,
+    byte_count: u32,
+    sha256: String,
+    paragraphs: Vec<String>,
+}
+
+fn write_retained_cv_evidence(path: &Path, bytes: &[u8]) {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .unwrap();
+    file.write_all(bytes).unwrap();
+    file.sync_all().unwrap();
+}
+
+fn save_synthetic_retained_cvs(
+    root: &Path,
+    goal: Uuid,
+    reviews: &crate::campaign_materials::Reviews,
+    letter: &crate::campaign_materials::Request,
+    witness_path: &Path,
+) {
+    use crate::{
+        campaign_materials::{FactChoice, Kind},
+        profile_fact_store::ProfileFactStore,
+        profile_facts::{ConfirmationInput, ConfirmationResult, normalize},
+    };
+
+    let mut flowing = vec!["Stock practice".to_owned()];
+    flowing.extend((1..=26).map(|batch| format!("I prepared and checked stock batch {batch:02}.")));
+    flowing.extend([
+        "I logged the last batch for the morning shift.".into(),
+        "I checked the first crate for the afternoon shift.".into(),
+        "I marked the crates ready for the next shift.".into(),
+        "I reconciled the final stock count with the handover notes.".into(),
+    ]);
+    let short = |stock| {
+        vec![
+            "Stock practice".into(),
+            format!("I organized l’atelier — café & {stock}."),
+            "I checked the stock before handover.".into(),
+        ]
+    };
+    let mut witnesses = Vec::new();
+    for (specimen, paragraphs) in [
+        ("short", short("stock")),
+        ("flowing", flowing),
+        ("replacement", short("supplies")),
+    ] {
+        let ConfirmationResult::Committed { current_fact, .. } = ProfileFactStore::new(root)
+            .confirm(
+                normalize(ConfirmationInput {
+                    request_id: Uuid::new_v4().to_string(),
+                    fact_id: None,
+                    expected_revision: None,
+                    kind: "employment".into(),
+                    contribution: paragraphs.join("\n"),
+                    source: "Synthetic stock practice".into(),
+                })
+                .unwrap(),
+            )
+            .unwrap()
+        else {
+            panic!("synthetic CV fact was not confirmed");
+        };
+        let mut request = letter.clone();
+        request.kind = Kind::Cv;
+        request.narrative = None;
+        request.facts = vec![FactChoice {
+            id: current_fact.id,
+            revision: current_fact.revision,
+            wording: current_fact.contribution,
+        }];
+        let review = reviews.review(root, request).unwrap();
+        assert!(reviews.check(root, &review.operation).unwrap().is_none());
+        let saved = reviews.save(root, &review.operation).unwrap();
+        assert_eq!(saved.filename, "CV variant.docx");
+        assert_eq!(saved.format, "docx");
+        assert_eq!(saved.content_digest, review.content_digest);
+        witnesses.push(RetainedCvWitness {
+            specimen: specimen.into(),
+            goal,
+            operation: review.operation,
+            file_version_id: saved.file_version_id,
+            filename: saved.filename,
+            format: saved.format,
+            byte_count: saved.byte_length,
+            sha256: saved.content_digest,
+            paragraphs: review
+                .draft
+                .paragraphs
+                .into_iter()
+                .map(|p| p.text)
+                .collect(),
+        });
+    }
+    assert_ne!(witnesses[0].file_version_id, witnesses[2].file_version_id);
+    assert_ne!(witnesses[0].sha256, witnesses[2].sha256);
+    write_retained_cv_evidence(witness_path, &serde_json::to_vec(&witnesses).unwrap());
+}
+
+#[test]
+fn reopen_synthetic_retained_cv_by_saved_version() {
+    use crate::{
+        campaign_materials::{Kind, Origin, Reviews},
+        career_documents::{DocumentMember, DocumentOrigin, DocumentStore},
+    };
+    let Some(root) = std::env::var_os("KAREERO_RETAINED_CV_READ_ROOT") else {
+        return;
+    };
+    let root = Path::new(&root);
+    let output = std::env::var_os("KAREERO_RETAINED_CV_READ_OUTPUT").unwrap();
+    let output = Path::new(&output);
+    let requested = std::env::var("KAREERO_RETAINED_CV_READ_SPECIMEN").unwrap();
+    assert!(matches!(
+        requested.as_str(),
+        "short" | "flowing" | "replacement"
+    ));
+    let witness_path = std::env::var_os("KAREERO_RETAINED_CV_SAVE_WITNESS").unwrap();
+    let witnesses: Vec<RetainedCvWitness> =
+        serde_json::from_slice(&std::fs::read(witness_path).unwrap()).unwrap();
+    let witness = witnesses
+        .iter()
+        .find(|row| row.specimen == requested)
+        .unwrap();
+    assert_eq!(
+        witness.goal,
+        std::env::var("KAREERO_MATERIALS_PREP_GOAL")
+            .unwrap()
+            .parse::<Uuid>()
+            .unwrap()
+    );
+    let saved = Reviews::default()
+        .check(root, &witness.operation)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.file_version_id, witness.file_version_id);
+    assert_eq!(saved.filename, witness.filename);
+    assert_eq!(saved.format, witness.format);
+    assert_eq!(saved.content_digest, witness.sha256);
+    assert_eq!(saved.byte_length, witness.byte_count);
+    let history = Reviews::default()
+        .list_goal(
+            root,
+            witness.goal,
+            None,
+            Some(witness.operation.operation_id),
+        )
+        .unwrap();
+    assert_eq!(history.reviews.len(), 1);
+    assert_eq!(history.reviews[0].operation, witness.operation);
+    let Origin::Generated { review } =
+        crate::campaign_materials::document_origin(root, &witness.file_version_id, &witness.sha256)
+            .unwrap()
+    else {
+        panic!("saved CV is missing its native review");
+    };
+    assert_eq!(review.operation, witness.operation);
+    assert_eq!(review.draft.request.kind, Kind::Cv);
+    assert_eq!(review.content_digest, witness.sha256);
+    assert_eq!(
+        review
+            .draft
+            .paragraphs
+            .iter()
+            .map(|p| &p.text)
+            .collect::<Vec<_>>(),
+        witness.paragraphs.iter().collect::<Vec<_>>()
+    );
+    let members = DocumentStore::new(root)
+        .read_verified_members(&[DocumentMember {
+            file_version_id: witness.file_version_id.clone(),
+            filename: witness.filename.clone(),
+            content_digest: witness.sha256.clone(),
+        }])
+        .unwrap();
+    assert_eq!(
+        members[0].origin,
+        DocumentOrigin::Generated {
+            review_operation: witness.operation.operation_id.to_string(),
+            review_digest: witness.operation.review_digest.clone(),
+        }
+    );
+    assert_eq!(members[0].bytes.len(), witness.byte_count as usize);
+    write_retained_cv_evidence(&output.join("CV variant.docx"), &members[0].bytes);
+    write_retained_cv_evidence(
+        &output.join("cold-read.json"),
+        &serde_json::to_vec(witness).unwrap(),
+    );
+}
+
+#[test]
+fn same_name_retained_cvs_survive_the_writer_exit() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let goal = Uuid::new_v4().to_string();
+    let witness = root.join("save.json");
+    let executable = std::env::current_exe().unwrap();
+    let writer = std::process::Command::new(&executable)
+        .args([
+            "--exact",
+            "campaign::tests::generated_letter_uses_confirmed_sources_and_joins_the_original_cv_for_two_occupations",
+        ])
+        .env("KAREERO_MATERIALS_PREP_ROOT", root)
+        .env("KAREERO_MATERIALS_PREP_GOAL", &goal)
+        .env("KAREERO_RETAINED_CV_SAVE_WITNESS", &witness)
+        .env_remove("KAREERO_MATERIALS_LOST_REVIEW")
+        .env_remove("KAREERO_SYNTHETIC_MATERIALS_OUTPUT")
+        .output()
+        .unwrap();
+    assert!(
+        writer.status.success() && String::from_utf8_lossy(&writer.stdout).contains("1 passed"),
+        "synthetic CV writer failed: {}",
+        String::from_utf8_lossy(&writer.stderr)
+    );
+    let mut readbacks = Vec::new();
+    for (attempt, specimen) in [
+        ("short-first", "short"),
+        ("flowing-first", "flowing"),
+        ("replacement-first", "replacement"),
+        ("short-retry", "short"),
+    ] {
+        let output = root.join(attempt);
+        std::fs::create_dir(&output).unwrap();
+        let reader = std::process::Command::new(&executable)
+            .args([
+                "--exact",
+                "campaign::tests::reopen_synthetic_retained_cv_by_saved_version",
+            ])
+            .env("KAREERO_RETAINED_CV_READ_ROOT", root)
+            .env("KAREERO_RETAINED_CV_READ_OUTPUT", &output)
+            .env("KAREERO_RETAINED_CV_READ_SPECIMEN", specimen)
+            .env("KAREERO_MATERIALS_PREP_GOAL", &goal)
+            .env("KAREERO_RETAINED_CV_SAVE_WITNESS", &witness)
+            .output()
+            .unwrap();
+        assert!(
+            reader.status.success() && String::from_utf8_lossy(&reader.stdout).contains("1 passed"),
+            "synthetic CV reader failed for {specimen}: {}",
+            String::from_utf8_lossy(&reader.stderr)
+        );
+        let receipt: RetainedCvWitness =
+            serde_json::from_slice(&std::fs::read(output.join("cold-read.json")).unwrap()).unwrap();
+        assert_eq!(receipt.specimen, specimen);
+        let bytes = std::fs::read(output.join("CV variant.docx")).unwrap();
+        readbacks.push((receipt, bytes));
+    }
+    assert_eq!(readbacks[1].0.paragraphs.len(), 32);
+    assert_eq!(readbacks[0], readbacks[3]);
+    assert_ne!(
+        readbacks[0].0.file_version_id,
+        readbacks[2].0.file_version_id
+    );
+    assert_ne!(readbacks[0].1, readbacks[2].1);
 }
 
 #[test]
