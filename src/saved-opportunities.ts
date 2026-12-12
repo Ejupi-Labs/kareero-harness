@@ -12,7 +12,6 @@ export function savedGroup(doc: Document, name: string) {
   const status = doc.createElement('span');
   status.className = 'saved-count';
   status.setAttribute('role', 'status');
-  status.setAttribute('aria-label', name);
   status.setAttribute('aria-atomic', 'true');
   summary.append(title, status);
   const body = doc.createElement('div');
@@ -22,7 +21,10 @@ export function savedGroup(doc: Document, name: string) {
   function report(message: string, state: 'checking' | 'ready' | 'failed' = 'ready') {
     group.dataset.state = state;
     body.setAttribute('aria-busy', String(state === 'checking'));
-    if (status.textContent !== message) status.textContent = message;
+    if (status.textContent !== message) {
+      summary.setAttribute('aria-label', name + ', ' + message);
+      status.textContent = message;
+    }
   }
   return { group, summary, body, report };
 }

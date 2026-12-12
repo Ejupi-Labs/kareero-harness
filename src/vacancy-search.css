@@ -52,3 +52,11 @@
 .vacancy-saved-row .button { white-space: normal; text-align: start; }
 .vacancy-saved-row .saved-caption { margin: 0; }
 .vacancy-search > div > section > .saved-group { margin-block-start: 1rem; }
+
+.panta-fields .selected-filter { margin-block: .5rem 0; overflow-wrap: anywhere; }
+.panta-fields .field { min-width: 0; }
+.panta-fields + div, .panta-review > .actions, .panta-fields > .actions { margin-block-start: 1.25rem; }
+.panta-review > p { max-width: 70ch; }
+@media (max-width: 44rem) {
+  .goal-panta .vacancy-filters { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}

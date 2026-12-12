@@ -336,14 +336,16 @@ export function mountVacancySearch(
     }
   }
   function drawBrief(parent: HTMLElement) {
-    const form = el('form');
+    const form = el('form', undefined, 'panta-fields');
     const terms = el('input');
     terms.type = 'text'; terms.required = true; terms.maxLength = 200; terms.value = brief.terms;
     terms.autocomplete = 'off'; terms.name = 'terms'; terms.id = 'vacancy-terms';
     const termLabel = el('label', 'Role terms'); termLabel.htmlFor = terms.id;
     const hint = el('p', 'For example, research coordinator. Leave names, contact details and personal notes out.', 'hint');
     hint.id = 'vacancy-term-hint'; terms.setAttribute('aria-describedby', hint.id);
-    const field = el('div', undefined, 'field'); field.append(termLabel, hint, terms);
+    const field = el('div', undefined, 'field');
+    field.dataset.focusContext = '';
+    field.append(termLabel, hint, terms);
     function select(name: string, label: string, all: string, values: Record<string, string>, selected: string | null) {
       const wrap = el('div', undefined, 'field');
       const control = el('select'); control.id = 'vacancy-' + name; control.name = name;
@@ -352,7 +354,15 @@ export function mountVacancySearch(
         const option = el('option', display); option.value = value; option.selected = value === (selected ?? '');
         control.append(option);
       }
-      wrap.append(title, control);
+      const value = el('p', undefined, 'hint selected-filter');
+      wrap.dataset.focusContext = '';
+      const display = () => {
+        value.hidden = !control.value;
+        value.textContent = values[control.value] ?? '';
+      };
+      control.addEventListener('change', display);
+      display();
+      wrap.append(title, control, value);
       return { wrap, control };
     }
     const region = select('canton', 'Canton', 'All cantons', cantons, brief.canton);
@@ -379,6 +389,8 @@ export function mountVacancySearch(
     parent.append(form, suggestions);
   }
   function drawReview(parent: HTMLElement, current: VacancyReview) {
+    parent.className = 'panta-review';
+    parent.dataset.focusContext = '';
     parent.append(el('p', 'Only the fields below will go to Panta. Your goal and career profile stay on this device. Panta can see ordinary connection details such as your IP address.'));
     parent.append(facts(current.fields.map(({ name, value }) => {
       const display = name === 'region' ? cantons[value] : undefined;

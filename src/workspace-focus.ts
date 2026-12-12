@@ -30,11 +30,18 @@ export function watchReadingPosition(doc: Document) {
   const view = doc.defaultView!;
   let movement = 0;
   let resizeOwner: HTMLElement | null = null;
+  let focusTop = view.scrollY;
+  const revealed = () => { focusTop = view.scrollY; };
+  const onScroll = () => {
+    // Moving the scrollbar or an assistive scroll command need not send wheel or keyboard events.
+    if (resizeOwner && Math.abs(view.scrollY - focusTop) > 1) moved();
+  };
   const moved = () => { movement++; resizeOwner = null; };
   const onResize = () => {
     const active = resizeOwner;
     if (!active || doc.activeElement !== active || doc.getSelection()?.isCollapsed === false) return;
     revealWorkspaceControl(active, active.closest<HTMLElement>('[data-focus-context]'));
+    revealed();
   };
   const scrollingKey = (event: KeyboardEvent) => {
     if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(event.key)) moved();
@@ -43,6 +50,8 @@ export function watchReadingPosition(doc: Document) {
   view.addEventListener('touchmove', moved, { capture: true, passive: true });
   view.addEventListener('keydown', scrollingKey, true);
   view.addEventListener('resize', onResize);
+  view.addEventListener('scroll', onScroll, { passive: true });
+  view.addEventListener('blur', moved);
 
   function capture() {
     const initial = movement;
@@ -64,10 +73,13 @@ export function watchReadingPosition(doc: Document) {
 
   return {
     capture,
-    trackFocus(target: HTMLElement | null) { resizeOwner = target; },
+    revealed,
+    trackFocus(target: HTMLElement | null) { resizeOwner = target; revealed(); },
     dispose() {
       resizeOwner = null;
       view.removeEventListener('resize', onResize);
+      view.removeEventListener('scroll', onScroll);
+      view.removeEventListener('blur', moved);
       view.removeEventListener('wheel', moved, true);
       view.removeEventListener('touchmove', moved, true);
       view.removeEventListener('keydown', scrollingKey, true);
