@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     campaign::gmail_candidates::{self, Class, InstructionPolicy, ObservedInstruction},
-    career_documents::{DocumentMember, DocumentStore},
+    career_documents::{DocumentMember, DocumentOrigin, DocumentStore, VerifiedMember},
     goal_store::GoalStore,
     profile_facts::ProfileFact,
 };
@@ -40,7 +40,7 @@ pub(super) const SCHEMA: [(&str, &str); 3] = [
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Original {
+pub(crate) struct Original {
     file_version_id: String,
     filename: String,
     content_digest: String,
@@ -55,20 +55,61 @@ impl Original {
         }
     }
 
-    fn content_type(&self) -> Result<&'static str> {
-        match self
-            .filename
-            .rsplit_once('.')
-            .map(|(_, ext)| ext.to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("pdf") => Ok("application/pdf"),
-            Some("docx") => {
-                Ok("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-            }
-            _ => Err(AgentError::new("unsupported_mail_attachments")),
-        }
+    fn read(&self, root: &Path) -> Result<VerifiedMember> {
+        DocumentStore::new(root)
+            .read_verified_members(&[self.member()])
+            .map_err(|_| AgentError::new("stale_packet"))?
+            .pop()
+            .ok_or_else(|| AgentError::new("stale_packet"))
     }
+
+    fn content_type(&self) -> Result<&'static str> {
+        original_content_type(&self.filename)
+    }
+}
+
+pub(crate) fn original_content_type(filename: &str) -> Result<&'static str> {
+    match filename
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("pdf") => Ok("application/pdf"),
+        Some("docx") => {
+            Ok("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        }
+        _ => Err(AgentError::new("unsupported_mail_attachments")),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum OriginalOrigin {
+    Provided,
+}
+
+fn require_original(
+    file: &VerifiedMember,
+    expected_bytes: Option<usize>,
+) -> Result<OriginalOrigin> {
+    if file.origin != DocumentOrigin::Provided {
+        return Err(AgentError::new("original_required"));
+    }
+    if expected_bytes.is_some_and(|length| length != file.bytes.len()) {
+        return Err(AgentError::new("stale_packet"));
+    }
+    Ok(OriginalOrigin::Provided)
+}
+
+fn verify_original(root: &Path, document: &Original, byte_length: usize) -> Result<Value> {
+    let file = document.read(root)?;
+    let origin = require_original(&file, Some(byte_length))?;
+    Ok(json!({
+        "version":1,"status":"original_verified","document":{
+            "fileVersionId":file.member.file_version_id,"filename":file.member.filename,
+            "contentDigest":file.member.content_digest,"byteLength":file.bytes.len(),"origin":origin,
+        },
+    }))
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -120,6 +161,8 @@ struct ClassReview {
     account_label: String,
     sender_key: String,
     document_bytes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    document_origin: Option<OriginalOrigin>,
     confirmed_facts: Vec<ProfileFact>,
     confirm_until: i64,
 }
@@ -177,6 +220,12 @@ pub(crate) enum Input {
         version: u8,
         goal_id: Uuid,
     },
+    VerifyOriginal {
+        version: u8,
+        goal_id: Uuid,
+        document: Original,
+        byte_length: usize,
+    },
     Review {
         version: u8,
         goal_id: Uuid,
@@ -203,7 +252,10 @@ pub(crate) enum Input {
 impl Input {
     fn scope(&self) -> (u8, Uuid, Option<&str>) {
         match self {
-            Self::List { version, goal_id } => (*version, *goal_id, None),
+            Self::List { version, goal_id }
+            | Self::VerifyOriginal {
+                version, goal_id, ..
+            } => (*version, *goal_id, None),
             Self::Review {
                 version,
                 goal_id,
@@ -324,10 +376,9 @@ fn resolve(
     if account.id != draft.account_id || account.generation != draft.account_generation {
         return Err(AgentError::new("account_changed"));
     }
-    let documents = DocumentStore::new(root)
-        .read_verified_members(&[draft.document.member()])
-        .map_err(|_| AgentError::new("stale_packet"))?;
-    let document_bytes = documents[0].bytes.len();
+    let file = draft.document.read(root)?;
+    let document_origin = require_original(&file, None)?;
+    let document_bytes = file.bytes.len();
     if !provider_connections::gmail::supports_attachments(
         draft.body.len(),
         std::iter::once((
@@ -347,6 +398,7 @@ fn resolve(
         account_label: account.label,
         sender_key: account.sender_key,
         document_bytes,
+        document_origin: Some(document_origin),
         confirmed_facts,
         confirm_until,
     })
@@ -465,8 +517,18 @@ fn mutate(
             }
             let mut current = resolve(root, goal, &review_id, reviewed.draft.clone(), mail, at)?;
             current.confirm_until = reviewed.confirm_until;
+            // Legacy digests omit origin. Resolve still requires the live provided member.
+            if reviewed.document_origin.is_none() {
+                current.document_origin = None;
+            }
             if current != reviewed {
-                return Err(AgentError::new("review_changed"));
+                return Err(AgentError::new(
+                    if current.document_bytes != reviewed.document_bytes {
+                        "stale_packet"
+                    } else {
+                        "review_changed"
+                    },
+                ));
             }
             let exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM gmail_mandates WHERE review=?1 OR (
@@ -540,7 +602,7 @@ fn mutate(
             save(tx, &mandate)?;
             Ok(json!({"version":1,"status":"controlled","mandate":view(&mandate, at)}))
         }
-        Input::List { .. } => Err(unavailable()),
+        Input::List { .. } | Input::VerifyOriginal { .. } => Err(unavailable()),
     }
 }
 
@@ -552,6 +614,14 @@ fn execute(root: &Path, input: Input, mail: &impl Mail, at: i64) -> Result<Value
     GoalStore::new(root)
         .get_existing_goal(&goal.to_string())
         .map_err(|_| AgentError::new("goal_not_found"))?;
+    if let Input::VerifyOriginal {
+        document,
+        byte_length,
+        ..
+    } = &input
+    {
+        return verify_original(root, document, *byte_length);
+    }
     let Some(request) = request.map(str::to_owned) else {
         return list(root, goal, at);
     };
