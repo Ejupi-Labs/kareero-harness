@@ -774,3 +774,110 @@ describe('Career profile entry', () => {
     pending.resolve({ok:true,value:null});await flush();expect(byAction('create')).toBeTruthy();
   });
 });
+
+describe('The next action on Today', () => {
+  const older = { ...goal, id: '123e4567-e89b-42d3-a456-426614174001' };
+  function primary() {
+    const actions = root.querySelectorAll('main .button-primary');
+    expect(actions).toHaveLength(1);
+    return actions[0];
+  }
+  const order = () => Array.from(root.querySelectorAll('main button'), el => el.getAttribute('data-action'));
+
+  it('explains a title-only start and keeps the header and optional destinations in place', async () => {
+    const m = mocks(); mount(m.adapter);
+    const header = root.querySelector('header')!;
+    const artwork = root.querySelector('.entrance');
+    await flush();
+    expect(primary()).toBe(byAction('create'));
+    expect(byAction('create').parentElement?.parentElement?.textContent).toContain('A title is enough');
+    for (const name of ['open-profile', 'open-goal-draft', 'compare-directions', 'listings', 'browser-inbox', 'applications']) {
+      expect(order().indexOf(name)).toBeGreaterThan(order().indexOf('create'));
+    }
+    byAction('create').click();
+    const field = root.querySelector<HTMLInputElement>('#goal-title')!;
+    expect(document.activeElement).toBe(field);
+    expect(field.labels?.[0].textContent).toBe('Goal title');
+    byAction('back-editor').click(); await flush();
+    expect(root.querySelector('header')).toBe(header);
+    expect(root.querySelector('.entrance')).toBe(artwork);
+    expect(header.querySelector('img')?.getAttribute('width')).toBe('40');
+    expect(header.querySelector('[aria-current]')).toBe(byAction('today'));
+  });
+
+  it('opens a saved goal before setup, marks its time and keeps a held draft first on return', async () => {
+    const m = mocks(); m.today.mockResolvedValue({ ok: true, value: goal }); mount(m.adapter); await flush();
+    expect(primary()).toBe(byAction('open-recent'));
+    expect(order()[0]).toBe('open-recent');
+    const row = primary().closest('article')!;
+    expect(row.querySelector('time')?.dateTime).toBe(goal.createdAt);
+    expect(row.textContent).toContain('UTC');
+    expect(primary().getAttribute('aria-label')).toContain(goal.title);
+    byAction('create').click();
+    setField('goal-title', 'Materials research in Winterthur');
+    byAction('back-editor').click(); await flush();
+    expect(primary()).toBe(byAction('resume'));
+    expect(order()[0]).toBe('resume');
+    expect(primary().closest('article')?.textContent).toContain('Materials research in Winterthur');
+    expect(order()).toContain('open-recent');
+    expect(m.create).not.toHaveBeenCalled();
+  });
+
+  it('identifies an unconfirmed save and discloses replay without retrying on Resume', async () => {
+    const m = mocks(); m.create.mockResolvedValue({ ok: false, code: 'save_outcome_unknown' });
+    mount(m.adapter); await flush();
+    byAction('create').click(); setField('goal-title', ' Materials research '); saveButton().click(); await flush();
+    byAction('back-editor').click(); await flush();
+    expect(primary().textContent).toBe('Resume and check draft');
+    expect(primary().closest('article')?.textContent).toContain('Materials research');
+    expect(root.textContent).not.toContain('No saved goals yet');
+    primary().closest('button')!.click();
+    expect(document.activeElement).toBe(saveButton());
+    expect(saveButton().closest('section')?.textContent).toContain('same request');
+    expect(m.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a saved title beside Open and avoids exposing a second active form', async () => {
+    const m = mocks(); m.create.mockResolvedValue({ ok: true, value: { ...goal, aim: null } });
+    mount(m.adapter); await flush();
+    byAction('create').click(); setField('goal-title', goal.title); saveButton().focus(); saveButton().click(); await flush();
+    const next = byAction('open-saved');
+    const receipt = next.closest('article')!;
+    expect(receipt.textContent).toContain(goal.title);
+    expect(receipt.textContent).toContain('Goal saved on this device');
+    expect(document.activeElement).toBe(next);
+    expect(root.querySelector('[type="submit"]')).toBeNull();
+    expect(root.querySelector('input:not([readonly])')).toBeNull();
+  });
+
+  it('names lookalike rows by time and identity, retaining the page cursor after failure', async () => {
+    const oldest = { ...goal, id: '123e4567-e89b-42d3-a456-426614174002' };
+    const m = mocks(); m.today.mockResolvedValue({ ok: true, value: goal });
+    m.listSavedGoals.mockResolvedValueOnce({ok:true, value:{goals:[goal, older], nextGoalId: older.id}})
+      .mockResolvedValueOnce({ok:false, code:'store_unavailable'})
+      .mockResolvedValueOnce({ok:true, value:{goals:[oldest], nextGoalId:null}});
+    mount(m.adapter); await flush();
+    byAction('toggle-earlier-goals').click(); await flush();
+    byAction('load-earlier-goals').focus(); byAction('load-earlier-goals').click(); await flush();
+    expect(byAction('open-earlier-goal').dataset.goalId).toBe(older.id);
+    byAction('retry-earlier-goals').focus(); byAction('retry-earlier-goals').click(); await flush();
+    expect(m.listSavedGoals.mock.calls).toEqual([[undefined], [older.id], [older.id]]);
+    const rows = [...root.querySelectorAll<HTMLButtonElement>('[data-action="open-earlier-goal"]')];
+    expect(rows).toHaveLength(2);
+    expect(document.activeElement).toBe(rows[1]);
+    const names = rows.map(row => row.getAttribute('aria-label'));
+    expect(new Set(names).size).toBe(2);
+    for (const name of names) expect(name).toContain('Open ' + goal.title);
+    expect(m.get).not.toHaveBeenCalled();
+  });
+
+  it('preserves the exact focused shortcut while a late recent-goal read settles', async () => {
+    const m = mocks(); const read = deferred<ReadResult<Goal>>();
+    m.today.mockReturnValueOnce(read.promise); mount(m.adapter);
+    const button = byAction('browser-inbox'); button.focus();
+    read.resolve({ ok: true, value: goal }); await flush();
+    expect(document.activeElement).toBe(button);
+    expect(primary()).toBe(byAction('open-recent'));
+    expect(m.get).not.toHaveBeenCalled();
+  });
+});
