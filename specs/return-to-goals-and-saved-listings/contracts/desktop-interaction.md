@@ -1,0 +1,57 @@
+# Desktop interaction contract
+
+[User scenarios](../spec.md) · [Record identity](../data-model.md) · [Acceptance guide](../quickstart.md)
+
+## Reading order and visual language
+
+Keep Kareero, Workspace navigation, Today, Settings and the artwork notice in their current roles. Use the existing runtime mark, size and assets. Keep the entrance decorative, outside keyboard navigation and pointer interaction. Preserve its compact, reduced-motion and stop-on-input behavior. A route refresh must never replay it.
+
+Use a warm paper canvas, a quieter raised reading surface, strong ink headings and restrained dark orange for the current decision. Use the existing dark palette and pale primary action in dark mode. Use one clear heading per view, short secondary text, tabular dates with timezone and fine rules between records. Put the prominent action on the task in progress. Keep Back, optional setup and alternatives visually secondary. State success, uncertainty and missing information in words. Avoid a separate bordered panel for every action or empty value.
+
+At ordinary widths align the item on the left with its decision on the right when both fit. Keep paragraphs near 65–75 characters per line. Use one reading order at 600 × 480 and as text grows. Place the short item identity first, then the decision, then full evidence. Do not repeat controls to create a second layout. Keep source and time near the title. Long URLs, excerpts, selected goals and names wrap, with the entire value available for inspection. A long selected option needs an adjacent wrapping value if the native chooser clips it.
+
+Use the current system type family, body text near 1 rem and headings clearly above body size. Target 2 rem page headings, 1.25 rem section headings and 0.875 rem supporting text. Retain the 3 rem minimum action height. Leave at least 12 CSS px between adjacent boxed actions and enough space around fields, labels and headings for the full 3 px outline and 3 px offset. Require text contrast of at least 4.5 to 1 and focus contrast of at least 3 to 1. Preserve system colors under forced colors. Let rows wrap or stack before controls collide. No overlay covers focused content.
+
+## Today and goal creation
+
+| Evidence | First action and nearby context |
+| --- | --- |
+| No saved work after a successful read | **Create a goal** with “A title is enough to start.” Keep optional profile and draft review separate. |
+| Draft held in the open app | **Resume draft** shows the entered values. While saving, show progress and suppress a second request. A conflict retains the entries and an explicit exit or confirmed discard. |
+| Unresolved goal save | **Resume and check draft** opens the original locked fields. Only **Check and try again** intentionally reuses the original request. Never describe that control as a passive read. |
+| Known saved work | Show the title, date and **Open goal** together. Keep a different confirmed save visible under its own label. Put earlier goals, comparison and Create nearby. Group Listings, Browser inbox and Applications under Saved work. |
+| Loading or unavailable | Keep Create available where permitted, and any known goal explicitly identified as last confirmed. Provide the appropriate retry. A known goal can be reopened by its ID. Never relabel it as the latest without a successful read. |
+
+Draft state takes precedence over a saved row. Hold the first field and its label together when the form opens. Link validation feedback to the field, retain other values and restore focus only when the initiating action still owns it. On confirmed Save, show the saved title and Open with the outcome. Preserve the exact earlier row on Back, using its disclosure if that row is no longer available.
+
+## Goal workspace
+
+1. **Identity.** Lead with the goal name, local status and Back to Today. An optional aim uses the available reading width. Omit an empty aim panel. Keep outstanding checks and work requiring a decision discoverable without reopening setup.
+2. **Saved opportunities.** Expose named groups for **From your browser**, **Entered manually** and **Saved with Panta**. Start independent local reads for the confirmed goal. Show status in each summary even when collapsed. For example, “From your browser · 1 linked” can sit beside “No Panta references saved for this goal.” Preserve open state and loaded rows while a different group updates. Label partial counts and keep Load more or a retry for the same page.
+3. **Next tasks.** Keep a direct route to the goal’s Agent session and its local search, plus the shortlist and document history. Keep unassigned Browser inbox separate from linked items. Place manual entry, Panta, sources to verify and local schedule under their relevant labels. State which action would contact a source, preserve outgoing field review and distinguish geography applied locally. Keep any online discovery choice in its existing authorized route.
+4. **Example.** Label the fictional listing as a local example before starting. An ongoing example exposes its original Stop waiting, Check, result and recovery. Preserve review withdrawal on leave. Do not replace a focused Stop on unchanged polling.
+
+Keep eligible Assess, Prepare and Use controls with their own source. Include the visible verb, title and source in repeated action names. Add employer, time or a stable distinguishing reference on collisions. Make the distinction visible and programmatic. Prefer readable source details before opaque identifiers. Same-title goals also need a date and a distinguishing reference when the date collides.
+
+## Inbox and manual decisions
+
+| State | Outcome and owned continuation |
+| --- | --- |
+| Browser item waiting | Focus the inbox heading on open. Show received locally, role, employer, source and read time. **Choose a goal** starts without a selected goal. **Review later** returns to the invoking inbox control without linking. From Today or an ordinary goal, show the paged chooser. With no goals, explain how to create one while retaining the item. From Agent, offer only its freshly confirmed current goal. If missing, mismatched or unreadable, keep the item pending, explain the failure and offer Check or Back to the session. Never widen the choice or enable Link. |
+| Manual entry | Focus **Listing title** with its label. Keep the complete posting URL and optional fields. Review shows the exact normalized values. Back to editing preserves the draft. Keep held edits through redraw and failed recovery. Cancel remains an explicit choice. A first successful Save leaves the item unassigned. When recovering a Save for an item already linked, show its verified state without offering another Link. |
+| Choosing a goal | Preserve the chosen ID across paging. Show the item and destination beside **Link to selected goal**. Manual entry may suggest its originating goal only after that exact goal loads. Both flows require explicit Link. A hidden or invalid choice cannot submit. |
+| Confirmed | Pair the item title, source and result with the next action. For example, “Linked to Materials research in Winterthur” beside **Back**. Use the verified goal label for that exact ID. If only the link ID is proved, confirm the link without guessing a title. When the origin is that same goal, offer a single return to it. Preserve other origins, including the Agent. |
+| Browser link uncertain | **Check assignment** reads the intended goal and, if necessary, the pending inbox. Confirm an exact match. Only a matching still-waiting item permits an explicit retry to the original destination. Otherwise keep the outcome unresolved. |
+| Manual Save or Link uncertain | **Check this save** or **Check this link** reads the original record. Allow retry of an absent save or the same still-unassigned link only under the existing recovery rules. A proved first link refusal can allow another destination after checking. Conflict, missing evidence and unreadable recovery never authorize replacement. |
+
+Name a failed local read and its own retry. Distinguish unavailable recovery before first dispatch from a write that might already have happened. The manual **Check local recovery** path can make the first dispatch if recovery becomes available and nothing is pending. Explain that possibility before activation. A previously recorded action takes priority. Reading it never starts a different request.
+
+## Saved search, focus and authority
+
+Expose **Search saved vacancies** near the Agent session entry or through a direct named jump to its labelled field. Keep the local button distinct from **Search saved vacancies before asking the model**. Keep explicit source choices separate. Present a visible count and a named result list. Label a retained selection outside that count. Use “20 saved results shown” at the bound. Keep earlier rows identified when the next search is pending or unavailable. If the local update is unconfirmed, use the existing session readback before offering the same-request retry. A newer revision or conflicting request needs reconciliation. Never silently rerun a search.
+
+Offer **View saved listing** for manual evidence and **View browser listing** for browser evidence. Include the visible words, role and distinguishing origin in each accessible name. Opening moves focus to the detail heading exactly once. The result supplies full evidence or an explanation and **Back to saved results**. Back restores the exact action and row position, with only the movement needed to reveal it. If the row is gone use the results heading. Never choose its same-title neighbor.
+
+Keep later focus, selected text, typed terms and deliberate scroll through delayed updates. Preserve pending controls and busy feedback. An owned outcome and next action must fit together before corrective input for the reference case. With very long content, put a short outcome and continuation together and make the full values readable in normal flow. Keep the user’s current position when they have moved on. Give one attributable announcement per meaningful state change, including loading, count shown, empty and failure. Avoid duplicate speech from repeated status rendering.
+
+Inspection makes no selection. Keep full URL and excerpt outside model summaries. Preserve any existing passive status reads without starting or resuming a turn. Keep reviewed per-action approval bound to the existing exact account, recipient, content and file choices. Preserve valid delegated actions and limits without introducing extra confirmation or extending authority. Preserve explicit permission, withdrawal, stop and check controls. Opening a view, returning to it or finishing a read must never initiate any of those actions.

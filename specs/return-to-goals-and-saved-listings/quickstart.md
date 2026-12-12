@@ -1,0 +1,52 @@
+# Verify return to goals and saved listings
+
+[Specification](spec.md) · [Interaction contract](contracts/desktop-interaction.md) · [Plan](plan.md)
+
+Use only disposable synthetic data. Keep ordinary desktop observations, controlled failures, live assistive output and CI results separately attributable. Pin the baseline [desktop revision](https://github.com/Ejupi-Labs/kareero-harness/tree/ff4febfde1b317bfef4c4fb49151dbb6748500d6), candidate and exact package, browser, companion and receiver identities. Repeat affected checks on the final integration.
+
+## Source checks and controlled fixtures
+
+Follow the [build prerequisites](../../README.md#run-from-source). In the repository root use the pinned toolchain.
+
+```sh
+npm ci
+npm run check
+npm test -- src/main.test.ts src/browser-inbox.test.ts src/manual-listings.test.ts src/agent-session.test.ts src/vacancy-search.test.ts src/goal-search.test.ts src/search-return.test.ts
+npm test
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
+cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
+```
+
+Run applicable [platform checks](../../.github/workflows/check.yml) and [CodeQL](../../.github/workflows/codeql.yml). Record versions, conditional skips and scanner scope. A green renderer job cannot establish installed scroll or speech.
+
+Use controlled adapters and native fixtures for all permission, delegation, failure and uncertain-reply tests. Count calls by purpose and original request. Use no live provider, credentials, employer or application. Keep the ledger of expected effects below.
+
+| Story | Control and required result |
+| --- | --- |
+| US1 | Delay Today, creation and history pages. Test definite no-write, conflict and lost acknowledgment separately. Resume preserves input. Only explicit replay uses the original uncertain request and produces one stored goal. Fail page two, retry the same cursor and distinguish same-title same-date goals. Back reaches the invoked entry. |
+| US2 | Complete source reads in different orders. Fail one reader, a continuation page and then the combined search. Keep other collections usable and earlier pages labelled. With one browser item and valid official-only records, only the Panta group reports no Panta references. Interleave official and Panta rows, verify stable Panta order and preserve official provenance in Agent and the shortlist. Test wrong-goal, missing official source, malformed Panta, malformed official and unknown-provider rows. The affected read is unavailable, with no filtered success or new verification. Switch goals before completion. Preserve pending Stop focus, withdrawal and a single original dispatch through unrelated refresh and resize. |
+| US3 | With two goals, enter Browser inbox from Today and ordinary goal detail and verify both choices. From Agent verify only its current goal and a return to the same session. Withhold that goal or return another ID and confirm no alternative, no Link, and no assignment. Hold a link, double-activate and move focus. Verify one intended call and no focus theft. Test exact linked, still waiting, different waiting, unavailable and changed destination. Manual cases include blocked recovery before dispatch, lost save reply, proved refusal, changed recovery, conflict and missing original. Verify each allowed Check, same-action retry or alternate choice against the [decision table](contracts/desktop-interaction.md#inbox-and-manual-decisions). |
+| US4 | Include a selected third result with a saved assessment and packet, same-source collisions, a match beyond page one and more than 20 mixed matches. Check the cap, tie order, blank query, prior rows, loading, zero and unavailable. Retry the original terms after new typing. Change goal or return before detail settles. Test a changed digest, wrong goal, duplicate identity, missing row and superseded query. No foreign detail appears. Return reaches the original action or results heading. |
+| All | Leave an editor active with unsaved text and a selection. Refresh an unrelated source, change width and revisit the route through its allowed return. Check the same live controls during refresh and the existing leave and recovery guards. In separate fixtures keep manual, explicitly approved and delegated states distinct. Exercise Stop, Check, revocation and stale approval. Count zero new grants, model turns, external requests, approvals, file writes or submissions from these presentation actions. |
+
+For search, expect the existing local session update and compare all unaffected fields. Inspection and Back cause no selection or session mutation. Compare goal ID, selected vacancy, assessment, packet, held edits, document versions and hashes, receipt identities and any application state before and after. Use an existing controlled fixture for populated history. Do not infer preservation from empty collections alone.
+
+## Installed journey
+
+Use the [ordinary Linux distribution](../../tools/distribution/linux-install.txt) and [desktop runbook](../../tests/release-qualification/runbook.md) with a fresh ordinary-user profile. Compare the same content before and after. Begin with an independently verified local Browser v1 pair in an isolated test environment where the required handoff permission is already effective. Use the [supported synthetic listing](https://github.com/Ejupi-Labs/kareero-browser-extension#kareero-listing-preview). Keep unrelated networking off. Record exact receipt, operation and digest through authorized independent evidence. This journey exercises ordinary outcomes. Full paired recovery remains under [Harness issue 41](https://github.com/Ejupi-Labs/kareero-harness/issues/41).
+
+1. **SC-001.** Start with no goals. Confirm Create and its context. Open and leave an unfinished draft, resume it, then save **Materials research in Winterthur** with a blank aim. Verify confirmation and Open. Create **Quality assurance in Zurich**. Return to Today and reopen the earlier goal. Verify the first action for each state before scrolling.
+2. **SC-003.** From the earlier goal use manual entry to review a synthetic copy of **Research Associate, Materials** at **Linden Field Lab**. Use the supported posting’s full URL and excerpt. Go back to editing once. Save, then explicitly link to the first goal. Check the separate local confirmations before any corrective scroll. Verify the source and exact chosen goal beside the active return control. Close normally before the browser handoff.
+3. **SC-003.** In the paired browser read the matching listing and explicitly send once. Record any missing permission as a setup limitation and keep grant testing in controlled fixtures. Verify one unassigned receipt. Open Browser inbox, use **Review later**, quit normally and reopen the same profile. Confirm the same unassigned item. Choose the earlier goal, inspect the destination and Link once. Capture confirmation with Back before any corrective scroll. Quit and reopen again. Keep the two source identities and the original receipt unchanged.
+4. **SC-002.** Reopen the first goal. Show the Browser and manual records side by side or in reading order, with distinct provenance and times, and the scoped Panta state. Open both groups, inspect the complete evidence and return. Verify the second goal contains neither record.
+5. **SC-004.** In the first goal’s Agent session run **Search saved vacancies** locally with “Materials” and then “Linden”. With only the two matching rows expect two results. Open each named inspection independently. Read to the end, return and compare the exact action, query, selection and scroll. Search with a term absent from the corpus and confirm the successful zero-result state. Clear the terms and confirm the recent-record behavior. Search the second goal for the same records and confirm their exclusion.
+6. **SC-007.** Reconcile the explicit writes against the controlled and installed records separately. Verify no automatic grant, new provider request, model turn, assessment, application or extra link, save or submission. Keep the expected goal saves, explicit capture and link actions and ordinary local session updates distinct.
+
+## Visual and assistive evidence
+
+- **SC-005.** Record matched installed views at an ordinary reference window near 1280 × 940 and at 600 × 480. Record actual content bounds, display scale and text scale separately. Exercise both themes at 100% and 200% text with keyboard and pointer, reduced motion and normal motion. Record which supported control produced the measured text scale. Check forced colors where supported. Use a long unbroken URL, missing employer and excerpt, long names, wrapped feedback and enlarged controls.
+- Capture Today, creation, the named goal, source groups, inbox before and after Link, the first manual field, manual confirmation, Agent results, detail and Back. Measure the label, control, complete focus indicator, owned feedback and visible area in one coordinate system before corrective input. Compare every edge, contrast and overlap against the [layout contract](contracts/desktop-interaction.md#reading-order-and-visual-language). Check Tab, Shift+Tab, Enter, Space and scrolling. Deliberately move only focus, select text or scroll during a delayed read in separate cases. Verify that each later choice survives.
+- **SC-006.** Use a known speaking control with the installed reader. Record runtime versions, actual names, roles, descriptions, focus, platform events and speech separately. Hear loading, count shown, successful empty, recoverable failure and retry, the two result names, detail heading, Back and the link result. Use a controlled accessible fixture for failed reads and record its scope. Compare assisted and unassisted normal close and cold reopening. Missing application tree, unavailable speech or abnormal exit keeps the applicable installed claim open under [Linux accessibility](https://github.com/Ejupi-Labs/kareero-harness/issues/39).
+
+Report each criterion as passed, failed or incomplete for the exact tested build and platform. Include matched synthetic frames and sanitized counts. Distinguish a controlled substitute from an observed installed outcome. Keep private diagnostics out of contributions. Remove only owned test registrations and fixtures after normal closure and record cleanup.

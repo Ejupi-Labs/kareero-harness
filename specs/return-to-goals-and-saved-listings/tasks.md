@@ -1,0 +1,63 @@
+# Tasks · Return to a goal and inspect saved listings
+
+[Specification](spec.md) · [Plan](plan.md) · [Acceptance guide](quickstart.md)
+
+## Phase 1 · Review and baseline
+
+- [ ] T001 Resolve [written requirements](checklists/requirements.md) against the [constitution](../../.specify/memory/constitution.md). Obtain independent written approval and close architecture and design findings before implementation.
+- [ ] T002 Pin both package identities and collect the [baseline views](quickstart.md#visual-and-assistive-evidence). Establish the exact fixture, measurement, reader and cleanup methods for SC-001 through SC-007.
+
+## Phase 2 · Shared foundations
+
+- [ ] T003 Extend `src/main.test.ts` and `src/entrance.test.ts` for header continuity, focus ownership, unchanged active surfaces, late input and reduced motion under FR-009, FR-010 and FR-011.
+- [ ] T004 Define the affected content layout, focus clearance, action groups, disclosures and feedback styles in `src/styles.css` following [reading order](contracts/desktop-interaction.md#reading-order-and-visual-language). Scope changes away from unrelated editors. FR-010, SC-005.
+- [ ] T005 Preserve current route checks, reveal ownership and single announcements in `src/main.ts` using [`Interaction.owner`](data-model.md#interaction). Retain leave, withdrawal and in-flight guards. FR-009, FR-011, SC-006, SC-007.
+
+## Phase 3 · US1 · Start or resume the intended goal
+
+**Independent check.** Use an empty profile and earlier goals, plus a draft and failed-page fixture. Verify SC-001 before moving on.
+
+- [ ] T006 [P] [US1] Add state-priority, same-title, paging and Back tests to `src/main.test.ts`. FR-001, FR-002.
+- [ ] T007 [P] [US1] Protect exact save, replay and conflict cases in `src/local-goals.test.ts` using the [goal contract](../001-local-career-goal/contracts/local-goals.md). FR-002.
+- [ ] T008 [US1] Rework Today and goal entry in `src/main.ts` and `src/styles.css` using [`Goal.identity`, `Goal.input` and `Goal.return`](data-model.md#goal). Place the right action first, retain shortcuts and show the outcome alongside Open. FR-001, FR-002, FR-009, SC-001.
+- [ ] T009 [US1] Compare first visit, draft resume, confirmed save and earlier-goal return with [installed step 1](quickstart.md#installed-journey). SC-001, SC-005.
+
+## Phase 4 · US2 · Read saved work by source
+
+**Independent check.** Use a known goal with linked rows and a separate empty or unavailable provider. Verify SC-002 without waiting for the new capture layout.
+
+- [ ] T010 [P] [US2] Add independent source, loaded-page, stale completion, Panta-only, official-only, interleaved, wrong-goal and malformed source cases in `src/browser-inbox.test.ts`, `src/manual-listings.test.ts` and `src/vacancy-search.test.ts`. FR-003, FR-004.
+- [ ] T011 [P] [US2] Keep official records in their existing Agent and shortlist paths without Panta actions. Test this in `src/agent-session.test.ts` and retain pending search, review withdrawal and shortlist controls in `src/goal-search.test.ts`, `src/search-return.test.ts` and `src/campaign-shortlist.test.ts`. FR-003, FR-011.
+- [ ] T012 [US2] Validate the mixed list before projecting Panta rows in `src/vacancy-reads.ts`. Organize named local groups and source-specific summaries in `src/browser-inbox.ts`, `src/manual-listings.ts`, `src/vacancy-search.ts` and `src/vacancy-search.css` using [`Collection.scope`, `Collection.page` and `Collection.provider`](data-model.md#collection). FR-004, SC-002.
+- [ ] T013 [US2] Compose [the workspace](contracts/desktop-interaction.md#goal-workspace) in `src/main.ts` and `src/goal-search.ts`. Preserve action ownership and expose in-progress controls. FR-003, FR-009, FR-011, SC-002, SC-007.
+- [ ] T014 [US2] Compare the named goal, source failures and held controls under the [controlled fixtures](quickstart.md#source-checks-and-controlled-fixtures). SC-002, SC-005, SC-007.
+
+## Phase 5 · US3 · Defer, save and link
+
+**Independent check.** Start with two saved goals and one unassigned browser item. Exercise both source flows, their separate confirmations and cold return for SC-003.
+
+- [ ] T015 [P] [US3] Extend `src/browser-inbox.test.ts` for the ordinary paged chooser versus an Agent-limited or unavailable goal, deferred return, duplicate titles, paging, explicit Link, exact Check and later focus. FR-005, FR-009.
+- [ ] T016 [P] [US3] Extend `src/manual-listings.test.ts` for labelled entry, retained review, unassigned Save, confirmed Link and the [recovery cases](contracts/desktop-interaction.md#inbox-and-manual-decisions). FR-006, FR-009.
+- [ ] T017 [US3] Group browser evidence, decision, status and return in `src/browser-inbox.ts` using [`Listing.browser` and `Listing.recovery`](data-model.md#listing). FR-005, FR-009, SC-003.
+- [ ] T018 [US3] Group manual entry, review, confirmed action, retry and return in `src/manual-listings.ts` using [`Listing.manual` and `Listing.recovery`](data-model.md#listing). FR-006, FR-009, SC-003.
+- [ ] T019 [US3] Preserve the original return route and refreshed group in `src/main.ts`. Compare the [installed defer and link sequence](quickstart.md#installed-journey) and separate controlled failures. FR-009, FR-011, SC-003, SC-005, SC-007.
+
+## Phase 6 · US4 · Inspect and return without selecting
+
+**Independent check.** Use linked lookalikes and a retained selection. Verify SC-004 through the ordinary goal session without a model.
+
+- [ ] T020 [P] [US4] Extend `src/agent-session.test.ts` for bounded results, same-title actions, passive details, earlier responses, held edits and exact return. FR-007, FR-008, FR-009.
+- [ ] T021 [P] [US4] Test Browser inbox entry from Agent against Today and ordinary goal detail in `src/main.test.ts`. Verify both saved goals, the current-only restriction, unavailable and mismatched responses and exact Agent return. Exercise existing native isolation in `src-tauri/src/goal_agent/tests/saved_manual_listings.rs`. FR-008, FR-011.
+- [ ] T022 [US4] Present local search, results and recovery in `src/agent-session.ts` and `src/agent-session.css` using [`Search.query` and `Search.results`](data-model.md#search). FR-007, SC-004.
+- [ ] T023 [US4] Pass the existing scoped reader from `src/main.ts` into `src/agent-session.ts`. Implement passive Browser and manual inspection and Back using [`Search.detail` and `Search.return`](data-model.md#search). Keep Use separate. FR-008, FR-009, FR-011, SC-004, SC-007.
+- [ ] T024 [US4] Verify [named-result return](contracts/desktop-interaction.md#saved-search-focus-and-authority) with keyboard, later selection and delayed replies. SC-004, SC-005, SC-006.
+
+## Phase 7 · Combined acceptance
+
+- [ ] T025 Run [source and native checks](quickstart.md#source-checks-and-controlled-fixtures) on the combined tree. Include active editor, application and controlled authority regressions. Reconcile CI and security findings. FR-011, SC-007.
+- [ ] T026 Repeat the complete [installed journey](quickstart.md#installed-journey) and [visual and assistive comparisons](quickstart.md#visual-and-assistive-evidence). Account for exact receipts and unchanged records. Record passes, failures and incomplete evidence separately for SC-001 through SC-007.
+- [ ] T027 Obtain both implementation leads’ and independent quality, architecture and design verdicts under [the acceptance rules](../../.specify/memory/constitution.md). Recheck the assembly and companion pin. Repeat affected verification after changes and publish only sanitized results through the reviewed contribution process.
+
+## Dependencies and delivery strategy
+
+T001 precedes source work. Establish T002 and shared behavior through T005 first. Deliver US1 as the smallest usable increment. US2 builds the goal layout, US3 updates its source groups and US4 reuses the same readers. Use prepared synthetic inputs for independent story checks. Integrate changes to shared files in that order. Parallel test pairs within each story are T006/T007, T010/T011, T015/T016 and T020/T021. Complete each pair before its implementation. T025–T027 cover the combined candidate. A story comparison does not replace final integrated evidence.

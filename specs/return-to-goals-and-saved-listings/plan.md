@@ -1,0 +1,38 @@
+# Implementation plan · Return to a goal and inspect saved listings
+
+**Status** Draft for independent review · 12 December 2026 · [Specification](spec.md)
+
+## Summary
+
+Keep one route owner and the existing goal-bound services. Change the hierarchy within the current desktop shell. Present the active task and local status together. Expose saved sources before optional setup. Add passive browser evidence inspection alongside existing manual inspection in the Agent session. Verify four independently usable increments on the same records.
+
+## Technical context
+
+The desktop uses TypeScript, the existing DOM renderer, CSS, Tauri 2 and Rust. Retain the current dependency locks, typed adapters and native stores. Use the [repository toolchain and checks](../../README.md#run-the-checks) and existing Vitest fixtures. Target supported desktop builds. Record Windows, Linux and macOS results independently. Establish the installed comparison on Linux ARM64 with disposable synthetic data.
+
+Keep local reads independently recoverable. Avoid one collection gating another, repeated reads on focus or resize, searching per keystroke or replacing mounted editors on background completion. Preserve the bounded result set and paged readers. No new process, data format, transport, permission, model context, storage or migration.
+
+## Constitution check
+
+| [Principle](../../.specify/memory/constitution.md) | Before design and after interface review |
+| --- | --- |
+| I · Verified behavior | One journey from Today to the chosen record and back. Each story below has a separate comparison and stopping point. |
+| II · Local authority | Existing native readers and exact writes remain authoritative. Uncertain, refused and saved states have separate recovery. No new decision is inferred from presentation. |
+| III · Evidence | Pin source, build, actual package, OS, reader, scale and companion. Separate controlled, installed, accessibility and CI results. |
+| IV · Independent acceptance | Written approval precedes product work. Both implementation leads, Architecture, Product Design and independent QA review the exact combined candidate and applicable evidence. Revalidate head, base, assembly, artifacts and companion pin before merge and publication. Repeat checks affected by a change. Release requires the separate approvals and recovery record in the constitution. |
+| V · Naming | Name runtime files, tests and fixtures for their behavior. Use synthetic content in contributions. |
+
+No design exception is needed. Reopen written review if an implementation needs new authority, storage or a changed interface. Rollback restores the previous presentation over the same records and recovery identities.
+
+## Project structure and delivery
+
+Use [research decisions](research.md), [record and view state](data-model.md) and the [desktop interaction contract](contracts/desktop-interaction.md) together. Put shared layout rules under the affected component classes. Leave header, global control geometry outside these surfaces and other editors untouched.
+
+1. **Today and goal return.** In [main.ts](../../src/main.ts) and [styles.css](../../src/styles.css), derive the first action from draft, confirmed, recent and read states. Keep stable focus keys and native goal IDs. Respect pending saves and page cursors. Preserve the [goal contract](../001-local-career-goal/contracts/local-goals.md), header navigation and [entrance behavior](../../src/entrance.ts).
+2. **Goal workspace.** Separate saved Panta rows from request controls in [vacancy-search.ts](../../src/vacancy-search.ts). In [vacancy-reads.ts](../../src/vacancy-reads.ts) validate the mixed [native response](../../src-tauri/src/vacancy_service.rs) before projecting the goal’s Panta rows. Keep the provider-specific get and keep checks strict. Preserve official campaign records in existing Agent and shortlist paths. No changes to the query or source verification. Keep one mounted owner for the Panta read, selection and outgoing review. Present source summaries from [browser-inbox.ts](../../src/browser-inbox.ts) and [manual-listings.ts](../../src/manual-listings.ts) under the same confirmed goal, with independent reads. Reuse a loaded first page on expansion. Keep the [shortlist](../../src/campaign-shortlist.ts), [schedule](../../src/local-search-schedule.ts) and [local example](../../src/goal-search.ts) independently reachable.
+3. **Inbox and manual entry.** Group evidence, choice and local confirmation within each existing flow. Use [browser records](../../src/browser-listings.ts) and [manual records](../../src/local-manual-listings.ts) with their own writes, readbacks and guards. Keep [Agent inbox entry](../../src/main.ts) limited to its freshly resolved session goal. Retain paged choices from Today and ordinary goal entry. Carry the original route and control through return. Update the affected group after confirmed linkage without changing the goal on the person’s behalf.
+4. **Agent inspection.** In [agent-session.ts](../../src/agent-session.ts) expose saved search directly within the session. Extend the existing local inspection view. Pass the goal-scoped browser reader from the existing route owner. Join a browser summary to one exact observation using [the existing browser identity](../../src/browser-listings.ts) and the current goal. Reuse the scoped manual detail call in [local-agent-session.ts](../../src/local-agent-session.ts). Leave [native search and action eligibility](../../src-tauri/src/goal_agent/tools.rs) untouched. No implicit Use, model input or assessment.
+
+**Integration boundaries.** Preserve the mounted control and withdrawal rules of [stable search](../stable-search-controls/spec.md), the [landed saved search](../goal-agent-session/spec.md) and [manual search issue](https://github.com/Ejupi-Labs/kareero-harness/issues/31). Coordinate shared routes and styles with any active material editor changes. Verify the actual combined tree with its editor and application guards. Keep [header sizing](https://github.com/Ejupi-Labs/kareero-harness/issues/53) separate. [Linux accessibility](https://github.com/Ejupi-Labs/kareero-harness/issues/39) supplies a qualified speech environment. [Paired recovery](https://github.com/Ejupi-Labs/kareero-harness/issues/41) owns the full desktop and browser round trip. [Listing preview](https://github.com/Ejupi-Labs/kareero-browser-extension/issues/14) owns the toolbar design. Preserve Browser v1 and pin the actual paired builds. Independent evidence remains necessary for each.
+
+[Acceptance guide](quickstart.md) · [Tasks](tasks.md) · [Review checklist](checklists/requirements.md)

@@ -1,0 +1,20 @@
+# Requirements review · Return to goals and saved listings
+
+Review the [specification](../spec.md) before implementation. The checklist covers written requirements. Record executed outcomes in the [acceptance guide](../quickstart.md).
+
+## Scope and intent
+
+- [ ] CHK001 Do US1–US4 describe one coherent user journey with independently demonstrable outcomes and clear limits on new authority?
+- [ ] CHK002 Do FR-001 and FR-002 resolve the priority of held drafts, uncertain saves, separately confirmed work, last-known and current goals? Do the [Today decisions](../contracts/desktop-interaction.md#today-and-goal-creation) cover same-title return, partial pages and retry?
+- [ ] CHK003 Do FR-003 and FR-004 distinguish each local collection from a combined search, unavailable data from empty and current records from unassigned evidence? Are valid mixed Panta and official campaign records distinguished from wrong-goal or malformed data without granting new actions? Are example, live source, schedule, shortlist and history routes independently reachable?
+- [ ] CHK004 Do FR-005 and FR-006 describe explicit assignment, manual Save, retained drafts, confirmed continuation, conflict and safe recovery? Does Agent retain only its current goal even on failure, with broader choices from Today and ordinary goal entry? Is every control that can issue a write distinguishable from a passive check?
+- [ ] CHK005 Do FR-007 and FR-008 preserve the [combined bound](../data-model.md#search), source identity, prior selection and separate authority of local search, model-assisted work, inspection and Use?
+- [ ] CHK006 Do FR-009 and FR-011 specify behavior after route changes, late results, same-title replacement, missing records, deliberate scroll, current selection and held editor work?
+
+## Interaction and verification
+
+- [ ] CHK007 Do the [layout rules](../contracts/desktop-interaction.md#reading-order-and-visual-language) and SC-005 define readable contrast, complete separated focus, status proximity, retained artwork, enlarged text, long data, both themes and reduced motion?
+- [ ] CHK008 Do SC-001 through SC-004 specify observable saved outcomes, exact return triggers, linked versus unassigned evidence and second-goal exclusion under ordinary close and cold reopen?
+- [ ] CHK009 Does SC-006 separate visible paint, computed names, status changes and spoken output? Is missing installed evidence treated as incomplete?
+- [ ] CHK010 Does SC-007 require nonempty preservation controls, permitted local updates and zero extra side effects across direct, approval-based and delegated cases?
+- [ ] CHK011 Do the [plan](../plan.md) and [tasks](../tasks.md) identify shared ownership, compatibility, controlled versus installed results, revision changes, independent review and revalidation before integration?
