@@ -1,0 +1,67 @@
+# Implementation Plan: Prepare a vacancy letter with a local model
+
+**Branch** `prepare-local-letter-draft` | **Date** 2026-12-12 | **Spec** [Feature specification](spec.md)
+
+## Summary
+
+Add one explicitly approved local-model preparation to the ordinary Cover letter Materials route. Native code resolves and discloses a bounded input, admits one exact request and records its outcome. Display a distinct generated review and keep Save as a separate local document operation. Validate the controlled request/receipt protocol before any separately authorized observed real-model witness.
+
+## Technical Context
+
+| Area | Planned approach |
+| --- | --- |
+| Application | Existing Rust/Tauri main window and TypeScript renderer. Reuse typed/native operations and existing renderer permission checks. |
+| Source and ownership | Accepted enrollment proves applicant, native root and enrollment generation. Bind the independent active-selection generation, exact typed vacancy and Selection, confirmed facts and Provided literal. |
+| Transport | Reuse the direct IPv4 llama.cpp connection and bounded request primitives for a dedicated reviewed letter envelope. T002 must qualify the ordinary fixed worker or an equivalent native mutation fence before enabling approval. Bind the loaded model, effective template and settings to the valid inspected connection through first enqueue. Commit the exclusive claim before enqueue and keep response wait outside the store lock. |
+| Storage | Consume one reviewed confirmation into one native operation, irrespective of competing IDs. Keep admission and dispatch disposition, immutable generated review and an exclusive deliberate Save claim. Join exact Generated version custody to both operations. Preserve ordinary reads of pre-existing deterministic letters. |
+| Runtime | The first scope is a supported already available direct local model. Qualify only the exact admitted runtime/model/settings and ordinary installed platform actually observed. |
+| Bounds | Test simultaneous UTF-8 field and aggregate ceilings, escaped full JSON including schema, effective context and reservation, and separate metadata and completion deadlines. Independently discriminate trustworthy output measurement or proved effective enforcement of 512 tokens, including complete stop-finished over-limit and unverified replies alongside the genuine usable result. |
+| Verification | Renderer keyboard and stale-ownership tests, native sender barriers and failure controls, independent receiver counts and Save custody, separately authorized actual local-model output and ordinary installed interaction. |
+
+## Constitution Check
+
+- **One verified behavior** The new purpose prepares and reviews one vacancy letter. Enrollment, writing preferences, human editing and employer actions keep their independent specifications.
+- **Local ownership and explicit authority** Native validates the enrolled owner, current selection and exact sources, consumes one reviewed confirmation and orders the first handoff. Approval, file Save and passive read have distinct authorities.
+- **Evidence-bound platform claims** Identify the source, locked build, runtime, model, fixture, receiving process and platform. Record metadata, durable claim, first native handoff and receiver arrival separately. Keep actual language output and ordinary installed interaction independently attributable.
+- **Independent acceptance** Obtain Architecture, Product Design and independent QA review on the exact written revision before implementation. At delivery bind independent checks to the exact combined revision and measured artifacts.
+- **Purpose-based names** Use descriptive source, test and receipt names for preparation, admission, attribution and recovery.
+
+## Project Structure
+
+### Documentation (this feature)
+
+| File | Purpose |
+| --- | --- |
+| [spec.md](spec.md) | Observable stories, scope and release criteria |
+| [contracts/local-letter-preparation.md](contracts/local-letter-preparation.md) | Native binding, one dispatch, recovery, provenance and Save contract |
+| [quickstart.md](quickstart.md) | Independent synthetic and real-model verification |
+| [tasks.md](tasks.md) | Ordered implementation and acceptance gates |
+| [checklists/requirements.md](checklists/requirements.md) | Separate written review |
+
+### Source code seams
+
+- `src/campaign-reviewed-material.ts` and `src/native-campaign-reviewed-material.ts` own the existing preparation action and native UI adapter. Preserve deterministic review and the old Save path.
+- `src-tauri/src/campaign_materials_commands.rs` and `src-tauri/src/campaign_materials.rs` establish the existing scoped source and Materials persistence boundary. Keep model preparation and its authority distinct from deterministic review.
+- `src-tauri/src/model_transport.rs` offers the existing direct inspected connection and bounded completion. Any new transport use stays native and uses the reviewed local profile and schemas.
+- `src/goal-material-history.ts` and the app-local receipt reader supply an existing scoped read-only route pattern. Add only the dedicated original-operation readback needed here.
+- `src-tauri/src/career_documents.rs` owns Generated import and byte/version custody. Keep acceptance/Save tied to the exact generated review after any deliberate omission.
+
+## Delivery sequence
+
+1. Close exact written decisions on the supported profile, native ordering, full keyboard disclosure and missing-proof path, durable recovery, and controlled and genuine output checks. Require the accepted enrolled applicant binding for an installed positive. Controlled contract work may advance alongside enrollment once separately assigned.
+2. Implement native disclosure, single-use approval and passive Check with exact source proof. Match transmitted bytes to the keyboard disclosure. Verify held post-claim change versus handoff, same- and cross-ID races, interruption before claim through after output commit, and exact warm and cold readback.
+3. Add the named ordinary entry, safe deterministic fallback, distinct accessible generated review, same-draft omission and the separate exclusive Save. Order final import against changed review and applicant/root/selection, and verify exact cold custody following interrupted Save.
+4. Qualify controlled, installed and actual local-model criteria separately. Keep real model installation and invocation under their staged authority. Bind any future preference admission/withdrawal integration separately.
+
+## Cross-artifact analysis
+
+| Behavior | Specification and contract | Planned check |
+| --- | --- | --- |
+| Missing proof, full keyboard disclosure and native fit | FR-001–FR-004, FR-010 and SC-001. [Disclosure and exact request](contracts/local-letter-preparation.md#disclosure-and-exact-request) | T002–T004. Verify ordinary stable worker eligibility, changed, redialed and expired proofs, disclosure/fallback, exact bounds and effective context in the [walkthrough](quickstart.md). |
+| Single-use confirmation, ordered handoff and original recovery | FR-005–FR-007 and SC-002. [Admission and recovery](contracts/local-letter-preparation.md#admission-and-recovery) | T005–T007 and T010. Pair client sender barriers with separate receiver observations, cross-ID confirmation use, interruption cuts and authoritative scoped Check. Compare positively unused closure with unconfirmed caller loss, both with zero observed receiver bytes. |
+| Complete target-language result and independent quality | FR-004, FR-008, FR-012 and SC-004. [Supported local receiver](contracts/local-letter-preparation.md#supported-local-receiver) | T002, T008 and T010–T011. Compare complete stop-finished 512/513-token and unverified controls, earlier unusable responses and deadlines with the [actual model witness](quickstart.md#actual-local-model-witness). |
+| Same-draft omission, separate Save and exact file custody | FR-008–FR-011 and SC-003. [Generated result and local Save](contracts/local-letter-preparation.md#generated-result-and-local-save) | T008–T010 and T012. Verify both later-review and applicant changes, one accepted exact file, cold recovery and protected inventories. |
+
+## Complexity Tracking
+
+This scope adds one native purpose to the existing application. It needs no new service, provider integration, enrollment path or general-purpose writing editor.
