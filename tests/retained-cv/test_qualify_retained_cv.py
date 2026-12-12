@@ -3952,6 +3952,196 @@ class ReviewChainTests(unittest.TestCase):
             with self.assertRaisesRegex(cv.Hold, "^stopped_score_binding_changed$"):
                 cv.reopen_scored_subject(other, other_report, EXPECTATIONS)
 
+    def prelaunch_reader_score(self, label, effect, *, torn=False):
+        state = self.root / (label + "-sessions")
+        state.mkdir()
+        guard = cv.SessionConversion(state, self.session)
+        job = (SimulatedWindowsJob(prelaunch_refusal="conversion_job_unavailable")
+               if effect == "no-reader" else CallerCloseJob(effect))
+        publish, record = cv.write_journal_leaf, cv.Journal.record
+
+        def refuse(render, path, profile, output, deadline):
+            if profile.parent.parent.name != "flowing-1":
+                return render(path, profile, output, deadline)
+            self.assertTrue(guard.marker.is_file())
+            with patch.object(cv, "Thread", return_value=SimpleNamespace(start=lambda: None)):
+                return job.run_job([self.writer_path], profile.parent, deadline, lambda row: row, is_writer=True)
+
+        def write_leaf(path, data):
+            if torn and path.parent.name == "flowing-1" and path.name == "result.json":
+                raise KeyboardInterrupt
+            return publish(path, data)
+
+        def stop_after_refusal(journal, name, data=None, restricted=None):
+            record(journal, name, data, restricted)
+            if (effect in ("success", "no-reader") and journal.phase == "score" and
+                    name == "attempt-closed" and data["attempt"] == "flowing-1"):
+                raise KeyboardInterrupt
+
+        with (patch.object(type(self), "session_state", state), patch.object(cv, "write_journal_leaf", write_leaf),
+              patch.object(cv.Journal, "record", stop_after_refusal)):
+            score, status, scored = self.synthetic_live_phase(
+                "score", label, self.score_inputs, self.session, render_override=refuse)
+        held = effect in ("before", "refusal")
+        self.assertEqual((status, scored["outcome"], scored["stoppedCase"]["sessionBlocked"]), (2, "incomplete", held))
+        self.assertIs(guard.marker.is_file(), held)
+        self.assertFalse((score / "flowing-1" / "restricted" / "output" / cv.PDF_NAME).exists())
+        if effect != "no-reader":
+            self.assertNotIn("process", job.acquired)
+            self.assertEqual(job.close_calls.count(13), 1)
+            self.assertEqual([result for handle, result in job.raw_returns if handle == 13],
+                             {"success": [1], "refusal": [0], "before": []}[effect])
+        attempt = score / "flowing-1"
+        entries = (scored["stoppedAttemptJournal"] if torn else cv.read_json(attempt / "result.json")["journal"])
+        events = cv.read_numbered_journal(attempt, entries)
+        refusal = cv.single_observation(events, "conversion-not-launched")
+        self.assertIs(refusal["facts"]["processCreationReached"], False)
+        self.assertFalse(cv.event_facts(events, "conversion-observed"))
+        self.assertEqual(cv.event_facts(events, "conversion-session-release-observed"),
+                         [] if held else [{"markerAbsent": True, "interrupted": False}])
+        if effect != "no-reader":
+            self.assertEqual(refusal["restricted"], {"readerRelease": {"handle": 13, "released":
+                             {"success": True, "refusal": False, "before": None}[effect]}})
+        return score, scored, guard.marker
+
+    def assert_prelaunch_reader_subject(self, score, label, *, issue=None):
+        inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
+        root, status, report = self.phase("review", label, inputs)
+        events = cv.check_journal(root, report)
+        self.assertEqual(status, 2)
+        self.assertFalse(report.get("decisions"))
+        for read in (cv.read_scored_subject, cv.reopen_scored_subject):
+            with self.subTest(read=read.__name__):
+                if issue:
+                    with self.assertRaisesRegex(cv.Hold, "^" + issue + "$"):
+                        read(root, report, EXPECTATIONS)
+                    continue
+                source, _, attempts, coverage = read(root, report, EXPECTATIONS)[:4]
+                self.assertEqual((source, coverage), (score, []))
+                self.assertEqual(set(attempts), {"short-1", "flowing-1"})
+                self.assertTrue(cv.artifact_read(source, attempts["short-1"]["pdf"]))
+                previous = attempts["short-1"]["pageArtifacts"][0]
+                self.assertTrue(cv.artifact_read(source, previous["image"]))
+                self.assertTrue(cv.artifact_read(source, previous["text"]))
+                stopped = attempts["flowing-1"]
+                self.assertEqual((stopped["lastCompletedStage"], stopped["stoppedStage"]), ("ready", "conversion"))
+                self.assertFalse(stopped["controlDetected"])
+                self.assertNotIn("pageArtifacts", stopped)
+        self.assertEqual((report["outcome"], report["reason"]),
+                         ("failed", issue) if issue else ("incomplete", "scored_matrix_not_eligible"))
+        self.assertIs(bool(cv.event_facts(events, "review-subject-verified")), issue is None)
+        self.assertEqual(cv.event_facts(events, "review-subject-unverified"),
+                         [{"outcome": "failed", "reason": issue}] if issue else [])
+
+    def alter_prelaunch_reader_subject(self, score, scored, change, *, torn=False):
+        def alter(root, attempt):
+            refusal = "conversion-not-launched"
+            if change == "public-released":
+                self.change_observation(root, attempt, refusal, {"readerCleanup": "released"})
+            elif change == "public-unresolved":
+                self.change_observation(root, attempt, refusal, {"readerCleanup": "unresolved"})
+            elif change in ("missing-raw", "missing-public"):
+                entry = next(entry for entry in attempt["journal"] if entry["path"].endswith(f"-{refusal}.json"))
+                if change == "missing-raw":
+                    del entry["restrictedSha256"]
+                    (root / "restricted" / entry["path"]).unlink()
+                else:
+                    event = cv.read_json(root / entry["path"])
+                    del event["facts"]["readerCleanup"]
+                    (root / entry["path"]).write_bytes(cv.json_bytes(event))
+                    entry.update(cv.artifact(root, root / entry["path"]))
+            elif change == "raw-released":
+                self.change_observation(root, attempt, refusal, {"readerRelease": {"handle": 13, "released": True}},
+                                        restricted=True)
+            elif change == "process-creation":
+                self.change_observation(root, attempt, refusal, {"processCreationReached": True})
+            elif change == "competing-launch":
+                path = root / f"{len(attempt['journal']) + 1:03}-conversion-observed.json"
+                cv.save_json(path, {"event": "conversion-observed", "facts": {"launched": True}})
+                attempt["journal"].append(cv.artifact(root, path))
+            else:
+                attempt["sessionBlocked"] = False
+                if change == "unblocked-with-release":
+                    path = root / f"{len(attempt['journal']) + 1:03}-conversion-session-release-observed.json"
+                    cv.save_json(path, {"event": "conversion-session-release-observed",
+                                        "facts": {"markerAbsent": True, "interrupted": False}})
+                    attempt["journal"].append(cv.artifact(root, path))
+
+        if torn:
+            alter(score / "flowing-1", {"journal": scored["stoppedAttemptJournal"]})
+        else:
+            self.replace_attempt(score, scored, "flowing-1", alter)
+        if change in ("unblocked", "unblocked-with-release"):
+            scored["stoppedCase"]["sessionBlocked"] = False
+            if not torn:
+                index, entry = next((index, entry) for index, entry in enumerate(scored["journal"])
+                                    if entry["path"].endswith("-attempt-closed.json") and
+                                    cv.read_json(score / entry["path"])["facts"]["attempt"] == "flowing-1")
+                path = score / entry["path"]
+                event = cv.read_json(path)
+                event["facts"]["sessionBlocked"] = False
+                path.write_bytes(cv.json_bytes(event))
+                scored["journal"][index] = cv.artifact(score, path)
+        terminal = score / scored["journal"][-1]["path"]
+        event = cv.read_json(terminal)
+        event["facts"] = {"result": cv.score_close_facts(scored), "historySha256": cv.key(scored["journal"][:-1]),
+                          "resultSha256": cv.key({field: value for field, value in scored.items() if field != "journal"})}
+        terminal.write_bytes(cv.json_bytes(event))
+        scored["journal"][-1] = cv.artifact(score, terminal)
+        (score / "result.json").write_bytes(cv.json_bytes(scored))
+
+    def check_prelaunch_reader_changes(self, label, effect, changes, *, torn=False):
+        score, scored, marker = self.prelaunch_reader_score(label, effect, torn=torn)
+        held = marker.is_file()
+        physical = cv.snapshot(marker, 1024).facts if held else None
+        self.assert_prelaunch_reader_subject(score, label + "-matched")
+        for change, issue in changes:
+            with self.subTest(change=change), self.editable_evidence_at_recorded_path(score, label + "-" + change):
+                altered = cv.read_json(score / "result.json")
+                self.alter_prelaunch_reader_subject(score, altered, change, torn=torn)
+                self.assert_prelaunch_reader_subject(score, label + "-" + change, issue=issue)
+        self.assertEqual(cv.read_json(score / "result.json"), scored)
+        self.assertIs(marker.is_file(), held)
+        if held:
+            self.assertEqual(cv.snapshot(marker, 1024).facts, physical)
+
+    def test_stopped_intake_and_reopen_require_proven_caller_reader_release(self):
+        self.check_prelaunch_reader_changes("reader-unknown", "before", [
+            ("public-released", "conversion_reader_release_unproved"),
+            ("missing-raw", "conversion_reader_release_unproved"),
+            ("missing-public", "conversion_reader_release_unproved"),
+            ("raw-released", "conversion_reader_release_unproved"),
+            ("process-creation", "conversion_no_launch_unproved"),
+            ("competing-launch", "conversion_no_launch_unproved"),
+        ])
+
+    def test_refused_caller_reader_close_keeps_completed_receipt_held(self):
+        self.check_prelaunch_reader_changes("reader-refused", "refusal", [
+            ("public-released", "conversion_reader_release_unproved"),
+            ("unblocked", "conversion_session_release_unproved"),
+            ("unblocked-with-release", "conversion_session_release_unproved"),
+        ])
+
+    def test_unknown_caller_reader_close_keeps_completed_receipt_held(self):
+        self.check_prelaunch_reader_changes("reader-held", "before", [
+            ("unblocked", "conversion_session_release_unproved"),
+            ("unblocked-with-release", "conversion_session_release_unproved"),
+        ])
+
+    def test_unknown_caller_reader_close_keeps_torn_journal_held(self):
+        self.check_prelaunch_reader_changes("reader-torn", "before", [
+            ("public-released", "conversion_reader_release_unproved"),
+            ("unblocked-with-release", "conversion_session_release_unproved"),
+        ], torn=True)
+
+    def test_matched_caller_release_and_refusal_without_duplicate_reopen(self):
+        self.check_prelaunch_reader_changes("reader-released", "success", [
+            ("public-unresolved", "conversion_reader_release_unproved"),
+            ("missing-raw", "conversion_reader_release_unproved"),
+        ])
+        self.check_prelaunch_reader_changes("reader-released-torn", "success", [], torn=True)
+        self.check_prelaunch_reader_changes("reader-not-acquired", "no-reader", [])
+
     def test_coherently_delayed_timeout_witness_is_refused_at_review_intake_and_reopen(self):
         def delay_timeout(root, attempt):
             events = cv.check_journal(root, attempt)

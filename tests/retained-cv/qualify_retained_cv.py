@@ -3904,18 +3904,21 @@ def stopped_attempt_from_journal(root, label, entries):
     child_root = root / label
     require(entries and all(JOURNAL_LEAF.fullmatch(entry["path"]) for entry in entries),
             "stopped_attempt_journal_unproved", "failed")
-    public = [strict_json(artifact_read(child_root, entry)) for entry in entries]
-    link = single_observation(public, "opened")["facts"]
+    events = read_numbered_journal(child_root, entries)
+    link = single_observation(events, "opened")["facts"]
     control = next(control for attempt_label, _, control in SCORED_CASES if attempt_label == label)
-    stages = completed_events(public)
-    visited = [event["facts"]["stage"] for event in public if event["event"] in ("began", "completed")]
-    failure = event_facts(public, "attempt-failed")
-    source_failure = [row for row in event_facts(public, "source-recheck-failed") if row["outcome"] == "failed"]
-    parse_failure = event_facts(public, "pdf-parse-failed")
+    stages = completed_events(events)
+    visited = [event["facts"]["stage"] for event in events if event["event"] in ("began", "completed")]
+    failure = event_facts(events, "attempt-failed")
+    source_failure = [row for row in event_facts(events, "source-recheck-failed") if row["outcome"] == "failed"]
+    parse_failure = event_facts(events, "pdf-parse-failed")
     conversion_failures = [{"reason": row["failureDisposition"]} for row in
-                           event_facts(public, "conversion-observed") if row.get("failureDisposition")]
+                           event_facts(events, "conversion-observed") if row.get("failureDisposition")]
     failures = failure or source_failure or parse_failure or conversion_failures
-    release = event_facts(public, "conversion-session-release-observed")
+    blocked = prelaunch_session_blocked(events)
+    if blocked is None:
+        release = event_facts(events, "conversion-session-release-observed")
+        blocked = not release[-1]["markerAbsent"] if release else "conversion" in visited
     result = {"attempt": link, "expectedControl": control, "journal": entries,
               "outcome": "failed" if failures else "incomplete",
               "reason": failures[-1]["reason"] if failures else "attempt_receipt_unpublished",
@@ -3923,16 +3926,16 @@ def stopped_attempt_from_journal(root, label, entries):
               "lastCompletedStage": stages[-1] if stages else None, "completed": stages,
               "unobserved": [stage for stage in STAGES if stage not in stages],
               "inspection": "withheld", "controlDetected": False,
-              "operatorStopped": bool(event_facts(public, "operator-stop-observed")),
-              "sessionBlocked": not release[-1]["markerAbsent"] if release else "conversion" in visited}
+              "operatorStopped": bool(event_facts(events, "operator-stop-observed")),
+              "sessionBlocked": blocked}
     if "decoded" in stages:
-        decoded = single_observation(public, "completed", "decoded")["facts"]["observation"]
+        decoded = single_observation(events, "completed", "decoded")["facts"]["observation"]
         result.update(pdf=decoded["pdf"], pageArtifacts=decoded["pages"])
     if "page_checks" in stages:
-        result["evaluation"] = single_observation(public, "completed", "page_checks")["facts"]["observation"]
+        result["evaluation"] = single_observation(events, "completed", "page_checks")["facts"]["observation"]
     if "fonts" in stages:
-        result["configuration"] = single_observation(public, "completed", "fonts")["facts"]["observation"]["configuration"]
-    if any(run["role"] is None for row in event_facts(public, "font-runs-measured") for run in row["runs"]):
+        result["configuration"] = single_observation(events, "completed", "fonts")["facts"]["observation"]["configuration"]
+    if any(run["role"] is None for row in event_facts(events, "font-runs-measured") for run in row["runs"]):
         result["fontSubstitutionObserved"] = True
     return result
 
@@ -4377,6 +4380,50 @@ def verify_session_release(events, conversion, rechecked, *, blocked=False, inte
     return release
 
 
+def prelaunch_session_blocked(events):
+    refusals = [event for event in events if event["event"] == "conversion-not-launched"]
+    if not refusals:
+        return None
+    no_launch = "conversion_no_launch_unproved"
+    require(len(refusals) == 1 and not event_facts(events, "conversion-observed") and
+            "conversion" not in completed_events(events), no_launch, "failed")
+    refusal = refusals[0]
+    public = refusal["facts"]
+    began = single_observation(events, "began", "conversion")
+    require(public.get("processCreationReached") is False and isinstance(public.get("reason"), str) and
+            public["reason"] and events.index(began) < events.index(refusal), no_launch, "failed")
+
+    unresolved = False
+    if "readerCleanup" in public or "restricted" in refusal:
+        raw = refusal.get("restricted")
+        reader = raw.get("readerRelease") if isinstance(raw, dict) else None
+        reason = "conversion_reader_release_unproved"
+        require(isinstance(reader, dict) and reader.keys() == {"handle", "released"} and
+                type(reader["handle"]) is int and reader["handle"] > 0 and
+                (reader["released"] is None or type(reader["released"]) is bool), reason, "failed")
+        unresolved = reader["released"] is not True
+        require(public.get("readerCleanup") == ("unresolved" if unresolved else "released"), reason, "failed")
+
+    releases = [event for event in events if event["event"] == "conversion-session-release-observed"]
+    failures = [event for event in events if event["event"] == "conversion-session-release-failed"]
+    reason = "conversion_session_release_unproved"
+    if not releases:
+        require(not failures, reason, "failed")
+        return True
+    require(not unresolved and len(releases) == 1, reason, "failed")
+    release = releases[0]
+    facts = release["facts"]
+    require(facts.keys() == {"markerAbsent", "interrupted"} and all(type(value) is bool for value in facts.values()) and
+            events.index(refusal) < events.index(release) and
+            all(events.index(release) < index for index, event in enumerate(events)
+                if event["event"] in ("source-reopened-after", "source-rechecked")), reason, "failed")
+    blocked = not facts["markerAbsent"]
+    if failures:
+        require(blocked and len(failures) == 1 and failures[0]["facts"] == {"reason": "session_marker_removal_failed"} and
+                events.index(release) < events.index(failures[0]), reason, "failed")
+    return blocked
+
+
 def verify_process_invocation(actual, arguments, cwd, role):
     expected = windows_invocation(arguments, cwd)
     require(isinstance(actual, dict) and all(isinstance(actual.get(field), str) and actual[field]
@@ -4709,6 +4756,9 @@ def verified_score_matrix(root, scored, events, refs, expectations, session):
         require(bool(event_facts(attempt_events, "operator-stop-observed")) == result.get("operatorStopped", False) and
                 (not event_facts(attempt_events, "conversion-session-release-failed") or result.get("sessionBlocked")),
                 "stopped_score_binding_changed", "failed")
+        if closing is None and event_facts(attempt_events, "conversion-not-launched"):
+            require((scored["stoppedCase"] or {}).get("sessionBlocked") is result["sessionBlocked"],
+                    "conversion_session_release_unproved", "failed")
         eligible = case_ready(result, control, expected)
         if eligible:
             verify_ready_scored_attempt(root, result, attempt_events, ref, expected, clean,
@@ -4786,6 +4836,10 @@ def verify_stopped_attempt_evidence(root, result, events, ref, expected, preflig
     elif event_facts(events, "requested-and-opened"):
         opened = replacement if control == "wrong-version" else ref["specimen"]
         verify_initial_source(attempt_root, events, ref["specimen"], opened, stopped=True, source_failed=source_failed)
+
+    blocked = prelaunch_session_blocked(events)
+    if blocked is not None:
+        require(result.get("sessionBlocked") is blocked, "conversion_session_release_unproved", "failed")
 
     observed = None
     if event_facts(events, "conversion-observed"):
