@@ -93,8 +93,9 @@ class Hold(Exception):
 class NoConversionLaunch(Hold):
     """The launcher refused before reaching process creation."""
 
-    def __init__(self, reason, *, reader_release=None):
+    def __init__(self, reason, *, reader_not_acquired=False, reader_release=None):
         super().__init__(reason)
+        self.reader_not_acquired = reader_not_acquired
         self.reader_release = reader_release
 
 
@@ -1536,7 +1537,10 @@ class JobAccountingReader:
         self.ownership_lock = threading.Lock()
         self.worker_owns_handle = False
         self.wakeup_sent = False
+        self.not_acquired = True
         self.caller_release = None
+        self.worker_release = None
+        self.worker_close_finished = Event()
 
     def start(self):
         windows = self.windows
@@ -1558,12 +1562,22 @@ class JobAccountingReader:
                     except (Hold, OSError) as error:
                         reply.put(error)
             finally:
-                windows.close(self.handle.value)
+                self.worker_release = {"handle": self.handle.value, "released": None}
+                try:
+                    self.worker_release["released"] = bool(windows.close(self.handle.value))
+                except (Hold, OSError, KeyboardInterrupt):
+                    pass
+                finally:
+                    self.worker_close_finished.set()
 
         try:
-            windows.call("DuplicateHandle", W.BOOL, W.HANDLE, W.HANDLE, W.HANDLE, C.POINTER(W.HANDLE),
-                         W.DWORD, W.BOOL, W.DWORD)(
-                current, self.job, current, C.byref(self.handle), 0, False, 2) or win_error()
+            duplicate = windows.call("DuplicateHandle", W.BOOL, W.HANDLE, W.HANDLE, W.HANDLE,
+                                     C.POINTER(W.HANDLE), W.DWORD, W.BOOL, W.DWORD)
+            self.not_acquired = False
+            duplicated = duplicate(current, self.job, current, C.byref(self.handle), 0, False, 2)
+            if not duplicated and not self.handle.value:
+                self.not_acquired = True
+            (duplicated and self.handle.value) or win_error()
             try:
                 Thread(target=observe, daemon=True).start()
             except (RuntimeError, OSError):
@@ -1599,6 +1613,19 @@ class JobAccountingReader:
                 self.caller_release["released"] = bool(self.windows.close(self.handle.value))
                 if self.caller_release["released"]:
                     self.handle.value = None
+
+    def release_evidence(self, *, prelaunch=False):
+        if self.worker_owns_handle:
+            if not prelaunch:
+                return None
+            # No query starts before launch. Give the worker a bounded chance to acknowledge its close.
+            if self.worker_close_finished.wait(JOB_POLL_MS / 1000):
+                return self.worker_release
+        elif self.caller_release is not None:
+            return self.caller_release
+        if self.handle.value:
+            return {"handle": self.handle.value, "released": None}
+        return None
 
 
 class SessionConversion:
@@ -1864,7 +1891,7 @@ class Windows:
         except (Hold, OSError, KeyboardInterrupt) as error:
             reason = error.reason if isinstance(error, Hold) else (
                 "conversion_interrupted" if isinstance(error, KeyboardInterrupt) else "conversion_job_unavailable")
-            raise NoConversionLaunch(reason) from None
+            raise NoConversionLaunch(reason, reader_not_acquired=True) from None
         port = None
         info = ProcessInfo()
         handles, rows = {}, {}
@@ -2116,14 +2143,19 @@ class Windows:
                 except (Hold, OSError, KeyboardInterrupt) as error:
                     interrupted |= isinstance(error, KeyboardInterrupt)
                     issue = issue or Hold("conversion_interrupted" if interrupted else "conversion_cleanup_unconfirmed")
-        reader_release = None
-        if accounting_reader is not None and not accounting_reader.worker_owns_handle:
-            reader_release = accounting_reader.caller_release
-            if reader_release is None and accounting_reader.handle.value:
-                reader_release = {"handle": accounting_reader.handle.value, "released": None}
         if not creation_attempted and issue:
+            reader_release = None
+            if accounting_reader is not None:
+                try:
+                    reader_release = accounting_reader.release_evidence(prelaunch=True)
+                except KeyboardInterrupt:
+                    interrupted = True
+                    if accounting_reader.handle.value:
+                        reader_release = {"handle": accounting_reader.handle.value, "released": None}
+            reader_not_acquired = accounting_reader is None or accounting_reader.not_acquired
             raise NoConversionLaunch("conversion_interrupted" if interrupted else issue.reason,
-                                     reader_release=reader_release)
+                                     reader_not_acquired=reader_not_acquired, reader_release=reader_release)
+        reader_release = accounting_reader.release_evidence() if accounting_reader is not None else None
         if not issue and creation_attempted and (
                 watchdog_error.is_set() or (zero_active_order is None and not final_proof)):
             issue = Hold("conversion_cutoff_unobserved")
@@ -2842,13 +2874,19 @@ def convert_staged(journal, case, source, source_path, binding, launch, stale, d
             evidence = {"reason": refusal.reason, "processCreationReached": False}
             reader_release = refusal.reader_release
             restricted = None
+            reader_clear = False
             if reader_release is not None:
-                evidence["readerCleanup"] = "released" if reader_release["released"] is True else "unresolved"
+                reader_clear = reader_release["released"] is True
+                evidence["readerCleanup"] = "released" if reader_clear else "unresolved"
                 restricted = {"readerRelease": reader_release}
+            elif refusal.reader_not_acquired:
+                reader_clear = True
+                evidence["readerCleanup"] = "not-acquired"
+                restricted = {"readerAcquisition": "not-acquired"}
             journal.record("conversion-not-launched", evidence, restricted)
             if refusal.reason == "conversion_interrupted":
                 record_interruption(journal)
-            if evidence.get("readerCleanup") == "unresolved":
+            if not reader_clear:
                 raise
             if session is None:
                 journal.session_blocked = False
@@ -3900,7 +3938,7 @@ def stopped_child_receipt(root, events, withheld):
     return None, None
 
 
-def stopped_attempt_from_journal(root, label, entries):
+def stopped_attempt_from_journal(root, label, entries, *, reporting=False):
     child_root = root / label
     require(entries and all(JOURNAL_LEAF.fullmatch(entry["path"]) for entry in entries),
             "stopped_attempt_journal_unproved", "failed")
@@ -3915,7 +3953,13 @@ def stopped_attempt_from_journal(root, label, entries):
     conversion_failures = [{"reason": row["failureDisposition"]} for row in
                            event_facts(events, "conversion-observed") if row.get("failureDisposition")]
     failures = failure or source_failure or parse_failure or conversion_failures
-    blocked = prelaunch_session_blocked(events)
+    try:
+        blocked = prelaunch_session_blocked(events)
+    except Hold as issue:
+        if not reporting or issue.reason != "conversion_reader_release_unproved":
+            raise
+        # Retain the torn evidence even when its release observation cannot be verified.
+        blocked = True
     if blocked is None:
         release = event_facts(events, "conversion-session-release-observed")
         blocked = not release[-1]["markerAbsent"] if release else "conversion" in visited
@@ -3963,7 +4007,7 @@ def score_progress(root, events, font_configuration, stage):
                     if restricted.exists():
                         entry["restrictedSha256"] = artifact(child, restricted)["sha256"]
                     pending_journal.append(entry)
-                pending = stopped_attempt_from_journal(root, label, pending_journal)
+                pending = stopped_attempt_from_journal(root, label, pending_journal, reporting=True)
     summary = stopped_score_summary(results, repeats, font_configuration, withheld, pending)
     summary.update(attempts=entries, repeats=repeat_entries, withheldAttempts=withheld,
                    stoppedCase=stopped_score_case(events, withheld, stage, pending))
@@ -4393,16 +4437,21 @@ def prelaunch_session_blocked(events):
     require(public.get("processCreationReached") is False and isinstance(public.get("reason"), str) and
             public["reason"] and events.index(began) < events.index(refusal), no_launch, "failed")
 
-    unresolved = False
-    if "readerCleanup" in public or "restricted" in refusal:
-        raw = refusal.get("restricted")
+    reader_clear = False
+    raw = refusal.get("restricted")
+    reader_reason = "conversion_reader_release_unproved"
+    if public.get("readerCleanup") == "not-acquired":
+        require(raw == {"readerAcquisition": "not-acquired"}, reader_reason, "failed")
+        reader_clear = True
+    elif "readerCleanup" in public or "restricted" in refusal:
         reader = raw.get("readerRelease") if isinstance(raw, dict) else None
-        reason = "conversion_reader_release_unproved"
-        require(isinstance(reader, dict) and reader.keys() == {"handle", "released"} and
+        require(isinstance(reader, dict) and raw.keys() == {"readerRelease"} and
+                reader.keys() == {"handle", "released"} and
                 type(reader["handle"]) is int and reader["handle"] > 0 and
-                (reader["released"] is None or type(reader["released"]) is bool), reason, "failed")
-        unresolved = reader["released"] is not True
-        require(public.get("readerCleanup") == ("unresolved" if unresolved else "released"), reason, "failed")
+                (reader["released"] is None or type(reader["released"]) is bool), reader_reason, "failed")
+        reader_clear = reader["released"] is True
+        require(public.get("readerCleanup") == ("released" if reader_clear else "unresolved"),
+                reader_reason, "failed")
 
     releases = [event for event in events if event["event"] == "conversion-session-release-observed"]
     failures = [event for event in events if event["event"] == "conversion-session-release-failed"]
@@ -4410,7 +4459,8 @@ def prelaunch_session_blocked(events):
     if not releases:
         require(not failures, reason, "failed")
         return True
-    require(not unresolved and len(releases) == 1, reason, "failed")
+    require("readerCleanup" in public, reader_reason, "failed")
+    require(reader_clear and len(releases) == 1, reason, "failed")
     release = releases[0]
     facts = release["facts"]
     require(facts.keys() == {"markerAbsent", "interrupted"} and all(type(value) is bool for value in facts.values()) and

@@ -691,25 +691,42 @@ class ConversionBoundaryTests(unittest.TestCase):
                 with self.assertRaisesRegex(cv.NoConversionLaunch, f"^{reason}$"):
                     self.stage(None, launch, session=session)
                 self.assertNotIn("CreateProcessW", job.log)
-                self.assertEqual(cv.event_facts(self.journal.observations, "conversion-not-launched"),
-                                 [{"reason": reason, "processCreationReached": False}])
+                refusal = cv.single_observation(cv.check_journal(
+                    self.journal.root, self.journal.finish("incomplete", reason)),
+                    "conversion-not-launched", restricted=True)
+                acquired = reason == "conversion_job_launch_attributes_unavailable"
+                self.assertEqual(refusal["facts"], {"reason": reason, "processCreationReached": False,
+                                                   "readerCleanup": "released" if acquired else "not-acquired"})
+                self.assertEqual(refusal["restricted"], {"readerRelease": {"handle": 13, "released": True}}
+                                 if acquired else {"readerAcquisition": "not-acquired"})
                 self.assertFalse(self.journal.session_blocked)
                 session.require_released()
 
     def test_accounting_start_boundaries_journal_no_launch_and_release_the_session(self):
         reader_type = cv.JobAccountingReader
         start = reader_type.start
-        for boundary in ("before-acquisition", "constructor-return", "worker-handoff"):
+        for boundary in ("before-acquisition", "constructor-return", "duplicate-call-interrupted",
+                         "worker-handoff", "worker-close-unobserved"):
             with self.subTest(boundary=boundary):
                 job = SimulatedWindowsJob()
-                session = cv.SessionConversion(self.root, {"syntheticLogon": 1})
+                session = cv.SessionConversion(self.root, {"syntheticLogon": boundary})
                 self.journal = cv.Journal(self.root / boundary, {})
                 worker_ready = threading.Event()
+                allow_worker_close = threading.Event()
                 requests = cv.SimpleQueue()
                 workers = []
+                handed_off = boundary.startswith("worker-")
+                duplicate_interrupted = boundary == "duplicate-call-interrupted"
+                held = duplicate_interrupted or boundary == "worker-close-unobserved"
+                if duplicate_interrupted:
+                    call = job.call
+                    job.call = lambda name, *args: (Mock(side_effect=KeyboardInterrupt) if name == "DuplicateHandle"
+                                                    else call(name, *args))
 
                 def get():
                     worker_ready.set()
+                    if held and not allow_worker_close.wait(2):
+                        raise RuntimeError("synthetic reader was never unblocked")
                     return requests.get()
 
                 def thread(**kwargs):
@@ -740,28 +757,40 @@ class ConversionBoundaryTests(unittest.TestCase):
                           patch.object(cv, "Thread", thread),
                           self.assertRaisesRegex(cv.NoConversionLaunch, "^conversion_interrupted$")):
                         self.stage(None, launch, session=session)
-                    for worker in workers:
-                        worker.join(.5)
-                        self.assertFalse(worker.is_alive())
+                    self.assertIs(session.marker.is_file(), held)
                 finally:
+                    allow_worker_close.set()
                     requests.put(None)
                     for worker in workers:
                         worker.join(1)
-                self.assertEqual(len(workers), int(boundary == "worker-handoff"))
+                        self.assertFalse(worker.is_alive())
+                self.assertEqual(len(workers), int(handed_off))
                 for handle in (11, 12, 13):
                     self.assertEqual(job.log.count(("close", handle)),
-                                     int(handle != 13 or boundary == "worker-handoff"))
+                                     int(handle != 13 or handed_off))
                 for operation in ("CreateProcessW", "TerminateJobObject", "WaitForSingleObject"):
                     self.assertNotIn(operation, job.log)
                 result = self.journal.finish("incomplete", "conversion_interrupted", inspection="withheld",
                                              sessionBlocked=self.journal.session_blocked)
                 events = cv.check_journal(self.journal.root, result)
-                self.assertEqual(cv.event_facts(events, "conversion-not-launched"),
-                                 [{"reason": "conversion_interrupted", "processCreationReached": False}])
+                refusal = cv.single_observation(events, "conversion-not-launched")
+                public = {"reason": "conversion_interrupted", "processCreationReached": False}
+                if duplicate_interrupted:
+                    self.assertNotIn("restricted", refusal)
+                elif handed_off:
+                    public["readerCleanup"] = "unresolved" if held else "released"
+                    self.assertEqual(refusal["restricted"], {"readerRelease": {"handle": 13,
+                                                                              "released": None if held else True}})
+                else:
+                    public["readerCleanup"] = "not-acquired"
+                    self.assertEqual(refusal["restricted"], {"readerAcquisition": "not-acquired"})
+                self.assertEqual(refusal["facts"], public)
                 self.assertFalse(cv.event_facts(events, "conversion-observed"))
                 self.assertTrue(cv.event_facts(events, "operator-stop-observed"))
-                self.assertEqual((result["lastCompletedStage"], result["sessionBlocked"]), ("ready", False))
-                session.require_released()
+                self.assertEqual((result["lastCompletedStage"], result["sessionBlocked"]), ("ready", held))
+                self.assertEqual(cv.event_facts(events, "conversion-session-release-observed"),
+                                 [] if held else [{"markerAbsent": True, "interrupted": False}])
+                self.assertIs(session.marker.is_file(), held)
 
     def test_watchdog_start_refusal_journals_only_observed_exit_and_cleanup(self):
         for scope, confirmed, accepted, exit_code in (("confirmed", True, True, 124),
@@ -2709,7 +2738,7 @@ class ReviewChainTests(unittest.TestCase):
 
                     def interrupt(render, path, profile, output, deadline):
                         if disposition == "no-launch":
-                            raise cv.NoConversionLaunch("conversion_interrupted")
+                            raise cv.NoConversionLaunch("conversion_interrupted", reader_not_acquired=True)
                         observed = render(path, profile, output, deadline)
                         if removal_fails:
                             (profile.parent / "before" / cv.FILENAME).write_bytes(b"synthetic source integrity failure")
@@ -2733,7 +2762,8 @@ class ReviewChainTests(unittest.TestCase):
                                      [{"reason": "session_marker_removal_failed"}] if removal_fails else [])
                     if disposition == "no-launch":
                         self.assertEqual(cv.event_facts(events, "conversion-not-launched"),
-                                         [{"reason": "conversion_interrupted", "processCreationReached": False}])
+                                         [{"reason": "conversion_interrupted", "processCreationReached": False,
+                                           "readerCleanup": "not-acquired"}])
                     else:
                         (observed,) = cv.event_facts(events, "conversion-observed")
                         self.assertEqual((observed["cleanup"], observed["exit"], observed["treeExitCodes"]), (True, 0, [0]))
@@ -3755,7 +3785,7 @@ class ReviewChainTests(unittest.TestCase):
 
                     def launch(render, *args):
                         if disposition == "no-launch":
-                            raise cv.NoConversionLaunch("synthetic_launch_refusal")
+                            raise cv.NoConversionLaunch("synthetic_launch_refusal", reader_not_acquired=True)
                         return render(*args)
 
                     with patch.object(Path, "unlink", interrupt_unlink):
@@ -3768,7 +3798,8 @@ class ReviewChainTests(unittest.TestCase):
                     known = cv.event_facts(events, event)
                     self.assertEqual(len(known), 1, f"unlink interruption lost the proved {disposition}")
                     if disposition == "no-launch":
-                        self.assertEqual(known[0], {"reason": "synthetic_launch_refusal", "processCreationReached": False})
+                        self.assertEqual(known[0], {"reason": "synthetic_launch_refusal", "processCreationReached": False,
+                                                    "readerCleanup": "not-acquired"})
                     else:
                         self.assertEqual((known[0]["exit"], known[0]["cleanup"]), (0, True))
                     release = cv.single_observation(events, "conversion-session-release-observed")
@@ -3952,13 +3983,18 @@ class ReviewChainTests(unittest.TestCase):
             with self.assertRaisesRegex(cv.Hold, "^stopped_score_binding_changed$"):
                 cv.reopen_scored_subject(other, other_report, EXPECTATIONS)
 
-    def prelaunch_reader_score(self, label, effect, *, torn=False):
+    def prelaunch_reader_score(self, label, effect, *, torn=False, omit_reader_observation=False,
+                               false_marker_absence=False):
         state = self.root / (label + "-sessions")
         state.mkdir()
         guard = cv.SessionConversion(state, self.session)
+        no_reader = effect in ("no-reader", "interrupted-before-acquisition")
         job = (SimulatedWindowsJob(prelaunch_refusal="conversion_job_unavailable")
-               if effect == "no-reader" else CallerCloseJob(effect))
+               if no_reader else CallerCloseJob(effect))
+        if effect == "interrupted-before-acquisition":
+            job.no_existing_writer = Mock(side_effect=KeyboardInterrupt)
         publish, record = cv.write_journal_leaf, cv.Journal.record
+        withheld_reader = effect in ("before", "refusal")
 
         def refuse(render, path, profile, output, deadline):
             if profile.parent.parent.name != "flowing-1":
@@ -3973,6 +4009,18 @@ class ReviewChainTests(unittest.TestCase):
             return publish(path, data)
 
         def stop_after_refusal(journal, name, data=None, restricted=None):
+            if omit_reader_observation and journal.root.name == "flowing-1" and name == "conversion-not-launched":
+                self.assertEqual(data["readerCleanup"], "unresolved" if withheld_reader else "released")
+                self.assertEqual(restricted, {"readerRelease": {"handle": 13,
+                                                                "released": None if withheld_reader else True}})
+                data = {field: value for field, value in data.items() if field != "readerCleanup"}
+                record(journal, name, data)
+                if false_marker_absence:
+                    self.assertTrue(guard.marker.is_file())
+                    record(journal, "conversion-session-release-observed",
+                           {"markerAbsent": True, "interrupted": False})
+                    journal.session_blocked = False
+                return
             record(journal, name, data, restricted)
             if (effect in ("success", "no-reader") and journal.phase == "score" and
                     name == "attempt-closed" and data["attempt"] == "flowing-1"):
@@ -3982,11 +4030,15 @@ class ReviewChainTests(unittest.TestCase):
               patch.object(cv.Journal, "record", stop_after_refusal)):
             score, status, scored = self.synthetic_live_phase(
                 "score", label, self.score_inputs, self.session, render_override=refuse)
-        held = effect in ("before", "refusal")
-        self.assertEqual((status, scored["outcome"], scored["stoppedCase"]["sessionBlocked"]), (2, "incomplete", held))
-        self.assertIs(guard.marker.is_file(), held)
+        self.assertEqual((status, scored["outcome"]), (2, "incomplete"))
+        if not omit_reader_observation:
+            self.assertIs(scored["stoppedCase"]["sessionBlocked"], withheld_reader)
+        self.assertIs(guard.marker.is_file(), withheld_reader)
         self.assertFalse((score / "flowing-1" / "restricted" / "output" / cv.PDF_NAME).exists())
-        if effect != "no-reader":
+        self.assertNotIn("CreateProcessW", job.log)
+        if no_reader:
+            self.assertNotIn("DuplicateHandle", job.log)
+        else:
             self.assertNotIn("process", job.acquired)
             self.assertEqual(job.close_calls.count(13), 1)
             self.assertEqual([result for handle, result in job.raw_returns if handle == 13],
@@ -3997,12 +4049,55 @@ class ReviewChainTests(unittest.TestCase):
         refusal = cv.single_observation(events, "conversion-not-launched")
         self.assertIs(refusal["facts"]["processCreationReached"], False)
         self.assertFalse(cv.event_facts(events, "conversion-observed"))
+        self.assertNotIn("decoded", cv.completed_events(events))
         self.assertEqual(cv.event_facts(events, "conversion-session-release-observed"),
-                         [] if held else [{"markerAbsent": True, "interrupted": False}])
-        if effect != "no-reader":
+                         [] if withheld_reader and not false_marker_absence else
+                         [{"markerAbsent": True, "interrupted": False}])
+        if omit_reader_observation:
+            self.assertNotIn("readerCleanup", refusal["facts"])
+            self.assertNotIn("restricted", refusal)
+        elif no_reader:
+            self.assertEqual(refusal["facts"]["readerCleanup"], "not-acquired")
+            self.assertEqual(refusal["restricted"], {"readerAcquisition": "not-acquired"})
+            reason = ("conversion_interrupted" if effect == "interrupted-before-acquisition"
+                      else "conversion_job_unavailable")
+            self.assertEqual(refusal["facts"]["reason"], reason)
+        else:
             self.assertEqual(refusal["restricted"], {"readerRelease": {"handle": 13, "released":
                              {"success": True, "refusal": False, "before": None}[effect]}})
         return score, scored, guard.marker
+
+    def assert_omitted_reader_observation_withholds_verification(self, label, *, torn=False, false_marker_absence=False):
+        effect = "before" if false_marker_absence else "success"
+        score, scored, marker = self.prelaunch_reader_score(label, effect, torn=torn, omit_reader_observation=True,
+                                                            false_marker_absence=false_marker_absence)
+        marker_before = cv.snapshot(marker, 1024).facts if false_marker_absence else None
+        prior, _ = cv.read_attempt(score, scored["attempts"]["short-1"])
+        page = prior["pageArtifacts"][0]
+        retained = [prior["pdf"], page["image"], page["text"]]
+        contents = [cv.artifact_read(score, entry) for entry in retained]
+        self.assertTrue(all(contents))
+        self.assertIs("flowing-1" in scored["withheldAttempts"], torn)
+        self.assertEqual((scored["stoppedCase"]["attempt"], scored["stoppedCase"]["stage"]),
+                         ("flowing-1", "conversion"))
+        self.assert_prelaunch_reader_subject(score, label + "-review", issue="conversion_reader_release_unproved")
+        self.assertIs(marker.exists(), false_marker_absence)
+        if marker_before is not None:
+            self.assertEqual(cv.snapshot(marker, 1024).facts, marker_before)
+        self.assertEqual(cv.read_json(score / "result.json"), scored)
+        self.assertEqual([cv.artifact_read(score, entry) for entry in retained], contents)
+
+    def test_completed_receipt_withholds_release_when_both_reader_observations_are_omitted(self):
+        self.assert_omitted_reader_observation_withholds_verification("completed-reader-observation-omitted")
+
+    def test_torn_readback_withholds_release_when_both_reader_observations_are_omitted(self):
+        self.assert_omitted_reader_observation_withholds_verification("torn-reader-observation-omitted", torn=True)
+
+    def test_held_reader_refuses_uncorroborated_marker_absence(self):
+        for torn in (False, True):
+            with self.subTest(torn=torn):
+                self.assert_omitted_reader_observation_withholds_verification(
+                    f"held-reader-observation-omitted-{torn}", torn=torn, false_marker_absence=True)
 
     def assert_prelaunch_reader_subject(self, score, label, *, issue=None):
         inputs = {"scoredRun": str(score), "scoredRunSha256": self.digest(score)}
@@ -4141,6 +4236,10 @@ class ReviewChainTests(unittest.TestCase):
         ])
         self.check_prelaunch_reader_changes("reader-released-torn", "success", [], torn=True)
         self.check_prelaunch_reader_changes("reader-not-acquired", "no-reader", [])
+        self.check_prelaunch_reader_changes("reader-not-acquired-torn", "no-reader", [], torn=True)
+        self.check_prelaunch_reader_changes("interrupted-before-reader", "interrupted-before-acquisition", [])
+        self.check_prelaunch_reader_changes("interrupted-before-reader-torn", "interrupted-before-acquisition", [],
+                                            torn=True)
 
     def test_coherently_delayed_timeout_witness_is_refused_at_review_intake_and_reopen(self):
         def delay_timeout(root, attempt):
