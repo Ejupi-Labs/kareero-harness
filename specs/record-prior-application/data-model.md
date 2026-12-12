@@ -1,0 +1,51 @@
+# Data model — Prior application history
+
+These are logical product records. Physical names and storage layout are chosen after review of the native configuration and recovery requirements.
+
+## Owned posting
+
+| Field | Constraints and ownership |
+| --- | --- |
+| `OwnedPosting.ownerScope` | Required native stable applicant, attributable physical profile namespace and stable authorized goal. Equal public postings in two legitimate workspaces have distinct local owners. The live authorization and held physical objects are re-proved for each admission and release. A renderer label, goal ID or guessed path alone supplies no owner. |
+| `OwnedPosting.officialIdentity` | Required issuing authority, native employer/tenant account and posting ID. Resolve through the verified saved source. Title, employer text and URL are display evidence rather than equality keys. |
+| `OwnedPosting.occurrence` | Required native saved occurrence/version bound to the exact goal and official posting. Capture the selected original occurrence and rejoin its current typed selection at admission. Changed current actionability does not erase the historical original. |
+| `OwnedPosting.publicReference` | Goal name, original title, employer and distinguishable public posting reference or original public source where supported. Retain the native original attribution. A later same-title posting cannot provide another observation's source or receipt. |
+
+## Applicant report
+
+| Field | Constraints and ownership |
+| --- | --- |
+| `ApplicantReport.reportId` | Stable native identity. Exactly one durable report per positively committed initial request; replay cannot create a second. A separate deliberate report has its own identity. |
+| `ApplicantReport.origin` | Immutable `applicant_reported` provenance, original owner/posting/occurrence and original request association. No relationship to a fabricated attempt, preview, approval or provider receipt. |
+| `ApplicantReport.reportedChannel` | `employer_website`, `email`, `other` or `unknown`. A current revision may change this value only via deliberate Correct. Preserve the value first submitted in the immutable original revision. |
+| `ApplicantReport.applicationDate` | Optional calendar date, with validated year, month and day and no inferred time or timezone. Absence means unknown. A correction can set, change or remove the date; it cannot change the native record time. |
+| `ApplicantReport.savedAt` | Required separately recorded native save timestamp. Immutable across replay, correction and withdrawal. Never substitute it for the applicant's supplied application date. |
+| `ApplicantReport.currentRevision` | Required native current revision of the same stable report. An exact write uses the expected prior revision, advances once and keeps attributable prior revisions. Old controls hold following a newer correction or withdrawal. |
+| `ApplicantReport.disposition` | Active or withdrawn. Withdrawal is an explicit attributable terminal revision against the same report. It preserves original details and provenance. Correcting a mistaken posting uses a separate report from the intended owner/goal/posting entry. |
+
+## Report revision
+
+| Field | Constraints and ownership |
+| --- | --- |
+| `ReportRevision.change` | Original Save, correction, or deliberate withdrawal. A correction touches only reported channel/date on the same posting. Retain its parent revision and command identity. Withdrawal cannot edit an actual attempt or move any report. |
+| `ReportRevision.attributedAt` | Required native recording timestamp for the revision. Initial time equals the report's save time. Later revision times never change either original timestamp or the supplied date. |
+
+## Original report operation
+
+| Field | Constraints and ownership |
+| --- | --- |
+| `ReportOperation.requestId` | Required exact original request identity. Bind to the native operation and its scope. Cannot be reassigned to a different target, values, action or owner. |
+| `ReportOperation.frozenIntent` | Immutable operation kind, stable owner/goal/posting plus the selected occurrence reviewed at Save, typed fields, and expected report revision for Correct/Withdraw. Compare this canonical bounded intent for replay and current retry. Resolve live authority separately and never treat stable historical data as a current permission. |
+| `ReportOperation.receipt` | The durable original report/revision result, committed atomically with the report or revision. Never infer it by scanning later operations for equal fields or by seeing a current report on the same posting. |
+| `ReportOperation.readDisposition` | `committed_original`, `proved_absent`, `unconfirmed` or scoped refusal. Cold read rejoins the exact owned request and frozen intent from fresh native and renderer lifetimes or holds when original custody cannot be proved. Committed requires exact original continuity. Proved absence requires positive absence of the exact original plus a fence against any late commit by its earlier invocation. Empty History or a later match cannot establish either disposition. |
+
+## Existing records
+
+An actual Kareero attempt retains its existing attempt and preview identity, outcome, original provider or portal receipt state and authority. The imported-history store retains its own subjects and duplicate-policy interpretation. Both may be observed separately for verification. A reported application reads/writes only its approved local namespace and cannot invent, replace or reconcile either existing record.
+
+## Lifecycle
+
+1. A local form has an exact current selection and unsaved typed values. Editing and Back leave no report effect.
+2. A deliberate Save uses one frozen request. Its durable transaction either records one original receipt, leaves a positively provable absence, or temporarily leaves an unresolved outcome. Responding after a view leaves never confers new display authority.
+3. Passive Check joins exact original ownership, request and intent. Warm repeat or cold reads return the durable original when present. In lost-response cases, a fresh native and renderer lifetime recovers original custody or holds; neither infers another operation. Retry is a separate deliberate action keeping the same request and intent once absence is positively proved, the earlier invocation is fenced and current exact authority is rejoined.
+4. Correction appends a new revision to the same report. Withdrawal appends a visible historical disposition. Neither can replace the original receipt. Another exact selected posting requires its own separate deliberate Save.
