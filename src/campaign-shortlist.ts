@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { Finding } from './local-assessments';
 import { isGoalId } from './local-goals';
 import { savedSourceReads } from './saved-opportunities';
+import { focusWithoutMovingReadingPosition, revealWorkspaceControl } from './workspace-focus';
 import './vacancy-search.css';
 
 type Citation =
@@ -77,7 +78,7 @@ export function mountCampaignShortlist(
   let live = true;
   const navigation = rowPacketNavigation(host, region, openPacket, (row, ownedFocus) => {
     if (!('contextId' in row)) return false;
-    if (ownedFocus) heading.focus();
+    if (ownedFocus) focusWithoutMovingReadingPosition(heading);
     void load(ownedFocus ? row : undefined);
     return true;
   });
@@ -248,6 +249,8 @@ export function mountCampaignShortlist(
       status.textContent = includeRetainedPanta ? 'Opening saved vacancy assessments…' : 'Opening saved campaign assessments…';
       content.replaceChildren();
       region.setAttribute('aria-busy', 'true');
+      // Reveal the waiting heading before the read records where the person started.
+      if (returningTo && document.activeElement === heading) revealWorkspaceControl(heading, region);
     });
     let target: HTMLButtonElement | undefined;
     try {

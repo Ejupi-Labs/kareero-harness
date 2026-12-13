@@ -22,6 +22,7 @@
 .vacancy-assessment [hidden] { display: none; }
 .campaign-shortlist .shortlist-postings, .campaign-shortlist .shortlist-findings { list-style: none; padding-inline-start: 0; }
 .campaign-shortlist .shortlist-findings > li { margin-block: 1rem; }
+.campaign-shortlist .vacancy-item > .supporting + .button { margin-block-start: .75rem; }
 .campaign-shortlist .shortlist-citation p { margin-block: .4rem; }
 .campaign-shortlist [role=status]:empty { margin: 0; }
 @media (max-width: 30rem) {
