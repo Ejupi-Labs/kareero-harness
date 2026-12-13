@@ -375,6 +375,88 @@ describe('Reading a long field during a pending goal save', () => {
   });
 });
 
+describe('Goal field position when a browser reveals the caret after the reply', () => {
+  it.each([
+    'start', 'end', 'page-caret', 'other-page', 'wheel', 'touchstart', 'pointerdown', 'keydown', 'blur',
+    'resize', 'selection', 'other-offset', 'new-focus', 'input', 'new-save', 'leave', 'dispose',
+  ])('settles just the old caret and yields to later activity (%s)', async action => {
+    const m = mocks(); const pending = deferred<SaveResult>();
+    m.create.mockReturnValueOnce(pending.promise).mockReturnValueOnce(deferred<SaveResult>().promise);
+    mount(m.adapter); await flush(); byAction('create').click();
+    setField('goal-title', 'Field research '.repeat(11));
+    setField('goal-aim', 'Review entries.\n'.repeat(46));
+    const title = root.querySelector<HTMLInputElement>('#goal-title')!;
+    const aim = root.querySelector<HTMLTextAreaElement>('#goal-aim')!;
+    const caret = action === 'end' ? title.value.length : 0;
+    title.setSelectionRange(caret, caret);
+    root.querySelector<HTMLFormElement>('#goal-form')!.requestSubmit(); await flush();
+    const page = action === 'page-caret' || action === 'other-page';
+    if (page) aim.scrollTop = 188;
+    else title.scrollLeft = 184;
+    const steps = new Map<number, FrameRequestCallback>();
+    let serial = 0;
+    function frame() {
+      const queued = Array.from(steps.values()); steps.clear();
+      queued.forEach(fn => fn(48));
+    }
+    const request = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(fn => {
+      steps.set(++serial, fn); return serial;
+    });
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(key => { steps.delete(key); });
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    let pageY = 608;
+    const y = vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => pageY);
+    Object.defineProperties(title, { scrollWidth: { value: 940 }, clientWidth: { value: 220 } });
+    title.style.paddingTop = '22px';
+    vi.spyOn(title, 'getBoundingClientRect').mockImplementation(() =>
+      new DOMRect(30, (page ? -163 : 120) + 608 - pageY, 220, 90));
+    vi.spyOn(aim, 'getBoundingClientRect').mockImplementation(() => new DOMRect(30, 226 + 608 - pageY, 220, 144));
+    try {
+      pending.resolve({ ok: false, code: 'validation', field: 'title' }); await flush();
+      frame();
+      if (['wheel', 'touchstart', 'pointerdown', 'keydown', 'blur', 'resize'].includes(action)) {
+        window.dispatchEvent(new Event(action));
+      }
+      if (action === 'selection') title.setSelectionRange(1, 4, 'backward');
+      if (action === 'new-focus') aim.focus();
+      if (action === 'input') setField('goal-title', goal.title);
+      if (action === 'new-save') saveButton().click();
+      if (action === 'leave') byAction('back-editor').click();
+      if (action === 'dispose') { dispose!(); dispose = undefined; }
+      if (page) pageY = action === 'page-caret' ? 467 : 816;
+      else title.scrollLeft = action === 'end' ? 720 : action === 'other-offset' ? 110 : 0;
+      frame(); await flush();
+      if (action === 'start' || action === 'end') expect(title.scrollLeft).toBe(184);
+      else if (!page) expect(title.scrollLeft).toBe(action === 'other-offset' ? 110 : 0);
+      if (action === 'page-caret') expect(scroll).toHaveBeenCalledWith({ top: 608, behavior: 'instant' });
+      else expect(scroll).not.toHaveBeenCalled();
+      expect(steps.size).toBe(0);
+    } finally { y.mockRestore(); scroll.mockRestore(); request.mockRestore(); cancel.mockRestore(); }
+  });
+
+  it('keeps the active aim in place when both partly visible fields have moved', async () => {
+    const m = mocks(); const pending = deferred<SaveResult>();
+    m.create.mockReturnValue(pending.promise);
+    mount(m.adapter); await flush(); byAction('create').click();
+    setField('goal-title', goal.title); setField('goal-aim', 'Handover.\n'.repeat(44));
+    const title = root.querySelector<HTMLInputElement>('#goal-title')!;
+    const aim = root.querySelector<HTMLTextAreaElement>('#goal-aim')!;
+    const reason = root.querySelector<HTMLElement>('#title-error')!;
+    saveButton().click(); await flush();
+    aim.focus(); await flush();
+    title.scrollLeft = 214; aim.scrollTop = 602;
+    vi.spyOn(title, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, -10, 500, 60));
+    vi.spyOn(aim, 'getBoundingClientRect').mockImplementation(() => new DOMRect(30, reason.hidden ? 214 : 265, 500, 130));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      pending.resolve({ ok: false, code: 'validation', field: 'title' }); await flush();
+      expect(document.activeElement).toBe(aim);
+      expect(aim.scrollTop).toBe(602);
+      expect(scroll).toHaveBeenCalledWith({ top: 51, behavior: 'instant' });
+    } finally { scroll.mockRestore(); }
+  });
+});
+
 describe('Today and goal editor', () => {
   it.each(['insertText', 'insertFromPaste', 'insertCompositionText'])(
     'retires the corrected title explanation on %s and preserves the same field and selection',
