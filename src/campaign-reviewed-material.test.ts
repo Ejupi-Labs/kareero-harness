@@ -17,9 +17,12 @@ const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve()
 function value(input: MaterialRequest, sourceFacts: Fact[] = [fact]): MaterialReview {
   return { operation, contentDigest: saved.contentDigest, state: 'reviewed', document: null, draft: { request: structuredClone(input), facts: sourceFacts.filter(f => input.facts.some(item => item.id === f.id)), paragraphs: [{ text: 'Synthetic opportunity', provenance: { kind: 'opportunity' } }, ...(input.narrative ? input.narrative.excerpt.split('\n').filter(Boolean).map(line => ({ text: line, provenance: { kind: 'narrative' as const, fileVersionId: input.narrative!.fileVersionId, contentDigest: input.narrative!.contentDigest } })) : []), ...input.facts.flatMap(item => item.wording.split('\n').filter(Boolean).map(line => ({ text: line, provenance: { kind: 'fact' as const, id: item.id, revision: item.revision } })))], eligibility: { goalId: input.selection.goalId, assessmentId: input.assessmentId, vacancySourceIdentity: identity, observationRevision: { identity, ...version }, selectedFacts: [] }, source: { goalId: input.selection.goalId, vacancyId: input.selection.vacancyId, listingTitle: 'Synthetic opportunity', officialSource: { ...identity, ...version } } } };
 }
-function setup(scope: PacketContext = context, extra: Partial<Parameters<typeof createCampaignReviewedMaterial>[0]> = {}) {
+function setup(scope: PacketContext = context, extra: Partial<Parameters<typeof createCampaignReviewedMaterial>[0]> = {}, firstFacts?: Promise<void>) {
   const service: MaterialService = {
-    facts: vi.fn<MaterialService['facts']>(async () => ({ outcome: 'available', value: [fact] })),
+    facts: vi.fn<MaterialService['facts']>(async () => {
+      if (firstFacts) await firstFacts;
+      return { outcome: 'available', value: [fact] };
+    }),
     documents: vi.fn<MaterialService['documents']>(async () => ({ outcome: 'available', value: { documents: [], nextBefore: null } })),
     narrative: vi.fn<MaterialService['narrative']>(async () => ({ outcome: 'unavailable' })),
     list: vi.fn<MaterialService['list']>(async () => ({ outcome: 'available', value: { reviews: [], nextBefore: null } })),
@@ -47,6 +50,113 @@ describe.each(['Campaign', 'Panta'])('%s document preparation arrival', route =>
     page.scrollTop = page.scrollLeft = 0;
     vi.restoreAllMocks();
   });
+
+  function tab(from: HTMLElement, reverse = false, extra: KeyboardEventInit = {}) {
+    from.focus();
+    const key = new KeyboardEvent('keydown', {
+      key: 'Tab', code: 'Tab', shiftKey: reverse, bubbles: true, cancelable: true, ...extra,
+    });
+    from.dispatchEvent(key);
+    return key;
+  }
+
+  describe.each(['facts', 'draft'])('Back when %s arrives first', first => {
+    it.each(['empty', 'available', 'unavailable'])('exposes both arrivals around a %s draft without reclaiming a later position', async draft => {
+      vi.useFakeTimers();
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+      vi.spyOn(page, 'clientHeight', 'get').mockReturnValue(480);
+      const scope = route === 'Campaign' ? draftContext : {
+        pantaContextId: id(99), assessmentId: draftContext.assessmentId, selection: draftContext.selection,
+      };
+      let facts!: () => void, finish!: () => void;
+      const firstFacts = new Promise<void>(resolve => { facts = resolve; });
+      const cvDrafts = draftService(() => new Promise(resolve => {
+        finish = () => resolve(draft === 'unavailable' ? { ok: false, reason: 'unavailable' }
+          : { ok: true, value: draft === 'available' ? draftFixture(scope) : null });
+      }));
+      const announce = vi.fn(), onBack = vi.fn();
+      const app = setup(scope, { cvDrafts, announce, onBack }, firstFacts);
+      const button = app.control('back'), title = app.control('heading');
+      try {
+        expect(button.textContent).toBe('Back to packet');
+        const rect = vi.spyOn(button, 'getBoundingClientRect');
+        page.scrollLeft = 32;
+        for (const stage of [0, 1, 2]) {
+          const loaded = stage === 2 || stage === 1 && first === 'draft';
+          const hasSources = stage === 2 || stage === 1 && first === 'facts';
+          const next = app.control(loaded && draft !== 'empty' ? draft === 'available' ? 'open-cv-draft' : 'read-cv-draft'
+            : hasSources ? 'language' : 'review');
+          expect(next.matches(':disabled')).toBe(false);
+          for (const reverse of [false, true]) {
+            page.scrollTop = 300;
+            rect.mockImplementation(() => new DOMRect(10, (reverse ? 3.75 : 384.34) + 300 - page.scrollTop, 292, 96));
+            const input = tab(reverse ? next : title, reverse, { key: reverse && stage === 1 ? 'Unidentified' : 'Tab' });
+            button.focus();
+            expect(input.defaultPrevented).toBe(false);
+            expect(document.activeElement).toBe(button);
+            expect(page.scrollLeft).toBe(32);
+            expect.soft(page.scrollTop).toBe(reverse ? 297 : 307);
+          }
+          if (stage === 2) break;
+          button.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+          page.scrollTop = 531; document.dispatchEvent(new Event('scroll'));
+          page.scrollTop = 300; document.dispatchEvent(new Event('scroll'));
+          if ((stage === 0) === (first === 'facts')) facts(); else finish();
+          await flush();
+          expect(app.control('back')).toBe(button);
+          expect(document.activeElement).toBe(button);
+          expect([page.scrollLeft, page.scrollTop]).toEqual([32, 300]);
+        }
+        expect(announce).not.toHaveBeenCalled();
+        expect(onBack).not.toHaveBeenCalled();
+        expect(app.service.facts).toHaveBeenCalledTimes(1);
+        button.click(); expect(onBack).toHaveBeenCalledTimes(1);
+      } finally { app.view.dispose(); }
+    });
+  });
+
+  it.each(['visible', 'programmatic', 'canceled', 'during dispatch', 'shortcut', 'unknown', 'composing', 'key up', 'expired',
+    'pointerdown', 'copy', 'selection', 'selection cleared', 'wheel', 'scroll return', 'touchstart',
+    'window blur', 'hidden', 'another focus', 'wrong source', 'wrong direction'])(
+    'does not move the page on %s', async mode => {
+      vi.useFakeTimers();
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+      vi.spyOn(page, 'clientHeight', 'get').mockReturnValue(480);
+      const app = setup(route === 'Campaign' ? context : { ...context, campaignId: undefined, pantaContextId: id(99) });
+      try {
+        await flush();
+        const button = app.control('back'), title = app.control('heading');
+        vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(new DOMRect(12, mode === 'visible' ? 350 : 390, 288, 96));
+        page.scrollTop = 316;
+        if (mode === 'canceled') document.addEventListener('keydown', key => key.preventDefault(), { once: true });
+        if (mode === 'during dispatch') document.addEventListener('keydown', key => {
+          button.focus(); key.preventDefault();
+        }, { once: true });
+        if (mode !== 'programmatic') tab(mode === 'wrong source' ? app.control('kind') : title, mode === 'wrong direction', {
+          ctrlKey: mode === 'shortcut', isComposing: mode === 'composing', key: mode === 'unknown' ? 'Unidentified' : 'Tab',
+        });
+        if (mode === 'key up') title.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', bubbles: true }));
+        if (mode === 'expired') vi.advanceTimersByTime(1);
+        if (mode === 'window blur') window.dispatchEvent(new Event('blur'));
+        if (mode === 'hidden') document.dispatchEvent(new Event('visibilitychange'));
+        if (mode === 'scroll return') {
+          page.scrollTop = 317; document.dispatchEvent(new Event('scroll'));
+          page.scrollTop = 316; document.dispatchEvent(new Event('scroll'));
+        }
+        if (mode === 'selection' || mode === 'selection cleared') {
+          const selection = document.getSelection()!;
+          selection.setBaseAndExtent(title.firstChild!, 7, title.firstChild!, 1);
+          document.dispatchEvent(new Event('selectionchange'));
+          if (mode === 'selection cleared') selection.removeAllRanges();
+        }
+        if (mode === 'another focus') app.control('language').focus();
+        if (['pointerdown', 'copy', 'wheel', 'touchstart'].includes(mode)) title.dispatchEvent(new Event(mode, { bubbles: true }));
+        button.focus(); vi.advanceTimersByTime(1);
+        expect(document.activeElement).toBe(button);
+        expect(page.scrollTop).toBe(316);
+      } finally { app.view.dispose(); }
+    },
+  );
 
   it.each(['above', 'below', 'visible', 'Back', 'reading'])('retains the first title and later intent for %s', async mode => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);

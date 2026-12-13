@@ -168,6 +168,48 @@ export function createCampaignReviewedMaterial(options: Options) {
     options.announce?.(text);
   }
 
+  function revealPreparationFocus(node: HTMLElement) {
+    const doc = node.ownerDocument;
+    // Keep the 3 px outline and its 3 px offset inside the viewport.
+    const height = doc.documentElement.clientHeight || doc.defaultView?.innerHeight || 0;
+    const rect = node.getBoundingClientRect();
+    if (!height || !rect.height) return;
+    const delta = Math.min(Math.floor(rect.top - 6), Math.max(0, Math.ceil(rect.bottom + 6 - height)));
+    if (delta) (doc.scrollingElement ?? doc.documentElement).scrollTop += delta;
+  }
+
+  function watchBackArrival(frame: HTMLElement, title: HTMLElement, back: HTMLButtonElement) {
+    const doc = frame.ownerDocument;
+    frame.addEventListener('keydown', key => {
+      if (key.defaultPrevented || key.isComposing || key.altKey || key.metaKey || key.ctrlKey) return;
+      if (key.key !== 'Tab' && !(key.shiftKey && key.key === 'Unidentified' && key.code === 'Tab')) return;
+      const from = key.shiftKey
+        ? Array.from(frame.querySelectorAll<HTMLElement>('button, input, textarea, select')).find(node =>
+          node !== back && node.tabIndex >= 0 && !node.matches(':disabled') && !node.closest('[hidden], [inert]'))
+        : title;
+      if (!from || key.target !== from || doc.activeElement !== from || doc.hidden) return;
+      const owner = new AbortController(), options = { signal: owner.signal, capture: true };
+      const stop = () => owner.abort();
+      const position = captureDocumentScroll(doc);
+      for (const event of ['keyup', 'keydown', 'pointerdown', 'copy', 'wheel', 'touchstart', 'touchmove', 'visibilitychange']) {
+        doc.addEventListener(event, stop, options);
+      }
+      doc.addEventListener('scroll', () => { if (!position.unchanged()) stop(); }, options);
+      doc.addEventListener('selectionchange', () => { if (doc.getSelection()?.isCollapsed === false) stop(); }, options);
+      doc.defaultView?.addEventListener('blur', stop, { signal: owner.signal });
+      // Only the default movement from this key can request a reveal.
+      // Expiry removes the listeners and never moves the viewport.
+      setTimeout(stop, 0);
+      doc.addEventListener('focusin', event => {
+        stop();
+        if (key.defaultPrevented || key.eventPhase !== Event.NONE || event.relatedTarget !== from ||
+          event.target !== back || doc.activeElement !== back || frame.parentElement !== host ||
+          !doc.hasFocus() || doc.hidden || !position.unchanged() || doc.getSelection()?.isCollapsed === false) return;
+        revealPreparationFocus(back);
+      }, { signal: owner.signal });
+    });
+  }
+
   // Keep the title, introduction and Back connected while the initial
   // source and draft reads fill the rest of the view in either order.
   let initialBody: HTMLElement | undefined;
@@ -186,7 +228,9 @@ export function createCampaignReviewedMaterial(options: Options) {
     if (!keep) {
       const heading = doc.createElement('h1'); heading.textContent = 'Prepare a document'; heading.tabIndex = -1; heading.dataset.materialFocus = 'heading';
       const intro = doc.createElement('p'); intro.textContent = 'Kareero assembles this starting draft on this device from the facts and narrative you choose. It does not use a model or send a document. The draft can be incomplete.';
-      frame.append(heading, intro, button('Back to packet', 'back', options.onBack, busy || checking || !!pending));
+      const back = button('Back to packet', 'back', options.onBack, busy || checking || !!pending);
+      frame.append(heading, intro, back);
+      watchBackArrival(frame, heading, back);
       if (initial) frame.append(section);
     }
     const entry = doc.createElement('div'); entry.dataset.materialDraftEntry = '';
@@ -259,11 +303,7 @@ export function createCampaignReviewedMaterial(options: Options) {
         const position = captureDocumentScroll(doc);
         node.focus({ preventScroll: true });
         if (doc.activeElement !== node || !position.unchanged()) return;
-        const height = doc.documentElement.clientHeight || doc.defaultView?.innerHeight || 0;
-        const rect = node.getBoundingClientRect();
-        if (!height || !rect.height) return;
-        const delta = Math.min(Math.floor(rect.top - 6), Math.max(0, Math.ceil(rect.bottom + 6 - height)));
-        if (delta) (doc.scrollingElement ?? doc.documentElement).scrollTop += delta;
+        revealPreparationFocus(node);
       } else if (node && recoveryFocus) focusDocumentRecovery(node, recoveryFocus === 'reveal' && target === 'check-review');
       else if (initial) { if (node && doc.activeElement !== node) node.focus({ preventScroll: true }); }
       else node?.focus();

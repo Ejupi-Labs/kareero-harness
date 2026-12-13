@@ -159,6 +159,7 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 
 .profile .button:disabled { background: var(--soft); color: var(--muted); border-color: var(--border); cursor: not-allowed; }
 [data-material-focus="heading"] + p { margin-top: 8px; }
+[data-material-focus="back"] { margin-block: 8px; }
 .campaign-document-packet { overflow-wrap: anywhere; }
 .campaign-document-packet :is(.button, input, select, [tabindex="-1"]) { scroll-margin-block: max(8px, .75rem); }
 .campaign-document-packet .button { margin: .65rem .85rem .65rem 0; max-width: 100%; }
