@@ -75,3 +75,9 @@ Reuse the reading position checks and exact publication comparison. Mark a later
 Bracket saved source updates with a measurement of the actual active control, viewport and document scroll root. Reuse the current reading position checks for later input. A browser can compensate for layout before delivery of the scroll event. Do not mistake that compensation for a deliberate departure. Preserve an already visible later owner on reflow without taking its focus. Keep packet internals and unrelated history controls under their existing owners.
 
 Reuse the listing routes’ in-memory expansion state for a trip from a ready goal through Agent. Capture it only after the current leave guard succeeds. Reuse the same goal read and retry on return. Do not cache rows, post a search or introduce persistent state.
+
+## Browser assignment feedback
+
+Apply the [assignment feedback rules](contracts/desktop-interaction.md#hear-the-assignment) to the terminal outcomes of `link` in [Browser inbox](../../src/browser-inbox.ts). Reuse the existing action guard, ownership and reading-position checks in [the listing workspace](../../src/listing-decision.ts). Prepare the single continuing name before moving focus. Scope the association to the rendered item using identifiers unique to this workspace. Keep Agent’s full original exit name when the button itself only displays Back. Restore the original association and status behavior on replacement, ordinary rendering and teardown.
+
+Limit the extra presentation to an owned outcome from the browser listing. Avoid live and focused announcements of the same result. Preserve unowned feedback and the existing navigation and native boundaries. Do not change the assignment comparison, saved-goal selection, manual flows, durable state, retry eligibility or focus target to make speech work.

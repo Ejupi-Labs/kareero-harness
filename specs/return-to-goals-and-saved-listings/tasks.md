@@ -46,8 +46,10 @@
 **Independent check.** Start with two saved goals and one unassigned browser item. Exercise both source flows, their separate confirmations and cold return for SC-003.
 
 - [ ] T015 [P] [US3] Extend `src/browser-inbox.test.ts` for the ordinary paged chooser versus an Agent-limited or unavailable goal, deferred return, duplicate titles, paging, explicit Link, exact Check and later focus. FR-005, FR-009.
+- [ ] T015a [US3] Reproduce [the spoken assignment cases](quickstart.md#hear-the-browser-inbox-result) in `src/browser-inbox.test.ts` with Agent and manual controls. Compare owned settlement with later interaction and stale references before changing the view. FR-005, FR-009, SC-006.
 - [ ] T016 [P] [US3] Extend `src/manual-listings.test.ts` for labelled entry, retained review, unassigned Save, confirmed Link and the [recovery cases](contracts/desktop-interaction.md#inbox-and-manual-decisions). FR-006, FR-009.
 - [ ] T017 [US3] Group browser evidence, decision, status and return in `src/browser-inbox.ts` using [`Listing.browser` and `Listing.recovery`](data-model.md#listing). FR-005, FR-009, SC-003.
+- [ ] T017a [US3] Apply [the assignment feedback contract](contracts/desktop-interaction.md#hear-the-assignment) in `src/browser-inbox.ts` and `src/listing-decision.ts` after T015a. Measure actual speech, control identity, passive reads and return. Repeat T025–T027. FR-005, FR-009, FR-010, SC-006.
 - [ ] T018 [US3] Group manual entry, review, confirmed action, retry and return in `src/manual-listings.ts` using [`Listing.manual` and `Listing.recovery`](data-model.md#listing). FR-006, FR-009, SC-003.
 - [ ] T019 [US3] Preserve the original return route and refreshed group in `src/main.ts`. Compare the [installed defer and link sequence](quickstart.md#installed-journey) and separate controlled failures. FR-009, FR-011, SC-003, SC-005, SC-007.
 
