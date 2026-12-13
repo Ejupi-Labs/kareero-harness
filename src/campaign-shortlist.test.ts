@@ -322,3 +322,64 @@ it.each(['uninterrupted', 'focus', 'focus round trip', 'wheel', 'touch', 'press'
   }
   view.dispose();
 });
+
+it.each([
+  { headingTop: -606, move: false }, { headingTop: 540, move: false },
+  { headingTop: -606, move: true }, { headingTop: 540, move: true },
+])('distinguishes revealing the shortlist heading at $headingTop from a later scroll ($move)', async ({ headingTop, move }) => {
+  const saved = assessedPantaVacancy();
+  let release!: () => void;
+  const read = vi.fn(async () => saved).mockResolvedValueOnce(saved)
+    .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(saved); }));
+  const host = document.body.appendChild(document.createElement('main'));
+  const app = mountApp(host, {
+    adapter: savedBakeryGoal(), entrance: false, readCampaignShortlist: read,
+    careerDocumentsInvoke: vi.fn(async () => { throw new Error('Document unavailable'); }),
+  });
+  try {
+    await vi.waitFor(() => expect(host.querySelector('[data-action="open-recent"]')).toBeTruthy());
+    host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
+    const action = () => host.querySelector<HTMLButtonElement>('.campaign-shortlist button[aria-label*="Panta"]');
+    await vi.waitFor(() => expect(action()).toBeTruthy());
+    action()!.focus();
+    action()!.click();
+    const back = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Back to candidates');
+    await vi.waitFor(() => expect(back()).toBeTruthy());
+    back()!.focus();
+    await loadView();
+
+    const initial = 2942;
+    vi.stubGlobal('scrollY', initial);
+    vi.stubGlobal('innerHeight', 480);
+    vi.stubGlobal('scrollTo', ({ top }: ScrollToOptions) => vi.stubGlobal('scrollY', top));
+    const bounds = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const y = headingTop + initial - window.scrollY;
+      if (this.matches('.campaign-shortlist > h2')) return new DOMRect(30, y, 440, 64);
+      if (this.matches('.campaign-shortlist')) return new DOMRect(30, y - 49, 440, this.hasAttribute('aria-busy') ? 370 : 1810);
+      if (this.matches('.campaign-shortlist button')) return new DOMRect(30, y + 782, 440, 96);
+      return bounds.call(this);
+    });
+    back()!.click();
+    await loadView();
+    const heading = host.querySelector('.campaign-shortlist > h2')!;
+    expect(document.activeElement).toBe(heading);
+    expect(heading.getBoundingClientRect().top).toBeGreaterThanOrEqual(10);
+    expect(heading.getBoundingClientRect().bottom).toBeLessThanOrEqual(470);
+    window.dispatchEvent(new Event('scroll'));
+    if (move) {
+      window.scrollTo({ top: window.scrollY + 45 });
+      window.dispatchEvent(new Event('scroll'));
+    }
+    const position = window.scrollY;
+    release();
+    await loadView();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(action()).toBeTruthy();
+    expect(document.activeElement).toBe(move ? heading : action());
+    if (move) expect(window.scrollY).toBe(position);
+  } finally {
+    app.dispose();
+    vi.unstubAllGlobals();
+  }
+});
