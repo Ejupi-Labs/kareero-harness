@@ -74,3 +74,7 @@ At 600 × 480 and 960 × 480 with default and double text, deliberately submit a
 ## Scrolling a pending field
 
 Use a long title and a multiline aim. Submit with Enter in the title and repeat with Save. While read-only, move only the aim’s vertical position or the title’s horizontal position, without a wheel event or page movement. Check refusals for each field. Require the current explanation without returning to an earlier focus or scrolling either the page or the field. Check the same cases without later movement, an explicit scroll using a wheel or the keyboard and leaving the editor. Distinguish tests with simulated field offsets from behavior with an actual scrollbar.
+
+## Check the settled lines
+
+Compare the same visible lines at reply and after the browser has finished revealing the caret. Cover both fields displaced, an active field with the caret at each end, a refusal above the visible aim, and a field already outside the viewport. Change focus, selection, pointer, wheel, keyboard input, page, active request, and window size individually during settlement. Each later choice wins. Verify no retained correction on leaving the form or after disposal.

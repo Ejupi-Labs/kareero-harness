@@ -22,6 +22,7 @@
   - Add [held key controls](quickstart.md#held-key-at-the-editor-boundary) for a held opener crossing focus into a fresh, resumed or uncertain draft. Preserve a separate deliberate submission and the original retry identity. FR-002.
   - Check [validation visibility](quickstart.md#visibility-of-a-new-field-explanation) with an already focused field, an owned refusal, a changed reading position, a selection change and a constrained viewport. FR-002, SC-005.
   - Check [each pending field’s own scroll](quickstart.md#scrolling-a-pending-field) independently of the page and caret. FR-002, SC-005.
+  - Compare [settled positions](quickstart.md#check-the-settled-lines) at browser paint boundaries, including competing later input and two displaced fields. FR-002, SC-005.
 - [ ] T007 [P] [US1] Protect exact save, replay and conflict cases in `src/local-goals.test.ts` using the [goal contract](../001-local-career-goal/contracts/local-goals.md). FR-002.
 - [ ] T008 [US1] Rework Today and goal entry in `src/main.ts` and `src/styles.css` using [`Goal.identity`, `Goal.input` and `Goal.return`](data-model.md#goal). Place the right action first, retain shortcuts and show the outcome alongside Open. FR-001, FR-002, FR-009, SC-001.
 - [ ] T009 [US1] Compare first visit, draft resume, confirmed save and earlier-goal return with [installed step 1](quickstart.md#installed-journey). SC-001, SC-005.

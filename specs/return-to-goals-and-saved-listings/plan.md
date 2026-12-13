@@ -53,3 +53,7 @@ Re-evaluate the field’s visible bounds after rendering the current reason on a
 ## Reading inside the editor while Save is pending
 
 Record both rendered goal fields and their horizontal and vertical offsets when entering the pending state. Treat a displaced field as later reading intent when deciding who owns the focus and reveal request. Limit this additional comparison to the active editor. Preserve the existing request, result, selection and page ownership checks. Keep an accessible destination if the pending action itself is replaced.
+
+## Settled position when editing resumes
+
+A browser can reveal an old caret after the first paint of the editable input. Compare actual lines on the next paint for the same retained form only. Prefer the visible active changed field when more than one field has moved. Permit one bounded correction for a browser-induced jump. Retire on new input, pointer, touch, wheel, key, focus or selection change, blur, resize, a superseding request, changed owner or disposal. Leave unrelated views and later reading alone. Do not retain a polling loop or move focus.
