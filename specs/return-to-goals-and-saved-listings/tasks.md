@@ -51,6 +51,7 @@
 - [ ] T022 [US4] Present local search, results and recovery in `src/agent-session.ts` and `src/agent-session.css` using [`Search.query` and `Search.results`](data-model.md#search). FR-007, SC-004.
 - [ ] T023 [US4] Pass the existing scoped reader from `src/main.ts` into `src/agent-session.ts`. Implement passive Browser and manual inspection and Back using [`Search.detail` and `Search.return`](data-model.md#search). Keep Use separate. FR-008, FR-009, FR-011, SC-004, SC-007.
 - [ ] T024 [US4] Verify [named-result return](contracts/desktop-interaction.md#saved-search-focus-and-authority) with keyboard, later selection and delayed replies. SC-004, SC-005, SC-006.
+  - [ ] Preserve the current range and verify the [selection across a delayed search](quickstart.md#selection-across-a-delayed-search), including disappearing text and cleanup. FR-009.
 
 ## Phase 7 · Combined acceptance
 
