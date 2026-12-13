@@ -1313,6 +1313,205 @@ describe('inspecting local saved vacancies from the current session', () => {
   });
 });
 
+describe('saved search ownership and assessment context', () => {
+  const offline = { models: [], accounts: [] };
+  const results = { ...empty(), revision: 3, vacancies: [manualVacancy] };
+  const changed = { ...empty(), revision: 4, vacancies: [vacancy] };
+  const retry = 'Retry the same local action';
+  const search = 'Search saved vacancies';
+  const check = 'Check saved search';
+
+  function submit(view: ReturnType<typeof setup>, terms = 'Coastal') {
+    edit(view.root, 'agent-saved-terms', terms);
+    view.button(search).focus();
+    view.button(search).click();
+  }
+
+  it.each(['replaced', 'empty', 'same rows'])('does not claim earlier search terms for %s results from another search', async scenario => {
+    const event = { id: operationId, kind: 'vacancies_searched', detail: 'Searched this goal.', createdAt: at };
+    const current = { ...results, events: [event] };
+    const replacement = {
+      ...changed, events: [event, { ...event, id: applicationId }],
+      vacancies: scenario === 'replaced' ? [vacancy] : scenario === 'empty' ? [] : [manualVacancy],
+    };
+    const native = vi.fn<Call>().mockResolvedValueOnce(empty()).mockResolvedValueOnce(current).mockResolvedValueOnce(replacement);
+    const view = setup(native, offline);
+    await view.open();
+    submit(view);
+    await flush();
+    const heading = view.root.querySelector('.agent-search-response')!;
+    expect(heading.textContent).toContain('Coastal');
+    edit(view.root, 'agent-saved-terms', 'Still typing');
+    view.button('Check session').click();
+    await flush();
+    expect(heading.textContent).not.toContain('Coastal');
+    expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('Still typing');
+    expect(heading.textContent).toContain(scenario === 'empty' ? 'No saved vacancies match' : '1 saved vacancy matched');
+  });
+
+  it('returns to the assessment of the chosen vacancy and identifies it during a different inspection', async () => {
+    const selected = { ...withApplication('review', 4), vacancies: [vacancy, manualVacancy],
+      plan: [{ id: 'assessment', status: 'ready', label: 'Review assessment', detail: 'Check the saved vacancy.' }] };
+    const native = vi.fn<Call>().mockResolvedValueOnce({ ...results, vacancies: selected.vacancies })
+      .mockResolvedValueOnce(selected).mockResolvedValueOnce(manualEvidence);
+    const view = setup(native, offline);
+    await view.open();
+    const use = view.button('Use ' + vacancy.title);
+    use.focus();
+    use.click();
+    await flush();
+    expect(document.activeElement).toBe(view.button('Check saved assessment'));
+    view.button('View saved listing').click();
+    await flush();
+    const work = view.root.querySelector('.agent-selected-work')!;
+    expect(work.textContent).toContain(vacancy.title);
+    expect(work.textContent).toContain(vacancy.provider);
+    expect(work.textContent).toContain(vacancy.employer);
+    expect(work.textContent).not.toContain(manualVacancy.title);
+    expect(view.button('Check saved assessment').getAttribute('aria-describedby')).toBeTruthy();
+    view.root.querySelector<HTMLAnchorElement>('[data-agent-focus="plan-assessment"]')!.click();
+    expect(document.activeElement?.id).toBe('agent-assessment');
+    expect(native.mock.calls.map(([name]) => name)).toEqual([
+      'get_goal_agent_session', 'update_goal_agent_session', 'get_goal_manual_listing',
+    ]);
+  });
+
+  it('keeps a backward selection in the unchanged assessment when a new result is ready', async () => {
+    const pending = deferred();
+    const state = { ...withApplication('review', 3), assessment: {
+      vacancyId: vacancy.id, sourceRevision: null, needsReview: false,
+      findings: [{ criterion: 'Field work', expected: 'Required', observed: 'Present', origin: 'Saved vacancy',
+        quote: 'Field research', outcome: 'match', reason: 'Employment history', followUp: null }],
+    } };
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(pending.promise);
+    const view = setup(native, offline);
+    await view.open();
+    submit(view);
+    const phrase = view.root.querySelector('.agent-selected-work dd')!.firstChild!;
+    const selection = window.getSelection()!;
+    selection.setBaseAndExtent(phrase, 7, phrase, 1);
+    pending.resolve({ ...state, revision: 4, vacancies: [manualVacancy] });
+    await flush();
+    expect(selection.anchorNode).toBe(phrase);
+    expect([selection.anchorOffset, selection.focusOffset, selection.toString()]).toEqual([7, 1, 'equire']);
+  });
+
+  it('keeps the direction of a later follow-up selection as new search results settle', async () => {
+    const pending = deferred();
+    const state = withApplication('sent', 3);
+    state.applications[0].receipt = { attemptId: requestId, providerRef: 'example-receipt', settledAt: at };
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(pending.promise);
+    const view = setup(native, offline);
+    await view.open();
+    submit(view);
+    const field = view.root.querySelector<HTMLTextAreaElement>('#agent-followup-note-' + applicationId)!;
+    field.focus();
+    edit(view.root, field.id, 'Later draft');
+    field.setSelectionRange(2, 8, 'backward');
+    pending.resolve({ ...state, revision: 4, vacancies: [manualVacancy] });
+    await flush();
+    const active = document.activeElement as HTMLTextAreaElement;
+    expect([active.id, active.value, active.selectionStart, active.selectionEnd, active.selectionDirection])
+      .toEqual([field.id, 'Later draft', 2, 8, 'backward']);
+  });
+
+  it.each(['original', 'retry'])('ignores a lost %s reply after checking a newer session', async phase => {
+    const pending = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(results);
+    if (phase === 'retry') native.mockRejectedValueOnce(new Error('Lost')).mockResolvedValueOnce(results);
+    native.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(changed);
+    const view = setup(native, offline);
+    await view.open();
+    submit(view);
+    if (phase === 'retry') {
+      await flush();
+      view.button(check).click();
+      await flush();
+      view.button(retry).click();
+    }
+    view.button('Check session').click();
+    await flush();
+    pending.resolve(null);
+    await flush();
+    expect(view.root.textContent).not.toContain(retry);
+    expect(view.button(search).getAttribute('aria-disabled')).toBeNull();
+    expect(view.root.querySelector('.agent-saved-results')?.textContent).toContain(vacancy.title);
+  });
+
+  it('requires a read begun after the lost response even when an older check finishes later', async () => {
+    const pending = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(results).mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new Error('Lost')).mockResolvedValueOnce(results).mockResolvedValueOnce(changed);
+    const view = setup(native, offline);
+    await view.open();
+    view.button('Check session').click();
+    submit(view);
+    await flush();
+    pending.resolve(results);
+    await flush();
+    expect(view.button(retry).getAttribute('aria-disabled')).toBe('true');
+    view.button(retry).click();
+    expect(native).toHaveBeenCalledTimes(3);
+    view.button(check).click();
+    await flush();
+    expect(view.button(retry).hasAttribute('aria-disabled')).toBe(false);
+    view.button(retry).click();
+    await flush();
+    expect(native.mock.calls[4]).toEqual(native.mock.calls[2]);
+  });
+
+  it.each(['older', 'failed'])('reports a failed or %s read beside the locked retry', async kind => {
+    const native = vi.fn<Call>().mockResolvedValueOnce(results).mockRejectedValueOnce(new Error('Lost'))
+      .mockResolvedValueOnce(kind === 'older' ? empty() : null);
+    const view = setup(native, offline);
+    await view.open();
+    submit(view);
+    await flush();
+    const read = view.button(check);
+    read.focus();
+    read.click();
+    await flush();
+    expect(document.activeElement).toBe(read);
+    expect(view.button(retry).getAttribute('aria-disabled')).toBe('true');
+    expect(view.root.querySelector('.agent-search-response')?.textContent).toMatch(/could not check|check again|unavailable/i);
+    expect(view.root.querySelector('[role=status]')?.textContent).not.toContain('can retry');
+  });
+
+  it.each(['settled', 'delayed'])('retains the exact %s local request over an inbox visit without an automatic replay', async time => {
+    const pending = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(results).mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(results).mockResolvedValueOnce(results).mockResolvedValueOnce(changed);
+    const inboxAdapter = { pending: vi.fn(async () => null), forGoal: vi.fn(async () => []), assign: vi.fn() };
+    const view = setup(native, offline, { inboxAdapter });
+    await view.open();
+    submit(view);
+    if (time === 'settled') pending.resolve(null);
+    await flush();
+    edit(view.root, 'agent-saved-terms', 'New typing');
+    view.button('Choose a source').click();
+    view.button('Open Browser Inbox').click();
+    await flush();
+    view.button('Back').click();
+    await flush();
+    if (time === 'delayed') {
+      expect(view.button(search).getAttribute('aria-disabled')).toBe('true');
+      pending.resolve(null);
+      await flush();
+    }
+    expect(document.activeElement).toBe(view.button('Open Browser Inbox'));
+    expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('New typing');
+    expect(view.button(search).getAttribute('aria-disabled')).toBe('true');
+    expect(view.button(retry).getAttribute('aria-disabled')).toBe('true');
+    expect(native).toHaveBeenCalledTimes(3);
+    view.button(check).click();
+    await flush();
+    view.button(retry).click();
+    await flush();
+    expect(native.mock.calls[4]).toEqual(native.mock.calls[1]);
+    expect(inboxAdapter.assign).not.toHaveBeenCalled();
+  });
+});
+
 describe('saved manual listings in goal search', () => {
   const offline = { models: [], accounts: [] };
   const detailFocus = '[data-agent-focus="manual-listing-detail"]';
