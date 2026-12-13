@@ -354,6 +354,25 @@ describe('deciding where a browser listing belongs', () => {
     expect(new Set(ids).size).toBe(4);
   });
 
+  it.each(['Check', 'Retry'])('rejects a retired %s even if the old control is placed beside the current result', async stage => {
+    const view = open(); await settle();
+    await view.click('Choose a goal'); view.choose(second);
+    view.assign.mockRejectedValueOnce(new Error('Lost reply'));
+    await view.click('Link to selected goal');
+    const check = view.action('Check assignment');
+    await view.click('Check assignment');
+    const retry = view.action('Retry linking to ' + second.title);
+    await view.click(retry.textContent!);
+    const back = view.action('Back'), before = back.getAttribute('aria-labelledby');
+    const retired = stage === 'Check' ? check : retry;
+    back.before(retired); retired.click(); await settle();
+    expect(view.forGoal).toHaveBeenCalledTimes(1);
+    expect(view.pending).toHaveBeenCalledTimes(2);
+    expect(view.assign).toHaveBeenCalledTimes(2);
+    expect(back.getAttribute('aria-labelledby')).toBe(before);
+    expect(document.activeElement).toBe(back);
+  });
+
   it.each(['occupied Back', 'focus return', 'wheel', 'press', 'selection', 'press and select', 'disposal'])(
     'keeps a later %s in control of delayed Link feedback', async later => {
       const view = open(true); await settle();
