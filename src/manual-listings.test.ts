@@ -1379,8 +1379,11 @@ describe('manual listing decisions before the evidence', () => {
     const back = app.action('Back to goal');
     back.focus(); release(); await settle();
     expect(document.activeElement).toBe(back);
-    expect(back.textContent).toBe('Review later');
-    await app.click('Choose a saved goal');
+    expect(back.textContent).toBe('Back to goal');
+    expect(back.hasAttribute('aria-labelledby')).toBe(false);
+    expect(app.root.querySelector('.listing-status')!.textContent).toMatch(saved);
+    expect(app.action(choose).hasAttribute('aria-labelledby')).toBe(false);
+    await app.click(choose);
     f.faults.linkLost = true;
     await app.click('Link to selected goal');
     f.faults.holdLookup = new Promise(resolve => { release = resolve; });
