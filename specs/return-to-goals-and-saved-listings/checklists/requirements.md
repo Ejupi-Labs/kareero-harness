@@ -20,3 +20,4 @@ Review the [specification](../spec.md) before implementation. The checklist cove
 - [ ] CHK011 Do the [plan](../plan.md) and [tasks](../tasks.md) identify shared ownership, compatibility, controlled versus installed results, revision changes, independent review and revalidation before integration?
 
 - [ ] CHK012 Does the [assessment comparison](../quickstart.md#find-an-assessed-vacancy) distinguish a missing search reference from a retained vacancy decision, including standalone entry and independent failures?
+- [ ] CHK013 Can a reader distinguish source and status as complete words and reach each recovery action with a visible ring, including [at 960 × 480 with doubled text](../quickstart.md#inspect-a-source-status-at-enlarged-text)?

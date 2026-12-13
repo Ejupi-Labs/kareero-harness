@@ -61,3 +61,7 @@ A browser can reveal an old caret after the first paint of the editable input. C
 ## Distinguish the two Panta collections
 
 Use the existing separate reference mount in [vacancy search](../../src/vacancy-search.ts) and retained assessment projection in [the shortlist](../../src/campaign-shortlist.ts). Adjust the [headings and empty-state guidance](contracts/desktop-interaction.md#search-references-and-assessed-vacancies) at presentation only. The standalone search tool has no adjacent shortlist. Preserve all reads, response validation, local identity and permission boundaries. No new data, navigation action, request, write or permission is needed.
+
+## Fit summaries and recovery controls to their text
+
+Use the existing saved opportunity group, current workspace focus handler and measured reveal in [workspace-focus.ts](../../src/workspace-focus.ts). A fixed window breakpoint alone misses enlarged text when a long status consumes the available width. Let the source and status wrap as units, keeping the indicator independent. Track first-page Retry and shortlist controls on the same focus path as their siblings. Limit context to the immediately relevant decision. Leave nested application editors and unrelated history controls with their existing owners.

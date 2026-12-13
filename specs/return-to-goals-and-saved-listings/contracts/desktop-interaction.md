@@ -37,6 +37,12 @@ Draft state takes precedence over a saved row. Hold the first field and its labe
 
 Under **Campaign shortlist** use **Assessed vacancies from Panta** for the independently read decisions, including decisions that did not qualify. Name those assessments specifically if some are unavailable. Keep each decision, its provenance, eligibility reason and access to its materials. A search reference is optional on this path. Never add, infer or remove a reference, change a count, broaden a search or imply that an assessed vacancy qualifies solely because the title matches.
 
+### Read a source summary and reach its recovery action
+
+For **From your browser**, **Entered manually** and **Panta search references**, use the actual space the text needs. If the source and status cannot share a line, place the status below the source. Keep the indicator clear of both. The fixed labels must remain readable as words at both supported text sizes, including at a width above the compact breakpoint. Never squeeze a column to one or two letters per line.
+
+On direct keyboard arrival reveal the entire focused control with its three-pixel outline and three-pixel gap. Include the short explanation and group identity when they fit. Give the control priority when the surrounding content is longer than the viewport. Cover summaries, first-page checks, later-page controls, the saved record actions and the shortlist’s own actions. Apply this on Tab and Shift+Tab. Keep the existing rules for deliberate scrolling, later focus or selection, an owned response, and passive restoration. No trapping, reactivation or repeated scroll correction.
+
 Keep eligible Assess, Prepare and Use controls with their own source. Include the visible verb, title and source in repeated action names. Add employer, time or a stable distinguishing reference on collisions. Make the distinction visible and programmatic. Prefer readable source details before opaque identifiers. Same-title goals also need a date and a distinguishing reference when the date collides.
 
 ## Inbox and manual decisions
