@@ -1632,8 +1632,9 @@ describe('saved search ownership and assessment context', () => {
     { reading: 'a stationary selection', before: 95, after: 95, removed: true, shift: 0 },
     { reading: 'a short quotation and its label', before: 32, after: -100, removed: true, shift: -156, box: [-146, 140] },
     { reading: 'a line within a taller quotation', before: 32, after: -100, removed: true, shift: -132, box: [-900, 1300] },
+    { reading: 'the visible end after rewrapping', before: 220, after: 68, removed: true, shift: -152, box: [-910, 1010], wrapped: true },
   ].flatMap(entry => [false, true].map(backward => ({ ...entry, backward }))))(
-    'keeps the reading position for $reading on completion (backward $backward)', async ({ before, after, removed, shift, backward, box }) => {
+    'keeps the reading position for $reading on completion (backward $backward)', async ({ before, after, removed, shift, backward, box, wrapped }) => {
       const state = workingSession();
       const answer = deferred();
       const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
@@ -1653,7 +1654,10 @@ describe('saved search ownership and assessment context', () => {
       });
       vi.stubGlobal('scrollY', 1200);
       Object.defineProperty(Range.prototype, 'getClientRects', {
-        configurable: true, value: () => [new DOMRect(38, earlier.hidden ? after : before, 70, 24)],
+        configurable: true, value: () => [
+          ...(wrapped ? [new DOMRect(38, -400, 70, 24), new DOMRect(38, earlier.hidden ? -100 : 6, 70, 24)] : []),
+          new DOMRect(38, earlier.hidden ? after : before, 70, 24),
+        ],
       });
       try {
         answer.resolve({ ...state, revision: 4, vacancies: removed ? [vacancy] : state.vacancies });
