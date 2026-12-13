@@ -108,6 +108,14 @@ When a person is waiting after Link, Check or a deliberate retry, put the visibl
 
 Respect a later reader, departure or cancellation. Keep a surviving control, a press or a selected passage intact. A still-current late result may provide ordinary feedback without taking focus, renaming a control being read or moving the reader. A replaced or disposed decision has no remaining authority. Retain the original request, exact readback, refusal and retry rules. No result or focus movement can initiate a request.
 
+## Act on the current recovery choice
+
+A manual Save, Link or recovery decision replaces the previous invitation. Accept an action only from its displayed decision, under its original visible name and in its original controls. Hidden, inert, disabled, moved, replaced and disposed controls cannot read, write, remove recovery or navigate, even if they return to the same panel. A genuine retry still uses the original input. Retain the same conflict, refusal, record precedence and first-dispatch rules.
+
+If the Link or deliberate retry cannot verify recovery, name **Check local recovery** with the visible consequence and intended destination. Say when there was no new request, when the next check could first send the original action, and when a missing retry cannot start a second request. Repeat the correct consequence if storage still fails. If an earlier record takes priority, identify that record and name its own Check with its state. Keep an uncommitted draft available. A local storage check alone cannot confirm a native receipt.
+
+Keep one exit when a link to the originating goal succeeds. If the person is waiting, use **Return to this goal** with the result. If the person has already moved to **Back to goal**, retain its visible name and focus on that same button for this result. Either action returns to that goal. Do not append a live copy of an owned result or move the later reader.
+
 ## Keep the full destination readable
 
 Keep the native goal selector in Browser inbox and manual listings. Show its full option text to the platform, including the saved time and, if needed, reference. Let the closed field use the room available. Its internal text must not enlarge the page. Put the complete disambiguated choice in ordinary wrapping text above Link. At compact widths and enlarged text fit the full outline and gap on the field and the action, with the destination when it fits. Leave a taller destination readable in normal flow. Preserve native keyboard operation, the selected ID through paging, Agent scope, explicit Link and all guards against hidden or stale choices.

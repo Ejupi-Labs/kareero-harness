@@ -117,6 +117,12 @@ Start the screen reader before opening Harness. Save a manual entry, defer its a
 
 Exercise a lost reply followed by Check, refused Link, exact pending match and deliberate retry, changed recovery, conflict, unavailable reading and recovery after restart. Include backed and unbacked destination labels, a separately recovered Save, ordinary unassigned Save, and redirection to the original goal. At compact and wide widths with normal and doubled text in both themes, compare focus and scroll after the waiting and interrupted responses. Include a later Tab and return, wheel round trip, held or selected text, Back and disposal. No duplicate announcement, automatic retry, assessment or change of listing is allowed.
 
+## Recheck the active decision
+
+Use the manual flow from Today and a goal. Interrupt storage before the first Link, while retrying and with a different recorded action. Record the visible and spoken consequence each time. Check with recovery still unavailable, after it returns, after the record changes and when an expected retry is missing. Compare exact saved listings, recovery and request counts. Only a verified empty store before a first dispatch can let that check start the original action. Require a separate choice for each other check and retry.
+
+Retain a reference to each prior action in the renderer tests. During a delayed reply, after replacement and after disposal, reattach and invoke it again. Repeat with renamed, hidden, disabled and moved controls. Expect no effect. Use the current control once to confirm the positive case. Compare a waiting return with a late confirmation after already moving to Back. Include text held during Check and a draft held behind an older record.
+
 ## Inspect the saved goal picker
 
 Compare Browser inbox and manual listing review with a short title, a long unbroken title, matching titles with distinct saved times, and matching titles at the same time. Choose with the keyboard, page to more goals, verify the selected ID and full wrapped destination, Tab to Link and Shift+Tab back. Include a pointer choice, no selection and the one-goal Agent case. Compare the document width with the viewport, full option labels, complete focus edges and selection at rest in a 600 × 480 client and a wider window at both text sizes and themes. A visible horizontal scrollbar or a lost lower edge fails even when the field's own box fits. Preserve the original before frames and repeat the spoken assignment cases.
