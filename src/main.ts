@@ -1,6 +1,7 @@
 import './styles.css';
 import { button, escapeHtml } from './workspace-controls';
-import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, watchPendingGoalFields, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
+import { watchPendingGoalFields } from './goal-field-position';
+import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, restoringReadingPosition, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { createConnectionSettings, createNativeConnectionSettingsService } from './connection-settings';
 import { createPortalCredentialSettings } from './portal-credentials';
@@ -107,6 +108,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let restoringFocus = false;
   let focusVersion = 0;
   let openingKey: string | null = null;
+  let stopCaretCorrection: (() => void) | undefined;
   let todayPosition = 0;
   const reading = watchReadingPosition(doc);
 
@@ -259,6 +261,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
 
   function render(focus: string | null = null, position: { top?: number; preserve?: boolean } = {}) {
     if (disposed) return;
+    stopCaretCorrection?.();
+    stopCaretCorrection = undefined;
     if (route.kind !== 'editor') releaseOpeningKey();
     const searchGoal = route.kind === 'detail' && route.state === 'ready' ? route.goal ?? null : null;
     if (searchGoal && searchGoal.id === mountedSearchGoal) {
@@ -818,7 +822,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (canRender) {
         const next = resumeOwnedFocus ? (recent?.id === confirmed.id ? 'open-recent' : 'open-confirmed') : null;
         render(ownsFocus || replaceSave ? 'open-saved' : next, ownsFocus ? { top: 0 } : { preserve: true });
-        restoreFieldReading?.();
+        stopCaretCorrection = restoreFieldReading?.();
       }
       announce(current.message);
       if (route.kind === 'today') {
@@ -838,7 +842,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       current.error = { field: result.field, message: messages[result.field] };
       current.message = '';
       if (canRender) render(ownsFocus ? result.field : null, { preserve: !ownsFocus });
-      restoreFieldReading?.();
+      stopCaretCorrection = restoreFieldReading?.();
       announce(current.error.message, current.error); return;
     } else if (result.code === 'validation') {
       current.conflict = true;
@@ -847,7 +851,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       current.message = 'Couldn’t save this goal. Your entries are still here.';
     }
     if (canRender) render(ownsFocus || replaceSave ? (current.conflict ? 'back-editor' : 'save') : null, { preserve: !ownsFocus });
-    restoreFieldReading?.();
+    stopCaretCorrection = restoreFieldReading?.();
     announce(current.message);
   }
 
@@ -1009,6 +1013,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     stopEntrance();
     reading.dispose();
     doc.removeEventListener('focusin', onFocusIn, true);
+    stopCaretCorrection?.();
     releaseOpeningKey();
     root.removeEventListener('keydown', onEditorKeyDown, true);
     doc.removeEventListener('keyup', onEditorKeyUp, true);

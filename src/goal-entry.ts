@@ -282,31 +282,6 @@ export function updateGoalFieldError(field: HTMLInputElement | HTMLTextAreaEleme
   else field.removeAttribute('aria-invalid');
 }
 
-/** A scrollbar can move without a change of focus, selection or page offset. */
-export function watchPendingGoalFields(content: HTMLElement) {
-  const snapshot = (field: HTMLElement) => ({ field, left: field.scrollLeft, top: field.scrollTop });
-  const initial = Array.from(content.querySelectorAll<HTMLElement>('#goal-title, #goal-aim'), snapshot);
-  return () => {
-    const changed = initial.filter(({ field, left, top }) =>
-      content.contains(field) && (field.scrollLeft !== left || field.scrollTop !== top)).map(({ field }) => snapshot(field));
-    if (!changed.length) return;
-    const view = content.ownerDocument.defaultView!;
-    const anchor = changed.map(({ field }) => ({ field, box: field.getBoundingClientRect() }))
-      .find(({ box }) => box.height > 0 && box.bottom > 0 && box.top < view.innerHeight);
-    return () => {
-      // Making a field editable can reveal its caret. A new reason above it can move its lines.
-      for (const { field, left, top } of changed) {
-        if (!content.contains(field)) continue;
-        if (field.scrollLeft !== left) field.scrollLeft = left;
-        if (field.scrollTop !== top) field.scrollTop = top;
-      }
-      if (!anchor || !content.contains(anchor.field)) return;
-      const shift = anchor.field.getBoundingClientRect().top - anchor.box.top;
-      if (Math.abs(shift) >= 1) view.scrollTo({ top: view.scrollY + shift, behavior: 'instant' });
-    };
-  };
-}
-
 /** Keep live fields, their directional selections and their own scroll across save and validation. */
 export function renderGoalEditor(content: HTMLElement, draft: Draft, keepReading: boolean) {
   const back = button('Back to Today', 'back-editor', { secondary: true });
