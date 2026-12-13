@@ -50,6 +50,34 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   const count = () => { generation++; };
   doc.addEventListener('focusin', count, true);
 
+  // Return activates a native button on keydown. Its repeats can land on
+  // a waiting heading, a new Check, or even Retry before the key is up.
+  const keyLifetime = new AbortController();
+  const keyboard = { capture: true, signal: keyLifetime.signal };
+  const repeats = new WeakSet<Event>();
+  const pressed = new Set<string>();
+  const enterKey = (event: KeyboardEvent) => event.code ||
+    (event.location === KeyboardEvent.DOM_KEY_LOCATION_NUMPAD ? 'NumpadEnter' : 'Enter');
+  const window = doc.defaultView!;
+  window.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    const key = enterKey(event);
+    if (!event.repeat) pressed.delete(key);
+    const target = event.target;
+    if (target !== doc.activeElement || !host.isConnected || section.parentElement !== host) return;
+    const action = target instanceof HTMLButtonElement && section.contains(target);
+    if (event.repeat && pressed.has(key) && (target === heading || action)) {
+      event.preventDefault();
+      repeats.add(event);
+    } else if (action && !event.repeat && !event.defaultPrevented &&
+      !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) pressed.add(key);
+  }, keyboard);
+  window.addEventListener('keyup', event => {
+    if (event.key === 'Enter') pressed.delete(enterKey(event));
+  }, keyboard);
+  window.addEventListener('blur', () => pressed.clear(), { signal: keyLifetime.signal });
+  doc.addEventListener('visibilitychange', () => { if (doc.hidden) pressed.clear(); }, keyboard);
+
   function report(text: string) {
     if (status.textContent !== text) status.textContent = text;
   }
@@ -162,7 +190,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
       if (view.scrollY !== start || !owner.waiting()) leave();
     }, options);
     doc.addEventListener('visibilitychange', () => { if (doc.hidden) leave(); }, options);
-    doc.addEventListener('keydown', leave, options);
+    doc.addEventListener('keydown', event => { if (!repeats.has(event)) leave(); }, options);
     doc.addEventListener('pointerdown', leave, options);
     view.addEventListener('blur', leave, { signal: controller.signal });
     doc.addEventListener('selectionchange', () => {
@@ -218,7 +246,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     let top = view.scrollY;
     const leave = () => { interrupted = true; retained = null; };
     for (const event of ['pointerdown', 'keydown', 'wheel', 'touchmove', 'visibilitychange', 'blur']) {
-      view.addEventListener(event, leave, options);
+      view.addEventListener(event, input => { if (!repeats.has(input)) leave(); }, options);
     }
     doc.addEventListener('selectionchange', () => { if (!doc.getSelection()?.isCollapsed) leave(); }, options);
     doc.addEventListener('focusin', () => {
@@ -346,6 +374,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     currentReview, afterRowChoice, afterGoalRead, afterAssignment, beginManualDecision, action,
     dispose() {
       disposed = true;
+      keyLifetime.abort();
       pending?.abort(); readingGoals?.abort(); clearAssignment();
       reading.dispose();
       doc.removeEventListener('focusin', count, true);
