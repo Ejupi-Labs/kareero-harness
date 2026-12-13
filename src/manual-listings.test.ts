@@ -1004,6 +1004,57 @@ describe('manual listing decisions before the evidence', () => {
     expect(f.calls('link_manual_listing')).toHaveLength(0);
   });
 
+  it.each(['namesake', 'different title', 'failure'].flatMap(page =>
+    ['forward', 'reverse', 'press', 'extend', 'cancel', 'both passages'].map(hold => ({ page, hold }))))(
+    'retains manual destination text for $hold while loading $page', async ({ page, hold }) => {
+      const { f, app } = await enter();
+      await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');
+      const field = app.root.querySelector('select')!;
+      const destination = app.root.querySelector<HTMLElement>('.listing-destination')!;
+      const link = app.action('Link to selected goal');
+      const text = destination.firstChild!;
+      let finish!: (value: Awaited<ReturnType<GoalAdapter['listSavedGoals']>>) => void;
+      const read = vi.spyOn(f.goals, 'listSavedGoals').mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await activate(app, 'Load more saved goals');
+      const status = app.root.querySelector<HTMLElement>('.listing-status')!.firstChild!;
+      const range = document.getSelection()!;
+      const pointer = (kind: string, pointerId = 32) => destination.dispatchEvent(
+        new PointerEvent('pointer' + kind, { bubbles: true, button: 0, pointerId }));
+      if (hold === 'forward') range.setBaseAndExtent(text, 1, text, 7);
+      else if (hold === 'reverse') range.setBaseAndExtent(text, 7, text, 1);
+      else if (hold === 'both passages') range.setBaseAndExtent(text, 7, status, 1);
+      else pointer('down');
+      const { anchorNode, anchorOffset, focusNode, focusOffset } = range;
+      const selected = range.toString();
+      const added = page === 'namesake' ? earlier : { ...earlier, title: 'Water systems' };
+      finish(page === 'failure' ? { ok: false, code: 'store_unavailable' }
+        : { ok: true, value: { goals: [added], nextGoalId: null } });
+      await settle();
+      pointer('up', 33);
+      expect(destination.firstChild).toBe(text);
+      expect(range.anchorNode).toBe(anchorNode);
+      expect(range.focusNode).toBe(focusNode);
+      expect([range.anchorOffset, range.focusOffset, range.toString()]).toEqual([anchorOffset, focusOffset, selected]);
+      expect(field.options).toHaveLength(2);
+      expect(link.disabled).toBe(true);
+      link.click();
+      if (hold === 'extend') range.setBaseAndExtent(text, 7, text, 1);
+      pointer(hold === 'cancel' ? 'cancel' : 'up');
+      if (!range.isCollapsed) {
+        expect(destination.firstChild).toBe(text);
+        expect(link.disabled).toBe(true);
+      }
+      range.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await settle();
+      expect(field.value).toBe(recent.id);
+      expect(field.options).toHaveLength(page === 'failure' ? 2 : 3);
+      if (page !== 'namesake') expect(destination.firstChild).toBe(text);
+      else expect(destination.textContent).toContain(recent.id);
+      expect(destination.textContent).toBe('Destination · ' + field.selectedOptions[0].textContent);
+      expect(link.disabled).toBe(false);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+    });
+
   it.each([false, true])('updates the visible destination when another page needs finer precision, cleared=%s', async cleared => {
     const { f, app } = await enter();
     await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');

@@ -451,6 +451,77 @@ describe('deciding where a browser listing belongs', () => {
       }
     });
 
+  it.each(['change', 'unchanged', 'clear', 'dispose', 'range during press'])(
+    'keeps the browser destination being read through a simultaneous %s', async state => {
+      const view = open(); await settle();
+      await view.click('Choose a goal'); await view.click('Show more goals');
+      const field = view.choose(second);
+      field.focus();
+      const destination = view.host.querySelector<HTMLElement>('.listing-destination')!;
+      const text = destination.firstChild!;
+      const selection = document.getSelection()!;
+      const pointer = (kind: string, pointerId: number) => destination.dispatchEvent(
+        new PointerEvent(kind, { bubbles: true, button: 0, pointerId }));
+      const link = view.action('Link to selected goal');
+      const rect = vi.spyOn(field, 'getBoundingClientRect').mockReturnValue(new DOMRect(14, window.innerHeight - 100, 510, 80));
+      const note = vi.spyOn(destination, 'getBoundingClientRect').mockReturnValue(new DOMRect(14, window.innerHeight, 510, 120));
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      try {
+        if (state === 'range during press') pointer('pointerdown', 5);
+        else selection.setBaseAndExtent(text, 8, text, 2);
+        field.value = state === 'clear' ? '' : state === 'unchanged' ? second.id : first.id;
+        field.dispatchEvent(new Event('change'));
+        expect(destination.firstChild).toBe(text);
+        if (state === 'range during press') {
+          pointer('pointerup', 6);
+          expect(link.disabled).toBe(true);
+          selection.setBaseAndExtent(text, 8, text, 2);
+          pointer('pointerup', 5);
+        }
+        expect(selection.anchorNode).toBe(text);
+        expect(selection.anchorOffset).toBe(8);
+        expect(selection.focusOffset).toBe(2);
+        if (state !== 'unchanged') expect(link.disabled).toBe(true);
+        if (state === 'dispose') view.dispose();
+        selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await settle();
+        if (state === 'dispose' || state === 'unchanged') expect(destination.firstChild).toBe(text);
+        if (state !== 'dispose') {
+          expect(destination.textContent).toBe(field.value ? 'Destination · ' + field.selectedOptions[0].textContent : '');
+          expect(link.disabled).toBe(state === 'clear');
+        }
+        expect(scroll).not.toHaveBeenCalled();
+        expect(view.assign).not.toHaveBeenCalled();
+        expect(view.list).toHaveBeenCalledTimes(2);
+      } finally { scroll.mockRestore(); note.mockRestore(); rect.mockRestore(); selection.removeAllRanges(); }
+    });
+
+  it.each(['clear', 'leave', 'complete'])('honours %s after reading the browser destination during More', async outcome => {
+    const view = open(); await settle(); await view.click('Choose a goal');
+    const field = view.choose(second);
+    const destination = view.host.querySelector<HTMLElement>('.listing-destination')!;
+    const text = destination.firstChild!;
+    let reply!: (result: Awaited<ReturnType<GoalAdapter['listSavedGoals']>>) => void;
+    view.list.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+    await view.click('Show more goals');
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 9, text, 1);
+    reply({ ok: true, value: { goals: [first], nextGoalId: null } });
+    await settle();
+    expect(destination.firstChild).toBe(text);
+    expect(view.action('Link to selected goal').disabled).toBe(true);
+    if (outcome === 'clear') { field.value = ''; field.dispatchEvent(new Event('change')); }
+    if (outcome === 'leave') view.dispose();
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await settle();
+    expect(field.options).toHaveLength(outcome === 'leave' ? 2 : 3);
+    if (outcome !== 'leave') {
+      expect(field.value).toBe(outcome === 'clear' ? '' : second.id);
+      expect(destination.textContent).toBe(field.value ? 'Destination · ' + field.selectedOptions[0].textContent : '');
+      expect(view.action('Link to selected goal').disabled).toBe(!field.value);
+    }
+    expect(view.assign).not.toHaveBeenCalled();
+    expect(view.list).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['minute', 'second', 'millisecond', 'literal label'])(
     'keeps one browser choice across a new page distinguished by %s', async precision => {
       const view = open(); await settle();
