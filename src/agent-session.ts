@@ -168,13 +168,17 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
   // Each list owns only its current rows. Match by displayed data so that a
   // changed neighbour alone does not destroy selection in a stable item.
-  function listRows<T>(list: HTMLElement, key: (value: T) => unknown, render: (value: T) => HTMLElement) {
+  function listRows<T>(
+    list: HTMLElement, key: (value: T) => unknown, render: (value: T) => HTMLElement,
+    update?: (row: HTMLElement, value: T) => void,
+  ) {
     let previous = new Map<string, HTMLElement[]>();
     return (items: T[]) => {
       const current = new Map<string, HTMLElement[]>();
       const nodes = items.map(item => {
         const id = JSON.stringify(key(item));
         const row = previous.get(id)?.shift() ?? render(item);
+        update?.(row, item);
         const bucket = current.get(id) ?? [];
         bucket.push(row);
         current.set(id, bucket);
@@ -1351,7 +1355,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         kind: 'save_followup', applicationId: item.id, note: note.value, reminderOn: reminder.value || null,
       }))));
   }
-  function drawApplications(state: AgentSnapshot, held: Set<string>) {
+  function applicationForm(state: AgentSnapshot) {
     const parent = section('Applications', 'agent-applications');
     if (options.gmailApprovals) {
       parent.append(actions(button('Manage Gmail approvals', 'open-gmail-approvals', options.gmailApprovals)));
@@ -1371,8 +1375,21 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (packetSelected && choices.accounts.length) drawReviewForm(parent);
     else parent.append(el('p', packetSelected ? 'Connect a Gmail account to review an application.' :
       'Choose a reviewed packet version to prepare an application.', 'supporting'));
-    if (sendStorageUnavailable) parent.append(el('p', 'Kareero could not check the send-attempt record on this device.', 'supporting'));
-    for (const item of state.applications) {
+    parent.append(applicationList);
+    return parent;
+  }
+
+  const applicationList = el('div');
+  const storageNotice = el('p', 'Kareero could not check the send-attempt record on this device.', 'supporting');
+  type ApplicationRow = {
+    item: AgentApplication;
+    held: boolean;
+    packetOperation: string | null;
+    connected: boolean;
+  };
+  const updateApplications = listRows<ApplicationRow>(applicationList,
+    row => [row, revokeId === row.item.id, submittingApplication === row.item.id, sendStorageUnavailable],
+    ({ item, held, packetOperation, connected }) => {
       const reviewed = item.review;
       const record = el('article', undefined, 'agent-record');
       const applicationHeading = el('h3', reviewed.vacancyTitle);
@@ -1380,7 +1397,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       applicationHeading.dataset.agentFocus = 'application-' + item.id;
       let status = deliveryState[item.status];
       if (item.status === 'approved' && submittingApplication === item.id) status = 'Submitting the approved application…';
-      else if (item.status === 'approved' && held.has(item.id)) status = 'Submission unconfirmed. Check the saved session before continuing.';
+      else if (item.status === 'approved' && held) status = 'Submission unconfirmed. Check the saved session before continuing.';
       const stateLabel = el('p', status, 'agent-state');
       stateLabel.id = 'agent-application-status-' + item.id;
       applicationHeading.setAttribute('aria-describedby', stateLabel.id);
@@ -1403,22 +1420,20 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           el('p', 'Recipient delivery remains unknown.', 'supporting'));
         drawFollowup(record, item);
       } else if (item.status === 'review') {
-        const exact = (!!reviewed.campaignMail || reviewed.packetOperationId === packet?.operationId)
-          && choices.accounts.some(account => account.id === reviewed.accountId && account.generation === reviewed.accountGeneration);
+        const exact = (!!reviewed.campaignMail || reviewed.packetOperationId === packetOperation) && connected;
         record.append(actions(applicationAction('Approve this application', 'approve-' + item.id,
           () => change({ kind: 'approve_application', applicationId: item.id, reviewDigest: item.reviewDigest }), false, exact)));
       } else if (item.status === 'approved' && item.mandateId) {
-        drawApproval(record, item, item.mandateId, held.has(item.id));
+        drawApproval(record, item, item.mandateId, held, connected);
       } else if (item.status === 'sending' || item.status === 'uncertain') {
         record.append(actions(applicationAction('Check this attempt', 'check-attempt-' + item.id,
           () => start({ command: 'reconcile_goal_agent_application', applicationId: item.id }))),
         el('p', 'Checking keeps the original attempt. With Gmail send-only access, the outcome can remain unconfirmed.', 'supporting'));
       }
-      parent.append(record);
-    }
-    return parent;
-  }
-  function drawApproval(record: HTMLElement, item: AgentApplication, mandateId: string, held: boolean) {
+      return record;
+    });
+
+  function drawApproval(record: HTMLElement, item: AgentApplication, mandateId: string, held: boolean, accountReady: boolean) {
     if (revokeId === item.id) {
       const confirm = applicationAction('Confirm revocation', 'confirm-revoke-' + item.id, () => {
         revokeId = null;
@@ -1428,7 +1443,6 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         button('Keep approval', 'keep-approval-' + item.id, () => { revokeId = null; draw(); focusKey('revoke-' + item.id); })));
       return;
     }
-    const accountReady = choices.accounts.some(account => account.id === item.review.accountId && account.generation === item.review.accountGeneration);
     const submitting = submittingApplication === item.id;
     const send = held && !submitting
       ? button('Check saved application state', 'check-fenced-' + item.id, () => void refresh(true))
@@ -1453,19 +1467,27 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function destination(step: PlanStep) {
     return step.id === 'assessment' && !selected() ? planLinks.search : planLinks[step.id];
   }
-  const updatePlan = listRows<PlanStep>(planList, step => [step, destination(step)], step => {
+  function updateText(node: Element, value: string) {
+    if (node.textContent !== value) node.textContent = value;
+  }
+  const updatePlan = listRows<PlanStep>(planList, step => step.id, step => {
     const item = el('li');
-    item.append(el('strong', step.label), el('span', ' · ' + planState[step.status], 'agent-state'), el('p', step.detail));
-    const [target, label] = destination(step);
-    const link = el('a', label);
-    link.href = '#' + target;
+    const link = el('a');
     link.dataset.agentFocus = 'plan-' + step.id;
     link.addEventListener('click', event => {
       event.preventDefault();
-      doc.getElementById(target)?.focus();
+      doc.getElementById(link.hash.slice(1))?.focus();
     });
-    item.append(link);
+    item.append(el('strong'), el('span', undefined, 'agent-state'), el('p'), link);
     return item;
+  }, (item, step) => {
+    updateText(item.querySelector('strong')!, step.label);
+    updateText(item.querySelector('span')!, ' · ' + planState[step.status]);
+    updateText(item.querySelector('p')!, step.detail);
+    const link = item.querySelector('a')!;
+    const [target, label] = destination(step);
+    updateText(link, label);
+    if (link.getAttribute('href') !== '#' + target) link.href = '#' + target;
   });
   const activity = el('details', undefined, 'agent-section');
   const events = el('ol');
@@ -1485,14 +1507,19 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const packetKey = JSON.stringify([choice?.id, choice?.title, packet]);
     if (materials?.key !== packetKey) materials = { key: packetKey, node: drawPacket(state) };
 
-    const held = new Set(state.applications.filter(item => item.status === 'approved' && fenced(item.id)).map(item => item.id));
-    const applicationKey = JSON.stringify([
-      choice?.id, packet?.operationId, options.view.campaignMail, choices.accounts, state.applications,
-      revokeId, submittingApplication, [...held], sendStorageUnavailable,
-    ]);
+    // A change to a previous attempt can block Send without invalidating
+    // a later draft or follow-up on a different application.
+    const applicationKey = JSON.stringify([choice?.id, packet?.operationId, options.view.campaignMail, choices.accounts]);
     if (applications?.key !== applicationKey) {
-      applications = { key: applicationKey, node: drawApplications(state, held) };
+      applications = { key: applicationKey, node: applicationForm(state) };
     }
+    updateApplications(state.applications.map(item => ({
+      item, held: item.status === 'approved' && fenced(item.id),
+      packetOperation: item.status === 'review' ? packet?.operationId ?? null : null,
+      connected: (item.status === 'review' || item.status === 'approved') && choices.accounts.some(account =>
+        account.id === item.review.accountId && account.generation === item.review.accountGeneration),
+    })));
+    if (sendStorageUnavailable && storageNotice.parentNode !== applicationList.parentNode) applicationList.before(storageNotice);
     for (const action of applications.node.querySelectorAll<HTMLElement>('[data-requires-session]')) {
       block(action, !usable());
     }
