@@ -891,6 +891,55 @@ describe('deciding where a browser listing belongs', () => {
       expect(view.assign).not.toHaveBeenCalled();
     });
 
+  it.each([false, true].flatMap(agent => ['waiting', 'Back', 'changed invitation', 'replaced exit', 'copy', 'round trip']
+    .map(activity => ({ agent, activity }))))(
+    'offers one current Browser retry after $activity under restricted=$agent', async ({ agent, activity }) => {
+      const view = open(agent); await settle();
+      const read = agent ? view.get : view.list;
+      read.mockRejectedValueOnce(Error('First page unavailable'));
+      await view.click('Choose a goal');
+      const retry = agent ? 'Check goal again' : 'Check goals again';
+      const target = spokenResult(view, retry, /^Kareero could not/);
+      const parent = target.parentElement!;
+      const back = view.action('Back');
+      const clicks = target.onclick;
+      let fail!: () => void;
+      const response = new Promise<never>((_, reject) => { fail = () => reject(Error('Unavailable')); });
+      if (agent) view.get.mockImplementationOnce(() => response);
+      else view.list.mockImplementationOnce(() => response);
+      const removals: Node[] = [];
+      const observer = new MutationObserver(records => records.forEach(record => removals.push(...record.removedNodes)));
+      observer.observe(parent, { childList: true });
+      const names: string[] = [];
+      target.addEventListener('focusin', () => names.push(target.getAttribute('aria-labelledby') ?? ''));
+      try {
+        target.click(); await settle();
+        if (activity === 'Back' || activity === 'round trip') back.focus();
+        if (activity === 'round trip') target.focus();
+        if (activity === 'copy') target.dispatchEvent(new Event('copy', { bubbles: true }));
+        if (activity === 'changed invitation') target.textContent = 'Other work';
+        if (activity === 'replaced exit') back.replaceWith(back.cloneNode(true));
+        const active = document.activeElement;
+        names.length = 0;
+        fail(); await settle();
+        expect(document.activeElement).toBe(active);
+        expect(target.parentElement).toBe(parent);
+        expect(target.onclick).toBe(clicks);
+        expect(removals.filter(node => node === target)).toHaveLength(activity === 'waiting' ? 1 : 0);
+        if (activity === 'waiting') {
+          expect(spokenResult(view, retry, /^Kareero could not/)).toBe(target);
+          expect(names).toEqual([target.getAttribute('aria-labelledby')]);
+          expect(target.nextElementSibling).toBe(back);
+        } else {
+          expect(names).toEqual([]);
+          expect(target.hasAttribute('aria-labelledby')).toBe(false);
+          if (activity === 'changed invitation') expect(target.textContent).toBe('Other work');
+        }
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(view.assign).not.toHaveBeenCalled();
+      } finally { observer.disconnect(); }
+    });
+
   it.each(['first', 'session', 'more', 'shorter progress'])(
     'delivers each requested Browser failure once with its visible reason after %s', async phase => {
       const agent = phase === 'session', partial = phase === 'more' || phase === 'shorter progress';

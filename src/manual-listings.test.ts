@@ -770,6 +770,61 @@ describe('manual listing decisions before the evidence', () => {
     expect(f.records.get(uuid(11))!.goalId).toBeNull();
   });
 
+  it.each(['first', 'partial', 'repeat'].flatMap(page =>
+    ['visit', 'resize', 'unrelated', 'hidden', 'displaced', 'no motion'].map(edge => ({ page, edge }))))(
+    'keeps the visible reason beside the manual $page retry on $edge', async ({ page, edge }) => {
+      const { f, app } = await firstSave('Today');
+      await activate(app, 'Save listing');
+      if (page !== 'first') {
+        await activate(app, choose);
+        const field = app.root.querySelector('select')!;
+        field.value = recent.id; field.dispatchEvent(new Event('change'));
+      }
+      const read = vi.spyOn(f.goals, 'listSavedGoals').mockRejectedValueOnce(Error('Read failed'));
+      await activate(app, page === 'first' ? choose : 'Load more saved goals');
+      const retry = 'Try reading saved goals again';
+      if (page === 'repeat') {
+        read.mockRejectedValueOnce(Error('Read failed'));
+        await activate(app, retry);
+      }
+      const target = continuation(app, retry, /saved goals\.$/);
+      const note = app.root.querySelector<HTMLElement>('.listing-status')!;
+      const context = target.closest<HTMLElement>('[data-focus-context]')!;
+      const back = app.action('Back to listing');
+      back.focus(); await settle();
+      const clipped = edge === 'visit' || edge === 'resize';
+      let y = 290;
+      const rect = (top: number, height: number) => new DOMRect(14, top + 290 - y, 420, height);
+      vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(480);
+      vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => y);
+      vi.spyOn(window, 'scrollX', 'get').mockReturnValue(40);
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((p?: ScrollToOptions | number) => {
+        if (typeof p === 'object' && p.top !== undefined) y = p.top;
+      });
+      vi.spyOn(context, 'getBoundingClientRect').mockImplementation(() => rect(-550, 940));
+      vi.spyOn(target, 'getBoundingClientRect').mockImplementation(() => rect(160, 84));
+      const position = vi.spyOn(note, 'getBoundingClientRect').mockImplementation(() =>
+        rect(edge === 'resize' || edge === 'no motion' ? 45 : -32, 100));
+      if (edge === 'unrelated') target.removeAttribute('aria-labelledby');
+      if (edge === 'hidden') note.hidden = true;
+      if (edge === 'displaced') note.after(document.createElement('span'));
+      back.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', shiftKey: true, bubbles: true }));
+      target.focus(); await settle();
+      if (edge === 'resize') {
+        expect(scroll).not.toHaveBeenCalled();
+        position.mockImplementation(() => rect(-32, 100));
+        window.dispatchEvent(new Event('resize')); await settle();
+      }
+      expect(document.activeElement).toBe(target);
+      if (clipped) {
+        expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 248, behavior: 'instant' });
+        expect(note.getBoundingClientRect().top).toBe(10);
+      } else if (page !== 'first' || edge === 'no motion') expect(scroll).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledTimes(page === 'repeat' ? 2 : 1);
+      if (page !== 'first') expect(app.root.querySelector('select')?.value).toBe(recent.id);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+    });
+
   it.each(['first', 'more', 'shorter progress'])(
     'delivers each requested manual read failure once with its visible reason after %s', async phase => {
       const { f, app } = await firstSave('Today');
