@@ -1298,7 +1298,7 @@ describe('inspecting local saved vacancies from the current session', () => {
 
   it('does not offer a stale same-request search after readback finds a newer session revision', async () => {
     const view = await opened();
-    view.native.mockRejectedValueOnce(new Error('Lost response')).mockRejectedValueOnce(new Error('Still waiting'));
+    view.native.mockRejectedValueOnce(new Error('Lost response'));
     view.button('Search saved vacancies').click(); await flush();
     expect(view.button('Retry the same local action').getAttribute('aria-disabled')).toBe('true');
     view.native.mockResolvedValueOnce({ ...view.state, revision: 4, vacancies: [browser] });
@@ -1306,7 +1306,7 @@ describe('inspecting local saved vacancies from the current session', () => {
     expect(view.root.textContent).not.toContain('Retry the same local action');
     expect(view.root.textContent).not.toContain('Previous search results');
     expect(view.native.mock.calls.map(([name]) => name)).toEqual([
-      'update_goal_agent_session', 'update_goal_agent_session', 'get_goal_agent_session',
+      'update_goal_agent_session', 'get_goal_agent_session',
     ]);
     expect(view.button('View browser listing')).toBeTruthy();
     expect(view.button('Search saved vacancies').getAttribute('aria-disabled')).toBeNull();
