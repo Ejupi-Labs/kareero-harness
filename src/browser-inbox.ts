@@ -139,30 +139,29 @@ export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: L
     return choose;
   }
 
-  async function load(initial = false) {
+  async function load(action?: HTMLButtonElement) {
     if (!live || busy) return;
     busy = true;
-    const focus = initial ? undefined : screen.afterAction();
-    const retry = control(doc, 'Check again', () => void load(), true);
-    const empty = (message: string) => {
+    const show = screen.afterRead(action);
+    const retry = control(doc, 'Check again', () => void load(retry), true);
+    const empty = (message: string) => show(() => {
       screen.show(title, message, { controls: [retry] });
-      focus?.(retry);
-    };
+      return retry;
+    });
     screen.report('Checking the browser inbox on this device…');
     try {
       const item = await api.pending();
       if (!live) return;
       if (!item) { empty('No browser listing is waiting for review.'); return; }
       if (!validBrowserListing(item)) throw new Error('Inconsistent listing');
-      const next = review(item);
-      focus?.(next);
+      show(() => review(item));
     } catch {
       if (live) empty('Kareero could not read the inbox.');
     } finally { busy = false; }
   }
   screen.show(title, '', {});
   screen.focus(screen.heading);
-  void load(true);
+  void load();
   return { dispose() { live = false; screen.dispose(); } };
 }
 

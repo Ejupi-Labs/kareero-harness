@@ -431,7 +431,7 @@ export function mountManualListings(
         action.setAttribute('aria-disabled', 'true');
         screen.report('Checking more saved listings…');
       }
-      const focus = action ? screen.afterAction() : undefined;
+      const show = screen.afterRead(action);
       let next: HTMLButtonElement | undefined;
       try {
         const result = await api.list(null, after);
@@ -480,8 +480,8 @@ export function mountManualListings(
         }
       } finally {
         if (current(owner) && action && next) {
-          action.remove();
-          focus?.(next);
+          const successor = next;
+          show(() => { action.remove(); return successor; });
         }
       }
     }

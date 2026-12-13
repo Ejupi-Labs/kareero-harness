@@ -94,7 +94,22 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
       else focusWithoutMovingReadingPosition(target);
     };
   }
-  return { heading, status, controls, content, report, show, focus, afterAction,
+  // Someone can leave a pending Check or More and return to it before the read
+  // finishes. Only replace that focus if this render removes the active control.
+  function afterRead(action?: HTMLButtonElement) {
+    const finish = action && afterAction();
+    return (render: () => HTMLElement) => {
+      if (disposed || (action && !host.contains(action))) return;
+      const returning = action && doc.activeElement === action;
+      const target = render();
+      finish?.(target);
+      if (returning && !action.isConnected && doc.activeElement === doc.body && host.contains(target)) {
+        focusWithoutMovingReadingPosition(target);
+      }
+    };
+  }
+
+  return { heading, status, controls, content, report, show, focus, afterAction, afterRead,
     dispose() {
       disposed = true;
       reading.dispose();
