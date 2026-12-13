@@ -604,6 +604,38 @@ describe('deciding where a browser listing belongs', () => {
     },
   );
 
+  it.each([true, false].flatMap(agent => ['removed', 'replaced', 'reattached'].map(state => ({ agent, state }))))(
+    'does not claim a $state goal heading in an inbox with restricted=$agent', async ({ agent, state }) => {
+      const view = open(agent); await settle();
+      const choose = view.action('Choose a goal');
+      choose.focus(); choose.click();
+      const heading = view.host.querySelector('h1')!;
+      expect(document.activeElement).toBe(heading);
+      if (state === 'replaced') heading.replaceWith(heading.cloneNode(true));
+      else heading.remove();
+      if (state === 'reattached') view.host.prepend(heading);
+      const current = document.activeElement;
+      await settle();
+      expect(document.activeElement).toBe(current);
+      expect(view.list).toHaveBeenCalledTimes(agent ? 0 : 1);
+      expect(view.assign).not.toHaveBeenCalled();
+    });
+
+  it.each(['inert', 'disabled', 'hidden', 'renamed', 'disposed'])(
+    'refuses a second inbox goal page from the %s invitation', async state => {
+      const view = open(); await settle();
+      await view.click('Choose a goal');
+      const more = view.action('Show more goals');
+      if (state === 'inert') more.setAttribute('inert', '');
+      if (state === 'disabled') more.setAttribute('aria-disabled', 'true');
+      if (state === 'hidden') more.parentElement!.hidden = true;
+      if (state === 'renamed') more.textContent = 'Other choice';
+      if (state === 'disposed') view.dispose();
+      more.click(); await settle();
+      expect(view.list).toHaveBeenCalledTimes(1);
+      expect(view.assign).not.toHaveBeenCalled();
+    });
+
   it.each([true, false].flatMap(agent => ['selected', 'later Back', 'pressed', 'retired'].map(state => ({ agent, state }))))(
     'keeps the active $state during an inbox goal lookup with restricted=$agent', async ({ state, agent }) => {
       const host = document.body.appendChild(document.createElement('main'));

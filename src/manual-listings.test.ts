@@ -767,6 +767,95 @@ describe('manual listing decisions before the evidence', () => {
     expect(f.calls('link_manual_listing')).toHaveLength(1);
   });
 
+  it.each(['removed', 'replaced', 'reattached'])('leaves a %s heading alone while choosing a goal for a new Save', async state => {
+    const f = fixture();
+    const app = f.mount(); await settle();
+    await app.click('Listings'); await app.click('Add listing manually');
+    await app.review(); await app.click('Save listing');
+    let reply!: (result: Awaited<ReturnType<GoalAdapter['listSavedGoals']>>) => void;
+    vi.spyOn(f.goals, 'listSavedGoals').mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+    app.action('Choose a saved goal').focus();
+    await app.click('Choose a saved goal');
+    const heading = app.root.querySelector<HTMLElement>('main h1')!;
+    expect(document.activeElement).toBe(heading);
+    const parent = heading.parentElement!;
+    if (state === 'replaced') heading.replaceWith(heading.cloneNode(true));
+    else heading.remove();
+    if (state === 'reattached') parent.prepend(heading);
+    const current = document.activeElement;
+    reply({ ok: true, value: { goals: [recent], nextGoalId: null } }); await settle();
+    expect(document.activeElement).toBe(current);
+    expect(f.calls('link_manual_listing')).toHaveLength(0);
+    expect(f.calls('save_manual_listing')).toHaveLength(1);
+  });
+
+  it.each(['more', 'retry'].flatMap(action => ['retired', 'waiting', 'inert', 'disabled', 'renamed'].map(state => ({ action, state }))))(
+    'rejects $state manual goal $action without overriding a new read', async ({ action, state }) => {
+      const f = fixture();
+      const app = f.mount(); await settle();
+      const entry = { ...fields, goalId: null, listingId: uuid(13), enteredAt };
+      f.records.set(entry.listingId, entry);
+      await app.click('Listings');
+      const read = vi.spyOn(f.goals, 'listSavedGoals');
+      if (action === 'retry') read.mockResolvedValueOnce({ ok: false, code: 'store_unavailable' });
+      const row = app.root.querySelector<HTMLButtonElement>('.unassigned-listings button')!;
+      row.focus(); row.click(); await settle();
+      const original = app.action(action === 'retry' ? 'Try reading saved goals again' : 'Load more saved goals');
+      const controls = original.parentElement!;
+      let release!: () => void;
+      if (state === 'retired' || state === 'waiting') {
+        await app.click('Back to listing');
+        if (state === 'waiting') {
+          read.mockImplementationOnce(() => new Promise(resolve => {
+            release = () => resolve({ ok: true, value: { goals: [earlier], nextGoalId: null } });
+          }));
+          await app.click('Choose a saved goal');
+        }
+        controls.append(original);
+      }
+      if (state === 'inert') original.setAttribute('inert', '');
+      if (state === 'disabled') controls.setAttribute('aria-disabled', 'true');
+      if (state === 'renamed') original.textContent = 'Other goal';
+      const text = app.root.querySelector('.listing-status')!.textContent;
+      original.focus(); original.click(); await settle();
+      expect(read).toHaveBeenCalledTimes(state === 'waiting' ? 2 : 1);
+      expect(app.root.querySelector('.listing-status')!.textContent).toBe(text);
+      if (state === 'waiting') {
+        release(); await settle();
+        expect([...app.root.querySelectorAll('option')].map(option => option.value)).toEqual(['', earlier.id]);
+      }
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+    });
+
+  it.each(['Back', 'new choice', 'disabled link', 'disabled field', 'disabled group', 'changed destination'])(
+    'keeps the original manual selection inert after %s', async state => {
+      const f = fixture();
+      const app = f.mount(); await settle();
+      const entry = { ...fields, goalId: null, listingId: uuid(13), enteredAt };
+      f.records.set(entry.listingId, entry);
+      await app.click('Listings');
+      const row = app.root.querySelector<HTMLButtonElement>('.unassigned-listings button')!;
+      row.focus(); row.click(); await settle();
+      const field = app.root.querySelector('select')!;
+      field.value = recent.id; field.dispatchEvent(new Event('change'));
+      const link = app.action('Link to selected goal'), controls = link.parentElement!;
+      const group = [field.parentElement!, link, app.action('Load more saved goals')];
+      expect(link.disabled).toBe(false);
+      if (state === 'Back' || state === 'new choice') {
+        await app.click('Back to listing');
+        if (state === 'new choice') await app.click('Choose a saved goal');
+        controls.append(...group);
+      }
+      if (state === 'disabled link') link.setAttribute('aria-disabled', 'true');
+      if (state === 'disabled group') controls.setAttribute('aria-disabled', 'true');
+      if (state === 'disabled field') field.parentElement!.setAttribute('aria-disabled', 'true');
+      if (state === 'changed destination') controls.querySelector('.listing-destination')!.textContent = 'Other goal';
+      link.focus(); link.click(); await settle();
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+      expect(f.records.get(entry.listingId)).toEqual(entry);
+      expect(localStorage.length).toBe(0);
+    });
+
   async function loadingSavedGoals() {
     const f = fixture();
     const item = { ...fields, goalId: null, listingId: uuid(13), enteredAt };
