@@ -143,6 +143,12 @@ Use both listing routes, a manual save and a restricted Agent. Include titles th
 
 At compact and wider widths with normal and doubled text, select by keyboard and pointer. Before Tab, compare all four focus edges and the wrapped destination with the available height. Verify no unnecessary scroll, retained horizontal position and an oversized destination. Then Tab to Link and back. Hold More and compare a late page, clear, retry, prior reading, a later wheel or key, selected text, replacement, departure and disposal. Confirm zero extra requests, assignments or focus changes.
 
+## Read the destination while another page arrives
+
+In the manual, originating and browser routes start More and hold a primary pointer on the wrapping destination. Resolve with a namesake, a distinct title and a failure. Compare a different release, a matching release, cancellation, a press growing into a range, forward and reverse selection and a range that touches both status and destination. Before release verify the same text node, selected characters and disabled Link. After release check that the option, destination, description and availability agree. Repeat when leaving and when clearing the choice. Record read and write counts.
+
+Use an actual native popup at compact doubled text. Accept a different goal by pointer and compare the complete outlined field and destination with keyboard Down. Check dismissal without a change, subsequent reading, window loss, a stale selector and the restricted Agent. Capture the selected value before Tab, on Link and after returning.
+
 ## Arrive from an unassigned listing
 
 From Today use only physical keys to reach Listings, Tab to the first unassigned listing and open its goal choice. Capture the selector at rest before any further input, then the first Down, Link without activating it and reverse Tab. Repeat from a late row below a long listing, with a pointer, from a goal and just after saving. Compare failure, empty, retry, a later focus change, scroll or selection during the read, paged goals, Back, disposal and a stale row. Measure both viewport axes, every focus edge and actual choice. Retain the full browser and Agent controls. Use the complete mounted app at compact and wider sizes in both themes and text scales.
