@@ -1892,8 +1892,18 @@ describe('Reading saved opportunity results from the keyboard', () => {
     },
   );
 
-  it.each(['anchored', 'scrolled'] as const)('keeps the taller manual retry readable after the waiting summary is %s', async mode => {
-    const { manual } = await unavailableSources();
+  it.each([
+    ['own summary', false], ['own summary', true], ['browser anchoring', false],
+    ['browser anchoring', true], ['workspace correction', false], ['workspace correction', true],
+  ] as const)('reveals a taller retry after %s unless the reader scrolled (%s)', async (mode, moved) => {
+    const { manual, browser } = await unavailableSources();
+    const other = deferred<void>();
+    const sibling = root.querySelector<HTMLElement>('.browser-shelf .saved-group')!;
+    if (mode !== 'own summary') {
+      browser.mockImplementationOnce(async () => { await other.promise; throw new Error('Second browser read'); });
+      sibling.querySelector('button')!.click(); await flush();
+      expect(sibling.dataset.state).toBe('checking');
+    }
     const listing = { listingId: id, goalId: id, title: 'Field technician', employer: null, excerpt: null,
       enteredAt: goal.createdAt, url: 'https://example.org/field' };
     manual.mockResolvedValueOnce({ listings: [listing], nextAfterListingId: id });
@@ -1912,26 +1922,34 @@ describe('Reading saved opportunity results from the keyboard', () => {
       document.documentElement.scrollTop = top;
     };
     setScroll(1564);
+    const shift = mode === 'workspace correction' ? 352 : 45;
+    const anchored = 1564 + shift;
     const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       if (this === more) {
-        // The extra summary line adds 45 pixels. Browser anchoring keeps the same visible button top.
-        if (group.dataset.state === 'checking') setScroll(1609);
-        return new DOMRect(20, 373, 400, 96);
+        const taller = mode === 'own summary' ? group.dataset.state === 'checking' : sibling.dataset.state !== 'checking';
+        if (taller && mode !== 'workspace correction') setScroll(anchored);
+        return new DOMRect(20, 373 + (taller ? anchored : 1564) - window.scrollY, 400, 96);
       }
-      if (group.contains(this) && this.tagName === 'BUTTON') return new DOMRect(20, 373 + 1609 - window.scrollY, 400, 140);
+      if (group.contains(this) && this.tagName === 'BUTTON') return new DOMRect(20, 373 + anchored - window.scrollY, 400, 140);
       return new DOMRect();
     });
     const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((arg: number | ScrollToOptions) => {
       if (typeof arg === 'object' && arg.top !== undefined) setScroll(arg.top);
     });
     try {
-      more.click(); more.getBoundingClientRect(); window.dispatchEvent(new Event('scroll'));
-      if (mode === 'scrolled') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 10 }));
+      more.click();
+      other.resolve(); await flush(); await flush();
+      expect(more.getBoundingClientRect().top).toBe(373);
+      expect(window.scrollY).toBe(anchored);
+      window.dispatchEvent(new Event('scroll'));
+      scroll.mockClear();
+      if (moved) window.dispatchEvent(new WheelEvent('wheel', { deltaY: 10 }));
       page.resolve(null); await flush(); await flush();
       expect(document.activeElement?.textContent).toBe('Try reading linked listings again');
-      if (mode === 'anchored') expect(scroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ top: 1652 }));
-      else expect(scroll).not.toHaveBeenCalled();
+      if (moved) expect(scroll).not.toHaveBeenCalled();
+      else expect(scroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ top: anchored + 43 }));
       expect(manual).toHaveBeenCalledTimes(3);
+      expect(browser).toHaveBeenCalledTimes(mode === 'own summary' ? 1 : 2);
     } finally {
       bounds.mockRestore(); scroll.mockRestore(); vi.unstubAllGlobals();
       document.documentElement.scrollTop = 0;
