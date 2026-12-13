@@ -1,4 +1,4 @@
-import { savedGroup, displayTime, readReturn } from './saved-opportunities';
+import { savedGroup, displayTime, savedSourceReads } from './saved-opportunities';
 import { newGoalId, type GoalAdapter, type GoalSummary } from './local-goals';
 import { listingDecision, listingGoalChoice, type ListingFocus } from './listing-decision';
 import {
@@ -495,6 +495,7 @@ export function mountGoalManualListings(
 ) {
   const doc = host.ownerDocument;
   const { group, summary, body, report } = savedGroup(doc, 'Entered manually');
+  const reads = savedSourceReads(group);
   const list = node(doc, 'div');
   const controls = node(doc, 'div');
   controls.className = 'saved-pagination';
@@ -518,10 +519,10 @@ export function mountGoalManualListings(
   async function load(after: string | null, owner?: HTMLButtonElement) {
     if (!live || busy) return;
     busy = true;
-    const finish = readReturn(owner);
+    const read = reads.begin(owner);
     owner?.setAttribute('aria-disabled', 'true');
     const loaded = seen.size ? `${seen.size} loaded · ` : '';
-    report(loaded + 'Checking linked listings…', 'checking');
+    read.update(() => report(loaded + 'Checking linked listings…', 'checking'));
     let target: HTMLElement = summary;
     try {
       const { listings, nextAfterListingId: next } = await api.list(goalId, after);
@@ -531,23 +532,27 @@ export function mountGoalManualListings(
           || (next !== null && next !== listings.at(-1)?.listingId)) throw new Error('Inconsistent manual listing page');
       const records = listings.map(item => evidence(doc, item, item.enteredAt));
       for (const item of listings) seen.add(item.listingId);
-      list.append(...records);
-      controls.replaceChildren();
-      if (next) pageAction('Load more linked listings', next);
-      report(next ? `${seen.size} loaded` : seen.size ? `${seen.size} linked` : 'No manually entered listings linked to this goal.');
-      if (!seen.size) list.append('Add a listing manually, then choose this goal to link it.');
-      const title = records[0]?.querySelector('h3');
-      if (title) { title.tabIndex = -1; target = title; }
+      read.update(() => {
+        list.append(...records);
+        controls.replaceChildren();
+        if (next) pageAction('Load more linked listings', next);
+        report(next ? `${seen.size} loaded` : seen.size ? `${seen.size} linked` : 'No manually entered listings linked to this goal.');
+        if (!seen.size) list.append('Add a listing manually, then choose this goal to link it.');
+        const title = records[0]?.querySelector('h3');
+        if (title) { title.tabIndex = -1; target = title; }
+      });
     } catch {
       if (!live) return;
-      report(loaded + (seen.size ? 'Next page unavailable' : 'Linked listings unavailable'), 'failed');
-      target = pageAction('Try reading linked listings again', after);
+      read.update(() => {
+        report(loaded + (seen.size ? 'Next page unavailable' : 'Linked listings unavailable'), 'failed');
+        target = pageAction('Try reading linked listings again', after);
+      });
     } finally {
       busy = false;
-      finish(live ? (group.open ? target : summary) : undefined);
+      read.finish(live ? (group.open ? target : summary) : undefined);
     }
   }
 
   void load(null);
-  return { dispose() { live = false; } };
+  return { dispose() { live = false; reads.dispose(); } };
 }

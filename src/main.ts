@@ -329,7 +329,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         agentSession = mountAgentSession(content, {
           goal: session.goal, view: session.view, adapter: agentAdapter, readChoices: readAgentChoices, makeId,
           readBrowserListings: id => inboxApi.forGoal(id),
-          back: () => { if (route === session) void openGoal(session.from.id, session.from.origin, 'open-agent'); },
+          back: () => {
+            const { id, origin, expandedSources } = session.from;
+            if (route === session) void openGoal(id, origin, 'open-agent', expandedSources);
+          },
           connections: () => { if (route === session) openSettings('connections'); },
           inbox: () => openAgentTool(session, { kind: 'browser-inbox' }),
           online: () => openAgentTool(session, { kind: 'online-discovery' }),
@@ -528,15 +531,19 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
 
   function openInbox() { openListingRoute('inbox'); }
 
+  function rememberOpenSources(detail: Detail): Detail {
+    const expandedSources = ['browser-shelf', 'manual-shelf', 'panta-shelf'].filter(name =>
+      content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group')?.open);
+    return { ...detail, expandedSources };
+  }
+
   function openListingRoute(kind: ListingRoute['kind']) {
     const previous = route;
     if (previous.kind !== 'today' && previous.kind !== 'detail') return;
     leaveCurrentGoal(() => {
       epoch++;
       refreshAfterToday = false;
-      const expandedSources = ['browser-shelf', 'manual-shelf', 'panta-shelf'].filter(name =>
-        content.querySelector<HTMLDetailsElement>('.' + name + ' .saved-group')?.open);
-      route = { kind, from: previous.kind === 'detail' ? { ...previous, expandedSources } : null };
+      route = { kind, from: previous.kind === 'detail' ? rememberOpenSources(previous) : null };
       render();
     });
   }
@@ -555,7 +562,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const goal = from.goal;
     leaveCurrentGoal(() => {
       epoch++;
-      route = { kind: 'agent', from, goal, view: {} };
+      route = { kind: 'agent', from: rememberOpenSources(from), goal, view: {} };
       render();
     });
   }
@@ -975,7 +982,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         '.panta-start, .goal-panta .panta-fields, .goal-panta .panta-review, .listing-workspace, ' +
         '.agent-heading, .agent-saved');
     const preserve = target instanceof HTMLElement && restoringReadingPosition(target);
-    reading.trackFocus(tracked && !preserve ? target : null);
+    // A shortlist retry lands at the heading once. It must not scroll back there after publication.
+    const temporaryHeading = tracked && target.matches('.campaign-shortlist > h2');
+    reading.trackFocus(tracked && !preserve && !temporaryHeading ? target : null);
     if (restoringFocus || preserve) return;
     const version = ++focusVersion;
     if (!tracked) return;

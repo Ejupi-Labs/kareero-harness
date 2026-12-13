@@ -3,6 +3,7 @@ import type { PacketSelection } from './campaign-document-packet';
 import { invoke } from '@tauri-apps/api/core';
 import type { Finding } from './local-assessments';
 import { isGoalId } from './local-goals';
+import { savedSourceReads } from './saved-opportunities';
 import './vacancy-search.css';
 
 type Citation =
@@ -181,80 +182,94 @@ export function mountCampaignShortlist(
     return row;
   }
 
-  async function load(returningTo?: PantaPacketRow) {
-    const focusWatch = new AbortController();
-    let focusMoved = false;
-    if (returningTo) {
-      const capture = { capture: true, signal: focusWatch.signal };
-      document.addEventListener('focusin', event => { if (event.target !== heading) focusMoved = true; }, capture);
-      document.defaultView?.addEventListener('blur', () => { focusMoved = true; }, capture);
+  function retryControl() {
+    const retry = element('button', 'Check saved shortlist again', 'button button-secondary');
+    retry.type = 'button';
+    retry.addEventListener('click', () => {
+      if (!live || !region.isConnected || !host.contains(region) || !content.contains(retry)) return;
+      if (document.activeElement === retry) heading.focus();
+      void load();
+    }, { once: true });
+    return retry;
+  }
+
+  function showDecisions(saved: CampaignShortlist, returningTo?: PantaPacketRow) {
+    let target: HTMLButtonElement | undefined;
+    const panta = includeRetainedPanta ? saved.retainedPanta : undefined;
+    const pantaRows = panta?.rows.filter(entry => entry?.selection?.goalId === goalId &&
+      isGoalId(entry.contextId) && isGoalId(entry.assessmentId) && isGoalId(entry.observation?.verificationId) &&
+      !!entry.observation.identity) ?? [];
+    if (saved.eligible.length === 0 && !pantaRows.some(row => row.eligible)) {
+      status.textContent = saved.otherDecisions.length || pantaRows.length
+        ? 'No current eligible vacancies. Open the saved decisions to see why.'
+        : 'Verified vacancies appear here after Kareero assesses them for this goal.';
+    } else status.textContent = '';
+    if (saved.eligible.length) {
+      status.textContent = '';
+      const ranked = element('ol', undefined, 'shortlist-postings');
+      ranked.setAttribute('role', 'list');
+      ranked.setAttribute('aria-label', 'Eligible vacancies in ranked order');
+      ranked.append(...saved.eligible.map(entry => posting(entry, 'h3')));
+      content.append(ranked);
     }
-    status.textContent = includeRetainedPanta ? 'Opening saved vacancy assessments…' : 'Opening saved campaign assessments…';
-    content.replaceChildren();
-    region.setAttribute('aria-busy', 'true');
+    if (saved.otherDecisions.length) {
+      const other = element('section', undefined, 'vacancy-shelf');
+      const list = element('ul', undefined, 'shortlist-postings');
+      list.append(...saved.otherDecisions.map(entry => posting(entry, 'h4')));
+      other.append(element('h3', 'Other decisions'), list);
+      content.append(other);
+    }
+    if (pantaRows.length) {
+      const retained = element('section', undefined, 'vacancy-shelf');
+      const list = element('ul', undefined, 'shortlist-postings');
+      list.append(...pantaRows.map(pantaPosting));
+      retained.append(element('h3', 'Assessed vacancies from Panta'), list);
+      content.append(retained);
+      if (returningTo) {
+        const index = pantaRows.findIndex(row => row.contextId === returningTo.contextId &&
+          row.assessmentId === returningTo.assessmentId && sameSelection(row.selection, returningTo.selection) &&
+          samePublication(row.observation, returningTo.observation));
+        target = list.children.item(index)?.querySelector('button') ?? undefined;
+      }
+    }
+    if (panta?.unavailable || (panta && panta.rows.length !== pantaRows.length)) {
+      status.textContent = 'Some vacancy assessments from Panta are unavailable. Check the saved shortlist again.';
+    }
+    if (panta?.unavailable || panta?.rows.length) {
+      content.append(retryControl());
+    }
+    return target;
+  }
+
+  const reads = savedSourceReads(region);
+  async function load(returningTo?: PantaPacketRow) {
+    const position = reads.begin(returningTo ? heading : undefined);
+    position.update(() => {
+      status.textContent = includeRetainedPanta ? 'Opening saved vacancy assessments…' : 'Opening saved campaign assessments…';
+      content.replaceChildren();
+      region.setAttribute('aria-busy', 'true');
+    });
+    let target: HTMLButtonElement | undefined;
     try {
       const saved = await (includeRetainedPanta ? read(goalId, true) : read(goalId));
       if (!live) return;
       if (saved.goalId !== goalId) throw new Error('Different goal');
-      const panta = includeRetainedPanta ? saved.retainedPanta : undefined;
-      const pantaRows = panta?.rows.filter(entry => entry?.selection?.goalId === goalId &&
-        isGoalId(entry.contextId) && isGoalId(entry.assessmentId) && isGoalId(entry.observation?.verificationId) &&
-        !!entry.observation.identity) ?? [];
-      if (saved.eligible.length === 0 && !pantaRows.some(row => row.eligible)) {
-        status.textContent = saved.otherDecisions.length || pantaRows.length
-          ? 'No current eligible vacancies. Open the saved decisions to see why.'
-          : 'Verified vacancies appear here after Kareero assesses them for this goal.';
-      } else status.textContent = '';
-      if (saved.eligible.length) {
-        status.textContent = '';
-        const ranked = element('ol', undefined, 'shortlist-postings');
-        ranked.setAttribute('role', 'list');
-        ranked.setAttribute('aria-label', 'Eligible vacancies in ranked order');
-        ranked.append(...saved.eligible.map(entry => posting(entry, 'h3')));
-        content.append(ranked);
-      }
-      if (saved.otherDecisions.length) {
-        const other = element('section', undefined, 'vacancy-shelf');
-        const list = element('ul', undefined, 'shortlist-postings');
-        list.append(...saved.otherDecisions.map(entry => posting(entry, 'h4')));
-        other.append(element('h3', 'Other decisions'), list);
-        content.append(other);
-      }
-      if (pantaRows.length) {
-        const retained = element('section', undefined, 'vacancy-shelf');
-        const list = element('ul', undefined, 'shortlist-postings');
-        list.append(...pantaRows.map(pantaPosting));
-        retained.append(element('h3', 'Assessed vacancies from Panta'), list);
-        content.append(retained);
-        if (returningTo && !focusMoved && document.hasFocus() && document.activeElement === heading) {
-          const index = pantaRows.findIndex(row => row.contextId === returningTo.contextId &&
-            row.assessmentId === returningTo.assessmentId && sameSelection(row.selection, returningTo.selection) &&
-            samePublication(row.observation, returningTo.observation));
-          list.children.item(index)?.querySelector('button')?.focus();
-        }
-      }
-      if (panta?.unavailable || (panta && panta.rows.length !== pantaRows.length)) {
-        status.textContent = 'Some vacancy assessments from Panta are unavailable. Check the saved shortlist again.';
-      }
-      if (panta?.unavailable || panta?.rows.length) {
-        const retry = element('button', 'Check saved shortlist again', 'button button-secondary');
-        retry.type = 'button';
-        retry.addEventListener('click', () => { heading.focus(); void load(); }, { once: true });
-        content.append(retry);
-      }
+      position.update(() => {
+        target = showDecisions(saved, returningTo);
+        region.removeAttribute('aria-busy');
+      });
     } catch {
       if (!live) return;
-      status.textContent = 'Kareero could not open the saved shortlist.';
-      const retry = element('button', 'Check saved shortlist again', 'button button-secondary');
-      retry.type = 'button';
-      retry.addEventListener('click', () => void load(), { once: true });
-      content.replaceChildren(retry);
+      position.update(() => {
+        status.textContent = 'Kareero could not open the saved shortlist.';
+        content.replaceChildren(retryControl());
+        region.removeAttribute('aria-busy');
+      });
     } finally {
-      focusWatch.abort();
-      if (live) region.removeAttribute('aria-busy');
+      position.finish(target);
     }
   }
 
   void load();
-  return { dispose() { live = false; navigation.dispose(); } };
+  return { dispose() { live = false; reads.dispose(); navigation.dispose(); } };
 }

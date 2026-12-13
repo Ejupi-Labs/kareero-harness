@@ -1,5 +1,5 @@
 import { mountApplicationPacket } from './application-packet';
-import { savedGroup, savedLabels, readReturn } from './saved-opportunities';
+import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
 import { browserAssessmentId, sameListing, validBrowserListing, type BrowserInbox, type BrowserListing } from './browser-listings';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import type { GoalSummary } from './local-goals';
@@ -172,6 +172,7 @@ export function mountGoalBrowserListings(
 ) {
   const doc = host.ownerDocument;
   const { group, summary, body, report } = savedGroup(doc, 'From your browser');
+  const reads = savedSourceReads(group);
   const inbox = control(doc, 'Review browser inbox', openInbox);
   inbox.dataset.focus = 'review-inbox';
   host.replaceChildren(group);
@@ -199,11 +200,7 @@ export function mountGoalBrowserListings(
       assessment = mount(review, { goalId, vacancyId: browserAssessmentId(item) }, () => {
         if (!live) return;
         const owner = doc.activeElement;
-        const finish = readReturn(owner instanceof HTMLElement && review.contains(owner) ? owner : undefined);
-        assessment?.dispose();
-        assessment = null;
-        body.replaceChildren();
-        void refresh(finish);
+        void refresh(owner instanceof HTMLElement && review.contains(owner) ? owner : undefined);
       });
     };
     const assess = control(doc, 'Assess for this goal', () => open('assessment'));
@@ -214,16 +211,27 @@ export function mountGoalBrowserListings(
     actions.append(assess, packet);
     const decision = doc.createElement('div');
     decision.dataset.focusContext = '';
-    decision.append(article.querySelector('h3')!, caption, actions);
+    const identity = doc.createElement('div');
+    identity.dataset.focusIdentity = '';
+    identity.append(article.querySelector('h3')!, caption);
+    decision.append(identity, actions);
     article.prepend(decision);
     body.append(article);
     return returnTo && sameListing(returnTo.item, item) ? (returnTo.kind === 'packet' ? packet : assess) : null;
   }
 
-  async function refresh(finish: (target?: HTMLElement) => void = () => {}) {
-    if (!live || busy) { finish(); return; }
+  async function refresh(owner?: HTMLElement) {
+    if (!live || busy) return;
     busy = true;
-    report('Checking linked listings…', 'checking');
+    const read = reads.begin(owner);
+    read.update(() => {
+      if (assessment) {
+        assessment.dispose();
+        assessment = null;
+        body.replaceChildren();
+      }
+      report('Checking linked listings…', 'checking');
+    });
     let target: HTMLElement = summary;
     try {
       const items = await api.forGoal(goalId);
@@ -232,28 +240,32 @@ export function mountGoalBrowserListings(
       const labels = savedLabels(items.map(({ payload, commitReceiptId }) => ({
         title: payload.title, employer: payload.employer, time: payload.observedAt, id: commitReceiptId,
       })));
-      body.replaceChildren();
-      for (const [i, item] of items.entries()) target = renderRow(item, labels[i]) ?? target;
-      returnTo = null;
-      report(items.length ? `${items.length} linked` : 'No browser listings linked to this goal.');
-      if (!items.length) body.append('Review the browser inbox to link a listing to this goal.');
+      read.update(() => {
+        body.replaceChildren();
+        for (const [i, item] of items.entries()) target = renderRow(item, labels[i]) ?? target;
+        returnTo = null;
+        report(items.length ? `${items.length} linked` : 'No browser listings linked to this goal.');
+        if (!items.length) body.append('Review the browser inbox to link a listing to this goal.');
+      });
     } catch {
       if (!live) return;
-      report('Linked listings unavailable', 'failed');
-      const retry = control(doc, 'Check again', () => {
-        if (!live || busy || !body.contains(retry)) return;
-        retry.setAttribute('aria-disabled', 'true');
-        void refresh(readReturn(retry));
+      read.update(() => {
+        report('Linked listings unavailable', 'failed');
+        const retry = control(doc, 'Check again', () => {
+          if (!live || busy || !body.contains(retry)) return;
+          retry.setAttribute('aria-disabled', 'true');
+          void refresh(retry);
+        });
+        retry.setAttribute('aria-label', 'Check again for linked browser listings');
+        body.replaceChildren('Kareero could not read the linked browser listings. ', retry);
+        target = retry;
       });
-      retry.setAttribute('aria-label', 'Check again for linked browser listings');
-      body.replaceChildren('Kareero could not read the linked browser listings. ', retry);
-      target = retry;
     } finally {
       busy = false;
-      finish(live ? (group.open ? target : summary) : undefined);
+      read.finish(live ? (group.open ? target : summary) : undefined);
     }
   }
 
   void refresh();
-  return { dispose() { live = false; assessment?.dispose(); assessment = null; } };
+  return { dispose() { live = false; reads.dispose(); assessment?.dispose(); assessment = null; } };
 }

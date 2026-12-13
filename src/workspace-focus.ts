@@ -19,8 +19,8 @@ export function revealWorkspaceControl(control: HTMLElement, context?: HTMLEleme
     bottom = end;
     return true;
   }
-  // At enlarged text the explanation and action can fit even when the complete group cannot.
-  if (!include(context)) {
+  // A listing's title and source can fit beside one action even when its other actions cannot.
+  if (!include(context) && !include(context?.querySelector(':scope > [data-focus-identity]'))) {
     const explanation = context?.querySelector('[data-focus-explanation]:not([hidden])');
     if (control.getAttribute('aria-invalid') === 'true' || explanation?.contains(control)) include(explanation);
   }
@@ -32,6 +32,29 @@ export function revealWorkspaceControl(control: HTMLElement, context?: HTMLEleme
 export function focusWorkspaceControl(control: HTMLElement, context?: HTMLElement | null) {
   control.focus({ preventScroll: true });
   if (control.ownerDocument.activeElement === control) revealWorkspaceControl(control, context);
+}
+
+/** Keep the same visible control in view if a saved source changes height above it. */
+export function measureWorkspaceFocus(source: HTMLElement) {
+  const doc = source.ownerDocument;
+  const view = doc.defaultView;
+  const control = doc.activeElement;
+  const workspace = source.closest('.goal-workspace') ?? source;
+  if (!view || !doc.hasFocus() || !(control instanceof HTMLElement) || !workspace.contains(control)) return;
+  const before = control.getBoundingClientRect();
+  const top = view.visualViewport?.offsetTop ?? 0;
+  const bottom = top + (view.visualViewport?.height ?? view.innerHeight);
+  const outline = 6;
+  const visible = (box: DOMRect) => box.top >= top + outline && box.bottom <= bottom - outline;
+  if (before.height <= 0 || !visible(before)) return;
+  return () => {
+    if (doc.activeElement !== control || !control.isConnected || !doc.hasFocus()) return;
+    const after = control.getBoundingClientRect();
+    if (after.height <= 0 || visible(after) || after.height + 2 * outline > bottom - top) return;
+    // scrollTo clamps to the document and preserves the horizontal reading position.
+    const desired = Math.min(before.top, bottom - after.height - outline);
+    view.scrollTo({ top: view.scrollY + after.top - desired, behavior: 'instant' });
+  };
 }
 
 /** A person can change a selection or the reading position without moving keyboard focus. */

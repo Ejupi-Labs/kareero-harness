@@ -1,4 +1,4 @@
-import { savedGroup, savedLabels, readReturn } from './saved-opportunities';
+import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
 import { focusWorkspaceControl } from './workspace-focus';
 import { mountApplicationPacket } from './application-packet';
 import './vacancy-search.css';
@@ -89,6 +89,7 @@ export function mountVacancySearch(
   const keptFromRead = new Map<string, SavedVacancy>();
   let stored: SavedVacancy[] = [];
   const shelf = savedGroup(doc, 'Panta search references');
+  const reads = savedSourceReads(shelf.group);
   let loading = false;
   let busy = '';
   let note = '';
@@ -152,27 +153,29 @@ export function mountVacancySearch(
   async function refreshShelf(owner?: HTMLButtonElement) {
     if (!alive || (owner && (loading || !shelf.body.contains(owner)))) return;
     const seq = ++listVersion;
-    const finish = readReturn(owner);
+    const read = reads.begin(owner);
     owner?.setAttribute('aria-disabled', 'true');
     loading = true;
-    shelf.report('Checking saved references…', 'checking');
+    read.update(() => shelf.report('Checking saved references…', 'checking'));
     let target: HTMLElement | undefined;
     try {
       const rows = await api.list(goalId);
       if (!alive || seq !== listVersion) return;
       stored = rows;
-      drawShelf();
+      read.update(drawShelf);
       target = shelf.body.querySelector('button') ?? shelf.summary;
     } catch {
       if (!alive || seq !== listVersion) return;
-      shelf.report('Saved references unavailable', 'failed');
-      const retry = action('Check references again', () => void refreshShelf(retry));
-      retry.setAttribute('aria-label', 'Check references again for Panta search');
-      shelf.body.replaceChildren(el('p', 'Kareero could not check the Panta search references for this goal.'), retry);
-      target = retry;
+      read.update(() => {
+        shelf.report('Saved references unavailable', 'failed');
+        const retry = action('Check references again', () => void refreshShelf(retry));
+        retry.setAttribute('aria-label', 'Check references again for Panta search');
+        shelf.body.replaceChildren(el('p', 'Kareero could not check the Panta search references for this goal.'), retry);
+        target = retry;
+      });
     } finally {
       if (seq === listVersion) loading = false;
-      finish(target && shelf.group.isConnected ? (shelf.group.open ? target : shelf.summary) : undefined);
+      read.finish(target && shelf.group.isConnected ? (shelf.group.open ? target : shelf.summary) : undefined);
     }
   }
   function failed(e: unknown) {
@@ -637,7 +640,7 @@ export function mountVacancySearch(
   }
   draw(!!agent);
   void refreshShelf();
-  return { dispose() { alive = false; invalidate(); shelf.group.remove(); host.replaceChildren(); } };
+  return { dispose() { alive = false; reads.dispose(); invalidate(); shelf.group.remove(); host.replaceChildren(); } };
 }
 
 function safeLink(value: string) {
