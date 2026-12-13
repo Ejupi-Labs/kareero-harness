@@ -107,3 +107,13 @@ Keep the native goal selector in Browser inbox and manual listings. Show its ful
 ## Open a goal choice from the list
 
 Treat the activated unassigned row as the departing action even though it sits outside the decision controls. While it owns focus, move to the existing temporary heading before retiring the row and observing the reading position. On success reveal the selector and its complete indicator. Give an empty or failed result the same visible recovery as ordinary entry. Keep the established initial choice and identity rules. If the person has moved elsewhere, do not claim their position for the reply. A hidden, detached or replaced row cannot reopen a choice or issue an assignment.
+
+## Keep the chosen action in view
+
+A delayed goal list can push a focused **Back to listing** out of the window. Apply the same rule to the saved goal controls on manual, Browser inbox and restricted Agent entry. A new keyboard visit owns its own position. Measure the actual retained control and the complete outline before changing the status, choices or destination. If that change alone clips a previously visible outline, keep the same control at the previous top within one CSS pixel, limited by available scroll range and space for the outline. Keep the horizontal position. If the browser already kept it visible, leave it there.
+
+Do not change focus, simulate input or restore an earlier owner. Leave a clipped or offscreen reader alone. Respect later scroll, wheel or touch, held text, selection, a window change, replacement, exit and disposal. Do not repair a layout repeatedly on later frames. Keep the existing rules for an action removed by its own result, the name of the current goal, ordinary retry, explicit Link and all Agent restrictions.
+
+Protect a primary press over text that would be replaced. A release or cancellation belongs to its own pointer. Retain the actual selected nodes, endpoints and direction while the selection touches that text. Once the person lets go and the selection is clear, present the current result once, with no additional fetch. Leaving, replacing the choice or closing the view cancels any delayed presentation. A retired or replaced heading, a hidden or disabled group and a later reader cannot authorize an automatic focus transfer.
+
+Only the current visible row with its own complete listing label may open that choice. Unavailable, hidden or retired More and Retry controls cannot read another page. Include an older valid row after paging and a replaced label in controlled checks.

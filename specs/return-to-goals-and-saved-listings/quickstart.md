@@ -118,3 +118,11 @@ Compare Browser inbox and manual listing review with a short title, a long unbro
 ## Arrive from an unassigned listing
 
 From Today use only physical keys to reach Listings, Tab to the first unassigned listing and open its goal choice. Capture the selector at rest before any further input, then the first Down, Link without activating it and reverse Tab. Repeat from a late row below a long listing, with a pointer, from a goal and just after saving. Compare failure, empty, retry, a later focus change, scroll or selection during the read, paged goals, Back, disposal and a stale row. Measure both viewport axes, every focus edge and actual choice. Retain the full browser and Agent controls. Use the complete mounted app at compact and wider sizes in both themes and text scales.
+
+## Move to Back while goals load
+
+Hold the saved goal read until the heading is focused. Tab to **Back to listing** and capture its outline and viewport top before and after the response. Repeat from a saved manual row, a new manual save, Browser inbox and a restricted Agent session using the available Back. Exercise successful, empty, failed, retried and paged reads. Compare compact and wider windows, light and dark, ordinary and doubled text. Include pointer input and actual physical Tab and Shift+Tab.
+
+Verify the [retained control](contracts/desktop-interaction.md#keep-the-chosen-action-in-view) and its name, exact top when newly clipped, full outline, browser scroll, destination and operation counts. Repeat with a deliberately clipped action, later movement, a held press, a backward selection, an away-and-back scroll, loss of window focus, cancellation and disposal. The result cannot restore the first action, add a read or issue Link. Check a delayed result after the focused action has changed and the distinct case where the initiating More disappears.
+
+Select part of **Checking saved goals…**, then extend the range into the heading. Compare both directions. Hold a primary press before a range exists and try an unrelated release, then a matching one. Check that the selected nodes, direction, contents and focus remain intact and that clearing the hold exposes the result once. Repeat with failed and empty replies, an earlier heading replaced in place and disabled or hidden ancestors. No spinner may remain indefinitely after the current hold clears.

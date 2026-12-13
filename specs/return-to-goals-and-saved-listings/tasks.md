@@ -53,6 +53,7 @@
 - [ ] T017b [US3] Reproduce the [native goal picker overflow](quickstart.md#inspect-the-saved-goal-picker) in the running engine before adjusting the shared listing field in `src/styles.css`. Confirm both listing routes, selection and identity in the existing chooser tests. Compare the actual page width and painted edges after the change. FR-005, FR-006, FR-010, SC-003, SC-006.
 - [ ] T018 [US3] Group manual entry, review, confirmed action, retry and return in `src/manual-listings.ts` using [`Listing.manual` and `Listing.recovery`](data-model.md#listing). FR-006, FR-009, SC-003.
 - [ ] T018a [US3] Reproduce the [off-screen manual choice](quickstart.md#arrive-from-an-unassigned-listing) in the running desktop and `src/manual-listings.test.ts`. Restore visible arrival from a current unassigned row in `src/manual-listings.ts` and `src/listing-decision.ts`. Test later input independently and repeat T026. FR-006, FR-009, FR-010, SC-003.
+- [ ] T018b [US3] Reproduce and correct [a later focused action moving out of view](quickstart.md#move-to-back-while-goals-load) in `src/listing-decision.ts`. Test both listing routes, the restricted Agent and interruption before repeating T026. FR-006, FR-009, FR-010, SC-003.
 - [ ] T019 [US3] Preserve the original return route and refreshed group in `src/main.ts`. Compare the [installed defer and link sequence](quickstart.md#installed-journey) and separate controlled failures. FR-009, FR-011, SC-003, SC-005, SC-007.
 
 ## Phase 6 · US4 · Inspect and return without selecting

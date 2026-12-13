@@ -89,3 +89,7 @@ Keep the [destination contract](contracts/desktop-interaction.md#keep-the-full-d
 ## From an unassigned manual listing
 
 Keep the [unassigned row transition](contracts/desktop-interaction.md#open-a-goal-choice-from-the-list) in [the manual listing flow](../../src/manual-listings.ts) and its existing [decision workspace](../../src/listing-decision.ts). Reuse the temporary heading for a departing choice and the focus and position checks at settlement. Do not acquire a new owner just because the old row disappeared. Keep the row's exact listing and the ordinary post-Save entry, goal page and retry behavior.
+
+## Keep a later goal action visible
+
+Use the existing [workspace focus measurement](../../src/workspace-focus.ts) at the [saved goal chooser](../../src/listing-decision.ts). Scope the check to the current controls and the synchronous update that changes their layout. Retain the reader's actual focus and recent interaction. Cover both listing entry points and restricted Agent access. Reproduce the [delayed response](quickstart.md#move-to-back-while-goals-load) before implementation. Coordinate status replacement with the existing pointer and selection checks. Release listeners on retirement.
