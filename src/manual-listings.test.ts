@@ -1017,7 +1017,10 @@ describe('manual listing decisions before the evidence', () => {
       if (f.faults.saveLost) {
         expect(f.calls('get_manual_listing')).toHaveLength(1);
         continuation(app, choose, saved);
-      } else expect(document.activeElement).toBe(app.action('Back to listing'));
+      } else {
+        expect(app.action('Back to listing').isConnected).toBe(true);
+        expect(document.activeElement).toBe(app.root.querySelector('select'));
+      }
       expect(f.calls('save_manual_listing')).toHaveLength(1);
     });
 
