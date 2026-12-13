@@ -1315,8 +1315,8 @@ describe('inspecting local saved vacancies from the current session', () => {
 
 describe('saved search ownership and assessment context', () => {
   const offline = { models: [], accounts: [] };
-  const results = { ...empty(), revision: 3, vacancies: [manualVacancy] };
-  const changed = { ...empty(), revision: 4, vacancies: [vacancy] };
+  const results = { ...empty(), revision: 1, vacancies: [manualVacancy] };
+  const changed = { ...empty(), revision: 2, vacancies: [vacancy] };
   const retry = 'Retry the same local action';
   const search = 'Search saved vacancies';
   const check = 'Check saved search';
@@ -1490,6 +1490,73 @@ describe('saved search ownership and assessment context', () => {
       if (scenario === 'move') expect(view.root.querySelector('[role=status]')?.textContent).toBe('1 saved vacancy matched.');
     }
     expect(native).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['current', 'later', 'unadvanced', 'older'] as const)('attributes an exact retry only to its own first saved result when the receipt is %s', async scenario => {
+    const later = { ...changed, revision: results.revision + 2, vacancies: [{ ...vacancy, title: 'Laboratory technician' }] };
+    const reply = scenario === 'current' ? changed : scenario === 'later' ? later : scenario === 'older' ? empty() : results;
+    const native = vi.fn<Call>().mockResolvedValueOnce(results).mockRejectedValueOnce(new Error('Missing result'))
+      .mockResolvedValueOnce(results).mockResolvedValueOnce(reply);
+    const view = setup(native, offline);
+    await view.open();
+    submit(view, 'Shore');
+    await flush();
+    edit(view.root, 'agent-saved-terms', 'Still editing');
+    view.button(check).click();
+    await flush();
+    view.button(retry).focus();
+    view.button(retry).click();
+    await flush();
+    expect(native).toHaveBeenCalledTimes(4);
+    expect(native.mock.calls[1]).toEqual(native.mock.calls[3]);
+    expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('Still editing');
+    const description = view.root.querySelector('.agent-search-description')?.textContent;
+    if (scenario === 'current') {
+      expect(description).toBe('Results for · Shore');
+    } else if (scenario === 'later') {
+      expect(description).toContain('latest saved results');
+      expect(description).not.toContain('Shore');
+      expect(view.root.querySelector('.agent-saved-results')?.textContent).toContain('Laboratory technician');
+      expect(view.root.textContent).not.toContain(retry);
+      expect(view.button(search).hasAttribute('aria-disabled')).toBe(false);
+      expect(view.root.querySelector('[role=status]')?.textContent).toContain('latest saved results');
+    } else {
+      expect(description).not.toContain('Results for');
+      expect(view.button(check).hasAttribute('aria-disabled')).toBe(false);
+      expect(view.button(retry).getAttribute('aria-disabled')).toBe('true');
+      expect(view.button(search).getAttribute('aria-disabled')).toBe('true');
+    }
+  });
+
+  it.each(['inbox', 'request', 'check', 'moved'] as const)('restores the chosen source exactly once when %s finishes first', async first => {
+    const response = deferred(), reading = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(results).mockReturnValueOnce(response.promise).mockReturnValueOnce(reading.promise);
+    const inbox = { pending: vi.fn(async () => null), forGoal: vi.fn(async () => []), assign: vi.fn() };
+    const view = setup(native, offline, { inboxAdapter: inbox });
+    await view.open();
+    submit(view);
+    edit(view.root, 'agent-saved-terms', 'Later text');
+    view.button('Choose a source').click();
+    view.button('Open Browser Inbox').click();
+    await flush();
+    if (first === 'inbox') { response.resolve(changed); await flush(); }
+    view.button('Back').click();
+    await flush();
+    if (first === 'moved') view.button('Back to goal').focus();
+    if (first === 'check') { reading.resolve(results); await flush(); }
+    if (first !== 'inbox') response.resolve(changed);
+    await flush();
+    const expected = view.button(first === 'moved' ? 'Back to goal' : 'Open Browser Inbox');
+    expect(document.activeElement).toBe(expected);
+    if (first !== 'check') reading.resolve(results);
+    await flush();
+    expect(document.activeElement).toBe(expected);
+    expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('Later text');
+    expect(view.root.querySelector('.agent-search-description')?.textContent).toContain('Coastal');
+    expect(native.mock.calls.map(([name]) => name)).toEqual([
+      'get_goal_agent_session', 'update_goal_agent_session', 'get_goal_agent_session',
+    ]);
+    expect(inbox.assign).not.toHaveBeenCalled();
   });
 
   it.each(['replaced', 'empty', 'same rows'])('does not claim earlier search terms for %s results from another search', async scenario => {
