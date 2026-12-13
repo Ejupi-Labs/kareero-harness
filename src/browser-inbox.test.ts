@@ -367,6 +367,18 @@ describe('deciding where a browser listing belongs', () => {
     expect(view.assign).not.toHaveBeenCalled();
   });
 
+  it('moves from a refocused More to the selector when the final page removes More', async () => {
+    const view = open(); await settle(); await view.click('Choose a goal');
+    const field = view.choose(second);
+    let release!: (page: Awaited<ReturnType<GoalAdapter['listSavedGoals']>>) => void;
+    view.list.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await view.click('Show more goals'); field.focus(); view.action('Show more goals').focus();
+    release({ ok: true, value: { goals: [first], nextGoalId: null } }); await settle();
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe(second.id);
+    expect(view.assign).not.toHaveBeenCalled();
+  });
+
   it('keeps the same return control focused when the waiting item arrives', async () => {
     const host = document.createElement('main');
     document.body.append(host);

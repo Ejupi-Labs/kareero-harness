@@ -670,6 +670,24 @@ describe('manual listing decisions before the evidence', () => {
     expect(f.calls('link_manual_listing')).toHaveLength(0);
   });
 
+  it('explains a displaced recovery and names the current record before its own Check', async () => {
+    const { f, app } = await enter();
+    f.faults.saveLost = true;
+    await app.review(); await app.click('Save listing');
+    let release!: () => void;
+    f.faults.holdLookup = new Promise(resolve => { release = resolve; });
+    await app.click('Check this save');
+    const replacement = { kind: 'save', input: { ...fields, title: 'Other saved listing', listingId: uuid(40) } };
+    localStorage.setItem('kareero.manual-listing.pending', JSON.stringify(replacement));
+    release(); await settle();
+    expect(app.root.textContent).toContain('Other saved listing');
+    expect(app.root.textContent).toMatch(/recovery changed/i);
+    expect(f.calls('get_manual_listing')).toHaveLength(1);
+    await app.click('Check this save');
+    expect(f.calls('get_manual_listing').at(-1)?.[1]).toEqual({ listingId: uuid(40) });
+    expect(f.calls('save_manual_listing')).toHaveLength(1);
+  });
+
   it('retires a failed read control after an empty first page succeeds', async () => {
     const f = fixture(); const app = f.mount(); await settle();
     f.native.mockRejectedValueOnce('unavailable');
