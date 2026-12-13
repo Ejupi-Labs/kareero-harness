@@ -348,6 +348,41 @@ describe('deciding where a browser listing belongs', () => {
     },
   );
 
+  it.each(['clear', 'choose'])('keeps a later %s during a goal read without permitting early Link', async change => {
+    const view = open(); await settle(); await view.click('Choose a goal');
+    const field = view.host.querySelector('select')!;
+    if (change === 'clear') view.choose(second);
+    let release!: (page: Awaited<ReturnType<GoalAdapter['listSavedGoals']>>) => void;
+    view.list.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await view.click('Show more goals');
+    field.focus();
+    const intended = change === 'clear' ? '' : second.id;
+    field.value = intended; field.dispatchEvent(new Event('change'));
+    const link = view.action('Link to selected goal');
+    expect(link.disabled).toBe(true); link.click();
+    release({ ok: true, value: { goals: [first], nextGoalId: null } }); await settle();
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe(intended);
+    expect(link.disabled).toBe(!intended);
+    expect(view.assign).not.toHaveBeenCalled();
+  });
+
+  it('keeps the same return control focused when the waiting item arrives', async () => {
+    const host = document.createElement('main');
+    document.body.append(host);
+    let release!: (item: BrowserListing) => void;
+    const pending = () => new Promise<BrowserListing>(resolve => { release = resolve; });
+    const back = vi.fn();
+    cleanup.push(mountBrowserInbox(host, { pending, assign: vi.fn(), forGoal: vi.fn() }, { listSavedGoals: vi.fn() }, back).dispose);
+    const action = host.querySelector('button')!;
+    action.focus();
+    release(listing); await settle();
+    expect(document.activeElement).toBe(action);
+    expect(action.textContent).toBe('Review later');
+    action.click();
+    expect(back).toHaveBeenCalledTimes(1);
+  });
+
   it('respects a later excerpt selection while a goal page arrives', async () => {
     const view = open(); await settle();
     await view.click('Choose a goal');

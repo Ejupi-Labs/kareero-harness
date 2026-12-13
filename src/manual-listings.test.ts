@@ -585,6 +585,90 @@ describe('manual listing decisions before the evidence', () => {
     expect(f.calls('link_manual_listing')).toHaveLength(0);
   });
 
+  it('preserves the later return choice across Save and an exact same-goal link Check', async () => {
+    const { f, app } = await enter();
+    let release!: () => void;
+    f.faults.holdSave = new Promise(resolve => { release = resolve; });
+    await app.review(); await app.click('Save listing');
+    const back = app.action('Back to goal');
+    back.focus(); release(); await settle();
+    expect(document.activeElement).toBe(back);
+    expect(back.textContent).toBe('Review later');
+    await app.click('Choose a saved goal');
+    f.faults.linkLost = true;
+    await app.click('Link to selected goal');
+    f.faults.holdLookup = new Promise(resolve => { release = resolve; });
+    await app.click('Check this link');
+    const leave = app.action('Back to goal');
+    leave.focus(); release(); await settle();
+    expect(document.activeElement).toBe(leave);
+    expect(leave.textContent).toBe('Return to this goal');
+    expect(f.calls('link_manual_listing')).toHaveLength(1);
+  });
+
+  it('retains a cleared manual suggestion while loading another page', async () => {
+    const { f, app } = await enter();
+    await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');
+    const field = app.root.querySelector('select')!;
+    let release!: (page: Awaited<ReturnType<GoalAdapter['listSavedGoals']>>) => void;
+    vi.spyOn(f.goals, 'listSavedGoals').mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await app.click('Load more saved goals');
+    field.focus(); field.value = ''; field.dispatchEvent(new Event('change'));
+    release({ ok: true, value: { goals: [earlier], nextGoalId: null } }); await settle();
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe('');
+    expect(app.action('Link to selected goal').disabled).toBe(true);
+    expect(f.calls('link_manual_listing')).toHaveLength(0);
+  });
+
+  it('retires a failed read control after an empty first page succeeds', async () => {
+    const f = fixture(); const app = f.mount(); await settle();
+    f.native.mockRejectedValueOnce('unavailable');
+    await app.click('Listings');
+    const retry = app.action('Try reading listings again');
+    retry.focus(); retry.click(); retry.click(); await settle();
+    expect(f.calls('list_unassigned_manual_listings')).toHaveLength(2);
+    expect(app.root.textContent).toContain('No unassigned listings.');
+    expect(retry.isConnected).toBe(false);
+    expect(document.activeElement).toBe(app.action('Add listing manually'));
+  });
+
+  it('keeps the open source and exact return action after a failed goal read and explicit retry', async () => {
+    const f = fixture(); const app = f.mount(); await settle();
+    await app.click('Open goal');
+    const group = () => app.root.querySelector<HTMLDetailsElement>('.manual-shelf details')!;
+    group().open = true;
+    await app.click('Add listing manually');
+    await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');
+    await app.click('Link to selected goal');
+    const read = vi.spyOn(f.goals, 'get').mockResolvedValueOnce({ ok: false, code: 'store_unavailable' });
+    await app.click('Return to this goal');
+    expect(document.activeElement).toBe(app.action('Try opening again'));
+    await app.click('Try opening again');
+    expect(read.mock.calls).toEqual([[recent.id], [recent.id]]);
+    expect(group().open).toBe(true);
+    expect(group().textContent).toContain('1 linked');
+    expect(document.activeElement).toBe(app.action('Add listing manually'));
+    expect(f.calls('link_manual_listing')).toHaveLength(1);
+  });
+
+  it('retains a verified same-title destination beside Check and the same retry', async () => {
+    const { f, app } = await enter();
+    await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');
+    await app.click('Load more saved goals');
+    const field = app.root.querySelector('select')!;
+    field.value = earlier.id; field.dispatchEvent(new Event('change'));
+    const chosen = field.selectedOptions[0].textContent!;
+    f.faults.refuseLink = 'unavailable';
+    await app.click('Link to selected goal');
+    expect(app.action('Check this link').closest('[data-focus-context]')?.textContent).toContain(chosen);
+    await app.click('Check this link');
+    const decision = app.action('Retry the same link').closest('[data-focus-context]')!;
+    expect(decision.textContent).toContain(chosen);
+    expect(decision.textContent).toMatch(/still unassigned/i);
+    expect(f.calls('link_manual_listing')).toHaveLength(1);
+  });
+
   it('keeps a retained origin and same-page retry separate from a crossed continuation', async () => {
     const { f, app } = await enter();
     const pages = vi.spyOn(f.goals, 'listSavedGoals');
