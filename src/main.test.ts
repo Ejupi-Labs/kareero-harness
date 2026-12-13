@@ -126,6 +126,108 @@ describe('Career documents navigation', () => {
   });
 });
 
+describe('Opening the goal editor with Enter', () => {
+  function key(target: EventTarget, code: string, init: KeyboardEventInit = {}, type = 'keydown') {
+    const event = new KeyboardEvent(type, { code, key: 'Enter', bubbles: true, cancelable: true, ...init });
+    return target.dispatchEvent(event);
+  }
+
+  function open(action: 'create' | 'resume', code: string) {
+    const button = byAction(action);
+    button.focus();
+    expect(key(button, code)).toBe(true);
+    button.click();
+  }
+
+  for (const code of ['Enter', 'NumpadEnter']) {
+    it.each(['create', 'resume', 'uncertain'] as const)('isolates a held ' + code + ' opening %s from submit and replay', async state => {
+      const m = mocks();
+      m.create.mockResolvedValueOnce({ ok: false, code: 'save_outcome_unknown' }).mockResolvedValueOnce({ ok: true, value: goal });
+      mount(m.adapter); await flush();
+      if (state !== 'create') {
+        byAction('create').click();
+        setField('goal-title', ' Research work ');
+        setField('goal-aim', goal.aim!);
+        if (state === 'uncertain') { saveButton().click(); await flush(); }
+        byAction('back-editor').click(); await flush();
+      }
+      open(state === 'create' ? 'create' : 'resume', code);
+      const target = document.activeElement!;
+      expect(target).toBe(state === 'uncertain' ? saveButton() : root.querySelector('#goal-title'));
+      const submits = vi.fn();
+      root.addEventListener('submit', submits);
+      // jsdom does not run the default Enter action. Model it only when the key was accepted.
+      for (let i = 0; i < 6; i++) {
+        if (key(target, code, { repeat: true })) saveButton().click();
+      }
+      await flush();
+      expect(submits).not.toHaveBeenCalled();
+      expect(m.create).toHaveBeenCalledTimes(state === 'uncertain' ? 1 : 0);
+      expect(root.querySelector('#title-error')?.hasAttribute('hidden')).toBe(true);
+      key(target, code, {}, 'keyup');
+      expect(submits).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(target);
+      if (key(target, code)) saveButton().click();
+      await flush();
+      expect(submits).toHaveBeenCalledTimes(1);
+      if (state === 'create') expect(root.querySelector('#title-error')?.textContent).toBe('Enter a goal title.');
+      else expect(m.create.mock.calls.map(([input]) => input)).toEqual(
+        Array(state === 'uncertain' ? 2 : 1).fill({ id, title: goal.title, aim: goal.aim }));
+    });
+
+    it('follows the same held ' + code + ' across focus and preserves unrelated keys, composition and another press', async () => {
+      const m = mocks();
+      mount(m.adapter); await flush();
+      open('create', code);
+      const title = document.activeElement!;
+      const other = code === 'Enter' ? 'NumpadEnter' : 'Enter';
+      expect(key(title, other)).toBe(true);
+      key(title, other, {}, 'keyup');
+      key(title, 'ShiftLeft', { key: 'Shift' }, 'keyup');
+      expect(key(title, code, { repeat: true, isComposing: true })).toBe(true);
+      expect(key(title, 'Space', { key: ' ', repeat: true })).toBe(true);
+      saveButton().focus();
+      expect(key(saveButton(), code, { repeat: true })).toBe(false);
+      const aim = root.querySelector<HTMLTextAreaElement>('#goal-aim')!;
+      aim.focus();
+      expect(key(aim, code)).toBe(true);
+      expect(key(aim, code, { repeat: true })).toBe(true);
+      expect(m.create).not.toHaveBeenCalled();
+    });
+  }
+
+  it.each(['release', 'blur', 'leave', 'dispose'] as const)('retires the physical opener after %s', async why => {
+    const m = mocks();
+    mount(m.adapter); await flush();
+    open('create', 'Enter');
+    expect(key(document.activeElement!, 'Enter', { repeat: true })).toBe(false);
+    if (why === 'release') key(document, 'Enter', {}, 'keyup');
+    if (why === 'blur') window.dispatchEvent(new Event('blur'));
+    if (why === 'leave') {
+      byAction('back-editor').click(); await flush(); byAction('resume').click();
+    }
+    if (why === 'dispose') {
+      dispose!(); mount(m.adapter); await flush(); byAction('create').click();
+    }
+    expect(key(document.activeElement!, 'Enter', { repeat: true })).toBe(true);
+  });
+
+  it('leaves a pointer opening and a deliberate pointer submit alone', async () => {
+    const m = mocks();
+    mount(m.adapter); await flush();
+    byAction('create').click();
+    expect(key(document.activeElement!, 'Enter', { repeat: true })).toBe(true);
+    saveButton().click();
+    expect(root.querySelector('#title-error')?.textContent).toBe('Enter a goal title.');
+    byAction('back-editor').click(); await flush();
+    open('resume', 'Enter');
+    setField('goal-title', goal.title);
+    m.create.mockResolvedValueOnce({ ok: true, value: goal });
+    saveButton().click(); await flush();
+    expect(m.create).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Today and goal editor', () => {
   it.each(['insertText', 'insertFromPaste', 'insertCompositionText'])(
     'retires the corrected title explanation on %s and preserves the same field and selection',
