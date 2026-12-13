@@ -100,6 +100,14 @@ Use the visible action and the existing result as one accessible name for the ow
 
 A response cannot take focus or change the name of an already occupied Back after a later choice. Preserve later focus, the current reading position, selection and pressed text. Keep ordinary attributable feedback when a still-current reply no longer owns the focus transfer. Disposed or superseded results cannot announce, rename another control or change the next page. Keep the saved goal picker, manual listings, all counts, existing evidence and authorization rules unchanged.
 
+## Hear the manual listing result
+
+A confirmation must say which goal received this manual listing. Use the same destination that was on screen for the approved Link, retaining its duplicate-title distinction. After a restart use only a verified label or the original saved goal reference. Preserve the difference between a newly confirmed link, a successful Check and a recovered Save of an already linked record. An unassigned Save still leads to its own choice. Never imply success for a refusal, a missing or conflicting record, an unavailable check or a possible retry.
+
+When a person is waiting after Link, Check or a deliberate retry, put the visible continuation and visible result in one spoken name. Start with the visible action. Preserve **Back to Listings**, **Return to this goal**, **Check this link**, retry, refusal and conflict actions as applicable. Include the confirmed or intended goal where known and retain the visible recovery instruction. Do not speak an additional live copy. Remove the qualification when the action is reused. Keep one visible result in the reading order. Where space is tight, keep the full indicator and the beginning of the result together.
+
+Respect a later reader, departure or cancellation. Keep a surviving control, a press or a selected passage intact. A still-current late result may provide ordinary feedback without taking focus, renaming a control being read or moving the reader. A replaced or disposed decision has no remaining authority. Retain the original request, exact readback, refusal and retry rules. No result or focus movement can initiate a request.
+
 ## Keep the full destination readable
 
 Keep the native goal selector in Browser inbox and manual listings. Show its full option text to the platform, including the saved time and, if needed, reference. Let the closed field use the room available. Its internal text must not enlarge the page. Put the complete disambiguated choice in ordinary wrapping text above Link. At compact widths and enlarged text fit the full outline and gap on the field and the action, with the destination when it fits. Leave a taller destination readable in normal flow. Preserve native keyboard operation, the selected ID through paging, Agent scope, explicit Link and all guards against hidden or stale choices.
