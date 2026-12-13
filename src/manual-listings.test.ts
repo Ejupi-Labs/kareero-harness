@@ -585,6 +585,55 @@ describe('manual listing decisions before the evidence', () => {
     expect(f.calls('link_manual_listing')).toHaveLength(0);
   });
 
+  it.each(['waiting', 'confirmed'])('ignores a late first refusal after resuming a %s retry', async outcome => {
+    const { f, app } = await enter();
+    await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');
+    const before = f.records.get(uuid(11))!;
+    let refuse!: (error: string) => void;
+    f.native.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    await app.click('Link to selected goal');
+    const prior = localStorage.getItem('kareero.manual-listing.pending');
+    app.close();
+    const second = f.mount();
+    await second.click('Listings'); await second.click('Check this link');
+    let confirm!: (record: ManualListing) => void;
+    f.native.mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
+    await second.click('Retry the same link');
+    refuse('not_found'); await settle();
+    expect(localStorage.getItem('kareero.manual-listing.pending')).toBe(prior);
+    if (outcome === 'waiting') {
+      second.close();
+      const third = f.mount();
+      await third.click('Listings'); await third.click('Check this link');
+      expect(third.root.textContent).not.toContain('Choose another goal');
+      expect(third.root.textContent).toContain('Retry the same link');
+    } else {
+      confirm({ ...before, goalId: recent.id }); await settle();
+      expect(localStorage.getItem('kareero.manual-listing.pending')).toBeNull();
+      const decision = second.root.querySelector('.listing-decision')!;
+      expect(decision.textContent).toContain(recent.id);
+      expect(decision.textContent).not.toContain('Check this link');
+    }
+    expect(f.calls('link_manual_listing').map(([, args]) => (args?.input as { goalId: string }).goalId))
+      .toEqual([recent.id, recent.id]);
+  });
+
+  it('keeps the exact excerpt nodes and reverse selection when Save adds its entry time', async () => {
+    const { f, app } = await enter();
+    let release!: () => void;
+    f.faults.holdSave = new Promise(resolve => { release = resolve; });
+    await app.review(); await app.click('Save listing');
+    const text = [...app.root.querySelectorAll('dd')].find(dd => dd.textContent === fields.excerpt)!.firstChild!;
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 10, text, 3);
+    release(); await settle();
+    expect(text.isConnected).toBe(true);
+    expect(selection.anchorNode).toBe(text);
+    expect(selection.anchorOffset).toBe(10);
+    expect(selection.focusOffset).toBe(3);
+    expect(app.root.querySelector('time')?.dateTime).toBe(enteredAt);
+  });
+
   it('preserves the later return choice across Save and an exact same-goal link Check', async () => {
     const { f, app } = await enter();
     let release!: () => void;
