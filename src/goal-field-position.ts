@@ -42,7 +42,8 @@ function settleTitleCaret(title: HTMLInputElement, anchor: GoalField, changed: P
   if (!view.requestAnimationFrame || title.selectionStart !== title.selectionEnd) return;
   const caret = title.selectionStart, x = title.scrollLeft, y = view.scrollY;
   const top = title.getBoundingClientRect().top;
-  const inset = parseFloat(view.getComputedStyle(title).paddingTop) || 0;
+  const style = view.getComputedStyle(title);
+  const inset = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.borderTopWidth) || 0);
   const line = anchor.getBoundingClientRect();
   const prior = doc.getSelection();
   const { anchorNode, anchorOffset, focusNode, focusOffset } = prior ?? {};
