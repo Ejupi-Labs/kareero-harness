@@ -767,7 +767,33 @@ describe('manual listing decisions before the evidence', () => {
     expect(f.calls('link_manual_listing')).toHaveLength(1);
   });
 
-  it.each(['picker', 'none', 'failed', 'moved', 'scrolled back', 'pressed', 'key', 'reselected'])(
+  it.each(['first', 'next', 'retry', 'pending'])('opens a current unassigned row after %s page input', async state => {
+    const f = fixture();
+    const app = f.mount(); await settle();
+    const item = { ...fields, listingId: uuid(16), enteredAt, goalId: null };
+    const next = { ...item, title: 'Water safety', listingId: uuid(17) };
+    f.native.mockResolvedValueOnce({ listings: [item], nextAfterListingId: item.listingId });
+    await app.click('Listings');
+    if (state === 'retry') {
+      f.native.mockRejectedValueOnce('unavailable');
+      await app.click('Load more unassigned listings');
+    }
+    let finish!: (value: ManualListingPage) => void;
+    const second = { listings: [next], nextAfterListingId: null };
+    if (state === 'pending') f.native.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    else f.native.mockResolvedValueOnce(second);
+    await app.click(state === 'retry' ? 'Try reading listings again' : 'Load more unassigned listings');
+    const chosen = state === 'next' ? next : item;
+    const control = app.action('Choose a goal for ' + chosen.title + ' · Listing ' + chosen.listingId.slice(-8));
+    control.focus(); control.click();
+    if (state === 'pending') finish(second);
+    await settle();
+    expect(document.activeElement).toBe(app.root.querySelector('#manual-listing-goal'));
+    expect(app.root.querySelector('.listing-decision h2')?.textContent).toBe(chosen.title);
+    expect(f.calls('link_manual_listing')).toHaveLength(0);
+  });
+
+  it.each(['picker', 'none', 'failed', 'moved', 'scrolled back', 'pressed', 'key', 'reselected', 'blurred', 'returned'])(
     'keeps the first manual goal action visible unless interrupted by %s', async state => {
       const f = fixture();
       const entry = { ...fields, goalId: null, listingId: uuid(13), enteredAt };
@@ -788,6 +814,8 @@ describe('manual listing decisions before the evidence', () => {
           document.dispatchEvent(new Event('scroll'));
         }
       }
+      if (state === 'blurred') window.dispatchEvent(new Event('blur'));
+      if (state === 'returned') { app.action('Back to listing').focus(); (heading as HTMLElement).focus(); }
       if (state === 'pressed') heading.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
       if (state === 'key') heading.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'a' }));
       if (state === 'reselected') {
@@ -808,7 +836,7 @@ describe('manual listing decisions before the evidence', () => {
       expect(f.calls('link_manual_listing')).toHaveLength(0);
     });
 
-  it.each(['hidden', 'inert', 'moved', 'retired'])(
+  it.each(['hidden', 'inert', 'moved', 'retired', 'reparented', 'article', 'unavailable', 'replaced'])(
     'will not reopen the manual choice from a %s listing row', async state => {
       const f = fixture();
       const entry = { ...fields, goalId: null, listingId: uuid(13), enteredAt };
@@ -823,6 +851,10 @@ describe('manual listing decisions before the evidence', () => {
         expect(read).toHaveBeenCalledTimes(1);
         app.root.querySelector('.listing-content')!.append(list);
       }
+      if (state === 'reparented') list.append(row);
+      if (state === 'article') list.before(row.closest('article')!);
+      if (state === 'unavailable') row.setAttribute('aria-disabled', 'true');
+      if (state === 'replaced') list.querySelector('h3')!.replaceWith('Another listing');
       if (state === 'hidden') row.hidden = true;
       if (state === 'inert') list.setAttribute('inert', '');
       if (state === 'moved') app.action('Back to Today').focus();
