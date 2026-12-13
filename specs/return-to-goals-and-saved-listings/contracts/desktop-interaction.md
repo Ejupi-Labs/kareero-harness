@@ -116,6 +116,12 @@ If the Link or deliberate retry cannot verify recovery, name **Check local recov
 
 Keep one exit when a link to the originating goal succeeds. If the person is waiting, use **Return to this goal** with the result. If the person has already moved to **Back to goal**, retain its visible name and focus on that same button for this result. Either action returns to that goal. Do not append a live copy of an owned result or move the later reader.
 
+## Require a fresh choice after each listing action
+
+An uninterrupted press on a listing decision button activates that button once. The result can arrive while Return is still down. Do not let the same key repeat Check, Retry, the first local dispatch, a goal choice, another Link or an exit. Do not treat those repeats as later reading while waiting at the heading. Apply this through the successive controls within a manual decision and a Browser inbox assignment, including the restricted Agent route.
+
+Use the actual activation and its matching release. Distinguish the keypad. Do not rely on an elapsed interval, the previous button remaining mounted or the duration of a request. Respect a fresh press, pointer input, a different key, movement to another control, presses over text and changed reading position. Preserve input composition, typing, multiline entry, the native goal selector and Space. End key ownership on window loss, hidden document, exit or disposal.
+
 ## Keep the full destination readable
 
 Keep the native goal selector in Browser inbox and manual listings. Show its full option text to the platform, including the saved time and, if needed, reference. Let the closed field use the room available. Its internal text must not enlarge the page. Put the complete disambiguated choice in ordinary wrapping text above Link. At compact widths and enlarged text fit the full outline and gap on the field and the action, with the destination when it fits. Leave a taller destination readable in normal flow. Preserve native keyboard operation, the selected ID through paging, Agent scope, explicit Link and all guards against hidden or stale choices.

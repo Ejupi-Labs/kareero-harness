@@ -123,6 +123,12 @@ Use the manual flow from Today and a goal. Interrupt storage before the first Li
 
 Retain a reference to each prior action in the renderer tests. During a delayed reply, after replacement and after disposal, reattach and invoke it again. Repeat with renamed, hidden, disabled and moved controls. Expect no effect. Use the current control once to confirm the positive case. Compare a waiting return with a late confirmation after already moving to Back. Include text held during Check and a draft held behind an older record.
 
+## Hold Return through a listing result
+
+In a real desktop view, hold Return on manual Link through an immediate failure with the listing still unassigned. Reproduce the unintended Check and second Link, then repeat with the reply delayed until after key repeat starts. Verify the destination visibly, by ear and in the record. Observe one Link, the correct Check and no retry before release. Deliberately press again, then verify the exact original action and counts. Include a success, a refusal, a held Check, the pre-dispatch storage warning, an explicit retry and Save. Compare normal Return and keypad Enter.
+
+Repeat with Browser inbox from Today, a goal and Agent. Use synthetic reads, delayed replies and an uncertain assignment. Count reads separately from assignments. Try Tab, another key, mismatched keyup, scroll, selection, blur, hidden page and departure while held. No old press can authorize the next choice. Check normal typing and the native selector separately.
+
 ## Inspect the saved goal picker
 
 Compare Browser inbox and manual listing review with a short title, a long unbroken title, matching titles with distinct saved times, and matching titles at the same time. Choose with the keyboard, page to more goals, verify the selected ID and full wrapped destination, Tab to Link and Shift+Tab back. Include a pointer choice, no selection and the one-goal Agent case. Compare the document width with the viewport, full option labels, complete focus edges and selection at rest in a 600 × 480 client and a wider window at both text sizes and themes. A visible horizontal scrollbar or a lost lower edge fails even when the field's own box fits. Preserve the original before frames and repeat the spoken assignment cases.
