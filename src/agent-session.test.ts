@@ -1535,6 +1535,37 @@ describe('saved search ownership and assessment context', () => {
     },
   );
 
+  it.each(['first', 'last', 'only'].flatMap(place => [true, false].map(backward => ({ place, backward }))))(
+    'keeps the $place match selected at the results boundary (backward $backward)', async ({ place, backward }) => {
+      const first = place === 'first';
+      const other = place === 'only' ? [] : [manualVacancy];
+      const vacancies = first ? [vacancy, ...other] : [...other, vacancy];
+      const state = { ...workingSession(), vacancies };
+      const answer = deferred();
+      const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+      const view = setup(native);
+      await view.open();
+      submit(view, other.length ? 'Coastal' : 'absent');
+      const results = view.root.querySelector('.agent-saved-results')!;
+      const article = [...results.querySelectorAll('article')].find(row => row.querySelector('h4')!.textContent === vacancy.title)!;
+      const title = article.querySelector('h4')!.firstChild!;
+      const selection = window.getSelection()!;
+      const boundary = first ? 0 : 1;
+      if (first !== backward) selection.setBaseAndExtent(results, boundary, title, 4);
+      else selection.setBaseAndExtent(title, 4, results, boundary);
+      document.dispatchEvent(new Event('selectionchange'));
+      const original = selection.toString();
+      expect(original.length).toBeGreaterThan(0);
+      answer.resolve({ ...state, revision: 4, vacancies: other });
+      await flush();
+      expect(article.closest('.agent-retained-vacancy')).not.toBeNull();
+      expect(selection.toString()).toBe(original);
+      expect(first !== backward ? selection.focusNode : selection.anchorNode).toBe(title);
+      expect(native).toHaveBeenCalledTimes(2);
+      selection.removeAllRanges();
+    },
+  );
+
   it.each(['label', 'link text', 'focused link'])('retains a plan step’s %s while its status and guidance change', async kind => {
     const state = workingSession();
     const answer = deferred();
