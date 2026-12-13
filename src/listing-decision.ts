@@ -3,7 +3,8 @@ import { displayTime } from './saved-opportunities';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, measureWorkspaceFocus, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 
 export type ListingGoals = Pick<GoalAdapter, 'listSavedGoals'> | { sessionGoalId: string; get: GoalAdapter['get'] };
-export type ListingFocus = (destination: HTMLElement) => void;
+export type ListingFocus = (destination: HTMLElement, beforeFocus?: () => void) => void;
+type GoalArrival = (target: HTMLElement | null, explanation?: string) => void;
 type Observation = { title: string; source: string; evidence: HTMLElement };
 type Review = {
   item?: Observation;
@@ -110,7 +111,9 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   window.addEventListener('blur', () => { pressed.clear(); presses.clear(); }, { signal: lifetime.signal });
   doc.addEventListener('visibilitychange', () => { if (doc.hidden) pressed.clear(); }, input);
 
-  function report(text: string) {
+  function report(text: string, continuation?: HTMLButtonElement) {
+    clearAssignment();
+    if (continuation) nameAssignment(continuation);
     if (status.textContent !== text) status.textContent = text;
   }
 
@@ -120,9 +123,9 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   let readingGoals: AbortController | undefined;
   let readingDestination: AbortController | undefined;
   function clearAssignment() {
-    if (!named) return;
-    named.removeAttribute('aria-labelledby');
-    named.removeAttribute('id');
+    if (!named && status.hasAttribute('role')) return;
+    named?.removeAttribute('aria-labelledby');
+    named?.removeAttribute('id');
     named = undefined;
     status.removeAttribute('id');
     delete status.dataset.focusIdentity;
@@ -130,9 +133,13 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     status.setAttribute('aria-atomic', 'true');
   }
 
-  function nameAssignment(target: HTMLButtonElement) {
+  function silenceStatus() {
     status.removeAttribute('role');
     status.removeAttribute('aria-atomic');
+  }
+
+  function nameAssignment(target: HTMLButtonElement) {
+    silenceStatus();
     const id = (kind === 'manual-listings' ? 'manual' : 'browser') + '-assignment-' + ++assignmentNumber;
     status.id = id + '-result';
     target.id = id + '-action';
@@ -145,18 +152,13 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     readingGoals?.abort();
     readingDestination?.abort();
     if (kind === 'manual-listings') pending?.abort();
-    clearAssignment();
-    if (continuation) {
-      // Silence the live copy before publishing the name of the next action.
-      nameAssignment(continuation);
-      status.dataset.focusIdentity = '';
-    }
     if (heading.textContent !== label) heading.textContent = label;
     const item = view.item;
     identity.hidden = !item;
     if (title.textContent !== (item?.title ?? '')) title.textContent = item?.title ?? '';
     if (source.textContent !== (item?.source ?? '')) source.textContent = item?.source ?? '';
-    report(message);
+    report(message, continuation);
+    if (continuation) status.dataset.focusIdentity = '';
     // Keep the return control and surviving evidence mounted through local reads.
     const children = view.controls ?? [];
     displayed = children;
@@ -199,10 +201,12 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
 
   function afterAction(replacing = false): ListingFocus {
     const owner = actionOwner(replacing);
-    return target => {
+    return (target, beforeFocus) => {
       if (!owner.current() || !target.isConnected || !host.contains(target)) return;
-      if (owner.waiting()) focus(target);
-      else focusWithoutMovingReadingPosition(target);
+      if (owner.waiting()) {
+        beforeFocus?.();
+        focus(target);
+      } else focusWithoutMovingReadingPosition(target);
     };
   }
 
@@ -280,9 +284,10 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     const view = doc.defaultView!;
     let interrupted = false;
     let retained: Element | null = null;
+    const left = view.scrollX;
     let top = view.scrollY;
     const leave = () => { interrupted = true; retained = null; };
-    for (const event of ['pointerdown', 'keydown', 'wheel', 'touchmove', 'visibilitychange', 'blur']) {
+    for (const event of ['pointerdown', 'keydown', 'wheel', 'touchmove', 'copy', 'visibilitychange', 'blur']) {
       view.addEventListener(event, input => { if (!repeats.has(input)) leave(); }, options);
     }
     doc.addEventListener('selectionchange', () => { if (!doc.getSelection()?.isCollapsed) leave(); }, options);
@@ -295,17 +300,33 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
       // The application reveals the newly visited control in this turn.
       queueMicrotask(() => { if (retained === active) top = view.scrollY; });
     }, options);
-    view.addEventListener('scroll', () => { if (view.scrollY !== top) leave(); }, options);
+    const stationary = () => view.scrollX === left && view.scrollY === top;
+    view.addEventListener('scroll', () => { if (!stationary()) leave(); }, options);
     const finish = whenStatusFree(controller, leave);
-    return (render: (focus: ListingFocus) => void) => finish(() => {
+    return (render: (focus: GoalArrival) => void) => finish(() => {
       readingGoals = undefined;
       if (controls.parentElement !== decision || !section.contains(decision)) return;
       const available = !doc.hidden && !controls.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"]');
       const keep = available && retained === doc.activeElement && view.scrollY === top && doc.getSelection()?.isCollapsed
         ? measureWorkspaceFocus(controls) : undefined;
-      render(target => {
-        if (available && !interrupted && heading.parentElement === host && doc.getSelection()?.isCollapsed !== false
-          && (origin !== heading || doc.activeElement === heading)) arrive(target);
+      const waiting = available && !interrupted && stationary() && heading.parentElement === host
+        && doc.getSelection()?.isCollapsed !== false && (origin !== heading || doc.activeElement === heading);
+      render((target, explanation) => {
+        if (explanation === undefined) {
+          if (target && waiting) arrive(target);
+          return;
+        }
+        // Keep the local reason even after someone has moved on. Only an
+        // actual handoff may name a button or interrupt the current reader.
+        silenceStatus();
+        status.textContent = explanation;
+        if (waiting && doc.hasFocus() && target instanceof HTMLButtonElement && target.parentElement === controls
+          && !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) {
+          arrive(target, () => {
+            nameAssignment(target);
+            status.dataset.focusIdentity = '';
+          });
+        }
       });
       keep?.();
     }, [status, destination]);
@@ -316,10 +337,13 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     // persistent heading before measuring the position in the shorter view.
     focus(heading);
     const owner = actionOwner(false);
-    return target => {
+    return (target, beforeFocus) => {
       if (owner.current() && owner.waiting() && doc.hasFocus() && doc.activeElement === heading
         && heading.parentElement === host && controls.contains(target)
-        && !target.closest('[hidden], [inert], [aria-hidden="true"], :disabled')) focus(target);
+        && !target.closest('[hidden], [inert], [aria-hidden="true"], :disabled')) {
+        beforeFocus?.();
+        focus(target);
+      }
     };
   }
 
@@ -333,8 +357,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
       const destination = target === back ? back : controls;
       const transfer = waiting() && controls.contains(destination)
         && !destination.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled');
-      if (transfer) nameAssignment(target);
-      report(message);
+      report(message, transfer ? target : undefined);
       if (target !== back) controls.prepend(target);
       if (transfer) focus(target);
     });
@@ -614,17 +637,23 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
     current ??= screen.currentReview();
     if (!active() || !pageAvailable) return;
     const finish = screen.afterGoalRead(resume ?? screen.afterAction(), destination);
+    // The first return after the page action belongs to this chooser.
+    // Do not substitute an unrelated exit if it disappears during a read.
+    const back = next.nextElementSibling;
+    const label = back?.textContent;
     pending = true;
     field.hidden = submit.hidden = !items.length;
     submit.disabled = true;
     next.setAttribute('aria-disabled', 'true');
     screen.report(session ? 'Checking the goal for this session…' : 'Checking saved goals…');
     const result = await page().catch(() => undefined);
-    finish(focus => publish(result, focus));
+    finish(focus => publish(result, focus, back instanceof HTMLButtonElement && back === next.nextElementSibling &&
+      back.textContent === label ? back : null));
   }
 
-  function publish(result: Awaited<ReturnType<typeof page>> | undefined, focus: ListingFocus) {
+  function publish(result: Awaited<ReturnType<typeof page>> | undefined, focus: GoalArrival, back: HTMLButtonElement | null) {
     if (!mounted()) return;
+    next.removeAttribute('aria-disabled');
     try {
       if (!result) throw new Error('Goal page unavailable');
       const { goals: rows, nextGoalId } = result;
@@ -660,28 +689,23 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
       if (items.length) {
         screen.report(session ? 'Only the goal for this session is available.' :
           'Choose the goal this listing belongs to. ' + items.length + (items.length === 1 ? ' goal shown.' : ' goals shown.'));
-      } else {
-        screen.report(cursor ? 'Load more saved goals to continue.' : exclude ? 'No other saved goals are available.' :
-          'Create a goal in Today, then return here. This listing will stay unassigned.');
       }
-      const target = items.length ? selector : screen.controls.querySelector<HTMLElement>('button:not([hidden])');
-      if (target) {
-        focus(target);
-        if (losingMore && (doc.activeElement === next || doc.activeElement === doc.body)) {
-          focusWithoutMovingReadingPosition(target);
-        }
+      const target = items.length ? selector : cursor ? next : back;
+      focus(target, items.length ? undefined : cursor ? 'Load more saved goals to continue.' :
+        exclude ? 'No other saved goals are available.' :
+        'Create a goal in Today, then return here. This listing will stay unassigned.');
+      if (target && losingMore && (doc.activeElement === next || doc.activeElement === doc.body)) {
+        focusWithoutMovingReadingPosition(target);
       }
     } catch {
       if (!mounted()) return;
       next.hidden = false;
       invitation = retryLabel;
       next.textContent = invitation;
-      screen.report(session ? 'Kareero could not confirm the goal for this session. This listing is still waiting.' :
+      focus(next, session ? 'Kareero could not confirm the goal for this session. This listing is still waiting.' :
         'Kareero could not read ' + (items.length ? 'more' : 'your') + ' saved goals.');
-      focus(next);
     } finally {
       pending = false;
-      next.removeAttribute('aria-disabled');
       if (mounted()) confirm();
     }
   }
