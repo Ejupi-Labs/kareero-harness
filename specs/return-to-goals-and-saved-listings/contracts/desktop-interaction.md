@@ -132,6 +132,12 @@ A unique title is enough. For identical titles use the same local date format an
 
 A new page can introduce a namesake. Recalculate the labels without changing the existing selection, restoring a cleared one or exposing a different Agent goal. Keep the native option, wrapping destination, Link description and receipt in agreement. Use that same label when the destination remains known after a failed Link. Preserve the established reference-only recovery when a verified label is absent.
 
+## Keep the chosen destination legible
+
+Compare the displayed labels on all loaded pages. For comparison only, apply Unicode NFC and the native option’s whitespace rules. Trim and collapse runs of HTML space, tab, carriage return, line feed and form feed. Count the route’s empty prompt as an occupied label. When it collides, qualify only the real goal. Repeat the comparison after adding times and after every reference fallback, including literal titles that resemble either suffix. Preserve every stored string, exact reference and timestamp. Keep the existing precision rules, explicit selection and Agent boundaries.
+
+On the person's change to an available goal in the current, focused native chooser, show the complete indicator and wrapping destination together if they fit. Make only the necessary vertical adjustment, once, in the same interaction. If they cannot fit together, keep the full indicator visible and the destination readable by ordinary scrolling. Keep the current position when both fit in view. Do not steal focus or move a different view, held selection or later reader. A page response, retry, suggested choice, empty option, detached control or later resize cannot trigger this adjustment. Preserve keyboard and pointer access, current navigation, pressed keys and exact Link and recovery rules.
+
 ## Open a goal choice from the list
 
 Treat the activated unassigned row as the departing action even though it sits outside the decision controls. While it owns focus, move to the existing temporary heading before retiring the row and observing the reading position. On success reveal the selector and its complete indicator. Give an empty or failed result the same visible recovery as ordinary entry. Keep the established initial choice and identity rules. If the person has moved elsewhere, do not claim their position for the reply. A hidden, detached or replaced row cannot reopen a choice or issue an assignment.

@@ -137,6 +137,12 @@ Compare Browser inbox and manual listing review with a short title, a long unbro
 
 Start with a short distinct goal and load a second page that contains the same title as the selection. Compare the old timestamp spelling with the localized date and UTC minute in the workspace. Test identical, different-minute, same-minute, same-second and finer-than-millisecond pairs. Verify full references for remaining ties. Repeat across a UTC day boundary and with an explicitly cleared choice. Inspect both native choosers, wrapped confirmation, a refused or lost Link and the successful receipt. Compare the exact goal ID at dispatch and after reopening. On Agent entry a namesake outside the current goal remains unavailable.
 
+## Keep the chosen destination legible
+
+Use both listing routes, a manual save and a restricted Agent. Include titles that differ by repeated spaces, a tab or composed and decomposed accents. Match a literal title to the empty prompt, a qualified time and a full reference including spacing variants. Compare native labels and actual voice before and after paging, a cleared selection, Link and recovery. Confirm only a real, explicitly selected ID is dispatched.
+
+At compact and wider widths with normal and doubled text, select by keyboard and pointer. Before Tab, compare all four focus edges and the wrapped destination with the available height. Verify no unnecessary scroll, retained horizontal position and an oversized destination. Then Tab to Link and back. Hold More and compare a late page, clear, retry, prior reading, a later wheel or key, selected text, replacement, departure and disposal. Confirm zero extra requests, assignments or focus changes.
+
 ## Arrive from an unassigned listing
 
 From Today use only physical keys to reach Listings, Tab to the first unassigned listing and open its goal choice. Capture the selector at rest before any further input, then the first Down, Link without activating it and reverse Tab. Repeat from a late row below a long listing, with a pointer, from a goal and just after saving. Compare failure, empty, retry, a later focus change, scroll or selection during the read, paged goals, Back, disposal and a stale row. Measure both viewport axes, every focus edge and actual choice. Retain the full browser and Agent controls. Use the complete mounted app at compact and wider sizes in both themes and text scales.
