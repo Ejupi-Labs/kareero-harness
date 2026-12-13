@@ -283,8 +283,9 @@ describe('deciding where a browser listing belongs', () => {
     const list = vi.fn<GoalAdapter['listSavedGoals']>(async after => ({ ok: true, value: after
       ? { goals: [first], nextGoalId: null } : { goals: [second], nextGoalId: second.id } }));
     const back = vi.fn();
+    const get = vi.fn<GoalAdapter['get']>(async () => ({ ok: true, value: second }));
     const { dispose } = mountBrowserInbox(host, { pending, assign, forGoal }, agent
-      ? { sessionGoalId: second.id, get: async () => ({ ok: true, value: second }) }
+      ? { sessionGoalId: second.id, get }
       : { listSavedGoals: list }, back);
     cleanup.push(dispose);
     const action = (label: string) => {
@@ -299,7 +300,7 @@ describe('deciding where a browser listing belongs', () => {
       field.dispatchEvent(new Event('change'));
       return field;
     };
-    return { host, assign, pending, forGoal, list, back, action, click, choose, dispose };
+    return { host, assign, pending, forGoal, list, get, back, action, click, choose, dispose };
   }
 
   function spokenResult(view: ReturnType<typeof open>, label: string, expected: RegExp, agent = false) {
@@ -842,6 +843,53 @@ describe('deciding where a browser listing belongs', () => {
       expect(view.assign).not.toHaveBeenCalled();
     },
   );
+
+  it.each(['empty', 'failure', 'session', 'mismatch', 'later page'])(
+    'explains an unavailable Browser choice on %s and keeps the original read scope', async outcome => {
+      const agent = outcome === 'session' || outcome === 'mismatch';
+      const view = open(agent); await settle();
+      if (outcome === 'empty') view.list.mockResolvedValueOnce({ ok: true, value: { goals: [], nextGoalId: null } });
+      if (outcome === 'failure') view.list.mockRejectedValueOnce(Error('Unavailable'));
+      if (outcome === 'session') view.get.mockResolvedValueOnce({ ok: false, code: 'store_unavailable' });
+      if (outcome === 'mismatch') view.get.mockResolvedValueOnce({ ok: true, value: first });
+      await view.click('Choose a goal');
+      if (outcome === 'later page') {
+        view.choose(second);
+        view.list.mockRejectedValueOnce(Error('Unavailable'));
+        await view.click('Show more goals');
+      }
+      const label = outcome === 'empty' ? 'Back' : agent ? 'Check goal again' : 'Check goals again';
+      const reason = outcome === 'empty' ? /^Create a goal in Today, then return here\. This listing will stay unassigned\.$/
+        : agent ? /^Kareero could not confirm the goal for this session\. This listing is still waiting\.$/
+        : outcome === 'later page' ? /^Kareero could not read more saved goals\.$/ : /^Kareero could not read your saved goals\.$/;
+      const target = spokenResult(view, label, reason);
+      view.host.querySelector('h1')!.focus(); target.focus();
+      expect(spokenResult(view, label, reason)).toBe(target);
+      if (outcome === 'empty') {
+        expect(view.host.querySelector('select')).toBeNull();
+        await view.click('Back');
+        expect(view.back).toHaveBeenCalledTimes(1);
+        view.dispose();
+      } else {
+        if (agent) {
+          expect(view.action('Back').getAttribute('aria-label')).toBe('Back to agent session');
+          view.get.mockRejectedValueOnce(Error('Unavailable'));
+        } else view.list.mockRejectedValueOnce(Error('Unavailable'));
+        await view.click(label);
+        expect(spokenResult(view, label, reason)).toBe(target);
+        if (outcome === 'later page') expect(view.host.querySelector('select')?.value).toBe(second.id);
+        await view.click(label);
+        const selector = view.host.querySelector('select')!;
+        expect(document.activeElement).toBe(selector);
+        expect(selector.value).toBe(outcome === 'later page' ? second.id : '');
+        expect(view.host.querySelector('.listing-status')?.getAttribute('role')).toBe('status');
+      }
+      expect(target.hasAttribute('aria-labelledby')).toBe(false);
+      expect(view.list.mock.calls.map(args => args[0])).toEqual(agent ? [] : outcome === 'later page'
+        ? [undefined, second.id, second.id, second.id] : outcome === 'empty' ? [undefined] : [undefined, undefined, undefined]);
+      expect(view.get.mock.calls).toEqual(agent ? [[second.id], [second.id], [second.id]] : []);
+      expect(view.assign).not.toHaveBeenCalled();
+    });
 
   it('rejects detached handlers and reuses the chosen ID after the same continuation fails', async () => {
     const view = open(); await settle();

@@ -658,6 +658,126 @@ describe('manual listing decisions before the evidence', () => {
     return button;
   }
 
+  it.each((['empty', 'failure'] as const).flatMap(outcome =>
+    ['waiting', 'Back', 'away and back', 'copy', 'wheel', 'return trip', 'held passage', 'exit'].map(later => ({ outcome, later }))))(
+    'explains the $outcome manual choice only to the waiting reader after $later', async ({ outcome, later }) => {
+      const { f, app } = await firstSave('Today');
+      await activate(app, 'Save listing');
+      const savedAction = continuation(app, choose, saved);
+      let finish!: (value: Awaited<ReturnType<GoalAdapter['listSavedGoals']>>) => void;
+      const read = vi.spyOn(f.goals, 'listSavedGoals').mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await activate(app, choose);
+      const back = app.action('Back to listing');
+      const title = app.root.querySelector<HTMLElement>('main h1')!;
+      const status = app.root.querySelector<HTMLElement>('.listing-status')!;
+      expect(savedAction.hasAttribute('aria-labelledby')).toBe(false);
+      expect(status.getAttribute('role')).toBe('status');
+      if (later === 'Back' || later === 'away and back') back.focus();
+      if (later === 'away and back') title.focus();
+      if (later === 'copy' || later === 'wheel') title.dispatchEvent(new Event(later, { bubbles: true }));
+      if (later === 'return trip') {
+        const y = window.scrollY;
+        for (const top of [y + 60, y]) { window.scrollY = top; document.dispatchEvent(new Event('scroll')); }
+      }
+      if (later === 'held passage') {
+        status.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 7 }));
+        document.getSelection()!.setBaseAndExtent(status.firstChild!, 7, status.firstChild!, 1);
+      }
+      if (later === 'exit') await activate(app, 'Back to listing');
+      const before = document.activeElement;
+      finish(outcome === 'empty' ? { ok: true, value: { goals: [], nextGoalId: null } }
+        : { ok: false, code: 'store_unavailable' });
+      await settle();
+      if (later === 'held passage') {
+        status.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 7 }));
+        expect(status.textContent).toBe('Checking saved goals…');
+        expect(document.getSelection()!.toString()).toBe('heckin');
+        document.getSelection()!.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await settle();
+      }
+      const label = outcome === 'empty' ? 'Back to listing' : 'Try reading saved goals again';
+      const reason = outcome === 'empty' ? /^Create a goal in Today, then return here\. This listing will stay unassigned\.$/
+        : /^Kareero could not read your saved goals\.$/;
+      if (later === 'waiting') {
+        const target = continuation(app, label, reason);
+        title.focus(); target.focus();
+        expect(continuation(app, label, reason)).toBe(target);
+        await activate(app, 'Back to listing');
+        expect(target.hasAttribute('aria-labelledby')).toBe(false);
+        continuation(app, choose, saved);
+      } else {
+        expect(document.activeElement).toBe(before);
+        expect(back.hasAttribute('aria-labelledby')).toBe(false);
+        if (later === 'exit') expect(status.textContent).not.toMatch(reason);
+        else {
+          expect(status.textContent).toMatch(reason);
+          expect(app.action(label).hasAttribute('aria-labelledby')).toBe(false);
+        }
+      }
+      expect(read).toHaveBeenCalledExactlyOnceWith(undefined);
+      expect(f.calls('save_manual_listing')).toHaveLength(1);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+      expect(f.records.get(uuid(11))!.goalId).toBeNull();
+    });
+
+  it.each([false, true])('explains an excluded goal with another page %s', async more => {
+    const { app, f } = await assignFrom('Today', earlier);
+    f.faults.refuseLink = 'not_found';
+    await activate(app, 'Link to selected goal');
+    await activate(app, 'Check this link');
+    const read = vi.spyOn(f.goals, 'listSavedGoals')
+      .mockResolvedValueOnce({ ok: true, value: { goals: [earlier], nextGoalId: more ? earlier.id : null } })
+      .mockResolvedValueOnce({ ok: true, value: { goals: [recent], nextGoalId: null } });
+    await activate(app, 'Choose another goal');
+    const label = more ? 'Load more saved goals' : 'Back to listing';
+    const target = continuation(app, label, more ? /^Load more saved goals to continue\.$/ : /^No other saved goals are available\.$/);
+    expect(app.root.querySelector('select')).toBeNull();
+    await activate(app, label);
+    expect(target.hasAttribute('aria-labelledby')).toBe(false);
+    if (more) {
+      expect(document.activeElement).toBe(app.root.querySelector('select'));
+      expect(app.root.querySelector('select')?.value).toBe('');
+    }
+    expect(read.mock.calls.map(args => args[0])).toEqual(more ? [undefined, earlier.id] : [undefined]);
+    expect(f.calls('link_manual_listing')).toHaveLength(1);
+    expect(f.records.get(uuid(11))!.goalId).toBeNull();
+  });
+
+  it.each([false, true])('retires the unavailable manual goal name before repeating a read, partial=%s', async partial => {
+    const { f, app } = await firstSave('Today');
+    await activate(app, 'Save listing');
+    const read = vi.spyOn(f.goals, 'listSavedGoals');
+    if (partial) {
+      await activate(app, choose);
+      const field = app.root.querySelector('select')!;
+      field.value = recent.id; field.dispatchEvent(new Event('change'));
+    }
+    read.mockResolvedValueOnce({ ok: false, code: 'store_unavailable' });
+    await activate(app, partial ? 'Load more saved goals' : choose);
+    const label = 'Try reading saved goals again';
+    const failure = partial ? /^Kareero could not read more saved goals\.$/ : /^Kareero could not read your saved goals\.$/;
+    const target = continuation(app, label, failure);
+    const status = app.root.querySelector('.listing-status')!;
+    let release!: () => void;
+    read.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ ok: false, code: 'store_unavailable' });
+    }));
+    target.click(); target.click(); await settle();
+    expect(status.textContent).toBe('Checking saved goals…');
+    expect(status.getAttribute('role')).toBe('status');
+    expect(target.hasAttribute('aria-labelledby')).toBe(false);
+    release(); await settle();
+    expect(continuation(app, label, failure)).toBe(target);
+    if (partial) expect(app.root.querySelector('select')?.value).toBe(recent.id);
+    await activate(app, label);
+    expect(target.hasAttribute('aria-labelledby')).toBe(false);
+    expect(status.getAttribute('role')).toBe('status');
+    expect(document.activeElement).toBe(app.root.querySelector('select'));
+    expect(app.root.querySelector('select')?.value).toBe(partial ? recent.id : '');
+    expect(read.mock.calls.map(args => args[0])).toEqual(partial
+      ? [undefined, recent.id, recent.id, recent.id] : [undefined, undefined, undefined]);
+    expect(f.calls('link_manual_listing')).toHaveLength(0);
+  });
+
   it.each(['Today', 'goal'] as const)('names the exact action and duplicate destination once from %s', async from => {
     const goal = from === 'goal' ? recent : earlier;
     const { app, f, label } = await assignFrom(from, goal);
