@@ -1865,7 +1865,10 @@ describe('Reading saved opportunity results from the keyboard', () => {
     },
   );
 
-  it.each(['clipped', 'still visible', 'already clipped', 'held press'] as const)(
+  it.each([
+    'clipped', 'still visible', 'already clipped', 'held press', 'mouse focus', 'pointer focus',
+    'different pointer release', 'matching release', 'cancelled', 'window blur',
+  ] as const)(
     'preserves a later control when a reply changes the height above it and the result is %s', async situation => {
       const { panta } = await unavailableSources();
       const pending = deferred<unknown>();
@@ -1874,7 +1877,17 @@ describe('Reading saved opportunity results from the keyboard', () => {
       const retry = shelf.querySelector('button')!;
       const target = [...root.querySelectorAll('button')].find(button => button.textContent === 'Open Panta search')!;
       retry.focus(); await flush(); retry.click();
+      if (situation === 'mouse focus') target.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+      if (['pointer focus', 'different pointer release', 'matching release', 'cancelled', 'window blur'].includes(situation)) {
+        target.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 7, button: 0, bubbles: true }));
+        target.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+      }
       target.focus(); await flush();
+      if (situation === 'window blur') window.dispatchEvent(new Event('blur'));
+      if (situation === 'cancelled') window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 7 }));
+      if (situation.endsWith('release')) {
+        window.dispatchEvent(new PointerEvent('pointerup', { pointerId: situation === 'matching release' ? 7 : 9 }));
+      }
       const top = situation === 'already clipped' ? 3 : 55;
       const shift = situation === 'still visible' ? 42 : window.innerHeight;
       vi.stubGlobal('scrollY', 80);
@@ -1885,8 +1898,9 @@ describe('Reading saved opportunity results from the keyboard', () => {
         if (situation === 'held press') root.querySelector('h1')!.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
         pending.resolve({ vacancies: [] }); await flush(); await flush();
         expect(document.activeElement).toBe(target);
-        if (situation === 'clipped') expect(scroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ top: 80 + shift }));
-        else expect(scroll).not.toHaveBeenCalled();
+        if (['clipped', 'matching release', 'cancelled', 'window blur'].includes(situation)) {
+          expect(scroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ top: 80 + shift }));
+        } else expect(scroll).not.toHaveBeenCalled();
         expect(panta).toHaveBeenCalledTimes(2);
       } finally { scroll.mockRestore(); bounds.mockRestore(); vi.unstubAllGlobals(); }
     },
