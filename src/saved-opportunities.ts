@@ -46,6 +46,9 @@ export function savedLabels(rows: Identity[]) {
     counts.get(key)! > 1 ? detail + ' · Reference ' + rows[i].id : detail);
 }
 
+// Concurrent sources can move the page while keeping one waiting button in exactly the same place.
+const waitingControls = new WeakMap<Element, { scroll: number }>();
+
 /** A pending read can lose its right to reveal a result even if the person later comes back. */
 export function savedSourceReads(source: HTMLElement) {
   const doc = source.ownerDocument;
@@ -61,9 +64,9 @@ export function savedSourceReads(source: HTMLElement) {
     let waiting = !!owner && doc.hasFocus() && doc.getSelection()?.isCollapsed !== false;
     let replaced = false;
     let pressed = false;
-    let scroll = view.scrollY;
+    const position = { scroll: view.scrollY };
     const moved = () => { waiting = false; };
-    const checkScroll = () => { if (view.scrollY !== scroll) moved(); };
+    const checkScroll = () => { if (view.scrollY !== position.scroll) moved(); };
     const press = (event: MouseEvent) => {
       if (event.button !== 0) return;
       pressed = true;
@@ -77,6 +80,10 @@ export function savedSourceReads(source: HTMLElement) {
     view.addEventListener('mouseup', release, capture);
     view.addEventListener('blur', () => { moved(); release(); }, capture);
     if (owner) {
+      waitingControls.set(owner, position);
+      signal.addEventListener('abort', () => {
+        if (waitingControls.get(owner) === position) waitingControls.delete(owner);
+      }, { once: true });
       doc.addEventListener('focusin', moved, capture);
       doc.addEventListener('selectionchange', () => {
         if (doc.getSelection()?.isCollapsed === false) moved();
@@ -92,14 +99,16 @@ export function savedSourceReads(source: HTMLElement) {
     function update(render: () => void) {
       if (signal.aborted) return;
       checkScroll();
-      const hadFocus = owner && doc.activeElement === owner;
+      const active = doc.activeElement;
+      const other = active && waitingControls.get(active);
       const keepVisible = !pressed && measureWorkspaceFocus(source);
+      const before = view.scrollY;
       render();
       if (signal.aborted) return;
-      if (hadFocus && !owner.isConnected) replaced = true;
-      if (keepVisible && !pressed) keepVisible();
-      // The loading summary can wrap, with the browser compensating before it sends a scroll event.
-      scroll = view.scrollY;
+      if (owner && active === owner && !owner.isConnected) replaced = true;
+      // Only count displacement caused within this update, never earlier movement by the reader.
+      if (keepVisible && !pressed && keepVisible() && other?.scroll === before) other.scroll = view.scrollY;
+      position.scroll = view.scrollY;
     }
 
     function finish(target?: HTMLElement) {

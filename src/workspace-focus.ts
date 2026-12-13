@@ -50,10 +50,12 @@ export function measureWorkspaceFocus(source: HTMLElement) {
   return () => {
     if (doc.activeElement !== control || !control.isConnected || !doc.hasFocus()) return;
     const after = control.getBoundingClientRect();
-    if (after.height <= 0 || visible(after) || after.height + 2 * outline > bottom - top) return;
+    if (after.height <= 0 || after.height + 2 * outline > bottom - top) return;
+    if (visible(after)) return Math.abs(before.top - after.top) <= 1;
     // scrollTo clamps to the document and preserves the horizontal reading position.
     const desired = Math.min(before.top, bottom - after.height - outline);
     view.scrollTo({ top: view.scrollY + after.top - desired, behavior: 'instant' });
+    return Math.abs(control.getBoundingClientRect().top - before.top) <= 1;
   };
 }
 
