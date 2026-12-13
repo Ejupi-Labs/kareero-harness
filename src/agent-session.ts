@@ -1108,7 +1108,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const range = selection.getRangeAt(0);
     function endpoint(node: Node, offset: number) {
       const start = node === range.startContainer && offset === range.startOffset;
-      const child = node.childNodes[offset - (start ? 0 : 1)];
+      let child: Node | null = node.childNodes[offset - (start ? 0 : 1)];
+      if (child === matches) child = start ? matches.firstChild : matches.lastChild;
+      if (child === retained) child = retained.lastChild;
       const item = displayed.find(({ record, row }) => child === row || child === record);
       if (item) return { node: item.record, offset: start ? 0 : item.record.childNodes.length };
       return { node, offset };
