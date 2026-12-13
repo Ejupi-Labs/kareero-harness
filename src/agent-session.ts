@@ -1047,13 +1047,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     return item.provider === 'Browser' || item.id.startsWith('browser:') ? 'From your browser' : item.provider;
   }
 
-  function savedResult(item: AgentVacancy, selected: boolean, rows: AgentVacancy[]) {
+  function savedResult(item: AgentVacancy, selected: boolean) {
     const record = el('article', undefined, 'agent-vacancy');
     record.dataset.focusContext = '';
     const listingId = manualListingId(item.id);
     const browser = item.provider === 'Browser' || item.id.startsWith('browser:');
     const source = vacancySource(item);
-    const duplicate = duplicateTitle(item, rows);
     const reference = listingId ?? (browser ? item.id.split(':')[1] : item.id);
     const heading = el('div', undefined, 'agent-vacancy-identity');
     const when = el('time', listingId || browser ? savedTime(item.observedAt) : item.observedAt);
@@ -1062,40 +1061,38 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const caption = el('p', source + ' · ', 'saved-caption');
     caption.append(when);
     heading.append(el('h4', item.title), el('p', item.employer ?? (listingId ? 'Employer not entered.' : 'Employer unknown')), caption);
-    if (duplicate) heading.append(el('p', 'Reference ' + reference, 'saved-caption'));
+    const identifier = el('p', 'Reference ' + reference, 'saved-caption');
     record.append(heading);
     const options: HTMLButtonElement[] = [];
     if (listingId || browser) {
       const label = listingId ? 'View saved listing' : 'View browser listing';
       const inspect = button(label, 'saved-listing-' + item.id, () => { void inspectListing(item, inspect); });
-      inspect.setAttribute('aria-label', label + ' for ' + item.title + ', ' + source.toLowerCase()
-        + (duplicate ? ', listing ' + reference : ''));
       options.push(inspect);
     }
     if (selected) heading.append(el('p', 'Selected for this session', 'agent-state'));
     else if (!listingId) {
-      const use = button('Use ' + item.title, 'vacancy-' + item.id,
-        () => change({ kind: 'record_vacancy_search', vacancyId: item.id }), false, !usable());
-      use.setAttribute('aria-label', use.textContent + ', ' + source + (duplicate ? ', reference ' + reference : ''));
-      options.push(use);
+      options.push(button('Use ' + item.title, 'vacancy-' + item.id,
+        () => change({ kind: 'record_vacancy_search', vacancyId: item.id }), false, !usable()));
     }
     if (options.length) record.append(actions(...options));
-    return record;
+
+    function distinguish(peers: AgentVacancy[]) {
+      const duplicate = peers.some(other => other.id !== item.id && other.title === item.title && other.provider === item.provider);
+      if (duplicate && !identifier.parentNode) caption.after(identifier);
+      else if (!duplicate) identifier.remove();
+      for (const control of options) {
+        const inspect = control.dataset.agentFocus === 'saved-listing-' + item.id;
+        const description = inspect ? ' for ' + item.title + ', ' + source.toLowerCase() : ', ' + source;
+        const suffix = duplicate ? (inspect ? ', listing ' : ', reference ') + reference : '';
+        const name = control.textContent + description + suffix;
+        if (control.getAttribute('aria-label') !== name) control.setAttribute('aria-label', name);
+      }
+    }
+    return { item, selected, record, distinguish, row: el('li') };
   }
 
-  function duplicateTitle(item: AgentVacancy, rows: AgentVacancy[]) {
-    return rows.some(other => other.id !== item.id && other.title === item.title && other.provider === item.provider);
-  }
-
-  type ResultRow = { item: AgentVacancy; selected: boolean; all: AgentVacancy[] };
-  const updateRows = listRows<ResultRow>(matches,
-    row => [row.item, row.selected, duplicateTitle(row.item, row.all)],
-    row => {
-      const li = el('li');
-      li.append(savedResult(row.item, row.selected, row.all));
-      return li;
-    });
-  let lastRetained = '';
+  const retainedHeading = el('h3', 'Selected outside these results');
+  let displayed: ReturnType<typeof savedResult>[] = [];
   let lastRows = '';
   function showSavedRows(state: AgentSnapshot) {
     const choice = selected(state);
@@ -1106,21 +1103,36 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const all = shownVacancies();
       const active = doc.activeElement;
       const keep = active instanceof HTMLElement && savedItems.contains(active) ? active.dataset.agentFocus : undefined;
-      updateRows(rows.map(item => ({ item, selected: item.id === choice?.id, all })));
-      const outside = choice && !rows.some(row => row.id === choice.id) ? choice : null;
-      const context = JSON.stringify(outside && [outside, duplicateTitle(outside, all)]);
-      if (context !== lastRetained) {
-        lastRetained = context;
-        retained.replaceChildren();
-        if (outside) retained.append(el('h3', 'Selected outside these results'), savedResult(outside, true, all));
-      }
+      // The selected listing can cross the result boundary. Keep its real
+      // article and restore surviving text endpoints if reparenting moves them.
+      const selection = doc.getSelection();
+      const range = selection && !selection.isCollapsed && selection.anchorNode && selection.focusNode &&
+        (savedItems.contains(selection.anchorNode) || savedItems.contains(selection.focusNode))
+        ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const : null;
+      const previous = displayed.slice();
+      displayed = all.map(item => {
+        const chosen = item.id === choice?.id;
+        const index = previous.findIndex(entry => sameSummary(entry.item, item) && entry.selected === chosen);
+        const entry = index < 0 ? savedResult(item, chosen) : previous.splice(index, 1)[0];
+        entry.distinguish(all);
+        return entry;
+      });
+      const matching = displayed.slice(0, rows.length).map(({ row, record }) => {
+        if (record.parentNode !== row) row.append(record);
+        return row;
+      });
+      const outside = displayed[rows.length];
+      reconcileChildren(matches, matching);
+      reconcileChildren(retained, outside ? [retainedHeading, outside.record] : []);
       matches.hidden = rows.length === 0;
-      retained.hidden = !retained.childElementCount;
+      retained.hidden = !outside;
       if (keep && !listingInspection && active !== doc.activeElement) {
         const next = Array.from(savedItems.querySelectorAll<HTMLElement>('[data-agent-focus]'))
           .find(node => node.dataset.agentFocus === keep);
         focusWithoutMovingReadingPosition(next ?? savedHeading);
       }
+      if (range && selection && range[0].isConnected && range[2].isConnected &&
+        (selection.anchorNode !== range[0] || selection.focusNode !== range[2])) selection.setBaseAndExtent(...range);
     }
     for (const use of savedItems.querySelectorAll<HTMLButtonElement>('[data-agent-focus^="vacancy-"]')) block(use, !usable());
   }
