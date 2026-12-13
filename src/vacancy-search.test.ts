@@ -603,7 +603,7 @@ describe('goal-scoped Panta references', () => {
     expect(group.textContent).not.toContain('None saved');
     expect(group.textContent).not.toContain('Campaign shortlist');
     const retry = view.button('Check references again');
-    expect(retry.getAttribute('aria-label')).toBe('Check references again from Panta search');
+    expect(retry.getAttribute('aria-label')).toBe('Check references again for Panta search');
     retry.focus();
     retry.click(); retry.click();
     await flush();

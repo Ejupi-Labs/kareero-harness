@@ -88,7 +88,7 @@ export function mountVacancySearch(
   const pendingKey = (readId: string, listingId: string) => JSON.stringify([readId, listingId]);
   const keptFromRead = new Map<string, SavedVacancy>();
   let stored: SavedVacancy[] = [];
-  const shelf = savedGroup(doc, 'Saved with Panta');
+  const shelf = savedGroup(doc, 'Panta search references');
   let loading = false;
   let busy = '';
   let note = '';
@@ -166,9 +166,9 @@ export function mountVacancySearch(
     } catch {
       if (!alive || seq !== listVersion) return;
       shelf.report('Saved references unavailable', 'failed');
-      const retry = action('Check saved vacancies', () => void refreshShelf(retry));
-      retry.setAttribute('aria-label', 'Check saved vacancies from Panta');
-      shelf.body.replaceChildren(el('p', 'Kareero could not check this goal’s saved Panta references.'), retry);
+      const retry = action('Check references again', () => void refreshShelf(retry));
+      retry.setAttribute('aria-label', 'Check references again for Panta search');
+      shelf.body.replaceChildren(el('p', 'Kareero could not check the Panta search references for this goal.'), retry);
       target = retry;
     } finally {
       if (seq === listVersion) loading = false;
@@ -320,8 +320,12 @@ export function mountVacancySearch(
 
   function drawShelf() {
     shelf.body.replaceChildren();
-    shelf.report(stored.length ? `${stored.length} saved` : 'No Panta references saved for this goal.');
-    if (!stored.length) { shelf.body.append('Save a reference from Panta search to return to it here.'); return; }
+    shelf.report(stored.length ? `${stored.length} saved` : 'None saved');
+    if (!stored.length) {
+      shelf.body.append('Save a reference from Panta search to return to it here.');
+      if (references) shelf.body.append(' For assessed vacancies, see Campaign shortlist.');
+      return;
+    }
     const labels = savedLabels(stored.map(({ lead, observedAt, vacancyId }) => ({
       title: lead.title, employer: lead.employer, time: observedAt, id: vacancyId,
     })));
@@ -330,7 +334,7 @@ export function mountVacancySearch(
       const open = action('Open ' + item.lead.title, () => {
         if (alive && !loading && shelf.group.isConnected && shelf.body.contains(line)) void openSaved(item.vacancyId);
       });
-      open.setAttribute('aria-label', `${open.textContent}, saved with Panta, ${labels[i]}`);
+      open.setAttribute('aria-label', `${open.textContent}, Panta search reference, ${labels[i]}`);
       line.append(open, el('p', labels[i], 'saved-caption'));
       shelf.body.append(line);
     }

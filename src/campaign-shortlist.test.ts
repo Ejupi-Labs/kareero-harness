@@ -184,7 +184,7 @@ function assessedPantaVacancy(eligible = true, unavailable = false): CampaignSho
   };
 }
 
-it.each([true, false])('keeps a Panta assessment separate from empty search references when references finish first is %s', async referencesFirst => {
+it.each(['references', 'assessment'])('keeps Panta records separate when the first reply is %s', async first => {
   const host = document.body.appendChild(document.createElement('main'));
   let returnDecision!: (value: CampaignShortlist) => void;
   let returnSearch!: (value: { vacancies: [] }) => void;
@@ -204,7 +204,7 @@ it.each([true, false])('keeps a Panta assessment separate from empty search refe
     shelf.open = true;
     const finishSearch = () => returnSearch({ vacancies: [] });
     const finishDecision = () => returnDecision(assessedPantaVacancy());
-    if (referencesFirst) {
+    if (first === 'references') {
       finishSearch();
       await vi.waitFor(() => expect(summary.textContent).toContain('None saved'));
       expect(shortlist.textContent).toContain('Opening');

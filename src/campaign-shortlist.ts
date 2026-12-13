@@ -221,7 +221,7 @@ export function mountCampaignShortlist(
         const retained = element('section', undefined, 'vacancy-shelf');
         const list = element('ul', undefined, 'shortlist-postings');
         list.append(...pantaRows.map(pantaPosting));
-        retained.append(element('h3', 'Saved Panta vacancies'), list);
+        retained.append(element('h3', 'Assessed vacancies from Panta'), list);
         content.append(retained);
         if (returningTo && !focusMoved && document.hasFocus() && document.activeElement === heading) {
           const index = pantaRows.findIndex(row => row.contextId === returningTo.contextId &&
@@ -231,7 +231,7 @@ export function mountCampaignShortlist(
         }
       }
       if (panta?.unavailable || (panta && panta.rows.length !== pantaRows.length)) {
-        status.textContent = 'Some saved Panta vacancies could not be checked. Try checking the saved shortlist again.';
+        status.textContent = 'Some vacancy assessments from Panta are unavailable. Check the saved shortlist again.';
       }
       if (panta?.unavailable || panta?.rows.length) {
         const retry = element('button', 'Check saved shortlist again', 'button button-secondary');
