@@ -1630,8 +1630,10 @@ describe('saved search ownership and assessment context', () => {
     { reading: 'a selection above the window', before: -75, after: -223, removed: true, shift: 0 },
     { reading: 'a selection below the window', before: 900, after: 642, removed: false, shift: 0 },
     { reading: 'a stationary selection', before: 95, after: 95, removed: true, shift: 0 },
+    { reading: 'a short quotation and its label', before: 32, after: -100, removed: true, shift: -156, box: [-146, 140] },
+    { reading: 'a line within a taller quotation', before: 32, after: -100, removed: true, shift: -132, box: [-900, 1300] },
   ].flatMap(entry => [false, true].map(backward => ({ ...entry, backward }))))(
-    'keeps the reading position for $reading on completion (backward $backward)', async ({ before, after, removed, shift, backward }) => {
+    'keeps the reading position for $reading on completion (backward $backward)', async ({ before, after, removed, shift, backward, box }) => {
       const state = workingSession();
       const answer = deferred();
       const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
@@ -1646,6 +1648,9 @@ describe('saved search ownership and assessment context', () => {
       expect(earlier.hidden).toBe(false);
       const geometry = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects');
       const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this: HTMLElement) {
+        return box && this.classList.contains('agent-earlier-selection') ? new DOMRect(30, box[0], 340, box[1]) : new DOMRect();
+      });
       vi.stubGlobal('scrollY', 1200);
       Object.defineProperty(Range.prototype, 'getClientRects', {
         configurable: true, value: () => [new DOMRect(38, earlier.hidden ? after : before, 70, 24)],
@@ -1660,10 +1665,17 @@ describe('saved search ownership and assessment context', () => {
         expect(native).toHaveBeenCalledTimes(2);
         expect(scroll).toHaveBeenCalledTimes(shift ? 1 : 0);
         if (shift) expect(scroll).toHaveBeenCalledWith({ top: 1200 + shift, behavior: 'instant' });
+        scroll.mockClear();
+        window.dispatchEvent(new Event('scroll'));
+        selection.removeAllRanges();
+        document.dispatchEvent(new Event('selectionchange'));
+        await flush();
+        expect(scroll).not.toHaveBeenCalled();
       } finally {
         if (geometry) Object.defineProperty(Range.prototype, 'getClientRects', geometry);
         else Reflect.deleteProperty(Range.prototype, 'getClientRects');
         scroll.mockRestore();
+        bounds.mockRestore();
         vi.unstubAllGlobals();
         selection.removeAllRanges();
       }
