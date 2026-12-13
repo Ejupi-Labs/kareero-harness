@@ -199,16 +199,10 @@ export function mountManualListings(
     let firstDispatch: boolean;
     try { ({ raw, firstDispatch } = remember(action, retryRaw)); }
     catch { localRecovery(action, retryRaw, 'Kareero could not verify local recovery.'); return; }
-    let finish: ManualResult;
-    if (action.kind === 'save' && firstDispatch) {
-      finish = present(screen.afterAction(true));
-      page('Saving listing', 'Checking local records…', actionEvidence(action));
-    } else {
-      finish = screen.beginManualDecision({
-        label: action.kind === 'save' ? 'Saving listing' : 'Linking listing',
-        message: 'Checking local records…' + chosenDestination(action), item: actionEvidence(action),
-      });
-    }
+    const finish = screen.beginManualDecision({
+      label: action.kind === 'save' ? 'Saving listing' : 'Linking listing',
+      message: 'Checking local records…' + chosenDestination(action), item: actionEvidence(action),
+    });
     let item: ManualListing;
     try {
       item = action.kind === 'save' ? await api.save(action.input) : await api.link(action.listing, action.goalId);

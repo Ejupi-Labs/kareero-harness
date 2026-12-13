@@ -331,7 +331,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     return target;
   }
 
-  // Link, Check and Retry can also replace the heading, the return label
+  // Save, Link, Check and Retry can replace the heading, the return label
   // or the recovered observation. Commit a verified read independently of
   // when the person finishes reading the pending view.
   function beginManualDecision(progress?: { label: string; message: string; item: Observation }): ManualResult {
@@ -354,7 +354,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
           && (next === back ? back.parentElement === controls : view.controls?.includes(next));
         // The occupied exit still goes to the same place. Keep its name
         // stable when a result arrives after the person moved to Back.
-        const occupied = next === back && doc.activeElement === back && view.exit;
+        const occupied = doc.activeElement === back && view.exit;
         show(title, result, occupied ? { ...view, exit: { ...occupied, label: back.textContent! } } : view,
           transfer ? next : undefined);
         if (transfer) focus(next);
