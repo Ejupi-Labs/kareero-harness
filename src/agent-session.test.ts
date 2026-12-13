@@ -1396,6 +1396,98 @@ describe('saved search ownership and assessment context', () => {
     selected.removeAllRanges();
   });
 
+  it.each(['match', 'empty', 'failure', 'uncertain'] as const)('reads one visible %s outcome after a direct search', async result => {
+    const native = vi.fn<Call>().mockResolvedValueOnce(empty());
+    if (result === 'failure') native.mockRejectedValueOnce({ code: 'store_unavailable' });
+    else if (result === 'uncertain') native.mockRejectedValueOnce(new Error('lost'));
+    else native.mockResolvedValueOnce(result === 'empty' ? { ...results, vacancies: [] } : results);
+    const view = setup(native, offline);
+    await view.open();
+    submit(view);
+    expect(document.activeElement).toBe(view.button(search));
+    expect(view.root.querySelector('.agent-search-count')?.textContent).toContain('Searching saved vacancies');
+    await flush();
+    const message = view.root.querySelector<HTMLParagraphElement>('.agent-search-count')!;
+    expect(document.activeElement).toBe(message);
+    expect(message.hidden).toBe(false);
+    expect(message.getAttribute('tabindex')).toBe('-1');
+    expect(message.closest('[role=status], [aria-live]')).toBeNull();
+    expect(view.root.querySelector('[role=status]')?.textContent).not.toBe(message.textContent);
+    expect(view.root.querySelector('#agent-saved-results')?.textContent).toBe('Saved results');
+    const next = result === 'empty' ? 'Edit search terms' : result === 'match' ? 'View saved listing'
+      : result === 'failure' ? 'Try again' : 'Check saved search';
+    expect(message.compareDocumentPosition(view.button(next)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    if (result === 'empty') {
+      view.button(next).click();
+      expect(document.activeElement?.id).toBe('agent-saved-terms');
+      expect((document.activeElement as HTMLInputElement).value).toBe('Coastal');
+    }
+    expect(native).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['edit back', 'reenter', 'scroll', 'pointer', 'window blur', 'selection', 'caret', 'navigation'] as const)(
+    'keeps a later %s decision through a delayed search even at the original control', async reason => {
+      vi.useFakeTimers();
+      const pending = deferred();
+      const native = vi.fn<Call>().mockResolvedValueOnce(empty()).mockImplementationOnce(() => pending.promise);
+      const view = setup(native, offline);
+      await view.open();
+      edit(view.root, 'agent-saved-terms', 'Coastal');
+      const input = view.root.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      if (reason === 'edit back') {
+        edit(view.root, input.id, 'Coast');
+        edit(view.root, input.id, 'Coastal');
+      } else if (reason === 'reenter') { view.button(search).focus(); input.focus(); }
+      else if (reason === 'scroll') window.dispatchEvent(new Event('wheel'));
+      else if (reason === 'pointer') input.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      else if (reason === 'window blur') window.dispatchEvent(new Event('blur'));
+      else if (reason === 'selection') input.setSelectionRange(0, 6, 'backward');
+      else if (reason === 'caret') input.setSelectionRange(2, 2);
+      else input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      await vi.advanceTimersByTimeAsync(1800);
+      expect(document.activeElement).toBe(input);
+      pending.resolve(results);
+      await flush();
+      expect(document.activeElement).toBe(input);
+      expect(view.root.querySelector('[role=status]')?.textContent).toBe('1 saved vacancy matched.');
+      expect(input.value).toBe('Coastal');
+      if (reason === 'selection') expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([0, 6, 'backward']);
+      expect(native).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(['wait', 'move', 'scroll', 'exit'] as const)('keeps slow search announcements with the person who initiated the search through %s', async scenario => {
+    vi.useFakeTimers();
+    const pending = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(empty()).mockImplementationOnce(() => pending.promise);
+    const view = setup(native, offline);
+    await view.open();
+    submit(view);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(document.activeElement).toBe(view.button(search));
+    await vi.advanceTimersByTimeAsync(1650);
+    const loading = document.activeElement;
+    expect(loading?.textContent).toBe('Searching saved vacancies…');
+    expect(view.root.querySelector('[role=status]')?.textContent).not.toBe(loading?.textContent);
+    if (scenario === 'move') view.button('Choose a source').focus();
+    if (scenario === 'scroll') window.dispatchEvent(new Event('wheel'));
+    if (scenario === 'exit') view.button('Back to goal').click();
+    const before = document.activeElement;
+    pending.resolve(results);
+    await flush();
+    if (scenario === 'wait') {
+      expect(document.activeElement).not.toBe(loading);
+      expect(document.activeElement?.textContent).toBe('1 saved vacancy matched.');
+      expect(view.root.querySelector('[role=status]')?.textContent).not.toBe('1 saved vacancy matched.');
+    } else {
+      expect(document.activeElement).toBe(before);
+      if (scenario === 'move') expect(view.root.querySelector('[role=status]')?.textContent).toBe('1 saved vacancy matched.');
+    }
+    expect(native).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['replaced', 'empty', 'same rows'])('does not claim earlier search terms for %s results from another search', async scenario => {
     const event = { id: operationId, kind: 'vacancies_searched', detail: 'Searched this goal.', createdAt: at };
     const current = { ...results, events: [event] };
@@ -1609,8 +1701,9 @@ describe('saved manual listings in goal search', () => {
       (input as HTMLInputElement).focus();
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
       await flush();
-      expect(document.activeElement?.id).toBe('agent-saved-terms');
-      expect(view.root.querySelector('[role=status]')?.textContent).toBe('2 saved vacancies matched.');
+      expect(document.activeElement).toBe(view.root.querySelector('.agent-search-count'));
+      expect(document.activeElement?.textContent).toBe('2 saved vacancies matched.');
+      expect(view.root.querySelector('[role=status]')?.textContent).not.toBe('2 saved vacancies matched.');
       expect(view.button('Use ' + browser.title)).toBeTruthy();
       const viewListing = view.button('View saved listing');
       expect(viewListing.getAttribute('aria-label')).toBe('View saved listing for ' + manualVacancy.title + ', entered manually');
