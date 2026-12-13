@@ -1457,6 +1457,47 @@ describe('saved search ownership and assessment context', () => {
     selection.removeAllRanges();
   });
 
+  it.each(['add peer', 'remove peer', 'bring selection into matches', 'retain outside matches', 'reorder matches'])(
+    'keeps a selected title when a delayed search can %s', async change => {
+      const first = { ...manualVacancy, employer: 'Juniper' };
+      const other = { ...first, id: 'manual:' + secondManualId, employer: 'Other' };
+      const moving = change.includes('matches') && change !== 'reorder matches';
+      const before = change === 'add peer' || change === 'bring selection into matches' ? [first]
+        : change === 'retain outside matches' ? [first, vacancy] : [first, other];
+      const after = change === 'add peer' ? [first, other] : change === 'reorder matches' ? [other, first]
+        : change === 'bring selection into matches' ? [first, vacancy] : [first];
+      const state = { ...workingSession(), vacancies: before };
+      const answer = deferred();
+      const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+      const view = setup(native);
+      await view.open();
+      submit(view, after.length === 1 ? first.employer : '');
+      const listing = () => [...view.root.querySelectorAll('.agent-saved-results article')]
+        .find(row => row.textContent!.includes(moving ? vacancy.employer : first.employer))!;
+      const title = listing().querySelector('h4')!.firstChild!;
+      const selection = window.getSelection()!;
+      selection.setBaseAndExtent(title, 6, title, 1);
+      document.dispatchEvent(new Event('selectionchange'));
+      const text = selection.toString();
+      answer.resolve({ ...state, vacancies: after, revision: 4 });
+      await flush();
+      expect(listing().querySelector('h4')!.firstChild).toBe(title);
+      expect(selection.anchorNode).toBe(title);
+      expect(selection.focusNode).toBe(title);
+      expect([selection.anchorOffset, selection.focusOffset, selection.toString()]).toEqual([6, 1, text]);
+      if (moving) {
+        expect(listing().closest('.agent-retained-vacancy') !== null).toBe(change === 'retain outside matches');
+        expect(listing().textContent).toContain('Selected for this session');
+      } else {
+        const action = listing().querySelector('button')!;
+        expect(action.getAttribute('aria-label')!.includes(manualId)).toBe(after.length === 2);
+        expect(listing().textContent!.includes('Reference ' + manualId)).toBe(after.length === 2);
+      }
+      selection.removeAllRanges();
+      expect(native).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it('keeps activity expanded and its summary focused as another event arrives', async () => {
     const state = workingSession();
     const answer = deferred();
