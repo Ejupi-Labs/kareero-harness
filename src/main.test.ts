@@ -127,6 +127,128 @@ describe('Career documents navigation', () => {
 });
 
 describe('Today and goal editor', () => {
+  it.each(['insertText', 'insertFromPaste', 'insertCompositionText'])(
+    'retires the corrected title explanation on %s and preserves the same field and selection',
+    async inputType => {
+      const m = mocks();
+      const makeId = vi.fn(() => id);
+      dispose = mountApp(root, { adapter: m.adapter, makeId, entrance: false }).dispose;
+      await flush();
+      byAction('create').focus();
+      byAction('create').click();
+      const title = root.querySelector<HTMLInputElement>('#goal-title')!;
+      const submit = saveButton();
+      const live = root.querySelector<HTMLElement>('[role="status"]')!;
+      const explanation = root.querySelector<HTMLElement>('#title-error')!;
+      expect(document.activeElement).toBe(title);
+      expect(title.getAttribute('aria-describedby')).toBe('title-hint');
+      expect(explanation.hidden).toBe(true);
+      expect(makeId).not.toHaveBeenCalled();
+      expect(m.create).not.toHaveBeenCalled();
+      submit.click();
+      setField('goal-aim', 'Review lab openings');
+      expect(live.textContent).toBe('Enter a goal title.');
+      expect(title.getAttribute('aria-invalid')).toBe('true');
+      title.value = '  Materials research in Winterthur  ';
+      title.setSelectionRange(2, 20, 'backward');
+      title.scrollLeft = 8;
+      title.dispatchEvent(new InputEvent('input', { bubbles: true, inputType, isComposing: inputType === 'insertCompositionText' }));
+      expect(title.getAttribute('aria-describedby')).toBe('title-hint');
+      expect(title.hasAttribute('aria-invalid')).toBe(false);
+      expect(explanation.hidden).toBe(true);
+      expect(explanation.textContent).toBe('');
+      expect(live.textContent).toBe('');
+      expect(document.activeElement).toBe(title);
+      expect(saveButton()).toBe(submit);
+      expect([title.selectionStart, title.selectionEnd, title.selectionDirection, title.scrollLeft]).toEqual([2, 20, 'backward', 8]);
+      byAction('back-editor').click(); await flush(); byAction('resume').click();
+      const resumed = root.querySelector<HTMLInputElement>('#goal-title')!;
+      expect(resumed.value).toBe(title.value);
+      expect(resumed.hasAttribute('aria-invalid')).toBe(false);
+      expect(resumed.getAttribute('aria-describedby')).toBe('title-hint');
+      expect(makeId).not.toHaveBeenCalled();
+      expect(m.create).not.toHaveBeenCalled();
+      m.create.mockReturnValueOnce(deferred<SaveResult>().promise);
+      root.querySelector<HTMLFormElement>('#goal-form')!.requestSubmit();
+      expect(makeId).toHaveBeenCalledTimes(1);
+      expect(m.create).toHaveBeenCalledExactlyOnceWith({ id, title: 'Materials research in Winterthur', aim: 'Review lab openings' });
+    },
+  );
+
+  it('updates the flagged aim independently of an invalid title without announcing every edit', async () => {
+    const m = mocks();
+    mount(m.adapter); await flush(); byAction('create').click();
+    setField('goal-title', 'Research work');
+    setField('goal-aim', 'a'.repeat(2001));
+    saveButton().click();
+    const aim = root.querySelector<HTMLTextAreaElement>('#goal-aim')!;
+    const title = root.querySelector<HTMLInputElement>('#goal-title')!;
+    const live = root.querySelector('[role="status"]')!;
+    const error = root.querySelector<HTMLElement>('#aim-error')!;
+    expect(live.textContent).toBe('Use 2,000 characters or fewer for the aim.');
+    setField('goal-title', '');
+    expect(error.hidden).toBe(false);
+    expect(aim.getAttribute('aria-invalid')).toBe('true');
+    setField('goal-aim', 'a'.repeat(2010));
+    expect(error.textContent).toBe('Use 2,000 characters or fewer for the aim.');
+    setField('goal-aim', 'line one\0line two');
+    expect(error.textContent).toBe('Remove null characters from the aim.');
+    expect(aim.getAttribute('aria-describedby')).toBe('aim-hint aim-error');
+    expect(title.hasAttribute('aria-invalid')).toBe(false);
+    expect(live.textContent).toBe('');
+    aim.value = 'x\n'.repeat(900);
+    aim.scrollTop = 188;
+    aim.setSelectionRange(384, 404, 'backward');
+    aim.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(aim.hasAttribute('aria-invalid')).toBe(false);
+    expect(error.hidden).toBe(true);
+    expect(aim.getAttribute('aria-describedby')).toBe('aim-hint');
+    expect(document.activeElement).toBe(aim);
+    expect([aim.selectionStart, aim.selectionEnd, aim.selectionDirection, aim.scrollTop]).toEqual([384, 404, 'backward', 188]);
+    expect(live.textContent).toBe('');
+    saveButton().click();
+    expect(live.textContent).toBe('Enter a goal title.');
+    expect(document.activeElement).toBe(title);
+    expect(m.create).not.toHaveBeenCalled();
+  });
+
+  it('retains a native field refusal on identical input and checks a new value locally', async () => {
+    const m = mocks();
+    m.create.mockResolvedValueOnce({ ok: false, code: 'validation', field: 'title' });
+    mount(m.adapter); await flush(); byAction('create').click();
+    setField('goal-title', 'Research work');
+    saveButton().click(); await flush();
+    const error = root.querySelector<HTMLElement>('#title-error')!;
+    setField('goal-aim', 'A new aim');
+    setField('goal-title', 'Research work');
+    expect(error.textContent).toBe('Check the goal title and try again.');
+    setField('goal-title', '  ');
+    expect(error.textContent).toBe('Enter a goal title.');
+    setField('goal-title', 'z'.repeat(201));
+    expect(error.textContent).toBe('Use 200 characters or fewer for the goal title.');
+    setField('goal-title', 'New title');
+    expect(error.hidden).toBe(true);
+    expect(m.create).toHaveBeenCalledTimes(1);
+    m.create.mockReturnValueOnce(deferred<SaveResult>().promise);
+    saveButton().click();
+    expect(m.create).toHaveBeenLastCalledWith({ id, title: 'New title', aim: 'A new aim' });
+  });
+
+  it('does not erase a later announcement when the title is corrected on resume', async () => {
+    const m = mocks();
+    mount(m.adapter); await flush(); byAction('create').click();
+    saveButton().click();
+    const live = root.querySelector('[role="status"]')!;
+    const notice = 'Earlier goals are available.';
+    live.textContent = notice;
+    byAction('back-editor').click(); await flush(); byAction('resume').click();
+    expect(live.textContent).toBe(notice);
+    setField('goal-title', 'A corrected title');
+    expect(root.querySelector('#goal-title')!.hasAttribute('aria-invalid')).toBe(false);
+    expect(live.textContent).toBe(notice);
+    expect(m.create).not.toHaveBeenCalled();
+  });
+
   it('offers Create while loading; blank validation keeps aim and focuses the linked error', async () => {
     const pending = deferred<ReadResult<null>>();
     const m = mocks(); m.today.mockReturnValue(pending.promise);
