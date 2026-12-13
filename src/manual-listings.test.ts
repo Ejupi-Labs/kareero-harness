@@ -671,6 +671,29 @@ describe('manual listing decisions before the evidence', () => {
     expect(f.calls('link_manual_listing')).toHaveLength(0);
   });
 
+  it.each([
+    ['goal', null], ['goal', recent.id], ['goal', earlier.id], ['Today', null], ['Today', earlier.id],
+  ] as const)('restores Back to %s on an unsaved draft after checking another listing linked to %s', async (from, goalId) => {
+    const f = fixture(); const app = f.mount(); await settle();
+    await app.click(from === 'goal' ? 'Open goal' : 'Listings');
+    await app.click('Add listing manually');
+    await app.review();
+    const input = { ...fields, title: 'Recovered posting', listingId: uuid(95) };
+    localStorage.setItem('kareero.manual-listing.pending', JSON.stringify({ kind: 'save', input }));
+    f.records.set(input.listingId, { ...input, enteredAt, goalId });
+    await app.click('Save listing');
+    await app.click('Check local recovery');
+    await app.click('Check this save');
+    await app.click('Resume listing draft');
+    expect(f.calls('save_manual_listing')).toHaveLength(0);
+    expect(app.root.querySelector<HTMLInputElement>('#manual-listing-title')!.value).toBe(fields.title);
+    const actions = [...app.root.querySelectorAll('main form button')];
+    expect(actions.map(action => action.textContent)).toEqual(['Review listing', 'Cancel import', 'Back to ' + from]);
+    expect(actions[2].classList.contains('button-secondary')).toBe(true);
+    expect(actions[2].hasAttribute('aria-label')).toBe(false);
+    expect(actions.filter(action => action.classList.contains('button-primary'))).toHaveLength(1);
+  });
+
   it('explains a displaced recovery and names the current record before its own Check', async () => {
     const { f, app } = await enter();
     f.faults.saveLost = true;
