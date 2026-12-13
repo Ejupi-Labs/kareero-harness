@@ -80,8 +80,19 @@ export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: L
     function link(goal: GoalSummary, label: string) {
       type Finish = ReturnType<typeof screen.afterAssignment>;
       const done = (finish: Finish) => finish(exit, 'Linked to ' + label + ' on this device.');
+      let continuation: HTMLButtonElement | undefined;
+      function nextAction(name: string, run: () => Promise<void>) {
+        const button = control(doc, name, () => {
+          if (!live || busy || continuation !== button || !screen.controls.contains(button)
+            || button.closest('[hidden], [inert], [aria-disabled="true"]')) return;
+          continuation = undefined;
+          void run();
+        }, true);
+        continuation = button;
+        return button;
+      }
       function uncertain(finish: Finish) {
-        const verify = control(doc, 'Check assignment', () => void check(), true);
+        const verify = nextAction('Check assignment', check);
         finish(verify, 'Kareero could not confirm whether this listing was linked to ' + label + '.');
       }
 
@@ -104,7 +115,7 @@ export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: L
           const waiting = await api.pending();
           if (!live) return;
           if (waiting && validBrowserListing(waiting) && exactCapture(waiting, item)) {
-            const retry = control(doc, 'Retry linking to ' + label, () => void assign(), true);
+            const retry = nextAction('Retry linking to ' + label, assign);
             finish(retry, 'This listing is still waiting. You can retry the same choice.');
           } else uncertain(finish);
         } catch { if (live) uncertain(finish); }
