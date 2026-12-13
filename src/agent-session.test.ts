@@ -1473,7 +1473,11 @@ describe('saved search ownership and assessment context', () => {
     expect(view.root.querySelector('[role=status]')?.textContent).not.toBe(loading?.textContent);
     if (scenario === 'move') view.button('Choose a source').focus();
     if (scenario === 'scroll') window.dispatchEvent(new Event('wheel'));
-    if (scenario === 'exit') view.button('Back to goal').click();
+    if (scenario === 'exit') {
+      view.button('Back to goal').click();
+      await flush();
+      expect(document.activeElement).toBe(view.button('Open agent session'));
+    }
     const before = document.activeElement;
     pending.resolve(results);
     await flush();
