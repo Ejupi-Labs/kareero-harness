@@ -1,6 +1,6 @@
 import './styles.css';
 import { button, escapeHtml } from './workspace-controls';
-import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
+import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, watchPendingGoalFields, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, restoringReadingPosition, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { createConnectionSettings, createNativeConnectionSettingsService } from './connection-settings';
 import { createPortalCredentialSettings } from './portal-credentials';
@@ -792,6 +792,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     current.discardPrompt = false;
     render(); announce(current.message);
     const stillReadingHere = reading.capture();
+    const readPendingFields = watchPendingGoalFields(content);
     let result;
     try { result = await adapter.create(input); } catch { result = { ok: false as const, code: 'save_outcome_unknown' as const }; }
     if (disposed || draft !== current) return;
@@ -800,7 +801,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const active = doc.activeElement as HTMLElement | null;
     const stillOnAction = inEditor && (initiatingKey === 'save' || initiatingKey === 'title' || initiatingKey === 'aim')
       && active?.dataset.focus === initiatingKey && focusVersion === initiatingVersion;
-    const ownsFocus = stillOnAction && stillReadingHere();
+    const restoreFieldReading = inEditor ? readPendingFields() : undefined;
+    const ownsFocus = stillOnAction && !restoreFieldReading && stillReadingHere();
     // A later Tab back to the replacing button needs a destination, without the original scroll request.
     const replaceSave = inEditor && active?.dataset.focus === 'save';
     const canRender = inEditor || route.kind === 'today';
@@ -816,6 +818,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       if (canRender) {
         const next = resumeOwnedFocus ? (recent?.id === confirmed.id ? 'open-recent' : 'open-confirmed') : null;
         render(ownsFocus || replaceSave ? 'open-saved' : next, ownsFocus ? { top: 0 } : { preserve: true });
+        restoreFieldReading?.();
       }
       announce(current.message);
       if (route.kind === 'today') {
@@ -835,6 +838,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       current.error = { field: result.field, message: messages[result.field] };
       current.message = '';
       if (canRender) render(ownsFocus ? result.field : null, { preserve: !ownsFocus });
+      restoreFieldReading?.();
       announce(current.error.message, current.error); return;
     } else if (result.code === 'validation') {
       current.conflict = true;
@@ -843,6 +847,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       current.message = 'Couldn’t save this goal. Your entries are still here.';
     }
     if (canRender) render(ownsFocus || replaceSave ? (current.conflict ? 'back-editor' : 'save') : null, { preserve: !ownsFocus });
+    restoreFieldReading?.();
     announce(current.message);
   }
 
