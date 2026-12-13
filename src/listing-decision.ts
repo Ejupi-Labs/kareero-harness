@@ -43,6 +43,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
 
   const reading = watchReadingPosition(doc);
   let generation = 0;
+  let presentation = 0;
   let disposed = false;
   const count = () => { generation++; };
   doc.addEventListener('focusin', count, true);
@@ -65,6 +66,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   }
 
   function show(label: string, message: string, view: Review) {
+    ++presentation;
     readingGoals?.abort();
     clearAssignment();
     if (heading.textContent !== label) heading.textContent = label;
@@ -181,6 +183,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   // A later Tab owns its own place. Correct only new clipping caused by
   // these controls changing height, without moving focus a second time.
   function afterGoalRead(arrive: ListingFocus) {
+    const origin = doc.activeElement;
     readingGoals?.abort();
     const controller = new AbortController();
     readingGoals = controller;
@@ -212,7 +215,8 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
       const keep = available && retained === doc.activeElement && view.scrollY === top && doc.getSelection()?.isCollapsed
         ? measureWorkspaceFocus(controls) : undefined;
       render(target => {
-        if (available && !interrupted && doc.getSelection()?.isCollapsed !== false) arrive(target);
+        if (available && !interrupted && heading.parentElement === host && doc.getSelection()?.isCollapsed !== false
+          && (origin !== heading || doc.activeElement === heading)) arrive(target);
       });
       keep?.();
     });
@@ -270,7 +274,16 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     };
   }
 
-  return { heading, status, controls, content, report, show, focus, afterAction, afterRead, afterRowChoice, afterGoalRead, afterAssignment,
+  // Back can show a new review in the same container. An old action
+  // belongs to its original review even if the node is reattached.
+  function currentReview() {
+    const initial = presentation;
+    return () => initial === presentation && !disposed && section.isConnected && section.parentElement === host
+      && decision.parentElement === section && controls.parentElement === decision;
+  }
+
+  return { heading, status, controls, content, report, show, focus, afterAction, afterRead,
+    currentReview, afterRowChoice, afterGoalRead, afterAssignment,
     dispose() {
       disposed = true;
       pending?.abort(); readingGoals?.abort(); clearAssignment();
@@ -324,6 +337,8 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
   submit.setAttribute('aria-describedby', destination.id);
   const next = button(doc, manual ? 'Load more saved goals' : 'Show more goals');
   const pageLabel = next.textContent;
+  const retryLabel = session ? 'Check goal again' : manual ? 'Try reading saved goals again' : 'Check goals again';
+  let invitation = pageLabel;
   const items: GoalSummary[] = [];
   const seen = new Set<string>();
   let selected = '';
@@ -333,9 +348,11 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
   let pending = false;
   let linked = false;
   let pageAvailable = true;
-  const mounted = () => screen.controls.isConnected && screen.controls.contains(next);
+  let current: (() => boolean) | undefined;
+  const mounted = () => current?.() && next.parentElement === screen.controls;
   const active = () => mounted() && !linked && !pending;
-  const visible = (node: HTMLElement) => !node.closest('[hidden], [inert], [aria-hidden="true"]');
+  const available = (node: HTMLElement) =>
+    !node.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled');
 
   function describe(goal: GoalSummary) {
     const peers = items.filter(other => other.title === goal.title);
@@ -347,8 +364,8 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
   function choice() {
     const index = items.findIndex(goal => goal.id === selected);
     const option = options[index];
-    if (index < 0 || !option || option.disabled || !visible(option) || !option.selected
-      || !field.contains(selector) || !screen.controls.contains(field) || !visible(field) || !visible(selector)
+    if (index < 0 || !option || !available(option) || !option.selected
+      || selector.parentElement !== field || field.parentElement !== screen.controls || !available(selector)
       || selector.disabled || selector.value !== selected || selector.selectedOptions.length !== 1
       || selector.selectedOptions[0] !== option || option.textContent !== describe(items[index])) return;
     return items[index];
@@ -368,9 +385,13 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
     confirm();
   };
   submit.onclick = () => {
-    if (!active() || !visible(submit) || !screen.controls.contains(submit) || submit.disabled) return;
+    if (!active() || !available(submit) || submit.parentElement !== screen.controls
+      || submit.textContent !== 'Link to selected goal') return;
     const goal = choice();
-    if (!goal) { confirm(); screen.report('Choose a saved goal again before linking.'); return; }
+    if (!goal || destination.parentElement !== field || !available(destination)
+      || destination.textContent !== 'Destination · ' + describe(goal)) {
+      confirm(); screen.report('Choose a saved goal again before linking.'); return;
+    }
     linked = true;
     onLink(goal, describe(goal));
   };
@@ -387,6 +408,7 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
   }
 
   async function load(resume?: ListingFocus) {
+    current ??= screen.currentReview();
     if (!active() || !pageAvailable) return;
     const finish = screen.afterGoalRead(resume ?? screen.afterAction());
     pending = true;
@@ -427,7 +449,8 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
       selector.value = selected;
       if (items.length && !screen.controls.contains(field)) next.before(field, submit);
       field.hidden = submit.hidden = !items.length;
-      next.textContent = pageLabel;
+      invitation = pageLabel;
+      next.textContent = invitation;
       const losingMore = !cursor && next === doc.activeElement;
       next.hidden = !cursor;
       if (items.length) {
@@ -447,7 +470,8 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
     } catch {
       if (!mounted()) return;
       next.hidden = false;
-      next.textContent = session ? 'Check goal again' : manual ? 'Try reading saved goals again' : 'Check goals again';
+      invitation = retryLabel;
+      next.textContent = invitation;
       screen.report(session ? 'Kareero could not confirm the goal for this session. This listing is still waiting.' :
         'Kareero could not read ' + (items.length ? 'more' : 'your') + ' saved goals.');
       focus(next);
@@ -457,7 +481,9 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
       if (mounted()) confirm();
     }
   }
-  next.onclick = () => { if (!next.hidden) void load(); };
+  next.onclick = () => {
+    if (active() && available(next) && next.textContent === invitation) void load();
+  };
   field.hidden = submit.hidden = next.hidden = true;
   return { controls: [next], load };
 }
