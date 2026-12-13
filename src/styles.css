@@ -398,6 +398,7 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .listing-controls { margin-block-start: 1.15rem; gap: .75rem; }
 .listing-workspace .button { min-width: 0; margin: 0; }
 .listing-workspace .button:disabled { background: var(--soft); border-color: var(--border); color: var(--muted); cursor: not-allowed; }
+.listing-controls > .listing-status { min-width: 0; flex: 1 1 100%; }
 .listing-controls .field { min-width: 0; flex: 1 1 100%; margin: 0; }
 /* WebKit can extend the page to the native option width. Keep the field's
    own outline outside containment and the full destination in normal flow. */

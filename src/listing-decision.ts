@@ -111,8 +111,11 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   window.addEventListener('blur', () => { pressed.clear(); presses.clear(); }, { signal: lifetime.signal });
   doc.addEventListener('visibilitychange', () => { if (doc.hidden) pressed.clear(); }, input);
 
-  function report(text: string, continuation?: HTMLButtonElement) {
+  function report(text: string, continuation?: HTMLButtonElement, beside?: HTMLButtonElement) {
     clearAssignment();
+    if (beside) {
+      if (beside.previousElementSibling !== status) beside.before(status);
+    } else if (status.parentElement === controls) controls.before(status);
     if (continuation) nameAssignment(continuation);
     if (status.textContent !== text) status.textContent = text;
   }
@@ -183,7 +186,8 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   }
 
   function focus(target: HTMLElement) {
-    focusWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));
+    const adjacent = target === named && status.parentElement === controls && target.previousElementSibling === status;
+    focusWorkspaceControl(target, adjacent ? status : target.closest<HTMLElement>('[data-focus-context]'));
   }
 
   function actionOwner(replacing: boolean) {
@@ -319,14 +323,18 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
         // Keep the local reason even after someone has moved on. Only an
         // actual handoff may name a button or interrupt the current reader.
         silenceStatus();
-        status.textContent = explanation;
         if (waiting && doc.hasFocus() && target instanceof HTMLButtonElement && target.parentElement === controls
           && !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) {
           arrive(target, () => {
+            // A second failure is a fresh answer. A name change alone on
+            // the already focused page button is silent in desktop WebKit.
+            if (doc.activeElement === target) target.blur();
+            status.textContent = explanation;
             nameAssignment(target);
             status.dataset.focusIdentity = '';
           });
         }
+        if (status.textContent !== explanation) status.textContent = explanation;
       });
       keep?.();
     }, [status, destination]);
@@ -636,7 +644,6 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
   async function load(resume?: ListingFocus) {
     current ??= screen.currentReview();
     if (!active() || !pageAvailable) return;
-    const finish = screen.afterGoalRead(resume ?? screen.afterAction(), destination);
     // The first return after the page action belongs to this chooser.
     // Do not substitute an unrelated exit if it disappears during a read.
     const back = next.nextElementSibling;
@@ -645,7 +652,11 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
     field.hidden = submit.hidden = !items.length;
     submit.disabled = true;
     next.setAttribute('aria-disabled', 'true');
-    screen.report(session ? 'Checking the goal for this session…' : 'Checking saved goals…');
+    screen.report(session ? 'Checking the goal for this session…' : 'Checking saved goals…',
+      undefined, items.length ? next : undefined);
+    // Shorter progress can reduce the document's maximum scroll position.
+    // Observe the wait from the position after this deliberate change.
+    const finish = screen.afterGoalRead(resume ?? screen.afterAction(), destination);
     const result = await page().catch(() => undefined);
     finish(focus => publish(result, focus, back instanceof HTMLButtonElement && back === next.nextElementSibling &&
       back.textContent === label ? back : null));
