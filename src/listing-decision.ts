@@ -163,7 +163,10 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
         }
         controller.abort();
         pending = undefined;
-        const transfer = !interrupted && !doc.hidden && owner.current() && owner.waiting() && doc.hasFocus();
+        const destination = target === back ? back : controls;
+        const transfer = !interrupted && !doc.hidden && owner.current() && owner.waiting() && doc.hasFocus()
+          && section.contains(controls) && controls.contains(destination)
+          && !destination.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled');
         if (transfer) {
           status.removeAttribute('role');
           status.removeAttribute('aria-atomic');
