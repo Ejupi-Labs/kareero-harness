@@ -179,3 +179,11 @@ A person opening the goal chooser can arrive at a button without hearing why the
 - A successful page with choices keeps the native selector, labels, selection, destination and deliberate Link behavior. A current selection cannot become invalid just because another page is unavailable. Clear a past association before further progress, a new result or a view change. Preserve ordinary accessible labels and status behavior elsewhere.
 
 Apply the existing [fresh choice](#one-listing-choice-through-a-modifier-change) and later-reader rules. Preserve a new focus, scroll, selected text and pending press. Do not rename an already occupied return button to report a late outcome, revive a retired result or retry automatically. Leave the record, recovery, goal and session authority unchanged until a separate deliberate action.
+
+## Keep the page result and Retry together
+
+For an empty or unavailable goal choice, the waiting person must receive the current visible explanation once with the exact next action. A repeated failure after an explicit retry is a new answer. Its focused name still starts with the existing action phrase. A deliberate visit can read the action and current reason. A structurally correct name alone cannot establish that the result was heard. Check immediate and delayed desktop speech.
+
+Keep one explanation and action in reading order. Even with earlier choices still available, the error belongs next to the retry action. Reveal both with clear focus when they fit. On shorter screens, keep focus and the beginning of useful guidance visible with natural scrolling to the rest. Preserve every valid earlier choice, the exact selected destination and separate Link. Do not lose the original exit, hide other work or move the reason after a later reader has taken control.
+
+Settle any necessary progress reflow before observing the wait. Keep the existing interruption checks, including genuine motion on either axis and a return trip. A current, deliberate handoff may present its one action with the final name in place. Never replace or refocus an occupied later action to force speech. No timers, duplicate live message, extra tab stop, replay, added data access, permission, assignment or change to recovery.

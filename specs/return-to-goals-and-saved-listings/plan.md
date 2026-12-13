@@ -101,3 +101,7 @@ Use the existing lifetime of `src/listing-decision.ts` and the physical Return o
 ## Keep an empty goal explanation with its next action
 
 Use the existing goal read, focus transfer and visible result in `src/listing-decision.ts`. Check the exact current page, action and waiting reader before associating the explanation. Keep the existing manual and Browser inbox return names, including the restricted Agent label. Retire the association before changing the status or reusing its button. Preserve the selection and disclosure rules, list cursor and explicit retry. No new read, subscription, storage, platform dependency or permission is needed.
+
+## Present the next action with its final reason
+
+Use the single chooser in `src/listing-decision.ts` with local listing styles in `src/styles.css`. Keep the current action and visible explanation consistent at the instant of focus. Separate an owned result from a later reader of the same view. Preserve each action's exact handler, invitation, current page, session scope, keyboard lifetime and original return. Avoid an intermediate focus when the page settles. Place the existing feedback by its retry action when earlier choices remain. Keep the selector, chosen destination, Link and label intact. Keep progress reflow inside the original decision and establish the existing reading checkpoint after it. Use the existing focus reveal and status policy, with no platform or native changes.
