@@ -767,6 +767,72 @@ describe('manual listing decisions before the evidence', () => {
     expect(f.calls('link_manual_listing')).toHaveLength(1);
   });
 
+  it.each(['picker', 'none', 'failed', 'moved', 'scrolled back', 'pressed', 'key', 'reselected'])(
+    'keeps the first manual goal action visible unless interrupted by %s', async state => {
+      const f = fixture();
+      const entry = { ...fields, goalId: null, listingId: uuid(13), enteredAt };
+      f.records.set(entry.listingId, entry);
+      const app = f.mount(); await settle(); await app.click('Listings');
+      let finish!: (value: Awaited<ReturnType<GoalAdapter['listSavedGoals']>>) => void;
+      const read = vi.spyOn(f.goals, 'listSavedGoals').mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const row = app.root.querySelector<HTMLButtonElement>('.unassigned-listings button')!;
+      row.focus(); row.click(); await settle();
+      const heading = app.root.querySelector('main h1')!;
+      expect(document.activeElement).toBe(heading);
+      const selection = document.getSelection()!;
+      if (state === 'moved') app.action('Back to listing').focus();
+      if (state === 'scrolled back') {
+        const original = window.scrollY;
+        for (const top of [original + 312, original]) {
+          window.scrollY = top;
+          document.dispatchEvent(new Event('scroll'));
+        }
+      }
+      if (state === 'pressed') heading.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      if (state === 'key') heading.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'a' }));
+      if (state === 'reselected') {
+        selection.setBaseAndExtent(heading.firstChild!, 6, heading.firstChild!, 1);
+        document.dispatchEvent(new Event('selectionchange'));
+        selection.removeAllRanges();
+      }
+      const active = document.activeElement;
+      finish(state === 'failed' ? { ok: false, code: 'store_unavailable' } : {
+        ok: true, value: { goals: state === 'none' ? [] : [recent], nextGoalId: null },
+      });
+      await settle();
+      const desired = state === 'picker' ? app.root.querySelector('select')
+        : state === 'none' ? app.action('Back to listing')
+        : state === 'failed' ? app.action('Try reading saved goals again') : active;
+      expect(document.activeElement).toBe(desired);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+    });
+
+  it.each(['hidden', 'inert', 'moved', 'retired'])(
+    'will not reopen the manual choice from a %s listing row', async state => {
+      const f = fixture();
+      const entry = { ...fields, goalId: null, listingId: uuid(13), enteredAt };
+      f.records.set(entry.listingId, entry);
+      const app = f.mount(); await settle(); await app.click('Listings');
+      const read = vi.spyOn(f.goals, 'listSavedGoals');
+      const list = app.root.querySelector<HTMLElement>('.unassigned-listings')!;
+      const row = list.querySelector('button')!;
+      row.focus();
+      if (state === 'retired') {
+        row.click(); await settle();
+        expect(read).toHaveBeenCalledTimes(1);
+        app.root.querySelector('.listing-content')!.append(list);
+      }
+      if (state === 'hidden') row.hidden = true;
+      if (state === 'inert') list.setAttribute('inert', '');
+      if (state === 'moved') app.action('Back to Today').focus();
+      const active = document.activeElement;
+      row.click(); await settle();
+      expect(read).toHaveBeenCalledTimes(state === 'retired' ? 1 : 0);
+      expect(document.activeElement).toBe(active);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+    });
+
   it('retains a verified same-title destination beside Check and the same retry', async () => {
     const { f, app } = await enter();
     await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');
