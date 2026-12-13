@@ -169,3 +169,13 @@ Only the current visible row with its own complete listing label may open that c
 The [fresh choice rule](#require-a-fresh-choice-after-each-listing-action) still applies when a modifier is pressed or released while Return or numeric keypad Enter remains down. A later event for that held key can look like a new keydown even when the browser reports no repeat. Protect the current decision button or waiting heading only when the view witnessed the original uncanceled key and the modifier transition. Never infer a press from elapsed time or the modifier state alone. An ordinary repeat remains protected without a modifier.
 
 Respect the other Enter independently, unrelated releases and an actual fresh activation. A changed modifier can end a pending announcement handoff. It cannot authorize another decision. A fresh key in the absence of an observed modifier edge follows the ordinary rules. Preserve native selection, editing, copy, composition and navigation. Release the matching key on keyup and discard held decisions on window blur, hidden document or disposal. An old view cannot suppress input in its replacement.
+
+## Explain why I cannot choose a goal
+
+A person opening the goal chooser can arrive at a button without hearing why there is no selectable goal. Keep the existing action label first. Give the waiting person the action and its visible guidance as a single focused result on arrival and deliberate return. Do not speak a competing live update. Use the existing action, without an extra stop or a new dialog.
+
+- No saved goals leaves the listing unassigned. Explain how to create a goal in Today and return. If the current goal is excluded, distinguish no other eligible goal from more pages still available.
+- When the first or a later page fails, distinguish the unavailable page, keep any valid earlier choices and offer the existing deliberate retry. A restricted session can check only its own goal. Never expose the unrestricted list in that session.
+- A successful page with choices keeps the native selector, labels, selection, destination and deliberate Link behavior. A current selection cannot become invalid just because another page is unavailable. Clear a past association before further progress, a new result or a view change. Preserve ordinary accessible labels and status behavior elsewhere.
+
+Apply the existing [fresh choice](#one-listing-choice-through-a-modifier-change) and later-reader rules. Preserve a new focus, scroll, selected text and pending press. Do not rename an already occupied return button to report a late outcome, revive a retired result or retry automatically. Leave the record, recovery, goal and session authority unchanged until a separate deliberate action.

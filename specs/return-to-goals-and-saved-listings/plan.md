@@ -97,3 +97,7 @@ Use the existing [workspace focus measurement](../../src/workspace-focus.ts) at 
 ## Keyboard changes inside a listing decision
 
 Use the existing lifetime of `src/listing-decision.ts` and the physical Return or keypad Enter reported by the keyboard. Associate the witnessed opener and any modifier edge with that key only while it is held. Check that the opener survived cancellation before treating another event as inherited. Keep the existing per-event distinction between an inherited repeat and genuine later input. Scope prevention to active, connected decision buttons and their waiting heading. Leave fields, native selectors, ordinary shortcuts and independent readers alone. Do not retain input across views or serialize it. The two listing adapters and their recovery behavior remain unchanged.
+
+## Keep an empty goal explanation with its next action
+
+Use the existing goal read, focus transfer and visible result in `src/listing-decision.ts`. Check the exact current page, action and waiting reader before associating the explanation. Keep the existing manual and Browser inbox return names, including the restricted Agent label. Retire the association before changing the status or reusing its button. Preserve the selection and disclosure rules, list cursor and explicit retry. No new read, subscription, storage, platform dependency or permission is needed.

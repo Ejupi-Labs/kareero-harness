@@ -29,3 +29,4 @@ Review the [specification](../spec.md) before implementation. The checklist cove
 - [ ] CHK019 Can someone [move to Back as saved goals load](../quickstart.md#move-to-back-while-goals-load) and keep that same outline visible without undoing later reading or performing another action?
 - [ ] CHK020 Does [a first manual Save](../quickstart.md#hear-save-before-choosing-a-goal) give the waiting person the current unassigned outcome once with the actual next choice while leaving a later reader, uncertain result and previously linked destination intact?
 - [ ] CHK021 Does the [modifier comparison](../quickstart.md#change-shift-with-return-still-held) distinguish an inherited event from a new action without interfering with an ordinary control?
+- [ ] CHK022 Can a waiting person [hear the reason for an empty or failed choice](../quickstart.md#hear-why-there-is-no-choice) with the right action, without disturbing another reader or widening their session?
