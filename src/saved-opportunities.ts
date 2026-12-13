@@ -63,22 +63,32 @@ export function savedSourceReads(source: HTMLElement) {
     const owner = control && doc.activeElement === control ? control : null;
     let waiting = !!owner && doc.hasFocus() && doc.getSelection()?.isCollapsed !== false;
     let replaced = false;
-    let pressed = false;
+    const pointers = new Set<number>();
+    let mouseHeld = false;
+    const pressed = () => mouseHeld || pointers.size > 0;
     const position = { scroll: view.scrollY };
     const moved = () => { waiting = false; };
     const checkScroll = () => { if (view.scrollY !== position.scroll) moved(); };
-    const press = (event: MouseEvent) => {
+    doc.addEventListener('pointerdown', event => {
       if (event.button !== 0) return;
-      pressed = true;
+      pointers.add(event.pointerId);
       moved();
-    };
-    const release = () => { pressed = false; };
-    doc.addEventListener('pointerdown', press, capture);
-    doc.addEventListener('mousedown', press, capture);
+    }, capture);
+    doc.addEventListener('mousedown', event => {
+      if (event.button !== 0) return;
+      // The compatibility mouse event normally follows a pointer event for the same press.
+      if (!pointers.size) mouseHeld = true;
+      moved();
+    }, capture);
+    const release = (event: PointerEvent) => { pointers.delete(event.pointerId); };
     view.addEventListener('pointerup', release, capture);
     view.addEventListener('pointercancel', release, capture);
-    view.addEventListener('mouseup', release, capture);
-    view.addEventListener('blur', () => { moved(); release(); }, capture);
+    view.addEventListener('mouseup', event => { if (event.button === 0) mouseHeld = false; }, capture);
+    view.addEventListener('blur', event => {
+      moved();
+      // The old button blurs as a press focuses its destination. The press is still in progress.
+      if (event.eventPhase === Event.AT_TARGET) { pointers.clear(); mouseHeld = false; }
+    }, capture);
     if (owner) {
       waitingControls.set(owner, position);
       signal.addEventListener('abort', () => {
@@ -101,13 +111,13 @@ export function savedSourceReads(source: HTMLElement) {
       checkScroll();
       const active = doc.activeElement;
       const other = active && waitingControls.get(active);
-      const keepVisible = !pressed && measureWorkspaceFocus(source);
+      const keepVisible = !pressed() && measureWorkspaceFocus(source);
       const before = view.scrollY;
       render();
       if (signal.aborted) return;
       if (owner && active === owner && !owner.isConnected) replaced = true;
       // Only count displacement caused within this update, never earlier movement by the reader.
-      if (keepVisible && !pressed && keepVisible() && other?.scroll === before) other.scroll = view.scrollY;
+      if (keepVisible && !pressed() && keepVisible() && other?.scroll === before) other.scroll = view.scrollY;
       position.scroll = view.scrollY;
     }
 
