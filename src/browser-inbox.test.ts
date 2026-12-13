@@ -891,6 +891,56 @@ describe('deciding where a browser listing belongs', () => {
       expect(view.assign).not.toHaveBeenCalled();
     });
 
+  it.each(['first', 'session', 'more', 'shorter progress'])(
+    'delivers each requested Browser failure once with its visible reason after %s', async phase => {
+      const agent = phase === 'session', partial = phase === 'more' || phase === 'shorter progress';
+      const view = open(agent); await settle();
+      if (partial) {
+        await view.click('Choose a goal');
+        view.choose(second);
+      }
+      const start = view.action(partial ? 'Show more goals' : 'Choose a goal');
+      start.focus();
+      const label = agent ? 'Check goal again' : 'Check goals again';
+      const reason = agent ? 'Kareero could not confirm the goal for this session. This listing is still waiting.'
+        : partial ? 'Kareero could not read more saved goals.' : 'Kareero could not read your saved goals.';
+      const status = view.host.querySelector<HTMLElement>('.listing-status')!;
+      const names: string[][] = [];
+      view.host.addEventListener('focusin', event => {
+        const node = event.target as HTMLElement;
+        if (node.textContent === label) names.push((node.getAttribute('aria-labelledby') ?? '').split(' ')
+          .map(id => document.getElementById(id)?.textContent ?? ''));
+      });
+      const read = agent ? view.get : view.list;
+      read.mockRejectedValueOnce(Error('Unavailable')).mockRejectedValueOnce(Error('Unavailable'));
+      const position = vi.spyOn(window, 'scrollY', 'get').mockImplementation(() =>
+        phase === 'shorter progress' && status.textContent === 'Checking saved goals…' ? 662 : 712);
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      try {
+        start.click(); await settle();
+        const target = view.action(label);
+        expect(names).toEqual([[label, reason]]);
+        if (partial) expect(target.previousElementSibling).toBe(status);
+        vi.spyOn(status, 'getBoundingClientRect').mockReturnValue(new DOMRect(8, -24, 374, 100));
+        vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(8, 92, 374, 96));
+        target.click(); await settle();
+        expect(names).toEqual([[label, reason], [label, reason]]);
+        expect(spokenResult(view, label, /^Kareero could not/)).toBe(target);
+        expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 678, behavior: 'instant' });
+        if (partial) {
+          expect(target.previousElementSibling).toBe(status);
+          expect(view.host.querySelector('select')?.value).toBe(second.id);
+          expect(view.action('Link to selected goal').disabled).toBe(false);
+        }
+        expect(view.list.mock.calls.map(args => args[0])).toEqual(agent ? [] : partial
+          ? [undefined, second.id, second.id] : [undefined, undefined]);
+        expect(view.get.mock.calls).toEqual(agent ? [[second.id], [second.id]] : []);
+        expect(view.assign).not.toHaveBeenCalled();
+      } finally {
+        position.mockRestore(); scroll.mockRestore();
+      }
+    });
+
   it('rejects detached handlers and reuses the chosen ID after the same continuation fails', async () => {
     const view = open(); await settle();
     const choose = view.action('Choose a goal');

@@ -770,6 +770,54 @@ describe('manual listing decisions before the evidence', () => {
     expect(f.records.get(uuid(11))!.goalId).toBeNull();
   });
 
+  it.each(['first', 'more', 'shorter progress'])(
+    'delivers each requested manual read failure once with its visible reason after %s', async phase => {
+      const { f, app } = await firstSave('Today');
+      await activate(app, 'Save listing');
+      const partial = phase !== 'first';
+      if (partial) {
+        await activate(app, choose);
+        const field = app.root.querySelector('select')!;
+        field.value = recent.id; field.dispatchEvent(new Event('change'));
+      }
+      const start = app.action(partial ? 'Load more saved goals' : choose);
+      start.focus();
+      const reason = partial ? 'Kareero could not read more saved goals.' : 'Kareero could not read your saved goals.';
+      const label = 'Try reading saved goals again';
+      const status = app.root.querySelector<HTMLElement>('.listing-status')!;
+      const namesOnFocus: string[][] = [];
+      app.root.addEventListener('focusin', event => {
+        const node = event.target as HTMLElement;
+        if (node.textContent === label) namesOnFocus.push((node.getAttribute('aria-labelledby') ?? '').split(' ')
+          .map(id => document.getElementById(id)?.textContent ?? ''));
+      });
+      const read = vi.spyOn(f.goals, 'listSavedGoals').mockResolvedValueOnce({ ok: false, code: 'store_unavailable' });
+      const shifted = phase === 'shorter progress';
+      if (shifted) vi.spyOn(window, 'scrollY', 'get').mockImplementation(() =>
+        status.textContent === 'Checking saved goals…' ? 627 : 677);
+      start.click(); await settle();
+      const target = app.action(label);
+      expect(namesOnFocus).toEqual([[label, reason]]);
+      if (partial) expect(target.previousElementSibling).toBe(status);
+      let release!: () => void;
+      read.mockImplementationOnce(() => new Promise(resolve => {
+        release = () => resolve({ ok: false, code: 'store_unavailable' });
+      }));
+      target.click(); await settle();
+      expect(status.textContent).toBe('Checking saved goals…');
+      if (shifted) window.dispatchEvent(new Event('scroll'));
+      release(); await settle();
+      expect(namesOnFocus).toEqual([[label, reason], [label, reason]]);
+      expect(continuation(app, label, /saved goals\.$/)).toBe(target);
+      if (partial) {
+        expect(target.previousElementSibling).toBe(status);
+        expect(app.root.querySelector('select')?.value).toBe(recent.id);
+        expect(app.action('Link to selected goal').disabled).toBe(false);
+      }
+      expect(read.mock.calls.map(args => args[0])).toEqual(partial ? [recent.id, recent.id] : [undefined, undefined]);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+    });
+
   it.each([false, true])('retires the unavailable manual goal name before repeating a read, partial=%s', async partial => {
     const { f, app } = await firstSave('Today');
     await activate(app, 'Save listing');
