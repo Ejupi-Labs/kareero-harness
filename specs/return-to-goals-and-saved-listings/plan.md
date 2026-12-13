@@ -65,3 +65,7 @@ Use the existing separate reference mount in [vacancy search](../../src/vacancy-
 ## Fit summaries and recovery controls to their text
 
 Use the existing saved opportunity group, current workspace focus handler and measured reveal in [workspace-focus.ts](../../src/workspace-focus.ts). A fixed window breakpoint alone misses enlarged text when a long status consumes the available width. Let the source and status wrap as units, keeping the indicator independent. Track first-page Retry and shortlist controls on the same focus path as their siblings. Limit context to the immediately relevant decision. Leave nested application editors and unrelated history controls with their existing owners.
+
+## Return focus only to a still-owned decision
+
+Reuse the reading position checks and exact publication comparison. Mark a later primary press as a change of reading intent, with cleanup on settlement or disposal. Handle first-page and partial shortlist checks together. Keep the normal packet return separate from a passive result after later activity. Use the shortest fitting browser identity beside its own action without changing accessible names or eligibility.

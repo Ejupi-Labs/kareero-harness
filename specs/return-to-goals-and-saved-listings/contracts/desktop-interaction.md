@@ -45,6 +45,16 @@ On direct keyboard arrival reveal the entire focused control with its three-pixe
 
 Keep eligible Assess, Prepare and Use controls with their own source. Include the visible verb, title and source in repeated action names. Add employer, time or a stable distinguishing reference on collisions. Make the distinction visible and programmatic. Prefer readable source details before opaque identifiers. Same-title goals also need a date and a distinguishing reference when the date collides.
 
+### Retry and return to a saved decision
+
+If a full browser row would clip, try to show the same row’s title and distinguishing caption with the focused action. If that still cannot fit, keep the full action and outline visible. Keep the complete accessible name in every case.
+
+When a focused shortlist check starts another read, move once to the shortlist heading before removing the button. Use the same rule for a failed first read and a partial result. Show the outcome without a second focus change. A stale button cannot start a read or redirect focus.
+
+On returning from a Panta assessment packet, begin at the named shortlist heading when the departing panel owns focus. A delayed result can return to the exact original action only while the person has continued to wait there. Verify the goal, source, assessment, selection and publication again. If it is gone or changed, stay at the heading. Never transfer to the same position in a different row. Keep the earlier destination on an unrelated departure.
+
+For these checks and the three source groups, respect a later primary press before it becomes a selection. Also respect either direction of selected text, deliberate scrolling including a wheel or touch gesture that ends at the earlier offset, and a focus change even if the person returns. Leave their destination, selection and reading position intact. Valid content may still appear. When an owned button disappears, preserve the existing passive keyboard fallback without scrolling or collapsing a selection. Never click, reissue a read, open a packet or restore an old interaction on release, resize or teardown. No change to the editor inside a packet.
+
 ## Inbox and manual decisions
 
 | State | Outcome and owned continuation |

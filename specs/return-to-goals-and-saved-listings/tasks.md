@@ -38,6 +38,7 @@
 - [ ] T014 [US2] Compare the named goal, source failures and held controls under the [controlled fixtures](quickstart.md#source-checks-and-controlled-fixtures). SC-002, SC-005, SC-007.
 - [ ] T014a [US2] Reproduce the [two collections on one goal](quickstart.md#find-an-assessed-vacancy) in `src/main.test.ts`, `src/campaign-shortlist.test.ts` and `src/vacancy-search.test.ts`. Update `src/vacancy-search.ts` and `src/campaign-shortlist.ts`, then compare the direct and standalone views and both reader failures. FR-003, FR-004, SC-002, SC-006.
 - [ ] T014b [US2] Reproduce the [long status and clipped action](quickstart.md#inspect-a-source-status-at-enlarged-text) on a direct goal. In `src/main.test.ts` check both directions, short and long context and preserved reading on a late reply. Update `src/styles.css` and existing workspace focus ownership in `src/main.ts` and the affected group renderers. Repeat in the measured browser. FR-003, FR-004, FR-009, FR-010, SC-006.
+- [ ] T014c [US2] Exercise the [delayed return and active reading](quickstart.md#return-to-a-saved-application-decision) cases in `src/main.test.ts` and `src/campaign-shortlist.test.ts` before adjusting `src/campaign-shortlist.ts`, `src/browser-inbox.ts` and the existing saved opportunity and focus helpers. Include full failure, partial retry and same-title actions. FR-004, FR-009, FR-010, SC-006.
 
 ## Phase 5 · US3 · Defer, save and link
 

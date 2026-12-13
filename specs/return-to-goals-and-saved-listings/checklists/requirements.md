@@ -21,3 +21,4 @@ Review the [specification](../spec.md) before implementation. The checklist cove
 
 - [ ] CHK012 Does the [assessment comparison](../quickstart.md#find-an-assessed-vacancy) distinguish a missing search reference from a retained vacancy decision, including standalone entry and independent failures?
 - [ ] CHK013 Can a reader distinguish source and status as complete words and reach each recovery action with a visible ring, including [at 960 × 480 with doubled text](../quickstart.md#inspect-a-source-status-at-enlarged-text)?
+- [ ] CHK014 Does a focused retry or return from a packet preserve the [exact saved decision](../quickstart.md#return-to-a-saved-application-decision) and leave a newer reader in control, including during a press before selection?
