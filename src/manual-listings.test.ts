@@ -697,6 +697,136 @@ describe('manual listing decisions before the evidence', () => {
       expect(f.calls('get_manual_listing')).toHaveLength(1);
     });
 
+  it.each(['first', 'lost', 'refused', 'retry record gone', 'other action'])(
+    'names what Check local recovery can do after %s', async caseName => {
+      const { f, app, label } = await assignFrom('Today');
+      const key = 'kareero.manual-listing.pending';
+      const original = f.records.get(uuid(11))!;
+      if (caseName === 'retry record gone') {
+        f.faults.refuseLink = 'unavailable';
+        await activate(app, 'Link to selected goal'); await activate(app, 'Check this link');
+        localStorage.removeItem(key);
+        await activate(app, 'Retry the same link');
+        continuation(app, 'Check local recovery', /no new request.*missing record/i, label);
+        await activate(app, 'Check local recovery');
+        continuation(app, 'Check local recovery', /could not be found.*missing record/i, label);
+        expect(f.calls('link_manual_listing')).toHaveLength(1);
+        return;
+      }
+      if (caseName === 'other action') {
+        const previous = { ...original, listingId: uuid(95), title: 'Field placement' };
+        f.records.set(previous.listingId, previous);
+        const prior = JSON.stringify({ kind: 'link', goalId: recent.id, listing: previous });
+        localStorage.setItem(key, prior);
+        await activate(app, 'Link to selected goal');
+        continuation(app, 'Check local recovery', /recorded action takes priority/i, label);
+        await activate(app, 'Check local recovery');
+        continuation(app, 'Check this link', /check the recorded action/i, recent.id);
+        expect(app.root.querySelector('.listing-decision')!.textContent).toContain(previous.title);
+        expect(app.root.querySelector('.listing-status')!.textContent).not.toContain(label);
+        expect(f.calls('get_manual_listing')).toHaveLength(0);
+        expect(localStorage.getItem(key)).toBe(prior);
+        await activate(app, 'Check this link');
+        expect(f.calls('get_manual_listing')).toEqual([['get_manual_listing', { listingId: uuid(95) }]]);
+        expect(f.calls('link_manual_listing')).toHaveLength(0);
+        return;
+      }
+      const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw Error('unavailable'); });
+      await activate(app, 'Link to selected goal');
+      continuation(app, 'Check local recovery', /no new request.*will link.*recorded action/i, label);
+      await activate(app, 'Check local recovery');
+      continuation(app, 'Check local recovery', /no new request.*will link.*recorded action/i, label);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+      storage.mockRestore();
+      f.faults.linkLost = caseName === 'lost';
+      if (caseName === 'refused') f.faults.refuseLink = 'not_found';
+      await activate(app, 'Check local recovery');
+      if (caseName === 'first') continuation(app, 'Back to Listings', /^Linked to /, label);
+      else {
+        continuation(app, 'Check this link', caseName === 'lost' ? /could not confirm/ : /was refused/, label);
+        await activate(app, 'Check this link');
+        if (caseName === 'lost') continuation(app, 'Back to Listings', /check confirmed/i, label);
+        else continuation(app, 'Choose another goal', /refused/, label);
+      }
+      expect(f.calls('link_manual_listing')).toEqual([['link_manual_listing', { input: { listing: original, goalId: earlier.id } }]]);
+    });
+
+  it.each(['Check this link', 'Retry the same link', 'Choose another goal', 'Return to Listings',
+    'Check local recovery', 'Check this save', 'Retry the same save', 'Save listing'])(
+    'retires an old %s even if the original node returns', async action => {
+      const { f, app } = await enter();
+      await app.review();
+      const save = action.includes('save') || action === 'Save listing';
+      if (action !== 'Save listing') {
+        f.faults.saveLost = save;
+        await activate(app, 'Save listing');
+        if (save && action.startsWith('Retry')) {
+          f.records.clear(); await activate(app, 'Check this save');
+        }
+        if (!save) {
+          await activate(app, 'Choose a saved goal');
+          f.faults.refuseLink = action === 'Choose another goal' ? 'not_found' : 'unavailable';
+          const failure = action === 'Check local recovery'
+            ? vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw Error('unavailable'); }) : null;
+          await activate(app, 'Link to selected goal');
+          failure?.mockRestore();
+          if (action === 'Return to Listings') f.faults.corruptLookup = true;
+          if (!action.startsWith('Check')) await activate(app, 'Check this link');
+        }
+      }
+      const first = app.action(action), parent = first.parentElement!;
+      const storage = 'kareero.manual-listing.pending';
+      if (action === 'Check local recovery') {
+        app.close(); document.body.append(app.root, parent);
+      } else {
+        await activate(app, action);
+      }
+      const before = localStorage.getItem(storage);
+      const requests = f.native.mock.calls.length;
+      const title = app.root.querySelector('h1')?.textContent;
+      const active = document.activeElement;
+      parent.append(first);
+      first.click(); await settle();
+      expect(f.native.mock.calls).toHaveLength(requests);
+      expect(document.activeElement).toBe(active);
+      expect(localStorage.getItem(storage)).toBe(before);
+      expect(app.root.querySelector('h1')?.textContent).toBe(title);
+    });
+
+  it.each(['another container', 'hidden', 'inert', 'disabled', 'renamed', 'unavailable parent'])(
+    'requires the displayed recovery action before reading with %s', async state => {
+      const { f, app } = await assignFrom('Today');
+      f.faults.linkLost = true;
+      await activate(app, 'Link to selected goal');
+      const check = app.action('Check this link');
+      if (state === 'another container') app.root.append(check);
+      if (state === 'hidden') check.hidden = true;
+      if (state === 'inert') check.setAttribute('inert', '');
+      if (state === 'disabled') check.setAttribute('aria-disabled', 'true');
+      if (state === 'renamed') check.textContent = 'Check another link';
+      if (state === 'unavailable parent') check.parentElement!.setAttribute('aria-hidden', 'true');
+      const recovery = localStorage.getItem('kareero.manual-listing.pending');
+      check.click(); await settle();
+      expect(f.calls('get_manual_listing')).toHaveLength(0);
+      expect(localStorage.getItem('kareero.manual-listing.pending')).toBe(recovery);
+    });
+
+  it.each(['Check this link', 'Retry the same link'])('accepts one %s while the request is pending', async name => {
+    const { f, app, label } = await assignFrom('Today');
+    f.faults.refuseLink = 'unavailable';
+    await activate(app, 'Link to selected goal');
+    if (name.startsWith('Retry')) await activate(app, 'Check this link');
+    const original = app.action(name), parent = original.parentElement!;
+    let deliver!: (item: ManualListing) => void;
+    f.native.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
+    await activate(app, name);
+    const count = f.native.mock.calls.length;
+    parent.append(original); original.click(); await settle();
+    expect(f.native.mock.calls).toHaveLength(count);
+    deliver({ ...f.records.get(uuid(11))!, goalId: earlier.id }); await settle();
+    continuation(app, 'Back to Listings', name.startsWith('Retry') ? /^Linked/ : /check confirmed/i, label);
+  });
+
   it('returns from the exact draft, keeps Save separate and has one exit after linking to its origin', async () => {
     const { f, app } = await enter();
     const context = (label: string) => {
@@ -857,7 +987,11 @@ describe('manual listing decisions before the evidence', () => {
     const leave = app.action('Back to goal');
     leave.focus(); release(); await settle();
     expect(document.activeElement).toBe(leave);
-    expect(leave.textContent).toBe('Return to this goal');
+    expect(leave.textContent).toBe('Back to goal');
+    expect(leave.hasAttribute('aria-labelledby')).toBe(false);
+    expect(app.root.querySelector('.listing-status')!.textContent).toContain('Linked to ' + recent.title);
+    await app.click('Back to goal');
+    expect(document.activeElement).toBe(app.action('Add listing manually'));
     expect(f.calls('link_manual_listing')).toHaveLength(1);
   });
 
