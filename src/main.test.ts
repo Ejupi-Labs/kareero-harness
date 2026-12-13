@@ -1726,6 +1726,91 @@ it('starts all three saved sources independently and keeps a later selection thr
   expect(panta).toHaveBeenCalledTimes(1);
 });
 
+describe('Reading saved opportunity results from the keyboard', () => {
+  async function unavailableSources() {
+    const { adapter, today } = mocks();
+    today.mockResolvedValue({ ok: true, value: goal });
+    const unavailable = async () => { throw new Error('Unavailable on this device'); };
+    const browser = vi.fn(unavailable);
+    const manual = vi.fn(unavailable);
+    const panta = vi.fn<() => Promise<unknown>>(unavailable);
+    const shortlist = vi.fn(unavailable);
+    dispose = mountApp(root, {
+      adapter, entrance: false, inboxAdapter: createBrowserInbox(browser),
+      manualListingsAdapter: createManualListings(manual), vacancyAdapter: createVacancyAdapter(panta),
+      readCampaignShortlist: shortlist,
+    }).dispose;
+    await flush(); byAction('open-recent').click(); await flush(); await flush();
+    for (const group of root.querySelectorAll<HTMLDetailsElement>('.saved-group')) group.open = true;
+    return { browser, manual, panta, shortlist };
+  }
+
+  for (const [source, selector] of [
+    ['browser', '.browser-shelf'], ['manual', '.manual-shelf'],
+    ['panta', '.panta-shelf'], ['shortlist', '.goal-shortlist'],
+  ] as const) {
+    it.each(['above', 'below'] as const)(`shows the ${source} recovery action arriving from %s without another read`, async edge => {
+      const reads = await unavailableSources();
+      const area = root.querySelector<HTMLElement>(selector + ' :is(.saved-group, .campaign-shortlist)')!;
+      const retry = area.querySelector('button')!;
+      const forward = edge === 'above';
+      // Measured lower edge on a doubled-text desktop. A large group cannot fit as a unit.
+      const bounds = (top: number, height: number) => new DOMRect(30, top, 400, height);
+      vi.spyOn(retry, 'getBoundingClientRect').mockReturnValue(bounds(forward ? window.innerHeight - 95.734375 : 14, 96));
+      vi.spyOn(area, 'getBoundingClientRect').mockReturnValue(
+        forward ? bounds(-200, window.innerHeight + 260) : bounds(-130, 265));
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      try {
+        retry.focus(); await flush();
+        expect(document.activeElement).toBe(retry);
+        expect(scroll).toHaveBeenCalledTimes(1);
+        expect(scroll).toHaveBeenCalledWith({ top: forward ? 11 : -140, behavior: 'instant' });
+        expect(reads[source]).toHaveBeenCalledTimes(1);
+      } finally { scroll.mockRestore(); }
+    });
+  }
+
+  it('keeps the short failure text with the focused check when the whole source is too tall', async () => {
+    await unavailableSources();
+    const area = root.querySelector<HTMLElement>('.panta-shelf .saved-group')!;
+    const detail = area.querySelector<HTMLElement>('.saved-rows')!;
+    const retry = detail.querySelector('button')!;
+    vi.spyOn(area, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, -840, 500, 1010));
+    vi.spyOn(detail, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, -78, 500, 248));
+    vi.spyOn(retry, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 52, 400, 96));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      retry.focus(); await flush();
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: -88, behavior: 'instant' });
+    } finally { scroll.mockRestore(); }
+  });
+
+  it('respects a later scroll and selection when the retry replaces its own button', async () => {
+    const { panta } = await unavailableSources();
+    const pending = deferred<unknown>();
+    panta.mockReturnValueOnce(pending.promise);
+    const shelf = root.querySelector<HTMLElement>('.panta-shelf')!;
+    const retry = shelf.querySelector('button')!;
+    retry.focus(); await flush(); retry.click();
+    window.dispatchEvent(new WheelEvent('wheel', { deltaY: 210 }));
+    const selection = document.getSelection()!;
+    const title = root.querySelector('h1')!;
+    selection.selectAllChildren(title);
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(30, window.innerHeight + 150, 400, 96));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      pending.resolve({ vacancies: [] }); await flush(); await flush();
+      expect(shelf.textContent).toContain('None saved');
+      expect(document.activeElement).toBe(shelf.querySelector('summary'));
+      expect(selection.toString()).toBe(goal.title);
+      window.dispatchEvent(new Event('resize')); await flush();
+      expect(scroll).not.toHaveBeenCalled();
+      expect(panta).toHaveBeenCalledTimes(2);
+    } finally { selection.removeAllRanges(); bounds.mockRestore(); scroll.mockRestore(); }
+  });
+});
+
 describe('Returning to a pending control before it disappears', () => {
   it.each([true, false])('provides a keyboard destination after returning to Save (accepted = %s)', async accepted => {
     const m = mocks();
