@@ -379,6 +379,7 @@ describe('Goal field position when a browser reveals the caret after the reply',
   it.each([
     'start', 'end', 'page-caret', 'other-page', 'wheel', 'touchstart', 'pointerdown', 'keydown', 'blur',
     'resize', 'selection', 'other-offset', 'new-focus', 'input', 'new-save', 'leave', 'dispose',
+    'early-aim-scroll', 'late-aim-scroll', 'early-aim-selection', 'late-aim-selection',
   ])('settles just the old caret and yields to later activity (%s)', async action => {
     const m = mocks(); const pending = deferred<SaveResult>();
     m.create.mockReturnValueOnce(pending.promise).mockReturnValueOnce(deferred<SaveResult>().promise);
@@ -414,7 +415,19 @@ describe('Goal field position when a browser reveals the caret after the reply',
     vi.spyOn(aim, 'getBoundingClientRect').mockImplementation(() => new DOMRect(30, 226 + 608 - pageY, 220, 144));
     try {
       pending.resolve({ ok: false, code: 'validation', field: 'title' }); await flush();
+      const readAim = () => {
+        if (action.endsWith('-aim-scroll')) {
+          aim.scrollTop = 619;
+          aim.dispatchEvent(new Event('scroll'));
+        }
+        if (action.endsWith('-aim-selection')) {
+          aim.setSelectionRange(4, 17, 'backward');
+          aim.dispatchEvent(new Event('selectionchange'));
+        }
+      };
+      if (action.startsWith('early-')) readAim();
       frame();
+      if (action.startsWith('late-')) readAim();
       if (['wheel', 'touchstart', 'pointerdown', 'keydown', 'blur', 'resize'].includes(action)) {
         window.dispatchEvent(new Event(action));
       }
@@ -429,6 +442,8 @@ describe('Goal field position when a browser reveals the caret after the reply',
       frame(); await flush();
       if (action === 'start' || action === 'end') expect(title.scrollLeft).toBe(184);
       else if (!page) expect(title.scrollLeft).toBe(action === 'other-offset' ? 110 : 0);
+      if (action.endsWith('-aim-scroll')) expect(aim.scrollTop).toBe(619);
+      if (action.endsWith('-aim-selection')) expect([aim.selectionStart, aim.selectionEnd, aim.selectionDirection]).toEqual([4, 17, 'backward']);
       if (action === 'page-caret') expect(scroll).toHaveBeenCalledWith({ top: 608, behavior: 'instant' });
       else expect(scroll).not.toHaveBeenCalled();
       expect(steps.size).toBe(0);
