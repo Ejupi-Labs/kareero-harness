@@ -492,6 +492,210 @@ describe('manual listing decisions before the evidence', () => {
     return { f, app };
   }
 
+  async function assignFrom(from: 'goal' | 'Today', goal = earlier) {
+    const f = fixture();
+    const app = f.mount();
+    await settle(); await app.click(from === 'goal' ? 'Open goal' : 'Listings');
+    await app.click('Add listing manually');
+    await app.review(); await app.click('Save listing');
+    expect(app.action('Choose a saved goal').hasAttribute('aria-labelledby')).toBe(false);
+    expect(f.records.get(uuid(11))!.goalId).toBeNull();
+    await app.click('Choose a saved goal'); await app.click('Load more saved goals');
+    const select = app.root.querySelector('select')!;
+    select.value = goal.id; select.dispatchEvent(new Event('change'));
+    return { f, app, label: select.selectedOptions[0].textContent! };
+  }
+
+  type ManualView = Awaited<ReturnType<typeof assignFrom>>['app'];
+  async function activate(app: ManualView, action: string) {
+    app.action(action).focus();
+    await app.click(action);
+  }
+  function continuation(app: ManualView, action: string, outcome: RegExp, destination?: string) {
+    const button = app.action(action);
+    const status = app.root.querySelector('.listing-status')!;
+    expect(document.activeElement).toBe(button);
+    expect(button.getAttribute('aria-labelledby')?.split(' ').map(id => document.getElementById(id)))
+      .toEqual([button, status]);
+    expect(button.hasAttribute('aria-describedby')).toBe(false);
+    expect(status.matches('[role], [aria-atomic], [aria-live]')).toBe(false);
+    expect(status.textContent).toMatch(outcome);
+    if (destination) expect(status.textContent!.split(destination)).toHaveLength(2);
+    return button;
+  }
+
+  it.each(['Today', 'goal'] as const)('names the exact action and duplicate destination once from %s', async from => {
+    const goal = from === 'goal' ? recent : earlier;
+    const { app, f, label } = await assignFrom(from, goal);
+    expect(label).toContain(goal.id);
+    await activate(app, 'Link to selected goal');
+    const back = continuation(app, from === 'goal' ? 'Return to this goal' : 'Back to Listings', /^Linked to /, label);
+    expect(f.records.get(uuid(11))!.goalId).toBe(goal.id);
+    await app.click(back.textContent!);
+    expect(back.hasAttribute('aria-labelledby')).toBe(false);
+    expect(f.calls('link_manual_listing')).toHaveLength(1);
+    expect(f.browser).not.toHaveBeenCalled();
+  });
+
+  it.each(['same view', 'restart'])('distinguishes confirmed readback from Link after a lost reply in the %s', async when => {
+    const { app, f, label } = await assignFrom('Today');
+    f.faults.linkLost = true;
+    await activate(app, 'Link to selected goal');
+    const check = continuation(app, 'Check this link', /could not confirm/, label);
+    let next = app;
+    if (when === 'restart') {
+      app.close(); next = f.mount(); await next.click('Listings');
+    }
+    await activate(next, 'Check this link');
+    continuation(next, 'Back to Listings', /check confirmed/i, when === 'restart' ? earlier.id : label);
+    if (when === 'restart') expect(next.root.querySelector('.listing-status')!.textContent).not.toContain(earlier.title);
+    expect(check.hasAttribute('aria-labelledby')).toBe(false);
+    expect(f.calls('get_manual_listing')).toHaveLength(1);
+    expect(f.calls('link_manual_listing')).toHaveLength(1);
+    expect(localStorage.getItem('kareero.manual-listing.pending')).toBeNull();
+  });
+
+  it('announces the recovered Save of an already linked item without offering a Link', async () => {
+    const { f, app } = await enter();
+    await app.review(); f.faults.saveLost = true;
+    await activate(app, 'Save listing');
+    f.records.set(uuid(11), { ...f.records.get(uuid(11))!, goalId: recent.id });
+    await activate(app, 'Check this save');
+    continuation(app, 'Return to this goal', /original save is confirmed.*already linked/i, recent.title);
+    expect(app.root.querySelector('select')).toBeNull();
+    expect(f.calls('save_manual_listing')).toHaveLength(1);
+    expect(f.calls('link_manual_listing')).toHaveLength(0);
+  });
+
+  it.each(['refused', 'unavailable', 'missing', 'conflict', 'missing recovery', 'changed recovery', 'retry', 'retry refused'])(
+    'names the next choice and only the appropriate goal for %s', async outcome => {
+      const { f, app, label } = await assignFrom('Today');
+      f.faults.refuseLink = outcome === 'refused' ? 'not_found' : 'unavailable';
+      await activate(app, 'Link to selected goal');
+      continuation(app, 'Check this link', outcome === 'refused' ? /link was refused/ : /could not confirm/, label);
+      const key = 'kareero.manual-listing.pending';
+      const original = f.records.get(uuid(11))!;
+      if (outcome === 'conflict') f.faults.corruptLookup = true;
+      if (outcome === 'missing') f.records.clear();
+      if (outcome === 'unavailable') f.native.mockRejectedValueOnce('unavailable');
+      if (outcome === 'missing recovery') localStorage.removeItem(key);
+      if (outcome === 'changed recovery') localStorage.setItem(key, JSON.stringify({
+        kind: 'link', listing: { ...original, title: 'Different observation' }, goalId: earlier.id,
+      }));
+      await activate(app, 'Check this link');
+      expect(f.calls('link_manual_listing')).toHaveLength(1);
+      expect(f.calls('get_manual_listing')).toHaveLength(outcome.includes('recovery') ? 0 : 1);
+      if (outcome === 'conflict') continuation(app, 'Return to Listings', /conflicts/, label);
+      if (outcome === 'missing') continuation(app, 'Check this link', /could not be found/, label);
+      if (outcome === 'unavailable') continuation(app, 'Check this link', /could not be checked/, label);
+      if (outcome === 'missing recovery') continuation(app, 'Back to Today', /missing.*unconfirmed/, label);
+      if (outcome === 'changed recovery') {
+        continuation(app, 'Check this link', /recovery changed/i, earlier.id);
+        expect(app.root.querySelector('.listing-status')!.textContent).not.toContain(label);
+      }
+      if (outcome === 'refused') {
+        const choose = continuation(app, 'Choose another goal', /refused/, label);
+        await activate(app, 'Choose another goal');
+        expect(choose.hasAttribute('aria-labelledby')).toBe(false);
+        expect(f.calls('link_manual_listing')).toHaveLength(1);
+      }
+      if (outcome.startsWith('retry')) {
+        const retry = continuation(app, 'Retry the same link', /unassigned/, label);
+        f.faults.refuseLink = outcome === 'retry' ? undefined : 'not_found';
+        await activate(app, 'Retry the same link');
+        expect(retry.hasAttribute('aria-labelledby')).toBe(false);
+        if (outcome === 'retry') continuation(app, 'Back to Listings', /^Linked to /, label);
+        else {
+          continuation(app, 'Check this link', /could not confirm/, label);
+          await activate(app, 'Check this link');
+          continuation(app, 'Retry the same link', /unassigned/, label);
+          expect(app.root.textContent).not.toContain('Choose another goal');
+        }
+        expect(f.calls('link_manual_listing').map(([, args]) => args!.input)).toEqual([
+          { listing: original, goalId: earlier.id }, { listing: original, goalId: earlier.id },
+        ]);
+      }
+      expect(f.browser).not.toHaveBeenCalled();
+    });
+
+  it.each(['Link', 'Check', 'Retry'])('keeps held and selected status text intact until the reader releases %s', async which => {
+    const { app, f, label } = await assignFrom('Today');
+    let complete!: (record: ManualListing) => void;
+    if (which !== 'Link') {
+      if (which === 'Check') f.faults.linkLost = true;
+      else f.faults.refuseLink = 'unavailable';
+      await activate(app, 'Link to selected goal');
+      if (which === 'Retry') await activate(app, 'Check this link');
+    }
+    f.native.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    await activate(app, which === 'Link' ? 'Link to selected goal' : which === 'Check' ? 'Check this link' : 'Retry the same link');
+    const status = app.root.querySelector('.listing-status')!;
+    const text = status.firstChild!, before = text.textContent!;
+    const press = (event: string, pointerId: number) => status.dispatchEvent(
+      new PointerEvent(event, { bubbles: true, button: 0, pointerId }));
+    const heading = document.activeElement;
+    press('pointerdown', 4); press('pointerdown', 5);
+    complete({ ...f.records.get(uuid(11))!, goalId: earlier.id }); await settle();
+    expect(status.firstChild).toBe(text);
+    expect(localStorage.getItem('kareero.manual-listing.pending')).toBeNull();
+    press('pointerup', 6); press('pointercancel', 5); await settle();
+    expect(status.firstChild).toBe(text);
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 8, text, 2);
+    press('pointerup', 4); await settle();
+    expect(selection.toString()).toBe(before.slice(2, 8));
+    expect(status.firstChild).toBe(text);
+    selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await settle();
+    expect(status.textContent).toContain(label);
+    expect(status.getAttribute('role')).toBe('status');
+    expect(app.action('Back to Listings').hasAttribute('aria-labelledby')).toBe(false);
+    expect(document.activeElement).toBe(heading);
+    expect(f.calls('link_manual_listing')).toHaveLength(which === 'Retry' ? 2 : 1);
+  });
+
+  it.each(['Back focus', 'Tab return', 'wheel', 'scroll return', 'evidence', 'hidden', 'replaced', 'exit', 'dispose'])(
+    'respects a later %s while checking a manual link', async later => {
+      const { f, app } = await assignFrom('goal');
+      f.faults.linkLost = true;
+      await activate(app, 'Link to selected goal');
+      let finish!: () => void;
+      f.faults.holdLookup = new Promise(resolve => { finish = resolve; });
+      await activate(app, 'Check this link');
+      const heading = app.root.querySelector('h1')!, status = app.root.querySelector('.listing-status')!;
+      const before = status.textContent;
+      const back = app.action('Back to goal');
+      const evidence = [...app.root.querySelectorAll('dd')].find(dd => dd.textContent === fields.excerpt)!.firstChild!;
+      const selection = document.getSelection()!;
+      if (later === 'Back focus' || later === 'Tab return') back.focus();
+      if (later === 'Tab return') heading.focus();
+      if (later === 'wheel') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 10 }));
+      if (later === 'scroll return') {
+        const top = window.scrollY;
+        const y = vi.spyOn(window, 'scrollY', 'get');
+        y.mockReturnValue(top + 50); window.dispatchEvent(new Event('scroll'));
+        y.mockReturnValue(top); window.dispatchEvent(new Event('scroll'));
+      }
+      if (later === 'evidence') selection.setBaseAndExtent(evidence, 8, evidence, 3);
+      if (later === 'hidden') back.parentElement!.hidden = true;
+      if (later === 'replaced') back.parentElement!.replaceWith(back.parentElement!.cloneNode(true));
+      if (later === 'exit') await app.click('Back to goal');
+      if (later === 'dispose') app.close();
+      const active = document.activeElement;
+      finish(); await settle();
+      expect(document.activeElement).toBe(active);
+      if (['replaced', 'exit', 'dispose'].includes(later)) expect(status.textContent).toBe(before);
+      else {
+        expect(status.getAttribute('role')).toBe('status');
+        expect(app.action('Back to Listings').hasAttribute('aria-labelledby')).toBe(false);
+        if (later === 'evidence') {
+          expect(selection.anchorNode).toBe(evidence);
+          expect([selection.anchorOffset, selection.focusOffset]).toEqual([8, 3]);
+        }
+      }
+      expect(f.calls('link_manual_listing')).toHaveLength(1);
+      expect(f.calls('get_manual_listing')).toHaveLength(1);
+    });
+
   it('returns from the exact draft, keeps Save separate and has one exit after linking to its origin', async () => {
     const { f, app } = await enter();
     const context = (label: string) => {
