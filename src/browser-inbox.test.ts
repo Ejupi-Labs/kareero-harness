@@ -352,6 +352,105 @@ describe('deciding where a browser listing belongs', () => {
       } else expect(view.back).toHaveBeenCalledTimes(1);
     });
 
+  it.each([
+    ['one extra space', 'Zürich lab', 'Zürich  lab'],
+    ['a tab', 'Zürich lab', 'Zürich\tlab'],
+    ['form feed', 'Zürich lab', 'Zürich\flab'],
+    ['canonical accents', 'Zürich lab', 'Zu\u0308rich lab'],
+  ])('distinguishes browser destinations separated by %s in the native menu', async (_, original, other) => {
+    const view = open(); await settle();
+    const chosen = { ...second, title: original };
+    const next = { ...first, title: other, createdAt: '2026-11-29T11:05:00Z' };
+    view.list.mockResolvedValueOnce({ ok: true, value: { goals: [chosen], nextGoalId: chosen.id } })
+      .mockResolvedValueOnce({ ok: true, value: { goals: [next], nextGoalId: null } });
+    await view.click('Choose a goal');
+    const select = view.choose(chosen);
+    expect(select.selectedOptions[0].textContent).toBe(original);
+    await view.click('Show more goals');
+    expect(select.value).toBe(chosen.id);
+    for (const [index, goal] of [chosen, next].entries()) {
+      const expected = goal.title + ' · saved ' + savedTime(goal.createdAt);
+      expect(select.options[index + 1].textContent).toBe(expected);
+      expect(select.options[index + 1].value).toBe(goal.id);
+    }
+    expect(select.options[1].label.normalize()).not.toBe(select.options[2].label.normalize());
+    view.choose(next);
+    const destination = select.selectedOptions[0].textContent;
+    expect(view.host.querySelector('.listing-destination')!.textContent).toBe('Destination · ' + destination);
+    await view.click('Link to selected goal');
+    expect(view.assign).toHaveBeenCalledExactlyOnceWith(listing, next.id);
+    expect(view.host.querySelector('.listing-status')!.textContent).toBe('Linked to ' + destination + ' on this device.');
+  });
+
+  it('distinguishes a literal name from the empty Browser prompt while keeping a cleared choice empty', async () => {
+    const view = open(); await settle();
+    const named = { ...second, title: 'Choose a saved goal' };
+    view.list.mockResolvedValueOnce({ ok: true, value: { goals: [named], nextGoalId: named.id } });
+    await view.click('Choose a goal');
+    const field = view.host.querySelector('select')!;
+    expect(field.options[0].textContent).toBe(named.title);
+    expect(field.options[1].textContent).toBe(named.title + ' · saved ' + savedTime(named.createdAt));
+    view.choose(named);
+    field.value = ''; field.dispatchEvent(new Event('change'));
+    await view.click('Show more goals');
+    expect(field.value).toBe('');
+    expect(view.action('Link to selected goal').disabled).toBe(true);
+    expect(view.host.querySelector('.listing-destination')!.textContent).toBe('');
+    expect(view.assign).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('reveals a fitting browser destination once on selection for Agent=%s', async agent => {
+    const view = open(agent); await settle();
+    await view.click('Choose a goal');
+    const field = view.host.querySelector('select')!;
+    const destination = view.host.querySelector<HTMLElement>('.listing-destination')!;
+    field.focus();
+    const bottom = window.innerHeight;
+    const rect = vi.spyOn(field, 'getBoundingClientRect').mockReturnValue(new DOMRect(14, bottom - 110, 510, 100));
+    const text = vi.spyOn(destination, 'getBoundingClientRect').mockReturnValue(new DOMRect(14, bottom + 7, 510, 144));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      view.choose(second);
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + 161, behavior: 'instant' });
+      expect(document.activeElement).toBe(field);
+      expect(view.action('Link to selected goal').getAttribute('aria-describedby')).toBe(destination.id);
+      expect(destination.textContent).toBe('Destination · ' + second.title);
+      window.dispatchEvent(new Event('wheel'));
+      await settle();
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(view.list).toHaveBeenCalledTimes(agent ? 0 : 1);
+      expect(view.assign).not.toHaveBeenCalled();
+    } finally { scroll.mockRestore(); text.mockRestore(); rect.mockRestore(); }
+  });
+
+  it.each(['fits', 'too long', 'cleared', 'moved', 'reading', 'detached', 'hidden', 'disposed'])(
+    'does not move the browser reader after a change when %s', async state => {
+      const view = open(); await settle();
+      await view.click('Choose a goal');
+      const field = view.host.querySelector('select')!;
+      const destination = view.host.querySelector<HTMLElement>('.listing-destination')!;
+      field.focus();
+      if (state === 'moved') view.action('Back').focus();
+      if (state === 'reading') document.getSelection()!.selectAllChildren(view.host.querySelector('h1')!);
+      if (state === 'detached') destination.remove();
+      if (state === 'hidden') field.parentElement!.hidden = true;
+      if (state === 'disposed') view.dispose();
+      const bottom = window.innerHeight;
+      const rect = vi.spyOn(field, 'getBoundingClientRect').mockReturnValue(new DOMRect(14, bottom - 110, 510, 70));
+      const text = vi.spyOn(destination, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(14, bottom - 37, 510, state === 'fits' ? 26 : state === 'too long' ? bottom : 130));
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      try {
+        field.value = state === 'cleared' ? '' : second.id;
+        field.dispatchEvent(new Event('change'));
+        await settle();
+        expect(scroll).not.toHaveBeenCalled();
+        expect(view.assign).not.toHaveBeenCalled();
+      } finally {
+        scroll.mockRestore(); text.mockRestore(); rect.mockRestore(); document.getSelection()?.removeAllRanges();
+      }
+    });
+
   it.each(['minute', 'second', 'millisecond', 'literal label'])(
     'keeps one browser choice across a new page distinguished by %s', async precision => {
       const view = open(); await settle();

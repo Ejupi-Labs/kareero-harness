@@ -928,6 +928,82 @@ describe('manual listing decisions before the evidence', () => {
       expect(f.calls('link_manual_listing')).toHaveLength(0);
     });
 
+  it.each(['Select a saved goal', 'Select  a saved goal', 'Select\ta saved goal'])(
+    'separates the real manual destination %j from the empty prompt after paging', async title => {
+      const { f, app } = await enter();
+      await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');
+      const field = app.root.querySelector('select')!;
+      field.value = ''; field.dispatchEvent(new Event('change'));
+      const named = { ...earlier, title };
+      vi.spyOn(f.goals, 'listSavedGoals').mockResolvedValueOnce({ ok: true, value: { goals: [named], nextGoalId: null } });
+      await app.click('Load more saved goals');
+      const label = title + ' · saved ' + savedTime(named.createdAt);
+      expect(field.options[0].textContent).toBe('Select a saved goal');
+      expect(field.options[2].textContent).toBe(label);
+      expect(field.value).toBe('');
+      expect(app.action('Link to selected goal').disabled).toBe(true);
+      field.value = named.id; field.dispatchEvent(new Event('change'));
+      expect(app.root.querySelector('.listing-destination')!.textContent).toBe('Destination · ' + label);
+      f.faults.linkLost = true;
+      await activate(app, 'Link to selected goal');
+      continuation(app, 'Check this link', /could not confirm/, label);
+      await activate(app, 'Check this link');
+      expect(f.calls('link_manual_listing')).toHaveLength(1);
+      expect(f.records.get(uuid(11))!.goalId).toBe(named.id);
+    });
+
+  it('distinguishes literal seconds and a later reference even when option whitespace collapses', async () => {
+    const { f, app } = await enter();
+    await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');
+    const field = app.root.querySelector('select')!;
+    const namesake = { ...earlier, title: 'Environmental  research', createdAt: '2026-11-29T11:00:31Z' };
+    const seconds = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' });
+    const suffix = ' · saved ' + seconds.format(new Date(recent.createdAt)) + ' UTC';
+    const literal = { ...recent, id: uuid(41), title: recent.title + '\t' + suffix };
+    const resolved = recent.title + suffix + ' · Reference ' + recent.id;
+    const later = { ...recent, id: uuid(42), title: resolved.replace(' · Reference', '  · Reference') };
+    vi.spyOn(f.goals, 'listSavedGoals')
+      .mockResolvedValueOnce({ ok: true, value: { goals: [namesake, literal], nextGoalId: literal.id } })
+      .mockResolvedValueOnce({ ok: true, value: { goals: [later], nextGoalId: null } });
+    await app.click('Load more saved goals');
+    expect(field.selectedOptions[0].textContent).toBe(resolved);
+    await app.click('Load more saved goals');
+    expect(field.value).toBe(recent.id);
+    expect(field.selectedOptions[0].textContent).toBe(resolved);
+    expect(field.options[4].textContent).toBe(later.title + ' · Reference ' + later.id);
+    expect(new Set([...field.options].map(option => option.label.normalize())).size).toBe(field.length);
+    await activate(app, 'Link to selected goal');
+    expect(f.calls('link_manual_listing')).toHaveLength(1);
+    expect(f.records.get(uuid(11))!.goalId).toBe(recent.id);
+  });
+
+  it('fits a manual choice during More without repeating the reveal when the page arrives', async () => {
+    const { f, app } = await enter();
+    await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');
+    const field = app.root.querySelector('select')!;
+    const destination = app.root.querySelector<HTMLElement>('.listing-destination')!;
+    let finish!: (value: Awaited<ReturnType<GoalAdapter['listSavedGoals']>>) => void;
+    const read = vi.spyOn(f.goals, 'listSavedGoals').mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await activate(app, 'Load more saved goals');
+    field.focus();
+    field.value = ''; field.dispatchEvent(new Event('change'));
+    vi.spyOn(field, 'getBoundingClientRect').mockReturnValue(new DOMRect(14, window.innerHeight - 100, 510, 80));
+    vi.spyOn(destination, 'getBoundingClientRect').mockReturnValue(new DOMRect(14, window.innerHeight - 8, 510, 92));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    field.value = recent.id; field.dispatchEvent(new Event('change'));
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + 94, behavior: 'instant' });
+    expect(app.action('Link to selected goal').disabled).toBe(true);
+    window.dispatchEvent(new Event('wheel'));
+    finish({ ok: true, value: { goals: [earlier], nextGoalId: null } });
+    await settle();
+    expect(field.value).toBe(recent.id);
+    expect(document.activeElement).toBe(field);
+    expect(destination.textContent).toContain(recent.id);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(f.calls('link_manual_listing')).toHaveLength(0);
+  });
+
   it.each([false, true])('updates the visible destination when another page needs finer precision, cleared=%s', async cleared => {
     const { f, app } = await enter();
     await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');
