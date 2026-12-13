@@ -3,7 +3,7 @@ import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities
 import { browserAssessmentId, sameListing, validBrowserListing, type BrowserInbox, type BrowserListing } from './browser-listings';
 import { mountVacancyAssessment } from './vacancy-assessment';
 import type { GoalSummary } from './local-goals';
-import { listingDecision, listingGoalChoice, type ListingFocus, type ListingGoals } from './listing-decision';
+import { listingDecision, listingGoalChoice, type ListingGoals } from './listing-decision';
 
 function control(doc: Document, label: string, action: () => void, primary = false) {
   const button = doc.createElement('button');
@@ -78,20 +78,17 @@ export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: L
     }
 
     function link(goal: GoalSummary, label: string) {
-      const done = (focus: ListingFocus) => {
-        present('Linked to ' + label + ' on this device.');
-        focus(exit);
-      };
-      function uncertain(focus: ListingFocus) {
+      type Finish = ReturnType<typeof screen.afterAssignment>;
+      const done = (finish: Finish) => finish(exit, 'Linked to ' + label + ' on this device.');
+      function uncertain(finish: Finish) {
         const verify = control(doc, 'Check assignment', () => void check(), true);
-        present('Kareero could not confirm whether this listing was linked to ' + label + '.', [verify]);
-        focus(verify);
+        finish(verify, 'Kareero could not confirm whether this listing was linked to ' + label + '.');
       }
 
       async function check() {
         if (!live || busy) return;
         busy = true;
-        const focus = screen.afterAction(true);
+        const finish = screen.afterAssignment();
         present('Checking the selected goal…');
         try {
           const retained = await api.forGoal(goal.id);
@@ -100,29 +97,28 @@ export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: L
           const matches = retained.filter(other => other.commitReceiptId === item.commitReceiptId
             || other.operationId === item.operationId);
           if (matches.length) {
-            if (matches.length === 1 && exactCapture(matches[0], item)) done(focus);
-            else uncertain(focus);
+            if (matches.length === 1 && exactCapture(matches[0], item)) done(finish);
+            else uncertain(finish);
             return;
           }
           const waiting = await api.pending();
           if (!live) return;
           if (waiting && validBrowserListing(waiting) && exactCapture(waiting, item)) {
             const retry = control(doc, 'Retry linking to ' + label, () => void assign(), true);
-            present('This listing is still waiting. You can retry the same choice.', [retry]);
-            focus(retry);
-          } else uncertain(focus);
-        } catch { if (live) uncertain(focus); }
+            finish(retry, 'This listing is still waiting. You can retry the same choice.');
+          } else uncertain(finish);
+        } catch { if (live) uncertain(finish); }
         finally { busy = false; }
       }
       async function assign() {
         if (!live || busy) return;
         busy = true;
-        const focus = screen.afterAction(true);
+        const finish = screen.afterAssignment();
         present('Linking to ' + label + '…');
         try {
           await api.assign(item, goal.id);
-          if (live) done(focus);
-        } catch { if (live) uncertain(focus); }
+          if (live) done(finish);
+        } catch { if (live) uncertain(finish); }
         finally { busy = false; }
       }
       void assign();

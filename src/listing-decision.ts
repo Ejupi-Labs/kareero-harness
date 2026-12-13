@@ -11,6 +11,8 @@ type Review = {
   exit?: false | { label: string; primary?: boolean };
 };
 
+let assignmentNumber = 0;
+
 export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manual-listings', back: HTMLButtonElement) {
   const doc = host.ownerDocument;
   const backLabel = back.textContent;
@@ -49,7 +51,20 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     if (status.textContent !== text) status.textContent = text;
   }
 
+  let named: HTMLButtonElement | undefined;
+  let pending: AbortController | undefined;
+  function clearAssignment() {
+    if (!named) return;
+    named.removeAttribute('aria-labelledby');
+    named.removeAttribute('id');
+    named = undefined;
+    status.removeAttribute('id');
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-atomic', 'true');
+  }
+
   function show(label: string, message: string, view: Review) {
+    clearAssignment();
     if (heading.textContent !== label) heading.textContent = label;
     const item = view.item;
     identity.hidden = !item;
@@ -82,17 +97,79 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     focusWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));
   }
 
-  function afterAction(replacing = false): ListingFocus {
+  function actionOwner(replacing: boolean) {
     if (replacing && controls.contains(doc.activeElement) && doc.activeElement !== back) focus(heading);
     const previous = doc.activeElement;
     const token = generation;
     const samePosition = reading.capture();
+    return {
+      current: () => !disposed && generation === token && !!previous &&
+        (doc.activeElement === previous || (!previous.isConnected && doc.activeElement === doc.body)) &&
+        (!previous.isConnected || host.contains(previous)),
+      waiting: () => samePosition() && doc.getSelection()?.isCollapsed !== false,
+    };
+  }
+
+  function afterAction(replacing = false): ListingFocus {
+    const owner = actionOwner(replacing);
     return target => {
-      if (disposed || generation !== token || !target.isConnected || !host.contains(target)) return;
-      if (doc.activeElement !== previous && (previous?.isConnected || doc.activeElement !== doc.body)) return;
-      if (!previous || (previous.isConnected && !host.contains(previous))) return;
-      if (samePosition() && doc.getSelection()?.isCollapsed !== false) focus(target);
+      if (!owner.current() || !target.isConnected || !host.contains(target)) return;
+      if (owner.waiting()) focus(target);
       else focusWithoutMovingReadingPosition(target);
+    };
+  }
+
+  // Browser assignment leaves the original listing and Back mounted. The
+  // next action carries one result only while the person is still waiting.
+  function afterAssignment() {
+    pending?.abort();
+    const owner = actionOwner(true);
+    const controller = new AbortController();
+    pending = controller;
+    const options = { capture: true, signal: controller.signal };
+    const presses = new Set<number>();
+    let resume: (() => void) | undefined;
+    let interrupted = doc.activeElement !== heading;
+    const leave = () => { interrupted = true; };
+    doc.addEventListener('keydown', leave, options);
+    doc.addEventListener('pointerdown', event => {
+      leave();
+      if (event.button === 0 && status.contains(event.target as Node)) presses.add(event.pointerId);
+    }, options);
+    const release = (event: PointerEvent) => { presses.delete(event.pointerId); resume?.(); };
+    doc.addEventListener('pointerup', release, options);
+    doc.addEventListener('pointercancel', release, options);
+    doc.defaultView?.addEventListener('blur', () => { leave(); presses.clear(); resume?.(); },
+      { signal: controller.signal });
+    doc.addEventListener('selectionchange', () => {
+      if (!doc.getSelection()?.isCollapsed) leave();
+      resume?.();
+    }, options);
+
+    return (target: HTMLButtonElement, message: string) => {
+      function finish() {
+        if (controller.signal.aborted || disposed || !section.isConnected || !host.contains(section)) return;
+        const selection = doc.getSelection();
+        if (presses.size || (selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(status))) {
+          leave(); resume = finish; return;
+        }
+        controller.abort();
+        pending = undefined;
+        const transfer = !interrupted && owner.current() && owner.waiting() && doc.hasFocus();
+        if (transfer) {
+          status.removeAttribute('role');
+          status.removeAttribute('aria-atomic');
+          const id = 'browser-assignment-' + ++assignmentNumber;
+          status.id = id + '-result';
+          target.id = id + '-action';
+          target.setAttribute('aria-labelledby', target.id + ' ' + status.id);
+          named = target;
+        }
+        report(message);
+        if (target !== back) controls.prepend(target);
+        if (transfer) focus(target);
+      }
+      finish();
     };
   }
   // Someone can leave a pending Check or More and return to it before the read
@@ -110,9 +187,10 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     };
   }
 
-  return { heading, status, controls, content, report, show, focus, afterAction, afterRead,
+  return { heading, status, controls, content, report, show, focus, afterAction, afterRead, afterAssignment,
     dispose() {
       disposed = true;
+      pending?.abort(); clearAssignment();
       reading.dispose();
       doc.removeEventListener('focusin', count, true);
     },
