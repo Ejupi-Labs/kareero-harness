@@ -379,6 +379,29 @@ describe('deciding where a browser listing belongs', () => {
     expect(view.assign).not.toHaveBeenCalled();
   });
 
+  it.each(['listing', 'empty', 'failure'])('replaces a refocused Check after the inbox read returns %s', async outcome => {
+    const host = document.createElement('main');
+    document.body.append(host);
+    let reply!: (item: BrowserListing | null) => void;
+    let fail!: () => void;
+    const waiting = new Promise<BrowserListing | null>((resolve, reject) => { reply = resolve; fail = reject; });
+    const pending = vi.fn<() => Promise<BrowserListing | null>>().mockResolvedValueOnce(null).mockReturnValueOnce(waiting);
+    const assign = vi.fn();
+    cleanup.push(mountBrowserInbox(host, { pending, assign, forGoal: vi.fn() }, { listSavedGoals: vi.fn() }, vi.fn()).dispose);
+    await settle();
+    const [check, back] = host.querySelectorAll('button');
+    check.focus(); check.click(); check.click();
+    back.focus(); check.focus();
+    if (outcome === 'failure') fail();
+    else reply(outcome === 'listing' ? listing : null);
+    await settle();
+    expect(pending).toHaveBeenCalledTimes(2);
+    expect(assign).not.toHaveBeenCalled();
+    expect(check.isConnected).toBe(false);
+    expect(document.activeElement).toBe(host.querySelector('button'));
+    expect(document.activeElement?.textContent).toBe(outcome === 'listing' ? 'Choose a goal' : 'Check again');
+  });
+
   it('keeps the same return control focused when the waiting item arrives', async () => {
     const host = document.createElement('main');
     document.body.append(host);

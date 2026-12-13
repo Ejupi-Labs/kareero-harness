@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createManualListings, reviewListing, type ManualListing, type ManualListingInput } from './local-manual-listings';
+import { createManualListings, reviewListing, type ManualListing, type ManualListingInput, type ManualListingPage } from './local-manual-listings';
 import { mountGoalManualListings } from './manual-listings';
 import { mountApp } from './main';
 import { createBrowserInbox, type BrowserListing } from './browser-listings';
@@ -41,7 +41,8 @@ function fixture() {
     if (command === 'list_unassigned_manual_listings' || command === 'list_goal_manual_listings') {
       expect(args?.afterListingId).toBeNull();
       const goalId = command === 'list_goal_manual_listings' ? args?.goalId : null;
-      return { listings: [...records.values()].filter(item => item.goalId === goalId), nextAfterListingId: null };
+      const page: ManualListingPage = { listings: [...records.values()].filter(item => item.goalId === goalId), nextAfterListingId: null };
+      return page;
     }
     if (command === 'save_manual_listing') {
       const input = args?.input as ManualListingInput;
@@ -686,6 +687,30 @@ describe('manual listing decisions before the evidence', () => {
     await app.click('Check this save');
     expect(f.calls('get_manual_listing').at(-1)?.[1]).toEqual({ listingId: uuid(40) });
     expect(f.calls('save_manual_listing')).toHaveLength(1);
+  });
+
+  it.each(['next page', 'empty', 'failure', 'Back'])('keeps a keyboard destination when an unassigned read settles on %s', async outcome => {
+    const f = fixture(); const app = f.mount(); await settle();
+    const item = { ...fields, listingId: uuid(16), enteredAt, goalId: null };
+    if (outcome === 'next page') f.native.mockResolvedValueOnce({ listings: [item], nextAfterListingId: item.listingId });
+    else f.native.mockRejectedValueOnce('unavailable');
+    await app.click('Listings');
+    const label = outcome === 'next page' ? 'Load more unassigned listings' : 'Try reading listings again';
+    const control = app.action(label);
+    const back = app.action('Back to Today');
+    const next = { ...item, listingId: uuid(17) };
+    if (outcome === 'failure') f.native.mockRejectedValueOnce('unavailable');
+    else f.native.mockResolvedValueOnce({ listings: outcome === 'next page' ? [next] : [], nextAfterListingId: null });
+    control.focus(); control.click(); control.click();
+    back.focus();
+    if (outcome !== 'Back') control.focus();
+    await settle();
+    expect(f.calls('list_unassigned_manual_listings')).toHaveLength(2);
+    expect(f.calls('link_manual_listing')).toHaveLength(0);
+    expect(control.isConnected).toBe(false);
+    const successor = outcome === 'next page' ? app.action('Choose a goal for ' + next.title + ' · Listing ' + next.listingId.slice(-8))
+      : outcome === 'failure' ? app.action(label) : outcome === 'Back' ? back : app.action('Add listing manually');
+    expect(document.activeElement).toBe(successor);
   });
 
   it('retires a failed read control after an empty first page succeeds', async () => {
