@@ -62,14 +62,15 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
       if (child !== back || view.exit === false) child.remove();
     }
     controls.prepend(...children);
-    if (view.exit !== false) {
-      const label = view.exit?.label ?? backLabel;
-      if (back.textContent !== label) back.textContent = label;
-      if (view.exit || !backName) back.removeAttribute('aria-label');
-      else back.setAttribute('aria-label', backName);
-      back.className = 'button ' + (view.exit?.primary ? 'button-primary' : 'button-secondary');
-      if (back.parentElement !== controls) controls.append(back);
-    }
+    // The editor moves this same button into its form. Restore its original
+    // label and priority there too, even when the previous listing was linked.
+    const exit = view.exit || undefined;
+    const exitLabel = exit?.label ?? backLabel;
+    if (back.textContent !== exitLabel) back.textContent = exitLabel;
+    if (exit || !backName) back.removeAttribute('aria-label');
+    else back.setAttribute('aria-label', backName);
+    back.className = 'button ' + (exit?.primary ? 'button-primary' : 'button-secondary');
+    if (view.exit !== false && back.parentElement !== controls) controls.append(back);
     controls.hidden = !controls.childElementCount;
     if (item) {
       if (!content.firstElementChild?.isEqualNode(item.evidence)) content.replaceChildren(item.evidence);
