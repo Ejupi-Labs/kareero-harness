@@ -144,13 +144,13 @@ describe('reading the packet during a Panta document entry check', () => {
     vi.restoreAllMocks();
   });
 
-  async function visit() {
+  async function visit(reviewsUnavailable = false) {
     const host = document.createElement('main'); document.body.append(host);
     const calls: string[] = [];
     const call = async (command: string) => {
       calls.push(command);
       if (command === 'list_career_documents') return { documents: [doc, second], nextBefore: null };
-      if (command === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
+      if (command === 'list_campaign_document_packets') return reviewsUnavailable ? null : { packets: [], nextBefore: null };
       if (command === 'list_profile_facts') return { facts: [] };
       if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
       if (command === 'read_campaign_cv_draft') return null;
@@ -179,6 +179,123 @@ describe('reading the packet during a Panta document entry check', () => {
     control(entry).focus();
     return { host, calls, pending, announce, check, control, mount, exactChoice };
   }
+
+  const reason = 'This saved Panta vacancy has changed or cannot be checked. Return to the shortlist or open Document review history.';
+  function expectReason(action: HTMLButtonElement, revisit = false) {
+    expect(document.activeElement).toBe(action);
+    expect(action.textContent).toBe('Prepare a document from confirmed facts');
+    const explanation = action.nextElementSibling;
+    expect(explanation?.textContent).toBe(reason);
+    expect(action.hasAttribute('aria-labelledby')).toBe(false);
+    if (revisit) {
+      expect(action.getAttribute('aria-label')).toBeNull();
+      expect(document.getElementById(action.getAttribute('aria-describedby') ?? '')).toBe(explanation);
+    } else {
+      expect(action.getAttribute('aria-label')).toBe(action.textContent + '. ' + reason);
+      expect(action.hasAttribute('aria-describedby')).toBe(false);
+    }
+    expect(explanation?.closest('[hidden], [aria-hidden=true], [role=status], [role=alert], [aria-live]')).toBeNull();
+    expect(action.parentElement?.textContent?.split(reason)).toHaveLength(2);
+  }
+
+  it.each(['refused', 'error'])('identifies only the current %s result through recheck, revisit and successful return', async outcome => {
+    const { control, calls, pending, announce, host, exactChoice } = await visit(true);
+    const first = calls.slice();
+    announce.mockClear();
+    control('back').focus(); // Assistive activation without moving focus first.
+    control(entry).click();
+    pending[0](outcome); await flush();
+    for (let turn = 1; turn <= 2; turn++) {
+      expectReason(control(entry));
+      expect(host.textContent).toContain('Saved reviews are unavailable');
+      control('back').focus();
+      expect(control('back').hasAttribute('aria-describedby')).toBe(false);
+      control(entry).focus(); expectReason(control(entry), true);
+      expect(announce).not.toHaveBeenCalled();
+      expect(calls).toEqual(first);
+      control(entry).click();
+      expect(control(entry).hasAttribute('aria-describedby')).toBe(false);
+      expect(control(entry).hasAttribute('aria-label')).toBe(false);
+      expect(host.textContent).not.toContain(reason);
+      pending[turn](turn === 1 ? outcome : 'accepted'); await flush();
+    }
+    host.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
+    expect(document.activeElement).toBe(control(entry)); exactChoice();
+    expect(control(entry).hasAttribute('aria-describedby')).toBe(false);
+    expect(host.textContent).not.toContain(reason);
+    expect(announce.mock.calls.flat()).not.toContain(reason);
+  });
+
+  it.each(['blur', 'hidden', 'Back', 'new check', 'unmount', 'disposal', 'remount', 'refresh'])(
+    'retires the first audible explanation on %s without another announcement', async leave => {
+      const { control, pending, announce, mount } = await visit();
+      control(entry).click(); pending[0]('refused'); await flush();
+      const answered = control(entry);
+      expectReason(answered);
+      if (leave === 'hidden') {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+        document.dispatchEvent(new Event('visibilitychange')); hidden.mockReturnValue(false);
+      } else if (leave === 'blur') window.dispatchEvent(new Event('blur'));
+      else if (leave === 'Back') control('back').focus();
+      else if (leave === 'new check') answered.click();
+      else if (leave === 'refresh') control('refresh-all').click();
+      else if (leave === 'unmount') controller.unmount();
+      else if (leave === 'remount') await mount();
+      else controller.dispose();
+      await flush();
+      expect(answered.hasAttribute('aria-label')).toBe(false);
+      expect(announce).not.toHaveBeenCalled();
+      if (['Back', 'hidden', 'blur'].includes(leave)) {
+        answered.focus(); expectReason(answered, true);
+      } else if (control(entry)) {
+        expect(control(entry).hasAttribute('aria-label')).toBe(false);
+        expect(control(entry).hasAttribute('aria-describedby')).toBe(false);
+      }
+    },
+  );
+
+  it('keeps only a newer explanation through a stale first reply', async () => {
+    const { control, pending, announce } = await visit();
+    control(entry).click(); control('back').focus(); control(entry).focus();
+    control(entry).click(); pending[1]('error'); await flush();
+    const newer = control(entry);
+    expectReason(newer);
+    pending[0]('refused'); await flush();
+    expect(control(entry)).toBe(newer); expectReason(newer);
+    expect(pending).toHaveLength(2); expect(announce).not.toHaveBeenCalled();
+  });
+
+  it.each(['same', 'upper', 'lower', 'short', 'later'])('keeps the active refusal in view for %s placement', async mode => {
+    const { control, pending, host, announce } = await visit();
+    const buttonTop = mode === 'upper' ? 3 : mode === 'same' ? 21 : 192;
+    const bottom = buttonTop + (mode === 'short' ? 612 : 367);
+    page.scrollLeft = 29; page.scrollTop = 500;
+    vi.spyOn(page, 'clientHeight', 'get').mockReturnValue(480);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const top = buttonTop + 500 - page.scrollTop;
+      if (this.dataset.packetFocus === entry) return new DOMRect(14, top, 590, 96);
+      if (this.textContent === reason) return new DOMRect(14, top + 120, 590, bottom - buttonTop - 120);
+      return new DOMRect();
+    });
+    if (mode === 'later') host.addEventListener('focusin', () => {
+      control('back').focus(); page.scrollTop = 631;
+    }, { once: true });
+    control(entry).click(); pending[0]('refused'); await flush();
+    expect(page.scrollLeft).toBe(29);
+    if (mode === 'later') {
+      expect(document.activeElement).toBe(control('back'));
+      expect(page.scrollTop).toBe(631);
+      expect(announce).not.toHaveBeenCalled();
+      return;
+    }
+    const now = control(entry).getBoundingClientRect();
+    expect(now.top).toBeGreaterThanOrEqual(6);
+    if (mode === 'same') expect(page.scrollTop).toBe(500);
+    if (mode === 'short') expect(now.top).toBeLessThan(30);
+    else expect(bottom + 500 - page.scrollTop).toBeLessThanOrEqual(480);
+    expectReason(control(entry));
+    expect(announce).not.toHaveBeenCalled();
+  });
 
   const waiting = ['waiting', 'duplicate', 'initiating keyup', 'initiating release', 'unchanged scroll'];
   const interrupted = ['later focus', 'focus return', 'wheel', 'touchstart', 'touchmove', 'horizontal return',
@@ -218,7 +335,8 @@ describe('reading the packet during a Panta document entry check', () => {
         expect(host.querySelector('h1')!.textContent).toBe('Prepare a document');
         expect(announce).not.toHaveBeenCalled();
       } else {
-        expect(announce).toHaveBeenCalledTimes(1);
+        expectReason(control(entry));
+        expect(announce).not.toHaveBeenCalled();
         expect(calls).not.toContain('list_profile_facts');
         expect(down(control(entry)).defaultPrevented).toBe(false); up();
         expect(pending).toHaveLength(2);
@@ -380,7 +498,8 @@ describe('reading the packet during a Panta document entry check', () => {
         expect(document.activeElement).toBe(control(entry)); exactChoice();
       } else {
         expect(calls).toEqual(previousCalls);
-        expect(announce).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Return to the shortlist'));
+        expectReason(control(entry));
+        expect(announce).not.toHaveBeenCalled();
         expect(host.textContent).toContain('Document review history');
         expect(document.activeElement).toBe(control(entry)); exactChoice();
       }

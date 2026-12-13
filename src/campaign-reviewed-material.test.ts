@@ -40,6 +40,58 @@ function draftService(read: CvDraftService['read']): CvDraftService {
 }
 function setLanguage(app: ReturnType<typeof setup>) { const input = app.control<HTMLInputElement>('language'); input.value = 'en'; input.dispatchEvent(new Event('input')); }
 afterEach(() => { vi.useRealTimers(); document.body.replaceChildren(); });
+describe.each(['Campaign', 'Panta'])('%s document preparation arrival', route => {
+  const page = document.documentElement;
+  afterEach(() => {
+    document.getSelection()?.removeAllRanges();
+    page.scrollTop = page.scrollLeft = 0;
+    vi.restoreAllMocks();
+  });
+
+  it.each(['above', 'below', 'visible', 'Back', 'reading'])('retains the first title and later intent for %s', async mode => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    vi.spyOn(page, 'clientHeight', 'get').mockReturnValue(480);
+    page.scrollTop = 500; page.scrollLeft = 19;
+    const start = mode === 'below' ? 399 : mode === 'visible' ? 39 : 0;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.materialFocus === 'heading' ? new DOMRect(14, start + 500 - page.scrollTop, 560, 82) : new DOMRect();
+    });
+    let finish!: () => void;
+    const read = draftService(() => new Promise(resolve => { finish = () => resolve({ ok: true, value: null }); }));
+    const scope = route === 'Campaign' ? context : { ...context, campaignId: undefined, pantaContextId: id(99) };
+    const owners: string[] = [];
+    const observe = (event: FocusEvent) => owners.push((event.target as HTMLElement).dataset.materialFocus ?? '');
+    document.addEventListener('focusin', observe);
+    const app = setup(scope, { cvDrafts: read });
+    try {
+      const title = app.control('heading'), back = app.control('back'), intro = title.nextElementSibling!.firstChild!;
+      expect(title).toBe(app.root.querySelector('h1'));
+      expect(title.textContent).toBe('Prepare a document');
+      expect(document.activeElement).toBe(title);
+      const selection = document.getSelection()!;
+      if (mode === 'Back') back.focus();
+      if (mode === 'reading') {
+        selection.setBaseAndExtent(intro, 12, intro, 3);
+        page.scrollTop = 871; document.dispatchEvent(new Event('scroll'));
+      }
+      await flush(); finish(); await flush();
+      expect(owners).toEqual(mode === 'Back' ? ['heading', 'back'] : ['heading']);
+      expect(app.control('heading')).toBe(title);
+      expect(document.activeElement).toBe(mode === 'Back' ? back : title);
+      expect(page.scrollLeft).toBe(19);
+      if (mode === 'reading') {
+        expect(page.scrollTop).toBe(871);
+        expect(selection.anchorNode).toBe(intro);
+        expect([selection.anchorOffset, selection.focusOffset]).toEqual([12, 3]);
+      } else {
+        expect(title.getBoundingClientRect().top).toBeGreaterThanOrEqual(6);
+        expect(title.getBoundingClientRect().bottom).toBeLessThanOrEqual(474);
+        if (mode === 'visible') expect(page.scrollTop).toBe(500);
+      }
+    } finally { document.removeEventListener('focusin', observe); app.view.dispose(); }
+  });
+});
+
 describe('reviewed campaign material', () => {
   it('reviews selected facts and the actual opportunity before saving a version', async () => {
     const app = setup(); await flush(); expect(app.root.textContent).toContain('does not use a model'); setLanguage(app);

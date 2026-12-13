@@ -113,6 +113,7 @@ export function createCampaignPacket(options: Options) {
   const loadFailures = new Map<string, string>();
   let controls = new WeakSet<Element>();
   let reading: ReturnType<typeof watchPacketReading> | undefined;
+  let retireEntryName: (() => void) | undefined;
   let awaitingRelease = false;
   let documentCursor: string | null = null, packetCursor: string | null = null;
   let documentSeen = new Set<string>(), packetSeen = new Set<string>();
@@ -177,7 +178,24 @@ export function createCampaignPacket(options: Options) {
     node.onclick = () => { if (live(node) && !disabled && node.getAttribute('aria-disabled') !== 'true') action(); };
     return node;
   };
-  function render(focus?: string, force = false, passive = false) {
+  function nameEntryResult(action: HTMLButtonElement, reason: HTMLParagraphElement) {
+    // The first focus can read only the name. On deliberate return the
+    // ordinary name and current description are read together.
+    const doc = action.ownerDocument;
+    const owner = new AbortController(), options = { signal: owner.signal };
+    action.setAttribute('aria-label', action.textContent + '. ' + reason.textContent);
+    function retire() {
+      owner.abort();
+      retireEntryName = undefined;
+      action.removeAttribute('aria-label');
+      if (reason.isConnected) action.setAttribute('aria-describedby', reason.id);
+    }
+    retireEntryName = retire;
+    action.addEventListener('blur', retire, options);
+    doc.defaultView?.addEventListener('blur', retire, options);
+    doc.addEventListener('visibilitychange', () => { if (doc.hidden) retire(); }, options);
+  }
+  function render(focus?: string, force = false, passive = false, entryFailure?: string) {
     if (!host || disposed) return;
     awaitingRelease = reading?.defer(() => render(undefined, false, true)) ?? false;
     if (awaitingRelease) {
@@ -189,23 +207,42 @@ export function createCampaignPacket(options: Options) {
     const root = host, doc = root.ownerDocument;
     const previous = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement.dataset.packetFocus : undefined;
     const scroll = passive ? captureDocumentScroll(doc) : undefined;
-    root.replaceChildren(); const section = doc.createElement('section'); section.className = 'profile campaign-document-packet';
+    root.replaceChildren();
+    retireEntryName?.();
+    const section = doc.createElement('section'); section.className = 'profile campaign-document-packet';
     const h = doc.createElement('h1'); h.tabIndex = -1; h.dataset.packetFocus = 'heading'; h.textContent = 'Prepare documents'; section.append(h);
     const intro = doc.createElement('p'); intro.className = 'intro'; intro.textContent = 'Choose saved documents for this opportunity. Preparing a packet does not share files or submit an application.'; section.append(intro);
     const back = button(doc, 'Back', 'back', options.onBack, working || checking); section.append(back);
     const prepare = options.onPrepareMaterial;
+    let reason: HTMLParagraphElement | undefined;
     if (prepare) {
       const entry = button(doc, 'Prepare a document from confirmed facts', 'prepare-material', () => {
+        if (reason) {
+          entry.removeAttribute('aria-describedby');
+          reason.remove();
+          retireEntryName?.();
+          reason = undefined;
+        }
         const waiting = reading?.checkpoint();
         if (!waiting) return;
         const currentEntry = () => waiting() && !doc.hidden && !!live(entry) && editable() &&
           !entry.disabled && entry.getAttribute('aria-disabled') !== 'true';
         prepare(message => {
           if (!currentEntry()) return;
-          say(message); render();
+          // Focus reads the exact action and explanation together. A live
+          // announcement here would request the same result a second time.
+          render('prepare-material', true, false, message);
         }, currentEntry);
       }, !contextValid || !editable());
       section.append(entry);
+      if (entryFailure) {
+        reason = doc.createElement('p');
+        reason.id = prefix + 'entry-reason';
+        reason.className = 'feedback packet-entry-reason';
+        reason.textContent = entryFailure;
+        nameEntryResult(entry, reason);
+        section.append(reason);
+      }
     }
     if (status || loadFailures.size) {
       const feedback = doc.createElement('div'); feedback.className = 'feedback';
@@ -349,7 +386,22 @@ export function createCampaignPacket(options: Options) {
       const fallback = target === 'more-documents' || target.startsWith('doc-') || target.startsWith('role-') || target.startsWith('remove-')
         ? 'library' : 'history';
       const control = find(target);
-      (control && !control.matches(':disabled') ? control : find(fallback))?.focus({ preventScroll: passive });
+      if (control && reason) {
+        const position = captureDocumentScroll(doc);
+        control.focus({ preventScroll: true });
+        if (doc.activeElement !== control || !position.unchanged()) return;
+        const height = doc.documentElement.clientHeight || doc.defaultView?.innerHeight || 0;
+        const rect = control.getBoundingClientRect();
+        if (!height || !rect.height) return;
+        // Leave the entire focus stroke visible. If the combined text is
+        // too tall, start at the action so the rest follows in reading order.
+        const first = Math.floor(rect.top - 6);
+        const last = Math.ceil(reason.getBoundingClientRect().bottom - height);
+        const delta = Math.min(first, Math.max(0, last));
+        if (delta) (doc.scrollingElement ?? doc.documentElement).scrollTop += delta;
+      } else {
+        (control && !control.matches(':disabled') ? control : find(fallback))?.focus({ preventScroll: passive });
+      }
     }
     scroll?.restore();
   }
@@ -586,6 +638,7 @@ export function createCampaignPacket(options: Options) {
       : 'The review is not confirmed. Refresh saved reviews before continuing.';
     working = checking = loading = awaitingRelease = false;
     host?.replaceChildren(); host = null;
+    retireEntryName?.();
   }
   return {
     mount(target: HTMLElement, focus = 'heading', continuesEntry?: (event: KeyboardEvent) => boolean) {
