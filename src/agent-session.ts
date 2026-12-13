@@ -74,7 +74,7 @@ function savedMatchCount(count: number) {
 }
 const planLinks = {
   search: ['agent-opportunities', 'Go to opportunities'],
-  assessment: ['agent-opportunities', 'Go to assessment'],
+  assessment: ['agent-assessment', 'Go to assessment'],
   materials: ['agent-materials', 'Go to materials'],
   mandate: ['agent-applications', 'Go to application review'],
   delivery: ['agent-applications', 'Go to delivery'],
@@ -359,7 +359,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const key = active instanceof HTMLElement && place.contains(active) ? active.dataset.agentFocus : undefined;
     const fallbackKey = active instanceof HTMLElement ? active.dataset.agentFallback : undefined;
     const caret = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
-      ? [active.selectionStart, active.selectionEnd] : null;
+      ? [active.selectionStart, active.selectionEnd, active.selectionDirection] as const : null;
     draw();
     if (!key) return;
     const choices = Array.from(place.querySelectorAll<HTMLElement>('[data-agent-focus]'));
@@ -367,7 +367,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       ?? (fallbackKey ? choices.find(node => node.dataset.agentFocus === fallbackKey) : undefined);
     (next ?? fallback)?.focus();
     if (caret?.[0] != null && caret[1] !== null && (next instanceof HTMLInputElement || next instanceof HTMLTextAreaElement)) {
-      next.setSelectionRange(caret[0], caret[1]);
+      next.setSelectionRange(caret[0], caret[1], caret[2] ?? undefined);
     }
   }
   function modelSelection() { return choices.models.find(model => model.generation === modelInput.value) ?? null; }
@@ -598,11 +598,16 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (sending && stillOwnsFocus && doc.activeElement === check) {
       focusKey('application-' + sending);
     }
+    if (result.ok && stillOwnsFocus && mutation.command === 'update_goal_agent_session' &&
+      mutation.action.kind === 'record_vacancy_search' && mutation.action.vacancyId === selected()?.id &&
+      (doc.activeElement === savedHeading || doc.activeElement === check)) {
+      const assessment = selectedWork.querySelector<HTMLButtonElement>('[data-agent-focus="check-assessment"]');
+      if (assessment) focusWorkspaceControl(assessment, assessment.closest('header'));
+    }
     if (result.ok && stillOwnsFocus && doc.activeElement === check && mutation.command === 'update_goal_agent_session') {
       const action = mutation.action;
       if (action.kind === 'approve_application') focusKey('send-' + action.applicationId);
       else if (action.kind === 'revoke_application') focusKey('application-' + action.applicationId);
-      else if (action.kind === 'record_vacancy_search') focusKey('check-assessment');
     }
     scheduleRead();
   }
@@ -730,9 +735,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (listingInspection !== inspection) return;
     closeInspection();
     const { control, top, item } = inspection;
-    const target = control.isConnected ? control : savedItems.querySelectorAll<HTMLButtonElement>('[data-agent-focus]');
-    const original = target instanceof HTMLButtonElement ? target :
-      Array.from(target).find(button => button.dataset.agentFocus === control.dataset.agentFocus);
+    const original = control.isConnected ? control :
+      Array.from(savedItems.querySelectorAll<HTMLButtonElement>('[data-agent-focus]'))
+        .find(button => button.dataset.agentFocus === control.dataset.agentFocus);
     const currentRow = shownVacancies().find(row => row.id === item.id);
     if (!original || !currentRow || !sameSummary(item, currentRow)) {
       focusWorkspaceControl(savedHeading, response);
@@ -775,7 +780,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     listingInspection = inspection;
     const header = el('div', undefined, 'agent-detail-heading');
     header.dataset.focusContext = '';
-    const source = listingId ? 'Entered manually' : 'From your browser';
+    const source = vacancySource(item);
     const summary = el('p', [source, item.employer, savedTime(item.observedAt)].filter(Boolean).join(' · '), 'saved-caption');
     const back = button('Back to saved results', 'back-saved-results', () => backToResults(inspection), true);
     header.append(heading, summary, message, actions(back));
@@ -822,12 +827,17 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
   }
 
+  function vacancySource(item: AgentVacancy) {
+    if (manualListingId(item.id)) return 'Entered manually';
+    return item.provider === 'Browser' || item.id.startsWith('browser:') ? 'From your browser' : item.provider;
+  }
+
   function savedResult(item: AgentVacancy, selected: boolean, rows: AgentVacancy[]) {
     const record = el('article', undefined, 'agent-vacancy');
     record.dataset.focusContext = '';
     const listingId = manualListingId(item.id);
     const browser = item.provider === 'Browser' || item.id.startsWith('browser:');
-    const source = listingId ? 'Entered manually' : browser ? 'From your browser' : item.provider;
+    const source = vacancySource(item);
     const duplicate = rows.some(other => other.id !== item.id && other.title === item.title && other.provider === item.provider);
     const reference = listingId ?? (browser ? item.id.split(':')[1] : item.id);
     const heading = el('div', undefined, 'agent-vacancy-identity');
@@ -935,18 +945,32 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
 
   function drawAssessment(state: AgentSnapshot) {
-    const research = el('div', undefined, 'agent-selected-work');
+    const research = el('section', undefined, 'agent-selected-work');
     const choice = selected(state);
     if (!choice) return research;
     const assessment = state.assessment?.vacancyId === choice.id ? state.assessment : null;
-    research.append(actions(button('Check saved assessment', 'check-assessment',
-      () => change({ kind: 'assess_vacancy', vacancyId: choice.id }), false, !usable()),
-    button('Open listing assessment', 'open-assessment', () => options.assess(choice.id))));
+    const header = el('header');
+    header.dataset.focusContext = '';
+    const heading = el('h3', 'Assessment for the selected vacancy');
+    heading.id = 'agent-assessment';
+    heading.dataset.agentFocus = 'chosen-assessment';
+    heading.tabIndex = -1;
+    research.setAttribute('aria-labelledby', heading.id);
+    const identity = el('div', undefined, 'agent-assessment-identity');
+    identity.id = 'agent-assessment-identity';
+    identity.append(el('strong', choice.title), el('p',
+      [choice.employer, vacancySource(choice), savedTime(choice.observedAt)].filter(Boolean).join(' · '), 'saved-caption'));
+    const assess = button('Check saved assessment', 'check-assessment',
+      () => change({ kind: 'assess_vacancy', vacancyId: choice.id }), false, !usable());
+    const open = button('Open listing assessment', 'open-assessment', () => options.assess(choice.id));
+    for (const control of [heading, assess, open]) control.setAttribute('aria-describedby', identity.id);
+    header.append(heading, identity, actions(assess, open));
+    research.append(header);
     if (assessment?.needsReview) research.append(el('p', 'The selected vacancy needs an assessment review.', 'supporting'));
     for (const item of assessment?.findings ?? []) {
       const finding = el('article', undefined, 'agent-record');
       const outcome = { match: 'Match', gap: 'Gap', unknown: 'Unknown' };
-      finding.append(el('h3', item.criterion + ' · ' + outcome[item.outcome]), facts([
+      finding.append(el('h4', item.criterion + ' · ' + outcome[item.outcome]), facts([
         ['Expected', item.expected], ['Observed', item.observed ?? 'Unknown'],
         ['Evidence source', item.origin], ['Reason', item.reason],
         ...(item.quote ? [['Evidence quote', item.quote] as [string, string]] : []),
@@ -955,6 +979,23 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       research.append(finding);
     }
     return research;
+  }
+
+  let assessmentContent = '';
+  function updateAssessment() {
+    const choice = selected();
+    const content = JSON.stringify([choice, snapshot?.assessment]);
+    // A search can finish while the reader is selecting evidence on this page.
+    // Reuse the actual findings and controls as long as their source is unchanged.
+    if (content !== assessmentContent) {
+      assessmentContent = content;
+      preserveFocus(selectedWork, () => {
+        if (snapshot && choice) selectedWork.replaceChildren(drawAssessment(snapshot));
+        else selectedWork.replaceChildren();
+      }, savedHeading.hidden ? searchButton : savedHeading);
+    }
+    const assess = selectedWork.querySelector<HTMLButtonElement>('[data-agent-focus="check-assessment"]');
+    if (assess) block(assess, !usable());
   }
 
   function drawPacket(state: AgentSnapshot) {
@@ -1130,10 +1171,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     refreshControls();
     drawHistory();
     drawSavedResults();
-    preserveFocus(selectedWork, () => {
-      if (snapshot && selected(snapshot)) selectedWork.replaceChildren(drawAssessment(snapshot));
-      else selectedWork.replaceChildren();
-    }, savedHeading);
+    updateAssessment();
     preserveFocus(recovery, () => {
       recovery.replaceChildren();
       const request = retryLocal;
@@ -1149,7 +1187,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       for (const step of state.plan) {
         const item = el('li');
         item.append(el('strong', step.label), el('span', ' · ' + planState[step.status], 'agent-state'), el('p', step.detail));
-        const [target, label] = planLinks[step.id];
+        const [target, label] = step.id === 'assessment' && !selected(state) ? planLinks.search : planLinks[step.id];
         const link = el('a', label);
         link.href = '#' + target;
         link.dataset.agentFocus = 'plan-' + step.id;

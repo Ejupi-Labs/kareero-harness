@@ -59,13 +59,15 @@
   flex-wrap: wrap;
 }
 .agent-heading > div:first-child, .agent-vacancy-identity { flex: 1 1 17rem; min-width: 0; }
-.agent-heading .intro { margin-block-start: .25rem; }
+.agent-heading .intro { margin-block-start: .55rem; }
 .agent-heading .actions, .agent-vacancy .actions { margin: 0; min-width: 0; gap: .75rem; }
 .agent-saved {
   margin-block-start: 1.5rem;
   padding-block-start: 1.25rem;
 }
+.agent-session .field > label { margin-block-end: .45rem; }
 .agent-saved .field { margin-block-start: .85rem; }
+.agent-local-search .hint { margin-block-start: .6rem; }
 .agent-local-search > .actions { gap: .75rem; }
 .agent-local-search input { font-size: 1rem; }
 .agent-search-response {
@@ -113,7 +115,15 @@
   outline-offset: 3px;
 }
 .agent-section > .field { margin-block-start: 1rem; }
-.agent-selected-work:not(:empty) { margin-block-start: .85rem; }
+.agent-selected-work {
+  margin-block-start: 1.5rem;
+  padding-block-start: 1.15rem;
+  border-block-start: 1px solid var(--border);
+}
+.agent-assessment-identity { margin-block-start: .75rem; overflow-wrap: anywhere; }
+.agent-selected-work h4 { font-size: 1rem; margin-block: 0 .6rem; }
+.agent-selected-work .actions { gap: .75rem; }
+.agent-detail-heading .saved-caption { margin-block-start: .6rem; }
 @media (max-width: 48rem) {
   .agent-heading .actions, .agent-vacancy .actions { flex-basis: 100%; }
   .agent-heading h1 { font-size: 1.875rem; }
