@@ -126,6 +126,12 @@ Use the actual activation and its matching release. Distinguish the keypad. Do n
 
 Keep the native goal selector in Browser inbox and manual listings. Show its full option text to the platform, including the saved time and, if needed, reference. Let the closed field use the room available. Its internal text must not enlarge the page. Put the complete disambiguated choice in ordinary wrapping text above Link. At compact widths and enlarged text fit the full outline and gap on the field and the action, with the destination when it fits. Leave a taller destination readable in normal flow. Preserve native keyboard operation, the selected ID through paging, Agent scope, explicit Link and all guards against hidden or stale choices.
 
+## Hear which saved goal is selected
+
+A unique title is enough. For identical titles use the same local date format and explicit UTC time as saved work. Begin at minutes. Add seconds for choices whose displayed times still match and show milliseconds when the seconds still match. If two formatted labels remain identical, add the entire saved reference to each affected label. This includes equal instants spelled differently and times that differ only below the displayed precision. Never substitute a formatted timestamp for the actual saved identity or relax validation.
+
+A new page can introduce a namesake. Recalculate the labels without changing the existing selection, restoring a cleared one or exposing a different Agent goal. Keep the native option, wrapping destination, Link description and receipt in agreement. Use that same label when the destination remains known after a failed Link. Preserve the established reference-only recovery when a verified label is absent.
+
 ## Open a goal choice from the list
 
 Treat the activated unassigned row as the departing action even though it sits outside the decision controls. While it owns focus, move to the existing temporary heading before retiring the row and observing the reading position. On success reveal the selector and its complete indicator. Give an empty or failed result the same visible recovery as ordinary entry. Keep the established initial choice and identity rules. If the person has moved elsewhere, do not claim their position for the reply. A hidden, detached or replaced row cannot reopen a choice or issue an assignment.
