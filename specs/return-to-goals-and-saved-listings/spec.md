@@ -104,3 +104,7 @@ The [record and view state guide](data-model.md) distinguishes a draft, a saved 
 | **SC-007** | Before and after local navigation and inspection, unrelated file, receipt, approval, selection and application identities match. Deterministic permission, stop, recovery and delegation controls record zero unintended operations. No extra search dispatch or material write occurs. |
 
 [Design and verification plan](plan.md) · [Acceptance guide](quickstart.md) · [Tasks](tasks.md) · [Review checklist](checklists/requirements.md)
+
+## Read each deliberate answer
+
+After another explicit goal read fails in exactly the same way, the person waiting hears the current action and explanation once. After a later Tab to the original exit and a scroll, returning to the retry action reveals the complete outline and its reason together when they fit. This extends FR-006 and FR-009 without changing the saved listing, available choices, Link, session or ownership of later input.
