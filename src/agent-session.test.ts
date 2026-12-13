@@ -1624,6 +1624,52 @@ describe('saved search ownership and assessment context', () => {
     },
   );
 
+  it.each([
+    { reading: 'a replaced title', before: 145, after: -115, removed: true, shift: -260 },
+    { reading: 'a surviving title', before: 122, after: 237, removed: false, shift: 115 },
+    { reading: 'a selection above the window', before: -75, after: -223, removed: true, shift: 0 },
+    { reading: 'a selection below the window', before: 900, after: 642, removed: false, shift: 0 },
+    { reading: 'a stationary selection', before: 95, after: 95, removed: true, shift: 0 },
+  ].flatMap(entry => [false, true].map(backward => ({ ...entry, backward }))))(
+    'keeps the reading position for $reading on completion (backward $backward)', async ({ before, after, removed, shift, backward }) => {
+      const state = workingSession();
+      const answer = deferred();
+      const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+      const view = setup(native);
+      await view.open();
+      submit(view, 'Field');
+      const active = document.activeElement;
+      const title = view.root.querySelector('.agent-saved-results h4')!.firstChild!;
+      const selection = window.getSelection()!;
+      selection.setBaseAndExtent(title, backward ? 5 : 1, title, backward ? 1 : 5);
+      const earlier = view.root.querySelector<HTMLElement>('.agent-search-prior')!;
+      expect(earlier.hidden).toBe(false);
+      const geometry = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects');
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      vi.stubGlobal('scrollY', 1200);
+      Object.defineProperty(Range.prototype, 'getClientRects', {
+        configurable: true, value: () => [new DOMRect(38, earlier.hidden ? after : before, 70, 24)],
+      });
+      try {
+        answer.resolve({ ...state, revision: 4, vacancies: removed ? [vacancy] : state.vacancies });
+        await flush();
+        expect(earlier.hidden).toBe(true);
+        expect(selection.toString()).toBe('oast');
+        expect(selection.anchorOffset > selection.focusOffset).toBe(backward);
+        expect(document.activeElement).toBe(active);
+        expect(native).toHaveBeenCalledTimes(2);
+        expect(scroll).toHaveBeenCalledTimes(shift ? 1 : 0);
+        if (shift) expect(scroll).toHaveBeenCalledWith({ top: 1200 + shift, behavior: 'instant' });
+      } finally {
+        if (geometry) Object.defineProperty(Range.prototype, 'getClientRects', geometry);
+        else Reflect.deleteProperty(Range.prototype, 'getClientRects');
+        scroll.mockRestore();
+        vi.unstubAllGlobals();
+        selection.removeAllRanges();
+      }
+    },
+  );
+
   it('respects a later selection through a second delayed reply and cleanup of earlier text', async () => {
     const state = workingSession();
     const first = deferred(), second = deferred();
