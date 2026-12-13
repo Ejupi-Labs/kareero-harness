@@ -36,6 +36,7 @@
 - [ ] T012 [US2] Validate the mixed list before projecting Panta rows in `src/vacancy-reads.ts`. Organize named local groups and source-specific summaries in `src/browser-inbox.ts`, `src/manual-listings.ts`, `src/vacancy-search.ts` and `src/vacancy-search.css` using [`Collection.scope`, `Collection.page` and `Collection.provider`](data-model.md#collection). FR-004, SC-002.
 - [ ] T013 [US2] Compose [the workspace](contracts/desktop-interaction.md#goal-workspace) in `src/main.ts` and `src/goal-search.ts`. Preserve action ownership and expose in-progress controls. FR-003, FR-009, FR-011, SC-002, SC-007.
 - [ ] T014 [US2] Compare the named goal, source failures and held controls under the [controlled fixtures](quickstart.md#source-checks-and-controlled-fixtures). SC-002, SC-005, SC-007.
+- [ ] T014a [US2] Reproduce the [two collections on one goal](quickstart.md#find-an-assessed-vacancy) in `src/main.test.ts`, `src/campaign-shortlist.test.ts` and `src/vacancy-search.test.ts`. Update `src/vacancy-search.ts` and `src/campaign-shortlist.ts`, then compare the direct and standalone views and both reader failures. FR-003, FR-004, SC-002, SC-006.
 
 ## Phase 5 · US3 · Defer, save and link
 

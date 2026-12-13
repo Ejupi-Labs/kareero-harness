@@ -18,3 +18,5 @@ Review the [specification](../spec.md) before implementation. The checklist cove
 - [ ] CHK009 Does SC-006 separate visible paint, computed names, status changes and spoken output? Is missing installed evidence treated as incomplete?
 - [ ] CHK010 Does SC-007 require nonempty preservation controls, permitted local updates and zero extra side effects across direct, approval-based and delegated cases?
 - [ ] CHK011 Do the [plan](../plan.md) and [tasks](../tasks.md) identify shared ownership, compatibility, controlled versus installed results, revision changes, independent review and revalidation before integration?
+
+- [ ] CHK012 Does the [assessment comparison](../quickstart.md#find-an-assessed-vacancy) distinguish a missing search reference from a retained vacancy decision, including standalone entry and independent failures?

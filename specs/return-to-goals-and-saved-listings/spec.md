@@ -24,6 +24,7 @@ I can tell whether I am looking at my own entry, an observation from my browser 
 
 1. Given a title-only goal, opening it shows its title, local status and saved sources without an empty aim panel.
 2. Given mixed sources, each group identifies what was read. Both records remain accessible when Panta is empty or unavailable. Opening another goal never borrows these rows.
+   When a vacancy from Panta has been assessed without saving a search reference, I can still locate its assessment. The empty reference summary describes only what I saved from search. It makes no claim about the shortlist.
 3. Given a search or material review already in progress, reading another collection preserves that work, its recovery and the authority to continue or stop it.
 
 ### US3 · Review, defer and link separate records (P1)

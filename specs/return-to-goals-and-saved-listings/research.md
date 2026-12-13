@@ -21,3 +21,7 @@ The [Agent](../../src/agent-session.ts) already opens an exact manual record. A 
 ## Keep recovery specific to the action
 
 A goal’s unresolved creation may repeat its original idempotent request. A manual Save or Link uses its own existing recovery record. The browser assignment check reads the chosen goal and pending slot. A saved search updates the goal session. A single generic Retry handler would blur these effects. Preserve the different controls, including withdrawal before leaving a pending search, and retain the live editor across unrelated layout changes.
+
+## Distinguish the saved step
+
+On a reopened goal, the former “Saved with Panta” group could say there were no saved references directly above “Saved Panta vacancies”. The person may have started from a source to verify and reached a decision on an official posting without ever saving a search reference. Name the two stages in their respective headings. Combining their counts or copying the decision into search would change the meaning of the underlying records and could expose an inappropriate action.

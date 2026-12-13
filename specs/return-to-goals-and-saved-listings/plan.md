@@ -57,3 +57,7 @@ Record both rendered goal fields and their horizontal and vertical offsets when 
 ## Settled position when editing resumes
 
 A browser can reveal an old caret after the first paint of the editable input. Compare actual lines on the next paint for the same retained form only. Prefer the visible active changed field when more than one field has moved. Permit one bounded correction for a browser-induced jump. Retire on new input, pointer, touch, wheel, key, focus or selection change, blur, resize, a superseding request, changed owner or disposal. Leave unrelated views and later reading alone. Do not retain a polling loop or move focus.
+
+## Distinguish the two Panta collections
+
+Use the existing separate reference mount in [vacancy search](../../src/vacancy-search.ts) and retained assessment projection in [the shortlist](../../src/campaign-shortlist.ts). Adjust the [headings and empty-state guidance](contracts/desktop-interaction.md#search-references-and-assessed-vacancies) at presentation only. The standalone search tool has no adjacent shortlist. Preserve all reads, response validation, local identity and permission boundaries. No new data, navigation action, request, write or permission is needed.

@@ -78,3 +78,9 @@ Use a long title and a multiline aim. Submit with Enter in the title and repeat 
 ## Check the settled lines
 
 Compare the same visible lines at reply and after the browser has finished revealing the caret. Cover both fields displaced, an active field with the caret at each end, a refusal above the visible aim, and a field already outside the viewport. Change focus, selection, pointer, wheel, keyboard input, page, active request, and window size individually during settlement. Each later choice wins. Verify no retained correction on leaving the form or after disposal.
+
+## Find an assessed vacancy
+
+Use a goal with an official vacancy assessed via Panta and no search reference. Reopen it directly. Read the collapsed reference summary and expand it. Locate the assessment by its own heading in Campaign shortlist. Confirm that the same decision and materials are reachable and the empty group offers no vacancy action. Check the focus outline, names and copy at compact dimensions and increased text scale. Compare a standalone search within Agent session, where the cue to an adjacent shortlist would be out of place.
+
+Repeat with a search reference alone, both records with matching titles, neither, an ineligible decision, a different goal and independent read failures. Reverse the order of the two replies and retry each failure in isolation. Distinguish inaccessible from empty. Confirm source counts, decision identity and exact return controls, including when a decision has no available materials. Compare the stored references and decisions before and after the read. No synthetic reference, extra lookup or application action may occur.
