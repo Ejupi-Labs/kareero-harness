@@ -53,8 +53,8 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
 
   // Return activates a native button on keydown. Its repeats can land on
   // a waiting heading, a new Check, or even Retry before the key is up.
-  const keyLifetime = new AbortController();
-  const keyboard = { capture: true, signal: keyLifetime.signal };
+  const lifetime = new AbortController();
+  const input = { capture: true, signal: lifetime.signal };
   const repeats = new WeakSet<Event>();
   const pressed = new Set<string>();
   const enterKey = (event: KeyboardEvent) => event.code ||
@@ -72,12 +72,21 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
       repeats.add(event);
     } else if (action && !event.repeat && !event.defaultPrevented &&
       !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) pressed.add(key);
-  }, keyboard);
+  }, input);
   window.addEventListener('keyup', event => {
     if (event.key === 'Enter') pressed.delete(enterKey(event));
-  }, keyboard);
-  window.addEventListener('blur', () => pressed.clear(), { signal: keyLifetime.signal });
-  doc.addEventListener('visibilitychange', () => { if (doc.hidden) pressed.clear(); }, keyboard);
+  }, input);
+  // A press on a destination can precede both the change and a page read.
+  const presses = new Map<number, Node>();
+  doc.addEventListener('pointerdown', event => {
+    const target = event.target as Node;
+    if (event.button === 0 && host.contains(target)) presses.set(event.pointerId, target);
+  }, input);
+  const release = (event: PointerEvent) => { presses.delete(event.pointerId); };
+  doc.addEventListener('pointerup', release, input);
+  doc.addEventListener('pointercancel', release, input);
+  window.addEventListener('blur', () => { pressed.clear(); presses.clear(); }, { signal: lifetime.signal });
+  doc.addEventListener('visibilitychange', () => { if (doc.hidden) pressed.clear(); }, input);
 
   function report(text: string) {
     if (status.textContent !== text) status.textContent = text;
@@ -87,6 +96,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   let named: HTMLButtonElement | undefined;
   let pending: AbortController | undefined;
   let readingGoals: AbortController | undefined;
+  let readingDestination: AbortController | undefined;
   function clearAssignment() {
     if (!named) return;
     named.removeAttribute('aria-labelledby');
@@ -111,6 +121,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   function show(label: string, message: string, view: Review, continuation?: HTMLButtonElement) {
     ++presentation;
     readingGoals?.abort();
+    readingDestination?.abort();
     if (kind === 'manual-listings') pending?.abort();
     clearAssignment();
     if (continuation) {
@@ -206,17 +217,12 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   // its text until both the originating pointer and the range are clear.
   function whenStatusFree(controller: AbortController, leave: () => void) {
     const options = { capture: true, signal: controller.signal };
-    const presses = new Map<number, Node>();
     let resume: (() => void) | undefined;
-    doc.addEventListener('pointerdown', event => {
-      const target = event.target as Node;
-      if (event.button === 0 && host.contains(target)) presses.set(event.pointerId, target);
-    }, options);
-    const release = (event: PointerEvent) => { presses.delete(event.pointerId); resume?.(); };
-    doc.addEventListener('pointerup', release, options);
-    doc.addEventListener('pointercancel', release, options);
-    doc.defaultView?.addEventListener('blur', () => { presses.clear(); resume?.(); }, { signal: controller.signal });
-    doc.addEventListener('selectionchange', () => resume?.(), options);
+    const check = () => resume?.();
+    doc.addEventListener('pointerup', check, options);
+    doc.addEventListener('pointercancel', check, options);
+    window.addEventListener('blur', check, { signal: controller.signal });
+    doc.addEventListener('selectionchange', check, options);
     return (apply: () => void, passages: HTMLElement[] = [status]) => {
       function finish() {
         if (controller.signal.aborted || disposed || !section.isConnected || !host.contains(section)) return;
@@ -233,9 +239,17 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     };
   }
 
+  function afterChoice(destination: HTMLElement, present: (direct: boolean) => void) {
+    readingDestination?.abort();
+    readingDestination = new AbortController();
+    let direct = true;
+    const finish = whenStatusFree(readingDestination, () => { direct = false; });
+    finish(() => present(direct), [destination]);
+  }
+
   // A later Tab owns its own place. Correct only new clipping caused by
   // these controls changing height, without moving focus a second time.
-  function afterGoalRead(arrive: ListingFocus) {
+  function afterGoalRead(arrive: ListingFocus, destination: HTMLElement) {
     const origin = doc.activeElement;
     readingGoals?.abort();
     const controller = new AbortController();
@@ -272,7 +286,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
           && (origin !== heading || doc.activeElement === heading)) arrive(target);
       });
       keep?.();
-    });
+    }, [status, destination]);
   }
 
   function afterRowChoice(): ListingFocus {
@@ -372,10 +386,12 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   }
 
   return { heading, status, controls, content, report, show, focus, afterAction, afterRead,
-    currentReview, afterRowChoice, afterGoalRead, afterAssignment, beginManualDecision, action,
+    currentReview, afterRowChoice, afterGoalRead, afterChoice, afterAssignment, beginManualDecision, action,
     dispose() {
       disposed = true;
-      keyLifetime.abort();
+      lifetime.abort();
+      readingDestination?.abort();
+      presses.clear();
       pending?.abort(); readingGoals?.abort(); clearAssignment();
       reading.dispose();
       doc.removeEventListener('focusin', count, true);
@@ -458,7 +474,7 @@ type GoalChoice = {
 export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLink }: GoalChoice) {
   const doc = screen.heading.ownerDocument;
   const manual = kind === 'manual';
-  const invitationText = manual ? 'Select a saved goal' : 'Choose a saved goal';
+  const promptText = manual ? 'Select a saved goal' : 'Choose a saved goal';
   const session = 'sessionGoalId' in goals;
   const selector = doc.createElement('select');
   selector.id = kind + '-listing-goal';
@@ -506,24 +522,49 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
   }
   function confirm() {
     const goal = choice();
-    destination.textContent = goal ? 'Destination · ' + describe(goal) : '';
+    const label = goal ? 'Destination · ' + describe(goal) : '';
+    if (destination.textContent !== label) destination.textContent = label;
     destination.hidden = !goal;
     submit.disabled = !goal || pending;
   }
-  selector.onchange = () => {
+  selector.onchange = event => {
     // More blocks submission. The current, visible choices are still editable.
     if (!mounted() || linked) return;
     picked = true;
     selected = selector.value;
     if (!choice()) selected = '';
-    confirm();
-    // The closed select can clip the distinguishing date. Include the
-    // wrapped choice now, without repositioning the reader on a later page.
-    if (selected && doc.activeElement === selector && doc.hasFocus() && !doc.hidden
-      && destination.parentElement === field && available(destination) && doc.getSelection()?.isCollapsed !== false) {
-      revealWorkspaceControl(selector, destination);
-    }
+    submit.disabled = true;
+    screen.afterChoice(destination, direct => {
+      if (!mounted() || linked) return;
+      confirm();
+      if (!direct || !selected || doc.activeElement !== selector || doc.hidden
+        || destination.parentElement !== field || !available(destination) || doc.getSelection()?.isCollapsed === false) return;
+      if (doc.hasFocus()) revealWorkspaceControl(selector, destination);
+      else if (event.isTrusted && event.target === selector) revealAfterPopup();
+    });
   };
+
+  // WebKit can deliver change while the native menu owns window focus.
+  // Accept its return to this exact option only during the same interaction.
+  function revealAfterPopup() {
+    const view = doc.defaultView!;
+    const option = selector.selectedOptions[0];
+    const y = view.scrollY, x = view.scrollX;
+    const popup = new AbortController();
+    const stop = () => popup.abort();
+    const guard = { capture: true, signal: popup.signal };
+    for (const type of ['pointerdown', 'keydown', 'wheel', 'touchmove', 'scroll', 'resize', 'blur', 'change', 'visibilitychange', 'selectionchange']) {
+      view.addEventListener(type, stop, guard);
+    }
+    doc.addEventListener('focus', event => {
+      stop();
+      if (event.target === selector && doc.activeElement === selector && doc.hasFocus() && !doc.hidden
+        && mounted() && !linked && choice() && selector.selectedOptions[0] === option
+        && destination.parentElement === field && available(destination) && doc.getSelection()?.isCollapsed !== false
+        && view.scrollY === y && view.scrollX === x) revealWorkspaceControl(selector, destination);
+    }, guard);
+    view.requestAnimationFrame(stop);
+  }
   submit.onclick = () => {
     if (!active() || !available(submit) || submit.parentElement !== screen.controls
       || submit.textContent !== 'Link to selected goal') return;
@@ -550,7 +591,7 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
   async function load(resume?: ListingFocus) {
     current ??= screen.currentReview();
     if (!active() || !pageAvailable) return;
-    const finish = screen.afterGoalRead(resume ?? screen.afterAction());
+    const finish = screen.afterGoalRead(resume ?? screen.afterAction(), destination);
     pending = true;
     field.hidden = submit.hidden = !items.length;
     submit.disabled = true;
@@ -576,9 +617,9 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
       cursor = nextGoalId ?? undefined;
       pageAvailable = !!cursor;
       const prompt = doc.createElement('option');
-      prompt.textContent = invitationText;
+      prompt.textContent = promptText;
       prompt.value = '';
-      labels = goalLabels(items, invitationText);
+      labels = goalLabels(items, promptText);
       options = items.map(goal => {
         const option = doc.createElement('option');
         option.textContent = describe(goal);
