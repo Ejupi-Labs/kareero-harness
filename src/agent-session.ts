@@ -154,13 +154,17 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (style) node.className = style;
     return node;
   }
+  function acceptsInput(control: HTMLElement) {
+    return alive && control.isConnected && panel.contains(control) &&
+      !control.closest('[hidden], [inert]') && control.getAttribute('aria-disabled') !== 'true';
+  }
   function button(label: string, key: string, run: () => void, primary = false, disabled = false) {
     const control = el('button', label, 'button ' + (primary ? 'button-primary' : 'button-secondary'));
     control.type = 'button';
     control.dataset.agentFocus = key;
     if (disabled) control.setAttribute('aria-disabled', 'true');
     control.addEventListener('click', () => {
-      if (alive && control.isConnected && control.getAttribute('aria-disabled') !== 'true') run();
+      if (acceptsInput(control)) run();
     });
     return control;
   }
@@ -233,7 +237,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
   });
   terms.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !event.isComposing && usable()) {
+    if (event.key === 'Enter' && !event.isComposing && acceptsInput(terms) && usable()) {
       event.preventDefault();
       runSavedSearch(terms);
     }
@@ -391,7 +395,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     else control.removeAttribute('aria-disabled');
   }
   function usable() {
-    return current && snapshot !== null && !mutating && retryLocal === null && !view.pendingSearch;
+    return alive && current && snapshot !== null && !mutating && retryLocal === null && !view.pendingSearch;
   }
   function canRetrySearch() {
     return current && !mutating && !reading && savedSearchFeedback?.kind === 'unconfirmed'
