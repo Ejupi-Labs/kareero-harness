@@ -228,6 +228,93 @@ describe('Opening the goal editor with Enter', () => {
   });
 });
 
+describe('Seeing a field explanation after submitting a goal', () => {
+  function measure(field: 'title' | 'aim', size: 'group' | 'pair' | 'ring') {
+    const control = root.querySelector<HTMLInputElement | HTMLTextAreaElement>('#goal-' + field)!;
+    const context = control.closest<HTMLElement>('[data-focus-context]')!;
+    const reason = root.querySelector<HTMLElement>('#' + field + '-error')!;
+    const bottom = window.innerHeight;
+    const bounds = (top: number, height: number) => new DOMRect(30, top, 400, height);
+    vi.spyOn(control, 'getBoundingClientRect').mockReturnValue(bounds(bottom - 68, 80));
+    vi.spyOn(context, 'getBoundingClientRect').mockImplementation(() =>
+      size === 'group' ? bounds(bottom - 212, reason.hidden ? 224 : 315) : bounds(-150, bottom + 350));
+    vi.spyOn(reason, 'getBoundingClientRect').mockImplementation(() =>
+      reason.hidden ? new DOMRect() : bounds(bottom + 21, size === 'ring' ? bottom : 74));
+    return { control, reason };
+  }
+
+  it.each(['group', 'pair', 'ring'] as const)('shows the largest fitting %s on a deliberate Enter in the title', async size => {
+    const m = mocks();
+    mount(m.adapter); await flush(); byAction('create').click();
+    const { control, reason } = measure('title', size);
+    const focus = vi.spyOn(control, 'focus');
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      root.querySelector<HTMLFormElement>('#goal-form')!.requestSubmit();
+      await flush();
+      expect(reason.hidden).toBe(false);
+      expect(document.activeElement).toBe(control);
+      expect(focus).not.toHaveBeenCalled();
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scroll).toHaveBeenCalledWith({ top: { group: 113, pair: 105, ring: 22 }[size], behavior: 'instant' });
+      setField('goal-title', goal.title);
+      expect(reason.hidden).toBe(true);
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(m.create).not.toHaveBeenCalled();
+    } finally { scroll.mockRestore(); }
+  });
+
+  it('reveals the aim with its reason when moving from Save and the entire group is too tall', async () => {
+    const m = mocks();
+    mount(m.adapter); await flush(); byAction('create').click();
+    setField('goal-title', goal.title); setField('goal-aim', 'x'.repeat(2001));
+    saveButton().focus(); await flush();
+    const { control, reason } = measure('aim', 'pair');
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      saveButton().click(); await flush();
+      expect(document.activeElement).toBe(control);
+      expect(reason.hidden).toBe(false);
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scroll).toHaveBeenCalledWith({ top: 105, behavior: 'instant' });
+    } finally { scroll.mockRestore(); }
+  });
+
+  it.each(['unchanged', 'caret', 'range', 'wheel', 'refocused', 'other', 'back'] as const)(
+    'checks current ownership before revealing a delayed title refusal (%s)', async action => {
+      const m = mocks(); const pending = deferred<SaveResult>();
+      m.create.mockReturnValue(pending.promise);
+      mount(m.adapter); await flush(); byAction('create').click();
+      setField('goal-title', goal.title);
+      const title = root.querySelector<HTMLInputElement>('#goal-title')!;
+      title.setSelectionRange(4, 4);
+      root.querySelector<HTMLFormElement>('#goal-form')!.requestSubmit(); await flush();
+      if (action === 'caret') title.setSelectionRange(2, 2);
+      if (action === 'range') title.setSelectionRange(2, 6, 'backward');
+      if (action === 'wheel') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 72 }));
+      if (action === 'back' || action === 'refocused') byAction('back-editor').focus();
+      if (action === 'other') root.querySelector<HTMLTextAreaElement>('#goal-aim')!.focus();
+      if (action === 'refocused') title.focus();
+      await flush();
+      const before = [title.selectionStart, title.selectionEnd, title.selectionDirection];
+      const active = document.activeElement;
+      const { reason } = measure('title', 'group');
+      const focus = vi.spyOn(title, 'focus');
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      try {
+        pending.resolve({ ok: false, code: 'validation', field: 'title' }); await flush();
+        expect(reason.textContent).toBe('Check the goal title and try again.');
+        expect(reason.hidden).toBe(false);
+        expect(document.activeElement).toBe(action === 'back' ? byAction('back-editor') : active);
+        expect([title.selectionStart, title.selectionEnd, title.selectionDirection]).toEqual(before);
+        expect(focus).not.toHaveBeenCalled();
+        if (action === 'unchanged') expect(scroll).toHaveBeenCalledWith({ top: 113, behavior: 'instant' });
+        else expect(scroll).not.toHaveBeenCalled();
+      } finally { scroll.mockRestore(); }
+    },
+  );
+});
+
 describe('Today and goal editor', () => {
   it.each(['insertText', 'insertFromPaste', 'insertCompositionText'])(
     'retires the corrected title explanation on %s and preserves the same field and selection',
