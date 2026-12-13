@@ -774,6 +774,9 @@ describe('manual listing decisions before the evidence', () => {
     const field = app.root.querySelector('select')!;
     field.value = earlier.id; field.dispatchEvent(new Event('change'));
     const chosen = field.selectedOptions[0].textContent!;
+    expect(chosen).toBe(earlier.title + ' · saved ' + earlier.createdAt + ' · Reference ' + earlier.id);
+    const described = app.action('Link to selected goal').getAttribute('aria-describedby');
+    expect(document.getElementById(described!)?.textContent).toBe('Destination · ' + chosen);
     f.faults.refuseLink = 'unavailable';
     await app.click('Link to selected goal');
     expect(app.action('Check this link').closest('[data-focus-context]')?.textContent).toContain(chosen);

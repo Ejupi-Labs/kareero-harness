@@ -534,7 +534,12 @@ describe('deciding where a browser listing belongs', () => {
     expect(document.activeElement).toBe(view.host.querySelector('select'));
     view.choose(second);
     await view.click('Show more goals');
-    expect(view.host.querySelector('select')?.value).toBe(second.id);
+    const field = view.host.querySelector('select')!;
+    expect(field.value).toBe(second.id);
+    const option = second.title + ' · saved ' + second.createdAt + ' · Reference ' + second.id;
+    expect(field.selectedOptions[0].textContent).toBe(option);
+    const description = view.action('Link to selected goal').getAttribute('aria-describedby');
+    expect(document.getElementById(description!)?.textContent).toBe('Destination · ' + option);
     expect(context('Link to selected goal').textContent).toContain(second.id);
     await view.click('Link to selected goal');
     expect(view.assign).toHaveBeenCalledExactlyOnceWith(listing, second.id);
