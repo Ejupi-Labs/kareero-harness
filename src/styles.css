@@ -399,7 +399,9 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .listing-workspace .button { min-width: 0; margin: 0; }
 .listing-workspace .button:disabled { background: var(--soft); border-color: var(--border); color: var(--muted); cursor: not-allowed; }
 .listing-controls .field { min-width: 0; flex: 1 1 100%; margin: 0; }
-.listing-controls select { display: block; margin-block: .35rem; min-width: 0; }
+/* WebKit can extend the page to the native option width. Keep the field's
+   own outline outside containment and the full destination in normal flow. */
+.listing-controls select { display: block; margin-block: .35rem; min-width: 0; contain: paint; }
 .listing-destination { margin-block-start: .55rem; color: var(--ink); font-weight: 600; }
 .listing-content > .detail-body, .unassigned-listings .detail-body {
   margin-block: 1.7rem 0;
