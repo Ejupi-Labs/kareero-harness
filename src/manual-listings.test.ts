@@ -827,6 +827,102 @@ describe('manual listing decisions before the evidence', () => {
     continuation(app, 'Back to Listings', name.startsWith('Retry') ? /^Linked/ : /check confirmed/i, label);
   });
 
+  function returnKey(code: string, repeat = false, type = 'keydown') {
+    const target = document.activeElement!;
+    const event = new KeyboardEvent(type, { key: 'Enter', code, bubbles: true, cancelable: true, repeat,
+      location: code === 'NumpadEnter' ? KeyboardEvent.DOM_KEY_LOCATION_NUMPAD : 0 });
+    if (target.dispatchEvent(event) && type === 'keydown' && target instanceof HTMLButtonElement) target.click();
+    return event.defaultPrevented;
+  }
+
+  it.each(['Enter', 'NumpadEnter'].flatMap(code => ['quick', 'slow', 'Tab', 'wheel', 'other release']
+    .map(step => ({ code, step }))))('holds $code through a $step unresolved Link without trying again', async ({ code, step }) => {
+    const { f, app, label } = await assignFrom('Today');
+    let refuse!: (reason: string) => void;
+    f.native.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    app.action('Link to selected goal').focus();
+    expect(returnKey(code)).toBe(false);
+    expect(document.activeElement).toBe(app.root.querySelector('h1'));
+    if (step === 'Tab') {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Tab' }));
+      app.action('Back to Today').focus();
+    }
+    if (step === 'wheel') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 10 }));
+    if (step === 'other release') returnKey(code === 'Enter' ? 'NumpadEnter' : 'Enter', false, 'keyup');
+    if (step !== 'quick') expect(returnKey(code, true)).toBe(true);
+    refuse('unavailable'); await settle();
+    if (step === 'Tab' || step === 'wheel') {
+      expect(document.activeElement).toBe(step === 'Tab' ? app.action('Back to Today') : app.root.querySelector('h1'));
+      expect(app.action('Check this link').hasAttribute('aria-labelledby')).toBe(false);
+    } else continuation(app, 'Check this link', /could not confirm/, label);
+    expect(returnKey(code, true)).toBe(true); await settle();
+    expect(f.calls('get_manual_listing')).toHaveLength(0);
+    expect(f.calls('link_manual_listing')).toHaveLength(1);
+    returnKey(code, false, 'keyup');
+    if (step === 'Tab' || step === 'wheel') return;
+    for (const [action, result] of [['Check this link', 'Retry the same link'], ['Retry the same link', 'Back to Listings']]) {
+      expect(document.activeElement).toBe(app.action(action));
+      expect(returnKey(code)).toBe(false); await settle();
+      expect(document.activeElement).toBe(app.action(result));
+      expect(returnKey(code, true)).toBe(true); await settle();
+      expect(document.activeElement).toBe(app.action(result));
+      returnKey(code, false, 'keyup');
+    }
+    expect(f.calls('get_manual_listing')).toHaveLength(1);
+    expect(f.calls('link_manual_listing')).toHaveLength(2);
+    expect(f.records.get(uuid(11))!.goalId).toBe(earlier.id);
+  });
+
+  it('keeps Review, Save and Check local recovery separate through a held Return', async () => {
+    const { f, app } = await enter();
+    app.form();
+    app.action('Review listing').focus();
+    expect(returnKey('Enter')).toBe(false); await settle();
+    expect(returnKey('Enter', true)).toBe(true);
+    expect(f.calls('save_manual_listing')).toHaveLength(0);
+    returnKey('Enter', false, 'keyup');
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw Error('unavailable'); });
+    app.action('Save listing').focus();
+    expect(returnKey('Enter')).toBe(false); await settle();
+    expect(document.activeElement).toBe(app.action('Check local recovery'));
+    storage.mockRestore();
+    expect(returnKey('Enter', true)).toBe(true); await settle();
+    expect(f.calls('save_manual_listing')).toHaveLength(0);
+    returnKey('Enter', false, 'keyup');
+    expect(returnKey('Enter')).toBe(false); await settle();
+    expect(returnKey('Enter', true)).toBe(true); await settle();
+    expect(document.activeElement).toBe(app.action('Choose a saved goal'));
+    expect(f.calls('save_manual_listing')).toHaveLength(1);
+    expect(f.calls('link_manual_listing')).toHaveLength(0);
+    returnKey('Enter', false, 'keyup');
+  });
+
+  it.each(['other key', 'separate press', 'keyup', 'blur', 'hidden', 'dispose', 'native select', 'composition', 'typing'])(
+    'keeps normal input available on %s after a listing choice', async step => {
+      const { app, f } = await assignFrom('Today');
+      const target = app.action('Link to selected goal');
+      const press = (node: Element, code: string, repeat: boolean) => node.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Enter', code, repeat, bubbles: true, cancelable: true, isComposing: step === 'composition' && repeat,
+      }));
+      target.focus();
+      expect(press(target, 'Enter', false)).toBe(true);
+      if (step === 'keyup') returnKey('Enter', false, 'keyup');
+      if (step === 'blur') window.dispatchEvent(new Event('blur'));
+      if (step === 'hidden') {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+        document.dispatchEvent(new Event('visibilitychange')); hidden.mockRestore();
+      }
+      if (step === 'dispose') { app.close(); document.body.append(app.root, target); }
+      if (step === 'native select') app.root.querySelector('select')!.focus();
+      else if (step === 'typing') {
+        await app.click('Back to listing'); await app.click('Review later'); await app.click('Listings');
+        await app.click('Add listing manually');
+        app.root.querySelector('textarea')!.focus();
+      } else target.focus();
+      expect(press(document.activeElement!, step === 'other key' ? 'NumpadEnter' : 'Enter', step !== 'separate press')).toBe(true);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+    });
+
   it('returns from the exact draft, keeps Save separate and has one exit after linking to its origin', async () => {
     const { f, app } = await enter();
     const context = (label: string) => {

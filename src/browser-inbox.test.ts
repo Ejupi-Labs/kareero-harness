@@ -312,6 +312,41 @@ describe('deciding where a browser listing belongs', () => {
     return target;
   }
 
+  it.each([false, true].flatMap(agent => ['confirmed', 'uncertain', 'slow'].map(outcome => ({ agent, outcome }))))(
+    'keeps a held Return on the $outcome Browser assignment for Agent=$agent', async ({ agent, outcome }) => {
+      const view = open(agent); await settle();
+      await view.click('Choose a goal'); view.choose(second);
+      let finish!: () => void;
+      if (outcome === 'uncertain') view.assign.mockRejectedValueOnce(Error('Unconfirmed'));
+      if (outcome === 'slow') view.assign.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const press = (repeat: boolean) => {
+        const active = document.activeElement!;
+        const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', repeat });
+        if (active.dispatchEvent(event) && active instanceof HTMLButtonElement) active.click();
+        return event.defaultPrevented;
+      };
+      view.action('Link to selected goal').focus();
+      expect(press(false)).toBe(false);
+      if (outcome === 'slow') {
+        expect(press(true)).toBe(true);
+        finish();
+      }
+      await settle();
+      const uncertain = outcome === 'uncertain';
+      const next = spokenResult(view, uncertain ? 'Check assignment' : 'Back', uncertain ? /could not confirm/ : /Linked/, agent);
+      expect(press(true)).toBe(true); await settle();
+      expect(view.forGoal).not.toHaveBeenCalled();
+      expect(view.back).not.toHaveBeenCalled();
+      expect(view.assign).toHaveBeenCalledExactlyOnceWith(listing, second.id);
+      next.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+      expect(press(false)).toBe(false); await settle();
+      if (uncertain) {
+        expect(view.forGoal).toHaveBeenCalledExactlyOnceWith(second.id);
+        expect(press(true)).toBe(true); await settle();
+        expect(view.assign).toHaveBeenCalledTimes(1);
+      } else expect(view.back).toHaveBeenCalledTimes(1);
+    });
+
   it.each([false, true])('names each owned assignment result once and retains the exit for Agent=%s', async agent => {
     const view = open(agent); await settle();
     await view.click('Choose a goal'); view.choose(second);
