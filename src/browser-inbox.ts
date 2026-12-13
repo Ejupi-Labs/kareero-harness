@@ -134,7 +134,7 @@ export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: L
       void chooser.load(focus);
     }, true);
     screen.show(title, 'Received on this device. This listing is waiting for a goal.', {
-      item: observation, controls: [choose, control(doc, 'Review later', back)], exit: false,
+      item: observation, controls: [choose], exit: { label: 'Review later' },
     });
     return choose;
   }

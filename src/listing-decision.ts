@@ -4,10 +4,17 @@ import { focusWithoutMovingReadingPosition, focusWorkspaceControl, watchReadingP
 export type ListingGoals = Pick<GoalAdapter, 'listSavedGoals'> | { sessionGoalId: string; get: GoalAdapter['get'] };
 export type ListingFocus = (destination: HTMLElement) => void;
 type Observation = { title: string; source: string; evidence: HTMLElement };
-type Review = { item?: Observation; controls?: HTMLElement[]; content?: HTMLElement[]; exit?: boolean };
+type Review = {
+  item?: Observation;
+  controls?: HTMLElement[];
+  content?: HTMLElement[];
+  exit?: false | { label: string; primary?: boolean };
+};
 
 export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manual-listings', back: HTMLButtonElement) {
   const doc = host.ownerDocument;
+  const backLabel = back.textContent;
+  const backName = back.getAttribute('aria-label');
   const heading = doc.createElement('h1');
   heading.tabIndex = -1;
   const section = doc.createElement('section');
@@ -55,7 +62,14 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
       if (child !== back || view.exit === false) child.remove();
     }
     controls.prepend(...children);
-    if (view.exit !== false && back.parentElement !== controls) controls.append(back);
+    if (view.exit !== false) {
+      const label = view.exit?.label ?? backLabel;
+      if (back.textContent !== label) back.textContent = label;
+      if (view.exit || !backName) back.removeAttribute('aria-label');
+      else back.setAttribute('aria-label', backName);
+      back.className = 'button ' + (view.exit?.primary ? 'button-primary' : 'button-secondary');
+      if (back.parentElement !== controls) controls.append(back);
+    }
     controls.hidden = !controls.childElementCount;
     if (item) {
       if (!content.firstElementChild?.isEqualNode(item.evidence)) content.replaceChildren(item.evidence);
@@ -169,9 +183,11 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
     submit.disabled = !goal || pending;
   }
   selector.onchange = () => {
-    if (!active()) return;
+    // More blocks submission. The current, visible choices are still editable.
+    if (!mounted() || linked) return;
     picked = true;
     selected = selector.value;
+    if (!choice()) selected = '';
     confirm();
   };
   submit.onclick = () => {
@@ -229,6 +245,7 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
       if (items.length && !screen.controls.contains(field)) next.before(field, submit);
       field.hidden = submit.hidden = !items.length;
       next.textContent = pageLabel;
+      const losingMore = !cursor && next === doc.activeElement;
       next.hidden = !cursor;
       if (items.length) {
         screen.report(session ? 'Only the goal for this session is available.' :
@@ -238,7 +255,12 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
           'Create a goal in Today, then return here. This listing will stay unassigned.');
       }
       const target = items.length ? selector : screen.controls.querySelector<HTMLElement>('button:not([hidden])');
-      if (target) focus(target);
+      if (target) {
+        focus(target);
+        if (losingMore && (doc.activeElement === next || doc.activeElement === doc.body)) {
+          focusWithoutMovingReadingPosition(target);
+        }
+      }
     } catch {
       if (!mounted()) return;
       next.hidden = false;

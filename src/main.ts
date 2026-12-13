@@ -47,7 +47,7 @@ import { createNativeCareerDocuments } from './native-career-documents';
 import { createGoalAdapter, newGoalId, validateDraft, type Field, type Goal, type GoalAdapter, type GoalSummary, type Invoke } from './local-goals';
 
 type DetailOrigin = 'recent' | 'confirmed' | 'saved' | 'earlier';
-type Detail = { kind: 'detail'; expandedSources?: string[]; id: string; origin: DetailOrigin; state: 'loading' | 'ready' | 'unavailable' | 'missing'; goal?: Goal };
+type Detail = { kind: 'detail'; expandedSources?: string[]; returnFocus?: string; id: string; origin: DetailOrigin; state: 'loading' | 'ready' | 'unavailable' | 'missing'; goal?: Goal };
 type ListingRoute = { kind: 'inbox'; from: Detail | null } | { kind: 'listings'; from: Detail | null };
 type AgentRoute = { kind: 'agent'; from: Detail; goal: Goal; view: AgentView };
 type AgentTool = { kind: 'panta' } | { kind: 'browser-inbox' } | { kind: 'online-discovery' }
@@ -734,7 +734,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (disposed || epoch !== owner || route.kind !== 'detail' || route.id !== id) return;
     const opened = result.ok && result.value.id === id;
     if (result.ok && opened) route = { kind: 'detail', id, origin, state: 'ready', goal: result.value, expandedSources };
-    else route = { kind: 'detail', id, origin, state: !result.ok && result.code === 'goal_not_found' ? 'missing' : 'unavailable' };
+    else route = {
+      kind: 'detail', id, origin, returnFocus, expandedSources,
+      state: !result.ok && result.code === 'goal_not_found' ? 'missing' : 'unavailable',
+    };
     const active = doc.activeElement as HTMLElement | null;
     const shouldFocusRetry = !opened && active?.dataset.focus === 'detail-heading';
     render(shouldFocusRetry ? 'retry-detail' : opened && active?.dataset.focus === 'detail-heading' ? returnFocus ?? null : null,
@@ -895,7 +898,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         if (route.kind === 'today' && selected) void openGoal(selected.id, 'earlier');
         break;
       }
-      case 'retry-detail': if (route.kind === 'detail') void openGoal(route.id, route.origin); break;
+      case 'retry-detail':
+        if (route.kind === 'detail') void openGoal(route.id, route.origin, route.returnFocus, route.expandedSources);
+        break;
       case 'ask-discard': if (draft && !draft.saving) { draft.discardPrompt = true; render('keep-draft'); } break;
       case 'keep-draft': if (draft) { draft.discardPrompt = false; render('ask-discard'); } break;
       case 'confirm-discard': if (draft && !draft.saving) { draft = null; notice = ''; goToday('editor'); } break;

@@ -23,6 +23,15 @@ function button(doc: Document, label: string, fn: () => void, primary = false) {
   return element;
 }
 
+function enteredDetails(doc: Document, values: HTMLDListElement, time: string) {
+  const stamp = node(doc, 'time', displayTime.format(new Date(time)) + ' UTC');
+  stamp.dateTime = time;
+  const detail = node(doc, 'dd');
+  detail.append(stamp);
+  values.prepend(node(doc, 'dt', 'Entry method'), node(doc, 'dd', 'Entered manually'),
+    node(doc, 'dt', 'Entered in Kareero'), detail);
+}
+
 function evidence(doc: Document, item: ListingFields, time?: string, goalTitle?: string) {
   const article = node(doc, 'article');
   article.className = 'detail-body manual-listing-evidence';
@@ -32,14 +41,7 @@ function evidence(doc: Document, item: ListingFields, time?: string, goalTitle?:
   values.append(node(doc, 'dt', 'Original posting'), node(doc, 'dd', item.url),
     node(doc, 'dt', 'Employer'), node(doc, 'dd', item.employer ?? (goalTitle === undefined ? 'Unknown' : 'Employer not entered.')),
     node(doc, 'dt', 'Excerpt'), node(doc, 'dd', item.excerpt ?? 'No excerpt entered.'));
-  if (time) {
-    const stamp = node(doc, 'time', displayTime.format(new Date(time)) + ' UTC');
-    stamp.dateTime = time;
-    const detail = node(doc, 'dd');
-    detail.append(stamp);
-    values.prepend(node(doc, 'dt', 'Entry method'), node(doc, 'dd', 'Entered manually'),
-      node(doc, 'dt', 'Entered in Kareero'), detail);
-  }
+  if (time) enteredDetails(doc, values, time);
   if (goalTitle !== undefined) values.prepend(node(doc, 'dt', 'Goal'), node(doc, 'dd', goalTitle),
     node(doc, 'dt', 'Source status'), node(doc, 'dd', 'Source unverified'));
   article.append(values);
@@ -66,8 +68,14 @@ export function mountManualListings(
   function current(token: number) { return live && revision === token; }
 
   function observation(fields: ListingFields, entered?: string) {
-    const article = evidence(doc, fields, entered);
+    let article = evidence(doc, fields);
     article.querySelector('h3')!.textContent = 'Listing details';
+    if (entered) {
+      // A confirmed Save adds the entry time to the existing reviewed text.
+      const current = screen.content.firstElementChild;
+      if (current instanceof HTMLElement && current.isEqualNode(article)) article = current;
+      enteredDetails(doc, article.querySelector('dl')!, entered);
+    }
     const source = [fields.employer, 'Entered manually'].filter(Boolean).join(' · ');
     return { title: fields.title, source, evidence: article };
   }
@@ -144,13 +152,15 @@ export function mountManualListings(
 
   function showLinked(item: ManualListing, recoveredSave: boolean, focus?: ListingFocus) {
     const returns = origin?.id === item.goalId;
-    const done = button(doc, returns ? 'Return to this goal' : 'Back to Listings', returns ? back : home, true);
+    const done = returns ? leave : button(doc, 'Back to Listings', home, true);
     const goal = item.goalId && target(item.goalId);
+    const reference = goal ? ' Goal · ' + goal : ' Goal reference · ' + item.goalId;
     const message = recoveredSave
-      ? 'The original save is confirmed. This listing is already linked to a saved goal.'
-      : goal ? 'Linked to ' + goal + ' on this device.' : 'The listing was linked to the selected goal.';
+      ? 'The original save is confirmed. This listing is already linked to a saved goal.' + reference
+      : goal ? 'Linked to ' + goal + ' on this device.' : 'The listing was linked to the selected goal.' + reference;
     screen.show(recoveredSave ? 'Listing saved' : 'Listing linked', message, {
-      item: observation(item, item.enteredAt), controls: [done, ...heldDraft()], exit: !returns,
+      item: observation(item, item.enteredAt), controls: returns ? heldDraft() : [done, ...heldDraft()],
+      exit: returns ? { label: 'Return to this goal', primary: true } : undefined,
     });
     focus?.(done);
   }
@@ -185,13 +195,16 @@ export function mountManualListings(
     try {
       item = action.kind === 'save' ? await api.save(action.input) : await api.link(action.listing, action.goalId);
     } catch (error) {
+      // A remounted view may already have checked and retried this exact action.
+      // The previous view no longer owns its recovery record, even if the bytes match.
+      if (!current(token)) return;
       let refused = false;
       // An exact first refusal settles only this invocation. An older unresolved
       // write would still be possible if this had been a retry.
       if (firstDispatch && action.kind === 'link' && error === 'not_found') {
         try { raw = rememberRefusal(action, raw); refused = true; } catch { /* Leave recovery in place. */ }
       }
-      if (current(token)) recover(action, raw, refused
+      recover(action, raw, refused
         ? 'The link was refused. Check the listing before choosing another goal.'
         : 'Kareero could not confirm this action. Check the same listing.', focus);
       return;
@@ -200,21 +213,39 @@ export function mountManualListings(
     try { result(action, item, raw, focus); }
     catch { recover(action, raw, 'The saved record could not be confirmed here. Check the same listing.', focus); }
   }
+  function chosenDestination(action: PendingListingAction) {
+    if (action.kind !== 'link') return '';
+    const label = target(action.goalId);
+    return label ? ' Destination · ' + label : ' Goal reference · ' + action.goalId;
+  }
+
   function recover(action: PendingListingAction, raw: string, message: string, focus?: ListingFocus) {
     const inspect = button(doc, action.kind === 'save' ? 'Check this save' : 'Check this link', () => void check(action, raw), true);
-    page('Check a listing action', message, actionEvidence(action), inspect);
+    page('Check a listing action', message + chosenDestination(action), actionEvidence(action), inspect);
     focus?.(inspect);
   }
   async function check(action: PendingListingAction, raw: string) {
     const focus = screen.afterAction(true);
     const token = ++revision;
-    page('Check a listing action', 'Checking the original local record…', actionEvidence(action));
-    try {
+    page('Check a listing action', 'Checking the original local record…' + chosenDestination(action), actionEvidence(action));
+    function currentRecord() {
       const entry = stored();
-      if (entry?.raw !== raw) throw new Error('Recovery changed');
+      if (entry?.raw === raw) return entry;
+      if (entry) {
+        recover(entry.action, entry.raw, 'Local recovery changed. Check the recorded action shown here.', focus);
+      } else {
+        page('Check a listing action', 'The original recovery record is missing. This action is still unconfirmed.',
+          actionEvidence(action));
+        focus(leave);
+      }
+      return null;
+    }
+    try {
+      const entry = currentRecord();
+      if (!entry) return;
       const item = await api.check(itemId(action));
-      if (!current(token)) return;
-      if (stored()?.raw !== raw || (item && !isManualListing(item))) throw new Error('Recovery changed');
+      if (!current(token) || !currentRecord()) return;
+      if (item && !isManualListing(item)) throw new Error('Unrecognized listing');
       if (item && completes(action, item)) {
         result(action, item, raw, focus);
         return;
@@ -234,8 +265,10 @@ export function mountManualListings(
       if (safeRetry) {
         const retry = button(doc, action.kind === 'save' ? 'Retry the same save' : 'Retry the same link',
           () => void dispatch(action, raw), true);
-        page('Check a listing action', 'No matching record was found on this check. You can try the same action again.',
-          actionEvidence(action), retry);
+        const message = action.kind === 'link'
+          ? 'This listing is still unassigned. You can retry the same link.' + chosenDestination(action)
+          : 'No matching record was found on this check. You can retry the same save.';
+        page('Check a listing action', message, actionEvidence(action), retry);
         focus(retry);
         return;
       }
@@ -259,9 +292,8 @@ export function mountManualListings(
   function showSaved(item: ManualListing, focus?: ListingFocus) {
     if (item.goalId !== null) { showLinked(item, true, focus); return; }
     const choose = button(doc, 'Choose a saved goal', () => goalPicker(item), true);
-    const later = button(doc, 'Review later', back);
     screen.show('Listing saved', 'This listing is saved without a goal.', {
-      item: observation(item, item.enteredAt), controls: [choose, later, ...heldDraft()], exit: false,
+      item: observation(item, item.enteredAt), controls: [choose, ...heldDraft()], exit: { label: 'Review later' },
     });
     focus?.(choose);
   }
@@ -383,13 +415,13 @@ export function mountManualListings(
       return;
     }
     if (openEditor) { edit(); return; }
-    const start = button(doc, 'Add listing manually', edit, true);
+    const start = heldDraft()[0] ?? button(doc, 'Add listing manually', edit, true);
     const unassigned = node(doc, 'h2', 'Unassigned listings');
     const list = node(doc, 'div');
     const choices = new Map<string, { item: ManualListing; choose: HTMLButtonElement }>();
     list.className = 'unassigned-listings';
     screen.show('Listings', 'Checking saved listings…', {
-      controls: draftSave ? heldDraft() : [start], content: [unassigned, list],
+      controls: [start], content: [unassigned, list],
     });
     screen.focus(heading);
     void load(null, token);
@@ -428,6 +460,7 @@ export function mountManualListings(
           const label = `Choose a goal for ${item.title} · Listing ${reference}`;
           if (choose.textContent !== label) choose.textContent = label;
         }
+        next ??= start;
         screen.report(!choices.size ? 'No unassigned listings.' : choices.size === 1
           ? 'One unassigned listing shown.' : choices.size + ' unassigned listings shown.');
         if (result.nextAfterListingId) {
