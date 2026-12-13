@@ -891,6 +891,27 @@ describe('deciding where a browser listing belongs', () => {
       expect(view.assign).not.toHaveBeenCalled();
     });
 
+  it.each([false, true])('leaves a synchronous departure from Retry with Back under restricted=%s', async agent => {
+    const view = open(agent); await settle();
+    const read = agent ? view.get : view.list;
+    read.mockRejectedValueOnce(Error('First page unavailable')).mockRejectedValueOnce(Error('Still unavailable'));
+    await view.click('Choose a goal');
+    const target = spokenResult(view, agent ? 'Check goal again' : 'Check goals again', /^Kareero could not/);
+    const back = view.action('Back');
+    const remove = target.remove.bind(target);
+    // Model an immediate focus transfer while the old accessible object retires.
+    vi.spyOn(target, 'remove').mockImplementation(() => { remove(); back.focus(); });
+    const revisit = vi.fn();
+    target.addEventListener('focusin', revisit);
+    target.click(); await settle();
+    expect(document.activeElement).toBe(back);
+    expect(target.nextElementSibling).toBe(back);
+    expect(target.hasAttribute('aria-labelledby')).toBe(false);
+    expect(revisit).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(view.assign).not.toHaveBeenCalled();
+  });
+
   it.each([false, true].flatMap(agent => ['waiting', 'Back', 'changed invitation', 'replaced exit', 'copy', 'round trip']
     .map(activity => ({ agent, activity }))))(
     'offers one current Browser retry after $activity under restricted=$agent', async ({ agent, activity }) => {

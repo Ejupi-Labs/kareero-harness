@@ -3,7 +3,7 @@ import { displayTime } from './saved-opportunities';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, measureWorkspaceFocus, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 
 export type ListingGoals = Pick<GoalAdapter, 'listSavedGoals'> | { sessionGoalId: string; get: GoalAdapter['get'] };
-export type ListingFocus = (destination: HTMLElement, beforeFocus?: () => void) => void;
+export type ListingFocus = (destination: HTMLElement, beforeFocus?: () => void | false) => void;
 type GoalArrival = (target: HTMLElement | null, explanation?: string) => void;
 type Observation = { title: string; source: string; evidence: HTMLElement };
 type Review = {
@@ -186,8 +186,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   }
 
   function focus(target: HTMLElement) {
-    const adjacent = target === named && status.parentElement === controls && target.previousElementSibling === status;
-    focusWorkspaceControl(target, adjacent ? status : target.closest<HTMLElement>('[data-focus-context]'));
+    focusWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));
   }
 
   function actionOwner(replacing: boolean) {
@@ -208,8 +207,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     return (target, beforeFocus) => {
       if (!owner.current() || !target.isConnected || !host.contains(target)) return;
       if (owner.waiting()) {
-        beforeFocus?.();
-        focus(target);
+        if (beforeFocus?.() !== false) focus(target);
       } else focusWithoutMovingReadingPosition(target);
     };
   }
@@ -279,8 +277,9 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
 
   // A later Tab owns its own place. Correct only new clipping caused by
   // these controls changing height, without moving focus a second time.
-  function afterGoalRead(arrive: ListingFocus, destination: HTMLElement) {
+  function afterGoalRead(arrive: ListingFocus, destination: HTMLElement, pageButton: HTMLButtonElement) {
     const origin = doc.activeElement;
+    const current = currentReview();
     readingGoals?.abort();
     const controller = new AbortController();
     readingGoals = controller;
@@ -326,15 +325,26 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
         if (waiting && doc.hasFocus() && target instanceof HTMLButtonElement && target.parentElement === controls
           && !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) {
           arrive(target, () => {
-            // A second failure is a fresh answer. A name change alone on
-            // the already focused page button is silent in desktop WebKit.
-            if (doc.activeElement === target) target.blur();
+            // WebKit can keep a second explicit answer silent even after
+            // blur and focus. Reinsert only the waiting page action in its
+            // own slot. Keep its handler, the exit and the selection intact.
+            if (doc.activeElement === target && target === pageButton) {
+              const exit = target.nextElementSibling;
+              if (!exit) return false;
+              const owner = generation;
+              target.remove();
+              if (!current() || target.parentElement || exit.parentElement !== controls) return false;
+              controls.insertBefore(target, exit);
+              // Focus can leave synchronously during removal.
+              if (generation !== owner || !doc.hasFocus() || doc.hidden ||
+                (doc.activeElement !== doc.body && doc.activeElement !== target)) return false;
+            }
             status.textContent = explanation;
             nameAssignment(target);
             status.dataset.focusIdentity = '';
           });
         }
-        if (status.textContent !== explanation) status.textContent = explanation;
+        if (current() && status.textContent !== explanation) status.textContent = explanation;
       });
       keep?.();
     }, [status, destination]);
@@ -349,8 +359,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
       if (owner.current() && owner.waiting() && doc.hasFocus() && doc.activeElement === heading
         && heading.parentElement === host && controls.contains(target)
         && !target.closest('[hidden], [inert], [aria-hidden="true"], :disabled')) {
-        beforeFocus?.();
-        focus(target);
+        if (beforeFocus?.() !== false) focus(target);
       }
     };
   }
@@ -648,6 +657,8 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
     // Do not substitute an unrelated exit if it disappears during a read.
     const back = next.nextElementSibling;
     const label = back?.textContent;
+    const handler = next.onclick;
+    const hidden = next.hidden;
     pending = true;
     field.hidden = submit.hidden = !items.length;
     submit.disabled = true;
@@ -656,10 +667,21 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
       undefined, items.length ? next : undefined);
     // Shorter progress can reduce the document's maximum scroll position.
     // Observe the wait from the position after this deliberate change.
-    const finish = screen.afterGoalRead(resume ?? screen.afterAction(), destination);
+    const finish = screen.afterGoalRead(resume ?? screen.afterAction(), destination, next);
     const result = await page().catch(() => undefined);
-    finish(focus => publish(result, focus, back instanceof HTMLButtonElement && back === next.nextElementSibling &&
-      back.textContent === label ? back : null));
+    finish(focus => {
+      if (next.onclick !== handler || next.textContent !== invitation || next.hidden !== hidden) {
+        if (mounted()) {
+          next.removeAttribute('aria-disabled');
+          pending = false;
+          confirm();
+        }
+        return;
+      }
+      const exit = back instanceof HTMLButtonElement && back === next.nextElementSibling &&
+        back.textContent === label && available(back) ? back : null;
+      publish(result, exit ? focus : (_, explanation) => focus(null, explanation), exit);
+    });
   }
 
   function publish(result: Awaited<ReturnType<typeof page>> | undefined, focus: GoalArrival, back: HTMLButtonElement | null) {

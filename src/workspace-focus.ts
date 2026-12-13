@@ -19,8 +19,17 @@ export function revealWorkspaceControl(control: HTMLElement, context?: HTMLEleme
     bottom = end;
     return true;
   }
+  // A partial page can leave a selector above the failure. On a
+  // deliberate return use only the adjacent reason naming this action.
+  function adjacentReason() {
+    const reason = control.previousElementSibling;
+    if (!control.id || !reason?.id || !reason.matches('[data-focus-identity]') ||
+      !context || reason.closest('[data-focus-context]') !== context || reason.closest('[hidden], [inert], [aria-hidden="true"]')) return;
+    if (control.getAttribute('aria-labelledby') === control.id + ' ' + reason.id &&
+      control.ownerDocument.getElementById(reason.id) === reason) return reason;
+  }
   // A listing's title and source can fit beside one action even when its other actions cannot.
-  if (!include(context) && !include(context?.querySelector(':scope > [data-focus-identity]'))) {
+  if (!include(context) && !include(adjacentReason()) && !include(context?.querySelector(':scope > [data-focus-identity]'))) {
     const explanation = context?.querySelector('[data-focus-explanation]:not([hidden])');
     if (control.getAttribute('aria-invalid') === 'true' || explanation?.contains(control)) include(explanation);
   }
