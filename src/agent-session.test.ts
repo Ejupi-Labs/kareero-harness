@@ -1388,6 +1388,156 @@ describe('saved search ownership and assessment context', () => {
     expect(view.root.querySelector('.agent-search-response')?.textContent).toContain('1 saved vacancy matched.');
   });
 
+  it('keeps the selected model option in place while late connection checks settle', async () => {
+    const available = { models: [model], accounts: [account] };
+    let resolveChoices!: (choices: AgentChoices) => void;
+    const initialChoices = new Promise<AgentChoices>(done => { resolveChoices = done; });
+    const readAgentChoices = vi.fn().mockReturnValueOnce(initialChoices)
+      .mockResolvedValueOnce({ ...available, models: [{ ...model }] }).mockResolvedValueOnce(offline);
+    const native = vi.fn<Call>().mockResolvedValue(empty());
+    const view = setup(native, offline, { readAgentChoices });
+    await view.open();
+    const picker = view.root.querySelector<HTMLSelectElement>('#agent-model')!;
+    const placeholder = picker.selectedOptions[0];
+    expect(placeholder?.textContent).toBe('No model selected');
+    const label = document.activeElement;
+    resolveChoices(available);
+    await flush();
+    expect(picker.selectedOptions[0]).toBe(placeholder);
+    expect(document.activeElement).toBe(label);
+    picker.value = model.generation;
+    picker.dispatchEvent(new Event('change'));
+    const option = picker.selectedOptions[0];
+    view.button('Check session').click();
+    await flush();
+    expect(picker.selectedOptions[0]).toBe(option);
+    expect(picker.value).toBe(model.generation);
+    view.button('Check session').click();
+    await flush();
+    expect(picker.selectedOptions[0]).toBe(placeholder);
+    expect(picker.value).toBe('');
+    expect(view.button('Review model request').getAttribute('aria-disabled')).toBe('true');
+    expect(native).toHaveBeenCalledTimes(3);
+  });
+
+  function workingSession(): AgentSnapshot {
+    return {
+      ...withApplication('review', 3), vacancies: [manualVacancy, vacancy],
+      plan: [{ id: 'assessment', label: 'Review assessment', status: 'complete', detail: 'Read the assessment.' }],
+      events: [{ id: manualId, kind: 'vacancies_searched', detail: 'Earlier search', createdAt: at }],
+    };
+  }
+
+  it.each([
+    '.agent-plan li strong', '.agent-record .agent-facts dt', '.agent-record .agent-facts dd',
+    '#agent-materials', '.agent-saved-results li h4', 'details.agent-section li',
+  ])('keeps a backward selection in unchanged text during a new result set at %s', async selector => {
+    const state = workingSession();
+    const answer = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+    const view = setup(native);
+    await view.open();
+    submit(view);
+    const activity = view.root.querySelector<HTMLDetailsElement>('details.agent-section')!;
+    activity.open = true;
+    const anchor = view.root.querySelector(selector)!.firstChild!;
+    const selection = window.getSelection()!;
+    selection.setBaseAndExtent(anchor, 6, anchor, 1);
+    document.dispatchEvent(new Event('selectionchange'));
+    const text = selection.toString();
+    expect(text).toHaveLength(5);
+    answer.resolve({ ...state, revision: 4, vacancies: [manualVacancy],
+      events: [...state.events, { ...state.events[0], id: secondManualId, detail: 'Latest search' }] });
+    await flush();
+    expect(selection.anchorNode).toBe(anchor);
+    expect(selection.focusNode).toBe(anchor);
+    expect([selection.anchorOffset, selection.focusOffset, selection.toString()]).toEqual([6, 1, text]);
+    expect(view.root.querySelector('.agent-search-count')!.textContent).toBe('1 saved vacancy matched.');
+    expect(native).toHaveBeenCalledTimes(2);
+    selection.removeAllRanges();
+  });
+
+  it('keeps activity expanded and its summary focused as another event arrives', async () => {
+    const state = workingSession();
+    const answer = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+    const view = setup(native);
+    await view.open();
+    submit(view);
+    const activity = view.root.querySelector<HTMLDetailsElement>('details.agent-section')!;
+    const summary = activity.querySelector('summary')!;
+    summary.focus();
+    summary.click();
+    expect(activity.open).toBe(true);
+    answer.resolve({ ...state, revision: 4,
+      events: [...state.events, { ...state.events[0], id: secondManualId, detail: 'Latest search' }] });
+    await flush();
+    expect(document.activeElement).toBe(summary);
+    expect(activity.open).toBe(true);
+    expect(activity.querySelectorAll('li')).toHaveLength(2);
+    expect(activity.textContent).toContain('Latest search');
+  });
+
+  it.each(['active draft', 'inactive draft', 'follow-up'])('preserves selection and scroll in a later %s', async mode => {
+    const state = workingSession();
+    if (mode === 'follow-up') state.applications = [{ ...applicant('sent'),
+      receipt: { attemptId: requestId, providerRef: 'example', settledAt: at } }];
+    const answer = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+    const view = setup(native);
+    await view.open();
+    submit(view);
+    const id = mode === 'follow-up' ? 'agent-followup-note-' + applicationId : 'agent-message';
+    const field = view.root.querySelector<HTMLTextAreaElement>('#' + id)!;
+    field.focus();
+    const draft = 'I prepared samples for a materials lab.\n'.repeat(24);
+    edit(view.root, id, draft);
+    field.setSelectionRange(2, 8, 'backward');
+    field.scrollTop = 95;
+    if (mode === 'inactive draft') view.button('Go to conversation').focus();
+    const active = document.activeElement;
+    answer.resolve({ ...state, revision: 4, vacancies: [manualVacancy] });
+    await flush();
+    expect(view.root.querySelector('#' + id)).toBe(field);
+    expect(document.activeElement).toBe(active);
+    expect([field.value, field.selectionStart, field.selectionEnd, field.selectionDirection, field.scrollTop])
+      .toEqual([draft, 2, 8, 'backward', 95]);
+    expect(native).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['.agent-search-count', '.agent-search-prior', '.agent-search-description'])(
+    'keeps selected loading text at %s until the reader finishes with it', async selector => {
+      vi.useFakeTimers();
+      const state = workingSession();
+      const answer = deferred();
+      const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+      const view = setup(native);
+      await view.open();
+      submit(view);
+      await vi.advanceTimersByTimeAsync(1150);
+      const anchor = view.root.querySelector(selector)!.firstChild!;
+      const selection = window.getSelection()!;
+      selection.setBaseAndExtent(anchor, 6, anchor, 1);
+      document.dispatchEvent(new Event('selectionchange'));
+      const text = selection.toString();
+      answer.resolve({ ...state, revision: 4, vacancies: [manualVacancy] });
+      await flush();
+      expect(selection.anchorNode).toBe(anchor);
+      expect(selection.focusNode).toBe(anchor);
+      expect([selection.anchorOffset, selection.focusOffset, selection.toString()]).toEqual([6, 1, text]);
+      const current = view.root.querySelector('.agent-search-count')!;
+      expect(current.textContent).toBe('1 saved vacancy matched.');
+      expect(view.root.querySelector('.agent-search-description')?.textContent).toBe('Results for · Coastal');
+      expect(document.activeElement).not.toBe(current);
+      expect(view.root.querySelector('.agent-search-response')?.textContent).toContain('Earlier status');
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+      expect(anchor.isConnected).toBe(false);
+      expect(view.root.textContent).not.toContain('Earlier status');
+      expect(native).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it('accepts all 150 Unicode characters and counts the normalized search as submitted', async () => {
     const native = vi.fn<Call>().mockResolvedValueOnce(empty()).mockResolvedValueOnce(results);
     const view = setup(native, offline);
