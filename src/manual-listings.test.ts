@@ -534,7 +534,8 @@ describe('manual listing decisions before the evidence', () => {
     await app.click(back.textContent!);
     expect(back.hasAttribute('aria-labelledby')).toBe(false);
     expect(f.calls('link_manual_listing')).toHaveLength(1);
-    expect(f.browser).not.toHaveBeenCalled();
+    const goalRead = ['get_goal_browser_listings', { goalId: recent.id }];
+    expect(f.browser.mock.calls).toEqual(from === 'goal' ? [goalRead, goalRead] : []);
   });
 
   it.each(['same view', 'restart'])('distinguishes confirmed readback from Link after a lost reply in the %s', async when => {
