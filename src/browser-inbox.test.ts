@@ -2,7 +2,7 @@
 import { savedTime } from './saved-opportunities';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
-import { revealWorkspaceControl } from './workspace-focus';
+import { revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
 import { createBrowserInbox, type BrowserListing } from './browser-listings';
 import type { Goal, GoalAdapter } from './local-goals';
@@ -317,6 +317,55 @@ describe('deciding where a browser listing belongs', () => {
     if (agent && label === 'Back') expect(target.getAttribute('aria-label')).toBe('Back to agent session');
     return target;
   }
+
+  it.each([false, true].flatMap(agent => ['copy', 'press', 'selection ended', 'same', 'Back', 'dispose']
+    .map(activity => ({ agent, activity }))))(
+    'keeps Browser reading priority on resize after $activity under restricted=$agent', async ({ agent, activity }) => {
+      const view = open(agent); await settle();
+      const read = agent ? view.get : view.list;
+      read.mockRejectedValueOnce(Error('First page unavailable'));
+      await view.click('Choose a goal');
+      const retry = spokenResult(view, agent ? 'Check goal again' : 'Check goals again', /^Kareero could not/);
+      const back = view.action('Back');
+      const status = view.host.querySelector<HTMLElement>('.listing-status')!;
+      const owner = activity === 'Back' ? back : retry;
+      back.focus();
+      owner.focus();
+      const reading = watchReadingPosition(document);
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      const bounds = vi.spyOn(owner, 'getBoundingClientRect').mockReturnValue(new DOMRect(14, 108, 280, 80));
+      const selection = document.getSelection()!;
+      try {
+        reading.trackFocus(owner);
+        const waiting = reading.capture();
+        if (activity === 'copy' || activity === 'Back') owner.dispatchEvent(new Event('copy', { bubbles: true }));
+        if (activity === 'press') owner.dispatchEvent(new PointerEvent('pointerdown', {
+          pointerType: 'mouse', pointerId: 31, isPrimary: true, button: 0, bubbles: true,
+        }));
+        if (activity === 'selection ended') {
+          selection.setBaseAndExtent(status.firstChild!, 6, status.firstChild!, 1);
+          document.dispatchEvent(new Event('selectionchange'));
+          selection.removeAllRanges();
+          document.dispatchEvent(new Event('selectionchange'));
+        }
+        if (activity === 'dispose') reading.dispose();
+        expect(waiting()).toBe(true);
+        bounds.mockReturnValue(new DOMRect(14, -32, 280, 80));
+        window.dispatchEvent(new Event('resize')); await settle();
+        if (activity === 'Back' || activity === 'same') {
+          expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: -42, behavior: 'instant' });
+        } else expect(scroll).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(owner);
+        expect(view.get).toHaveBeenCalledTimes(agent ? 1 : 0);
+        expect(view.list).toHaveBeenCalledTimes(agent ? 0 : 1);
+        expect(view.assign).not.toHaveBeenCalled();
+      } finally {
+        reading.dispose();
+        selection.removeAllRanges();
+        bounds.mockRestore();
+        scroll.mockRestore();
+      }
+    });
 
   it.each([false, true].flatMap(agent => ['Enter', 'NumpadEnter'].flatMap(code =>
     ['confirmed', 'uncertain', 'pending'].map(outcome => ({ agent, code, outcome })))))(

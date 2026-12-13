@@ -825,6 +825,87 @@ describe('manual listing decisions before the evidence', () => {
       expect(f.calls('link_manual_listing')).toHaveLength(0);
     });
 
+  it.each(['first', 'partial', 'repeat'].flatMap(page =>
+    ['held action', 'reason', 'release', 'copy', 'select', 'clear', 'horizontal', 'round trip', 'vertical',
+      'same offset', 'rounding', 'copy key only', 'secondary', 'revisit', 'exit', 'dispose']
+      .map(activity => ({ page, activity }))))(
+    'respects reading after $activity when the manual $page answer reflows', async ({ page, activity }) => {
+      const { f, app } = await firstSave('Today');
+      await activate(app, 'Save listing');
+      if (page !== 'first') {
+        await activate(app, choose);
+        const field = app.root.querySelector('select')!;
+        field.value = recent.id;
+        field.dispatchEvent(new Event('change'));
+      }
+      const read = vi.spyOn(f.goals, 'listSavedGoals').mockRejectedValue(Error('Page unavailable'));
+      const label = 'Try reading saved goals again';
+      await activate(app, page === 'first' ? choose : 'Load more saved goals');
+      if (page === 'repeat') await activate(app, label);
+      const retry = continuation(app, label, /saved goals\.$/);
+      const reason = app.root.querySelector<HTMLElement>('.listing-status')!;
+      const back = app.action('Back to listing');
+      back.focus(); await settle();
+      let x = 40, y = 290, top = 45;
+      const rect = (start: number, height: number) => new DOMRect(14, start + 290 - y, 420, height);
+      vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(480);
+      vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => y);
+      vi.spyOn(window, 'scrollX', 'get').mockImplementation(() => x);
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((p?: ScrollToOptions | number) => {
+        if (typeof p === 'object' && p.top !== undefined) y = p.top;
+      });
+      vi.spyOn(retry.closest('[data-focus-context]')!, 'getBoundingClientRect').mockImplementation(() => rect(-550, 940));
+      vi.spyOn(retry, 'getBoundingClientRect').mockImplementation(() => rect(160, 84));
+      vi.spyOn(reason, 'getBoundingClientRect').mockImplementation(() => rect(top, 100));
+      retry.focus(); await settle();
+      expect(scroll).not.toHaveBeenCalled();
+      const press = activity === 'held action' ? retry : reason;
+      const pointer = (type: string) => press.dispatchEvent(new PointerEvent(type, {
+        pointerId: 14, pointerType: 'mouse', isPrimary: true, button: activity === 'secondary' ? 2 : 0, bubbles: true,
+      }));
+      if (['held action', 'reason', 'release', 'secondary'].includes(activity)) pointer('pointerdown');
+      if (activity === 'release') pointer('pointerup');
+      if (activity === 'copy' || activity === 'revisit') reason.dispatchEvent(new Event('copy', { bubbles: true }));
+      if (activity === 'copy key only') retry.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }));
+      const selection = document.getSelection()!;
+      if (activity === 'select' || activity === 'clear') {
+        selection.setBaseAndExtent(reason.firstChild!, 7, reason.firstChild!, 1);
+        document.dispatchEvent(new Event('selectionchange'));
+        if (activity === 'clear') {
+          selection.removeAllRanges();
+          document.dispatchEvent(new Event('selectionchange'));
+        }
+      }
+      if (activity === 'horizontal' || activity === 'round trip') x += 16;
+      if (activity === 'vertical') y += 14;
+      if (activity === 'rounding') x += 0.5;
+      window.dispatchEvent(new Event('scroll'));
+      if (activity === 'round trip') {
+        x -= 16;
+        window.dispatchEvent(new Event('scroll'));
+      }
+      if (activity === 'revisit' || activity === 'exit') { back.focus(); await settle(); }
+      if (activity === 'revisit') { retry.focus(); await settle(); }
+      if (activity === 'dispose') app.close();
+      const before = [x, y], active = document.activeElement, selected = selection.toString();
+      top = -46;
+      window.dispatchEvent(new Event('resize')); await settle();
+      expect(document.activeElement).toBe(active);
+      expect(selection.toString()).toBe(selected);
+      if (['same offset', 'rounding', 'copy key only', 'secondary', 'revisit'].includes(activity)) {
+        expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 234, behavior: 'instant' });
+        expect(reason.getBoundingClientRect().top).toBe(10);
+      } else {
+        expect(scroll).not.toHaveBeenCalled();
+        expect([x, y]).toEqual(before);
+      }
+      if (activity !== 'dispose' && page !== 'first') expect(app.root.querySelector('select')?.value).toBe(recent.id);
+      expect(read).toHaveBeenCalledTimes(page === 'repeat' ? 2 : 1);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+      if (activity === 'held action' || activity === 'reason') pointer('pointerup');
+      selection.removeAllRanges();
+    });
+
   it.each(['first', 'more', 'shorter progress'])(
     'delivers each requested manual read failure once with its visible reason after %s', async phase => {
       const { f, app } = await firstSave('Today');
