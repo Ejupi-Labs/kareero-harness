@@ -100,7 +100,7 @@ function fixture() {
     return { root, close, action, click, review, form };
   };
   const calls = (command: string) => native.mock.calls.filter(([name]) => name === command);
-  return { mount, calls, records, native, faults, browser };
+  return { mount, calls, records, native, faults, browser, goals };
 }
 
 describe('manual listing import in the normal desktop renderer', () => {
@@ -481,4 +481,122 @@ it.each(['selected', 'scrolled', 'focused'])('keeps the later %s position and a 
     expect(selection.focusOffset).toBe(1);
     selection.removeAllRanges();
   }
+});
+
+describe('manual listing decisions before the evidence', () => {
+  async function enter() {
+    const f = fixture();
+    const app = f.mount();
+    await settle(); await app.click('Open goal'); await app.click('Add listing manually');
+    return { f, app };
+  }
+
+  it('returns from the exact draft, keeps Save separate and has one exit after linking to its origin', async () => {
+    const { f, app } = await enter();
+    const context = (label: string) => {
+      const button = app.action(label);
+      const decision = button.closest('[data-focus-context]')!;
+      expect(decision?.textContent).toContain(fields.title);
+      expect(decision.textContent).toMatch(/manual/i);
+      expect(decision.textContent).not.toContain(fields.excerpt);
+      expect(button.compareDocumentPosition(app.root.querySelector('main article')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      return decision;
+    };
+    const title = app.root.querySelector<HTMLInputElement>('#manual-listing-title')!;
+    expect(document.activeElement).toBe(title);
+    expect(title.closest('[data-focus-context]')?.textContent).toContain('Listing title');
+    await app.review();
+    context('Save listing');
+    await app.click('Back to editing');
+    expect(app.root.querySelector<HTMLTextAreaElement>('#manual-listing-url')!.value).toBe(originalUrl);
+    expect(app.root.querySelector<HTMLTextAreaElement>('#manual-listing-excerpt')!.value).toBe(fields.excerpt);
+    await app.click('Review listing');
+    app.action('Save listing').focus(); await app.click('Save listing');
+    expect(context('Choose a saved goal').textContent).toContain('saved without a goal');
+    expect(f.records.get(uuid(11))?.goalId).toBeNull();
+    expect(f.calls('link_manual_listing')).toHaveLength(0);
+    await app.click('Choose a saved goal');
+    expect(context('Link to selected goal').textContent).toContain(recent.title);
+    app.action('Link to selected goal').focus(); await app.click('Link to selected goal');
+    expect(context('Return to this goal').textContent).toContain('Linked to ' + recent.title);
+    expect(app.root.querySelector('main')!.textContent).not.toContain('Back to goal');
+    expect(document.activeElement).toBe(app.action('Return to this goal'));
+    expect(f.calls('link_manual_listing')).toHaveLength(1);
+    await app.click('Return to this goal');
+    expect(document.activeElement).toBe(app.action('Add listing manually'));
+  });
+
+  it('shows the first dispatch consequence before and after the local recovery check fails', async () => {
+    const { f, app } = await enter();
+    await app.review();
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('full'); });
+    await app.click('Save listing');
+    for (let i = 0; i < 2; i++) {
+      expect(app.root.textContent).toMatch(/will save|can save|saves this listing/i);
+      expect(app.root.textContent).toMatch(/pending|recorded/i);
+      expect(f.calls('save_manual_listing')).toHaveLength(0);
+      await app.click('Check local recovery');
+    }
+    storage.mockRestore();
+    await app.click('Check local recovery');
+    expect(f.calls('save_manual_listing')).toHaveLength(1);
+    expect(f.records.get(uuid(11))?.url).toBe(originalUrl);
+  });
+
+  it('keeps a new action behind a different recorded Save and checks only the older ID', async () => {
+    const { f, app } = await enter();
+    await app.review();
+    const prior = { kind: 'save', input: { ...fields, title: 'Earlier listing', listingId: uuid(40) } };
+    localStorage.setItem('kareero.manual-listing.pending', JSON.stringify(prior));
+    await app.click('Save listing'); await app.click('Check local recovery');
+    expect(app.root.textContent).toContain('Earlier listing');
+    expect(f.calls('save_manual_listing')).toHaveLength(0);
+    await app.click('Check this save');
+    expect(f.calls('get_manual_listing')).toEqual([['get_manual_listing', { listingId: uuid(40) }]]);
+    expect(f.calls('save_manual_listing')).toHaveLength(0);
+    expect(app.root.textContent).toContain('Retry the same save');
+  });
+
+  it.each(['option hidden', 'option disabled', 'chooser hidden', 'detached', 'silent change'])(
+    'refuses Link on a %s choice', async condition => {
+      const { f, app } = await enter();
+      await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');
+      await app.click('Load more saved goals');
+      const field = app.root.querySelector('select')!;
+      expect(field.value).toBe(recent.id);
+      if (condition === 'option hidden') field.selectedOptions[0].hidden = true;
+      if (condition === 'option disabled') field.selectedOptions[0].disabled = true;
+      if (condition === 'chooser hidden') field.hidden = true;
+      if (condition === 'detached') field.remove();
+      if (condition === 'silent change') field.value = earlier.id;
+      await app.click('Link to selected goal');
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+    },
+  );
+
+  it('does not silently substitute the originating goal after clearing a choice and paging', async () => {
+    const { f, app } = await enter();
+    await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');
+    const field = app.root.querySelector('select')!;
+    field.value = ''; field.dispatchEvent(new Event('change'));
+    await app.click('Load more saved goals');
+    expect(app.root.querySelector('select')!.value).toBe('');
+    expect(app.action('Link to selected goal').disabled).toBe(true);
+    expect(f.calls('link_manual_listing')).toHaveLength(0);
+  });
+
+  it('keeps a retained origin and same-page retry separate from a crossed continuation', async () => {
+    const { f, app } = await enter();
+    const pages = vi.spyOn(f.goals, 'listSavedGoals');
+    await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');
+    pages.mockResolvedValueOnce({ ok: true, value: { goals: [recent, earlier], nextGoalId: null } });
+    await app.click('Load more saved goals');
+    const field = app.root.querySelector('select')!;
+    expect([...field.options].map(o => o.value)).toEqual(['', recent.id]);
+    expect(field.value).toBe(recent.id);
+    await app.click('Try reading saved goals again');
+    expect(pages.mock.calls.map(args => args[0])).toEqual([undefined, recent.id, recent.id]);
+    expect(app.root.querySelector('select')!.value).toBe(recent.id);
+    expect(app.root.querySelector('main')!.textContent).toContain(recent.id);
+  });
 });

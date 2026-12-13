@@ -239,3 +239,140 @@ describe('saved listings from the browser', () => {
     expect(host.querySelector('summary')?.textContent).toMatch(/No browser listings linked/);
   });
 });
+
+describe('deciding where a browser listing belongs', () => {
+  function open() {
+    const host = document.createElement('main');
+    document.body.append(host);
+    const assign = vi.fn(async (_item: BrowserListing, _goal: string) => {});
+    const pending = vi.fn<() => Promise<BrowserListing | null>>(async () => listing);
+    const forGoal = vi.fn(async (_goal: string): Promise<BrowserListing[]> => []);
+    const list = vi.fn<GoalAdapter['listSavedGoals']>(async after => ({ ok: true, value: after
+      ? { goals: [first], nextGoalId: null } : { goals: [second], nextGoalId: second.id } }));
+    const back = vi.fn();
+    cleanup.push(mountBrowserInbox(host, { pending, assign, forGoal }, { listSavedGoals: list }, back).dispose);
+    const action = (label: string) => {
+      const button = [...host.querySelectorAll('button')].find(element => element.textContent === label);
+      if (!button) throw new Error('Missing ' + label);
+      return button;
+    };
+    const click = async (label: string) => { action(label).focus(); action(label).click(); await settle(); };
+    const choose = (goal: Goal) => {
+      const field = host.querySelector('select')!;
+      field.value = goal.id;
+      field.dispatchEvent(new Event('change'));
+      return field;
+    };
+    return { host, assign, pending, forGoal, list, back, action, click, choose };
+  }
+
+  it('keeps the result, origin and active control together before the long evidence', async () => {
+    const view = open(); await settle();
+    const context = (label: string) => {
+      const button = view.action(label);
+      const block = button.closest('[data-focus-context]')!;
+      expect(block?.textContent).toContain(listing.payload.title);
+      expect(block.textContent).toMatch(/Odoo recruitment/i);
+      expect(block.textContent).not.toContain(listing.payload.excerpt);
+      expect(button.compareDocumentPosition(view.host.querySelector('article')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      return block;
+    };
+    expect(context('Choose a goal').textContent).toMatch(/on this device/i);
+    expect(document.activeElement).toBe(view.host.querySelector('h1'));
+    await view.click('Choose a goal');
+    expect(document.activeElement).toBe(view.host.querySelector('select'));
+    view.choose(second);
+    await view.click('Show more goals');
+    expect(view.host.querySelector('select')?.value).toBe(second.id);
+    expect(context('Link to selected goal').textContent).toContain(second.id);
+    await view.click('Link to selected goal');
+    expect(view.assign).toHaveBeenCalledExactlyOnceWith(listing, second.id);
+    expect(context('Back').textContent).toContain('Linked to ' + second.title);
+    expect(document.activeElement).toBe(view.action('Back'));
+  });
+
+  it.each(['cleared', 'hidden', 'disabled', 'removed', 'swapped', 'hidden field', 'hidden region'])(
+    'ignores a %s choice even before the next change event', async problem => {
+      const view = open(); await settle();
+      await view.click('Choose a goal'); await view.click('Show more goals');
+      const field = view.choose(first);
+      if (problem === 'cleared') field.value = '';
+      if (problem === 'hidden') field.selectedOptions[0].hidden = true;
+      if (problem === 'disabled') field.selectedOptions[0].disabled = true;
+      if (problem === 'removed') field.remove();
+      if (problem === 'swapped') field.value = second.id;
+      if (problem === 'hidden field') field.hidden = true;
+      if (problem === 'hidden region') field.parentElement!.hidden = true;
+      await view.click('Link to selected goal');
+      expect(view.assign).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects detached handlers and reuses the chosen ID after the same continuation fails', async () => {
+    const view = open(); await settle();
+    const choose = view.action('Choose a goal');
+    view.list.mockResolvedValueOnce({ ok: true, value: { goals: [second], nextGoalId: second.id } })
+      .mockResolvedValueOnce({ ok: true, value: { goals: [second], nextGoalId: null } });
+    await view.click('Choose a goal'); view.choose(second);
+    const more = view.action('Show more goals');
+    more.focus(); more.click(); more.click(); choose.click(); await settle();
+    expect(view.list).toHaveBeenCalledTimes(2);
+    expect(view.host.querySelector('select')?.value).toBe(second.id);
+    expect(view.host.textContent).toMatch(/could not read/i);
+    await view.click('Check goals again');
+    expect(view.list.mock.calls.map(call => call[0])).toEqual([undefined, second.id, second.id]);
+    expect(view.host.querySelector('select')?.value).toBe(second.id);
+    const link = view.action('Link to selected goal');
+    link.click(); await settle(); link.click(); choose.click(); await settle();
+    expect(view.assign).toHaveBeenCalledTimes(1);
+    expect(view.list).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['conflict', 'duplicate', 'changed payload', 'different pending', 'unavailable'])(
+    'keeps the original assignment unresolved after a %s readback', async situation => {
+      const view = open(); await settle();
+      await view.click('Choose a goal'); view.choose(second);
+      view.assign.mockRejectedValueOnce(new Error('reply lost'));
+      await view.click('Link to selected goal');
+      const conflicting = { ...listing, payloadSha256: 'b'.repeat(64) };
+      if (situation === 'unavailable') view.forGoal.mockRejectedValueOnce(new Error('store unavailable'));
+      if (situation === 'duplicate') view.forGoal.mockResolvedValueOnce([listing, listing]);
+      if (situation === 'changed payload') view.forGoal.mockResolvedValueOnce([{ ...listing, payload: { ...listing.payload, title: 'Other listing' } }]);
+      if (situation === 'conflict') view.forGoal.mockResolvedValueOnce([conflicting]);
+      if (situation === 'different pending') view.pending.mockResolvedValueOnce(conflicting);
+      await view.click('Check assignment');
+      expect(view.forGoal).toHaveBeenCalledExactlyOnceWith(second.id);
+      expect(view.host.textContent).toContain('Check assignment');
+      expect(view.host.textContent).not.toMatch(/Linked to|Retry linking/);
+      expect(view.assign).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('respects a later excerpt selection while a goal page arrives', async () => {
+    const view = open(); await settle();
+    await view.click('Choose a goal');
+    let release!: (page: Awaited<ReturnType<GoalAdapter['listSavedGoals']>>) => void;
+    view.list.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await view.click('Show more goals');
+    const text = view.host.querySelector('article p')!.firstChild!;
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 7, text, 1);
+    release({ ok: true, value: { goals: [first], nextGoalId: null } }); await settle();
+    expect(text.isConnected).toBe(true);
+    expect(selection.anchorNode).toBe(text);
+    expect(selection.anchorOffset).toBe(7);
+    expect(selection.focusOffset).toBe(1);
+    expect(document.activeElement).toBe(view.host.querySelector('select'));
+  });
+
+  it('returns to the goal inbox control with its previously open group and a fresh read', async () => {
+    const view = setup(); await settle();
+    await view.click('Open goal');
+    view.root.querySelector('.browser-shelf details')!.setAttribute('open', '');
+    await view.click('Review browser inbox'); await view.click('Review later');
+    expect(document.activeElement?.textContent).toBe('Review browser inbox');
+    expect(view.root.querySelector<HTMLDetailsElement>('.browser-shelf details')?.open).toBe(true);
+    expect(view.native.mock.calls.filter(([name]) => name === 'get_goal_browser_listings')).toHaveLength(2);
+    expect(view.assigned.size).toBe(0);
+  });
+});

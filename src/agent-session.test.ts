@@ -1462,3 +1462,50 @@ it('retains the original official campaign result in the goal session without pr
   expect(record.textContent).toContain('Use ' + official.title);
   expect(native.mock.calls.map(([name]) => name)).toEqual(['get_goal_agent_session']);
 });
+
+it.each(['different goal', 'unknown goal', 'failed read', 'interrupted read'])(
+  'keeps Agent inbox restricted after a %s and permits a fresh read of only this session', async failure => {
+    const item: BrowserListing = {
+      commitReceiptId: requestId, operationId, payloadSha256: 'c'.repeat(64),
+      payload: { schemaVersion: 1, title: 'Field research', employer: null, excerpt: null, observedAt: at,
+        source: { origin: 'https://work.example', kind: 'browser', originalUrl: 'https://work.example/jobs/1', listingId: '1' } },
+    };
+    let reads = 0;
+    const listSavedGoals = vi.fn(async () => ({ ok: true as const, value: { goals: [earlier], nextGoalId: null } }));
+    const assign = vi.fn(async () => {});
+    const native = vi.fn<Call>(async () => empty());
+    const view = setup(native, undefined, {
+      adapter: {
+        today: async () => ({ ok: true, value: latest }), listSavedGoals,
+        get: async id => {
+          expect(id).toBe(goalId);
+          if (++reads !== 2) return { ok: true, value: earlier };
+          if (failure === 'interrupted read') throw new Error('offline');
+          if (failure === 'different goal') return { ok: true, value: latest };
+          return { ok: false, code: failure === 'unknown goal' ? 'goal_not_found' : 'store_unavailable' };
+        },
+        create: async () => { throw new Error('Unrequested creation'); },
+      },
+      inboxAdapter: { pending: async () => item, forGoal: async () => [], assign },
+    });
+    await view.open();
+    listSavedGoals.mockClear();
+    edit(view.root, 'agent-saved-terms', 'Summer field work');
+    view.button('Choose a source').click(); view.button('Open Browser Inbox').click(); await flush();
+    view.button('Choose a goal').click(); await flush();
+    expect(view.root.querySelector('select')).toBeNull();
+    expect(view.root.textContent).not.toContain('Link to selected goal');
+    expect(view.root.textContent).toMatch(/session.s goal|goal for this session/i);
+    expect(view.root.textContent).toContain(item.payload.title);
+    view.button('Check goal again').click(); await flush();
+    const choices = view.root.querySelector('select')!;
+    expect([...choices.options].map(option => option.value)).toEqual(['', goalId]);
+    expect(view.button('Link to selected goal').disabled).toBe(true);
+    expect(listSavedGoals).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+    view.button('Back').click(); await flush();
+    expect(document.activeElement).toBe(view.button('Open Browser Inbox'));
+    expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('Summer field work');
+    expect(native.mock.calls.every(([name]) => name === 'get_goal_agent_session')).toBe(true);
+  },
+);
