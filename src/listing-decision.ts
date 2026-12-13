@@ -1,6 +1,6 @@
 import { isGoalId, validateDraft, type GoalAdapter, type GoalSummary } from './local-goals';
 import { displayTime } from './saved-opportunities';
-import { focusWithoutMovingReadingPosition, focusWorkspaceControl, measureWorkspaceFocus, watchReadingPosition } from './workspace-focus';
+import { focusWithoutMovingReadingPosition, focusWorkspaceControl, measureWorkspaceFocus, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 
 export type ListingGoals = Pick<GoalAdapter, 'listSavedGoals'> | { sessionGoalId: string; get: GoalAdapter['get'] };
 export type ListingFocus = (destination: HTMLElement) => void;
@@ -407,18 +407,23 @@ const savedWithMilliseconds = new Intl.DateTimeFormat(undefined, {
   second: '2-digit', fractionalSecondDigits: 3, timeZone: 'UTC',
 });
 
-// Qualify only namesakes, and only to the precision the reader needs.
-// Keep the exact saved ID and timestamp independent of the displayed text.
-function goalLabels(goals: GoalSummary[]) {
+// A native option collapses HTML whitespace. Compare what the reader sees,
+// keeping the exact title, saved ID and timestamp for presentation and Link.
+function optionText(label: string) {
+  return label.normalize('NFC').replace(/[ \t\n\f\r]+/g, ' ').replace(/^ | $/g, '');
+}
+
+function goalLabels(goals: GoalSummary[], prompt: string) {
   const labels = new Map(goals.map(goal => [goal.id, goal.title]));
+  const displayed = (goal: GoalSummary) => optionText(labels.get(goal.id)!);
   function ties(rows: GoalSummary[]) {
-    const seen = new Set<string>(), repeated = new Set<string>();
+    const seen = new Set([optionText(prompt)]), repeated = new Set<string>();
     for (const goal of rows) {
-      const label = labels.get(goal.id)!;
+      const label = displayed(goal);
       if (seen.has(label)) repeated.add(label);
       seen.add(label);
     }
-    return rows.filter(goal => repeated.has(labels.get(goal.id)!));
+    return rows.filter(goal => repeated.has(displayed(goal)));
   }
   let pending = ties(goals);
   for (const format of [displayTime, savedWithSeconds, savedWithMilliseconds]) {
@@ -453,6 +458,7 @@ type GoalChoice = {
 export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLink }: GoalChoice) {
   const doc = screen.heading.ownerDocument;
   const manual = kind === 'manual';
+  const invitationText = manual ? 'Select a saved goal' : 'Choose a saved goal';
   const session = 'sessionGoalId' in goals;
   const selector = doc.createElement('select');
   selector.id = kind + '-listing-goal';
@@ -486,7 +492,7 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
   const available = (node: HTMLElement) =>
     !node.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled');
 
-  let labels = goalLabels(items);
+  let labels = new Map<string, string>();
   const describe = (goal: GoalSummary) => labels.get(goal.id)!;
 
   function choice() {
@@ -511,6 +517,12 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
     selected = selector.value;
     if (!choice()) selected = '';
     confirm();
+    // The closed select can clip the distinguishing date. Include the
+    // wrapped choice now, without repositioning the reader on a later page.
+    if (selected && doc.activeElement === selector && doc.hasFocus() && !doc.hidden
+      && destination.parentElement === field && available(destination) && doc.getSelection()?.isCollapsed !== false) {
+      revealWorkspaceControl(selector, destination);
+    }
   };
   submit.onclick = () => {
     if (!active() || !available(submit) || submit.parentElement !== screen.controls
@@ -564,9 +576,9 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
       cursor = nextGoalId ?? undefined;
       pageAvailable = !!cursor;
       const prompt = doc.createElement('option');
-      prompt.textContent = manual ? 'Select a saved goal' : 'Choose a saved goal';
+      prompt.textContent = invitationText;
       prompt.value = '';
-      labels = goalLabels(items);
+      labels = goalLabels(items, invitationText);
       options = items.map(goal => {
         const option = doc.createElement('option');
         option.textContent = describe(goal);
