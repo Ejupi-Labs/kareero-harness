@@ -1,6 +1,6 @@
 import './agent-session.css';
 import {
-  agentToolOutcome, manualListingId, type AgentAction, type AgentAdapter, type AgentApplication, type AgentChoices, type AgentContextScope,
+  agentToolOutcome, manualListingId, validSearchTerms, type AgentAction, type AgentAdapter, type AgentApplication, type AgentChoices, type AgentContextScope,
   type AgentModelChoice, type AgentMutation, type AgentResult, type AgentSnapshot, type AgentTurn,
   type AgentVacancy, type CampaignMailPacket, type ReadAgentChoices, type SavedVacancySearch,
 } from './local-agent-session';
@@ -217,9 +217,19 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const terms = el('input');
   terms.id = 'agent-saved-terms';
   terms.value = view.terms ?? '';
-  terms.maxLength = 150;
-  terms.setAttribute('aria-describedby', 'agent-saved-hint');
-  terms.addEventListener('input', () => { view.terms = terms.value; });
+  const localSearchHint = 'Title or employer, up to 150 characters. Leave blank for recent listings.';
+  const searchProblem = 'Enter search terms of up to 150 characters without control characters.';
+  const searchGuide = el('p', localSearchHint, 'hint');
+  searchGuide.id = 'agent-saved-hint';
+  terms.setAttribute('aria-describedby', searchGuide.id);
+  terms.addEventListener('input', () => {
+    view.terms = terms.value;
+    if (terms.hasAttribute('aria-invalid') && validSearchTerms(trimUnicodeWhitespace(terms.value))) {
+      terms.removeAttribute('aria-invalid');
+      searchGuide.textContent = localSearchHint;
+      if (status.textContent === searchProblem) setStatus('', true);
+    }
+  });
   terms.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.isComposing && usable()) {
       event.preventDefault();
@@ -227,11 +237,20 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
   });
   function runSavedSearch() {
-    if (usable()) change({ kind: 'search_saved_vacancies', terms: terms.value });
+    if (!usable()) return;
+    // The native limit counts Unicode characters after trimming. An HTML
+    // maxlength would silently truncate pasted terms at a UTF-16 boundary.
+    const query = trimUnicodeWhitespace(terms.value);
+    if (!validSearchTerms(query)) {
+      terms.setAttribute('aria-invalid', 'true');
+      searchGuide.textContent = searchProblem;
+      setStatus(searchProblem, true);
+      focusWorkspaceControl(terms, searchArea);
+      return;
+    }
+    change({ kind: 'search_saved_vacancies', terms: query });
   }
   const searchButton = button('Search saved vacancies', 'search-saved', runSavedSearch, true, true);
-  const searchGuide = el('p', 'Title or employer, up to 150 characters. Leave blank for recent listings.', 'hint');
-  searchGuide.id = 'agent-saved-hint';
   const sourceOptions = el('div');
   sourceOptions.id = 'agent-search-sources';
   const chooseSource = button('Choose a source', 'choose-source', () => {
@@ -372,6 +391,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
   function selected(state = snapshot) { return state?.context.selectedVacancy ?? null; }
   function hasRunningTurn() { return snapshot?.turns.some(turn => turn.status === 'running') === true; }
+  function canResumeTurn() { return usable() && !startingTurn && uncertainTurn === null && !hasRunningTurn(); }
   function preserveFocus(place: HTMLElement, draw: () => void, fallback?: HTMLElement) {
     const active = doc.activeElement;
     const key = active instanceof HTMLElement && place.contains(active) ? active.dataset.agentFocus : undefined;
@@ -687,8 +707,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (!snapshot || !choice || !usable() || startingTurn || uncertainTurn !== null || hasRunningTurn()) return;
     if (!command) { setStatus('Enter an instruction before asking the agent.'); instruction.focus(); return; }
     const savedVacancySearch = searchFirst.input.checked ? { terms: trimUnicodeWhitespace(searchTerms.value) } : null;
-    if (savedVacancySearch && ([...savedVacancySearch.terms].length > 150 || /\p{Cc}/u.test(savedVacancySearch.terms))) {
-      setStatus('Enter search terms of up to 150 characters without control characters.');
+    if (savedVacancySearch && !validSearchTerms(savedVacancySearch.terms)) {
+      setStatus(searchProblem);
       searchTerms.focus();
       return;
     }
@@ -751,7 +771,21 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (focus) heading.focus();
   }
 
+  let conversationContent = '';
   function drawHistory() {
+    // A new list of matches can arrive while a reply is selected. Keep its
+    // text nodes, but re-evaluate which turn controls can still be used.
+    const content = JSON.stringify(snapshot?.turns ?? []);
+    if (content === conversationContent) {
+      for (const control of history.querySelectorAll<HTMLButtonElement>('[data-agent-focus^="stop-"]')) {
+        block(control, !usable());
+      }
+      for (const control of history.querySelectorAll<HTMLButtonElement>('[data-agent-focus^="resume-"]')) {
+        block(control, !canResumeTurn());
+      }
+      return;
+    }
+    conversationContent = content;
     preserveFocus(history, () => {
       history.replaceChildren();
       if (!snapshot?.turns.length) return;
@@ -785,7 +819,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         } else if (['stopped', 'interrupted', 'disconnected'].includes(turn.status)) {
           item.append(actions(button('Resume this turn', 'resume-' + turn.id,
             () => start({ command: 'control_goal_agent_turn', turnId: turn.id, action: 'resume' }),
-            false, !usable() || startingTurn || uncertainTurn !== null || hasRunningTurn())));
+            false, !canResumeTurn())));
         }
         history.append(item);
       }
