@@ -1,4 +1,5 @@
 import { isGoalId, validateDraft, type GoalAdapter, type GoalSummary } from './local-goals';
+import { displayTime } from './saved-opportunities';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, measureWorkspaceFocus, watchReadingPosition } from './workspace-focus';
 
 export type ListingGoals = Pick<GoalAdapter, 'listSavedGoals'> | { sessionGoalId: string; get: GoalAdapter['get'] };
@@ -398,6 +399,48 @@ function button(doc: Document, label: string, primary = false) {
   return node;
 }
 
+const savedWithSeconds = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC',
+});
+const savedWithMilliseconds = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  second: '2-digit', fractionalSecondDigits: 3, timeZone: 'UTC',
+});
+
+// Qualify only namesakes, and only to the precision the reader needs.
+// Keep the exact saved ID and timestamp independent of the displayed text.
+function goalLabels(goals: GoalSummary[]) {
+  const labels = new Map(goals.map(goal => [goal.id, goal.title]));
+  function ties(rows: GoalSummary[]) {
+    const seen = new Set<string>(), repeated = new Set<string>();
+    for (const goal of rows) {
+      const label = labels.get(goal.id)!;
+      if (seen.has(label)) repeated.add(label);
+      seen.add(label);
+    }
+    return rows.filter(goal => repeated.has(labels.get(goal.id)!));
+  }
+  let pending = ties(goals);
+  for (const format of [displayTime, savedWithSeconds, savedWithMilliseconds]) {
+    if (!pending.length) break;
+    for (const goal of pending) {
+      labels.set(goal.id, goal.title + ' · saved ' + format.format(new Date(goal.createdAt)) + ' UTC');
+    }
+    pending = ties(pending);
+  }
+  // An ordinary title can itself look like a qualified label. Recheck
+  // across all pages, including literal titles containing a reference.
+  const qualified = new Set<string>();
+  for (let group = ties(goals); group.length; group = ties(goals)) {
+    for (const goal of group) {
+      if (qualified.has(goal.id)) continue;
+      labels.set(goal.id, labels.get(goal.id) + ' · Reference ' + goal.id);
+      qualified.add(goal.id);
+    }
+  }
+  return labels;
+}
+
 type GoalChoice = {
   kind: 'browser' | 'manual';
   goals: ListingGoals;
@@ -443,12 +486,8 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
   const available = (node: HTMLElement) =>
     !node.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled');
 
-  function describe(goal: GoalSummary) {
-    const peers = items.filter(other => other.title === goal.title);
-    if (peers.length === 1) return goal.title;
-    const sameTime = peers.some(other => other.id !== goal.id && other.createdAt === goal.createdAt);
-    return goal.title + ' · saved ' + goal.createdAt + (sameTime ? ' · Reference ' + goal.id : '');
-  }
+  let labels = goalLabels(items);
+  const describe = (goal: GoalSummary) => labels.get(goal.id)!;
 
   function choice() {
     const index = items.findIndex(goal => goal.id === selected);
@@ -527,6 +566,7 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
       const prompt = doc.createElement('option');
       prompt.textContent = manual ? 'Select a saved goal' : 'Choose a saved goal';
       prompt.value = '';
+      labels = goalLabels(items);
       options = items.map(goal => {
         const option = doc.createElement('option');
         option.textContent = describe(goal);
