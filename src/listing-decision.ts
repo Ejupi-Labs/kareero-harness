@@ -11,6 +11,8 @@ type Review = {
   exit?: false | { label: string; primary?: boolean };
 };
 
+export type ManualResult = (title: string, message: string, view: Review, next: HTMLButtonElement) => void;
+
 let assignmentNumber = 0;
 
 export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manual-listings', back: HTMLButtonElement) {
@@ -61,14 +63,31 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     named.removeAttribute('id');
     named = undefined;
     status.removeAttribute('id');
+    delete status.dataset.focusIdentity;
     status.setAttribute('role', 'status');
     status.setAttribute('aria-atomic', 'true');
   }
 
-  function show(label: string, message: string, view: Review) {
+  function nameAssignment(target: HTMLButtonElement) {
+    status.removeAttribute('role');
+    status.removeAttribute('aria-atomic');
+    const id = (kind === 'manual-listings' ? 'manual' : 'browser') + '-assignment-' + ++assignmentNumber;
+    status.id = id + '-result';
+    target.id = id + '-action';
+    target.setAttribute('aria-labelledby', target.id + ' ' + status.id);
+    named = target;
+  }
+
+  function show(label: string, message: string, view: Review, continuation?: HTMLButtonElement) {
     ++presentation;
     readingGoals?.abort();
+    if (kind === 'manual-listings') pending?.abort();
     clearAssignment();
+    if (continuation) {
+      // Silence the live copy before publishing the name of the next action.
+      nameAssignment(continuation);
+      status.dataset.focusIdentity = '';
+    }
     if (heading.textContent !== label) heading.textContent = label;
     const item = view.item;
     identity.hidden = !item;
@@ -156,21 +175,24 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   // its text until both the originating pointer and the range are clear.
   function whenStatusFree(controller: AbortController, leave: () => void) {
     const options = { capture: true, signal: controller.signal };
-    const presses = new Set<number>();
+    const presses = new Map<number, Node>();
     let resume: (() => void) | undefined;
     doc.addEventListener('pointerdown', event => {
-      if (event.button === 0 && status.contains(event.target as Node)) presses.add(event.pointerId);
+      const target = event.target as Node;
+      if (event.button === 0 && host.contains(target)) presses.set(event.pointerId, target);
     }, options);
     const release = (event: PointerEvent) => { presses.delete(event.pointerId); resume?.(); };
     doc.addEventListener('pointerup', release, options);
     doc.addEventListener('pointercancel', release, options);
     doc.defaultView?.addEventListener('blur', () => { presses.clear(); resume?.(); }, { signal: controller.signal });
     doc.addEventListener('selectionchange', () => resume?.(), options);
-    return (apply: () => void) => {
+    return (apply: () => void, passages: HTMLElement[] = [status]) => {
       function finish() {
         if (controller.signal.aborted || disposed || !section.isConnected || !host.contains(section)) return;
         const selection = doc.getSelection();
-        if (presses.size || (selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(status))) {
+        const held = [...presses.values()].some(target => passages.some(node => node.contains(target)));
+        if (held || (selection?.rangeCount && !selection.isCollapsed
+          && passages.some(node => selection.getRangeAt(0).intersectsNode(node)))) {
           leave(); resume = finish; return;
         }
         controller.abort();
@@ -244,19 +266,38 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
       const destination = target === back ? back : controls;
       const transfer = waiting() && controls.contains(destination)
         && !destination.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled');
-      if (transfer) {
-        status.removeAttribute('role');
-        status.removeAttribute('aria-atomic');
-        const id = 'browser-assignment-' + ++assignmentNumber;
-        status.id = id + '-result';
-        target.id = id + '-action';
-        target.setAttribute('aria-labelledby', target.id + ' ' + status.id);
-        named = target;
-      }
+      if (transfer) nameAssignment(target);
       report(message);
       if (target !== back) controls.prepend(target);
       if (transfer) focus(target);
     });
+  }
+
+  // Link, Check and Retry can also replace the heading, the return label
+  // or the recovered observation. Commit a verified read independently of
+  // when the person finishes reading the pending view.
+  function beginManualDecision(label: string, message: string, item: Observation): ManualResult {
+    const active = doc.activeElement;
+    const starting = active === doc.body || (active !== back && controls.contains(active));
+    show(label, message, { item });
+    if (starting) focus(heading);
+    const current = currentReview();
+    const { controller, leave, waiting } = waitAtHeading();
+    doc.addEventListener('copy', leave, { signal: controller.signal, capture: true });
+    const finish = whenStatusFree(controller, leave);
+    return (title, result, view, next) => {
+      const changing = [heading, status, back];
+      if (!view.item || !content.firstElementChild?.isEqualNode(view.item.evidence)) changing.push(identity, content);
+      finish(() => {
+        pending = undefined;
+        if (!current() || heading.parentElement !== host || status.parentElement !== decision) return;
+        const unavailable = '[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled';
+        const transfer = waiting() && !controls.closest(unavailable) && !next.closest(unavailable)
+          && (next === back ? back.parentElement === controls : view.controls?.includes(next));
+        show(title, result, view, transfer ? next : undefined);
+        if (transfer) focus(next);
+      }, changing);
+    };
   }
 
   // Someone can leave a pending Check or More and return to it before the read
@@ -283,7 +324,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   }
 
   return { heading, status, controls, content, report, show, focus, afterAction, afterRead,
-    currentReview, afterRowChoice, afterGoalRead, afterAssignment,
+    currentReview, afterRowChoice, afterGoalRead, afterAssignment, beginManualDecision,
     dispose() {
       disposed = true;
       pending?.abort(); readingGoals?.abort(); clearAssignment();
