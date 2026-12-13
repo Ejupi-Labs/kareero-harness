@@ -93,3 +93,7 @@ Keep the [unassigned row transition](contracts/desktop-interaction.md#open-a-goa
 ## Keep a later goal action visible
 
 Use the existing [workspace focus measurement](../../src/workspace-focus.ts) at the [saved goal chooser](../../src/listing-decision.ts). Scope the check to the current controls and the synchronous update that changes their layout. Retain the reader's actual focus and recent interaction. Cover both listing entry points and restricted Agent access. Reproduce the [delayed response](quickstart.md#move-to-back-while-goals-load) before implementation. Coordinate status replacement with the existing pointer and selection checks. Release listeners on retirement.
+
+## Keyboard changes inside a listing decision
+
+Use the existing lifetime of `src/listing-decision.ts` and the physical Return or keypad Enter reported by the keyboard. Associate the witnessed opener and any modifier edge with that key only while it is held. Check that the opener survived cancellation before treating another event as inherited. Keep the existing per-event distinction between an inherited repeat and genuine later input. Scope prevention to active, connected decision buttons and their waiting heading. Leave fields, native selectors, ordinary shortcuts and independent readers alone. Do not retain input across views or serialize it. The two listing adapters and their recovery behavior remain unchanged.

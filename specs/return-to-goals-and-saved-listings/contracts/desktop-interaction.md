@@ -163,3 +163,9 @@ Do not change focus, simulate input or restore an earlier owner. Leave a clipped
 Protect a primary press over text that would be replaced. A release or cancellation belongs to its own pointer. Retain the actual selected nodes, endpoints and direction while the selection touches that text. Once the person lets go and the selection is clear, present the current result once, with no additional fetch. Leaving, replacing the choice or closing the view cancels any delayed presentation. A retired or replaced heading, a hidden or disabled group and a later reader cannot authorize an automatic focus transfer.
 
 Only the current visible row with its own complete listing label may open that choice. Unavailable, hidden or retired More and Retry controls cannot read another page. Include an older valid row after paging and a replaced label in controlled checks.
+
+## One listing choice through a modifier change
+
+The [fresh choice rule](#require-a-fresh-choice-after-each-listing-action) still applies when a modifier is pressed or released while Return or numeric keypad Enter remains down. A later event for that held key can look like a new keydown even when the browser reports no repeat. Protect the current decision button or waiting heading only when the view witnessed the original uncanceled key and the modifier transition. Never infer a press from elapsed time or the modifier state alone. An ordinary repeat remains protected without a modifier.
+
+Respect the other Enter independently, unrelated releases and an actual fresh activation. A changed modifier can end a pending announcement handoff. It cannot authorize another decision. A fresh key in the absence of an observed modifier edge follows the ordinary rules. Preserve native selection, editing, copy, composition and navigation. Release the matching key on keyup and discard held decisions on window blur, hidden document or disposal. An old view cannot suppress input in its replacement.
