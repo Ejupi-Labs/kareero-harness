@@ -114,3 +114,7 @@ Repeat during delayed responses with later keyboard focus, a return to the same 
 ## Inspect the saved goal picker
 
 Compare Browser inbox and manual listing review with a short title, a long unbroken title, matching titles with distinct saved times, and matching titles at the same time. Choose with the keyboard, page to more goals, verify the selected ID and full wrapped destination, Tab to Link and Shift+Tab back. Include a pointer choice, no selection and the one-goal Agent case. Compare the document width with the viewport, full option labels, complete focus edges and selection at rest in a 600 × 480 client and a wider window at both text sizes and themes. A visible horizontal scrollbar or a lost lower edge fails even when the field's own box fits. Preserve the original before frames and repeat the spoken assignment cases.
+
+## Arrive from an unassigned listing
+
+From Today use only physical keys to reach Listings, Tab to the first unassigned listing and open its goal choice. Capture the selector at rest before any further input, then the first Down, Link without activating it and reverse Tab. Repeat from a late row below a long listing, with a pointer, from a goal and just after saving. Compare failure, empty, retry, a later focus change, scroll or selection during the read, paged goals, Back, disposal and a stale row. Measure both viewport axes, every focus edge and actual choice. Retain the full browser and Agent controls. Use the complete mounted app at compact and wider sizes in both themes and text scales.

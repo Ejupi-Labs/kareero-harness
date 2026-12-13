@@ -85,3 +85,7 @@ Limit the extra presentation to an owned outcome from the browser listing. Avoid
 ## Native goal selector at larger text sizes
 
 Keep the [destination contract](contracts/desktop-interaction.md#keep-the-full-destination-readable) local to the shared listing picker in [the workspace styles](../../src/styles.css). Compare native rendering before choosing a rule. The border width alone can conceal overflow from selected option text. Keep the existing wrapped destination, labels and native menu intact. Avoid clipping the page, the field's focus indicator or any sibling. Do not change goal identities, timestamps or the review and Link sequence.
+
+## From an unassigned manual listing
+
+Keep the [unassigned row transition](contracts/desktop-interaction.md#open-a-goal-choice-from-the-list) in [the manual listing flow](../../src/manual-listings.ts) and its existing [decision workspace](../../src/listing-decision.ts). Reuse the temporary heading for a departing choice and the focus and position checks at settlement. Do not acquire a new owner just because the old row disappeared. Keep the row's exact listing and the ordinary post-Save entry, goal page and retry behavior.
