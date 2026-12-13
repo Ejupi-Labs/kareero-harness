@@ -15,11 +15,11 @@ function node<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, text
   return element;
 }
 
-function button(doc: Document, label: string, fn: () => void, primary = false) {
+function button(doc: Document, label: string, fn: (event: MouseEvent) => void, primary = false) {
   const element = node(doc, 'button', label);
   element.type = 'button';
   element.className = 'button ' + (primary ? 'button-primary' : 'button-secondary');
-  element.onclick = () => { if (element.isConnected) fn(); };
+  element.onclick = event => { if (element.isConnected) fn(event); };
   return element;
 }
 
@@ -298,8 +298,7 @@ export function mountManualListings(
     focus?.(choose);
   }
 
-  function goalPicker(item: ManualListing, excludeGoal: string | null = null) {
-    const focus = screen.afterAction(true);
+  function goalPicker(item: ManualListing, excludeGoal: string | null = null, focus = screen.afterAction(true)) {
     const chooser = listingGoalChoice({
       kind: 'manual', goals, screen, suggest: origin?.id, exclude: excludeGoal,
       onLink(goal, label) {
@@ -403,7 +402,7 @@ export function mountManualListings(
     screen.focus(inputs.get('title')!);
   }
   function home() {
-    const token = ++revision;
+    let token = ++revision;
     const openEditor = initial && origin;
     initial = false;
     try {
@@ -424,13 +423,16 @@ export function mountManualListings(
       controls: [start], content: [unassigned, list],
     });
     screen.focus(heading);
-    void load(null, token);
-    async function load(after: string | null, owner: number, action?: HTMLButtonElement) {
+    void load(null);
+    async function load(after: string | null, action?: HTMLButtonElement) {
+      if (!current(token) || list.parentElement !== screen.content) return;
       if (action) {
-        if (action.hasAttribute('aria-disabled') || !list.contains(action)) return;
+        if (action.hasAttribute('aria-disabled') || action.parentElement !== list) return;
+        token = ++revision;
         action.setAttribute('aria-disabled', 'true');
         screen.report('Checking more saved listings…');
       }
+      const owner = token;
       const show = screen.afterRead(action);
       let next: HTMLButtonElement | undefined;
       try {
@@ -440,12 +442,24 @@ export function mountManualListings(
           || (after && !result.listings.length)) throw new Error('Invalid unassigned page');
         for (const item of result.listings) {
           const entry = evidence(doc, item, item.enteredAt);
-          const choose = button(doc, '', () => { ++revision; goalPicker(item); });
+          const identity = node(doc, 'div');
+          const title = entry.querySelector('h3')!;
+          const choose = button(doc, '', event => {
+            if (!current(token) || list.parentElement !== screen.content || entry.parentElement !== list
+              || identity.parentElement !== entry || title.parentElement !== identity || title.textContent !== item.title
+              || choose.parentElement !== identity || choices.get(item.listingId)?.choose !== choose
+              || choose.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) return;
+            // A native click need not move focus in WebKit. A retired control
+            // cannot take over from a different focused action.
+            const active = doc.activeElement;
+            if (!event.isTrusted && active !== choose && active !== heading && active !== doc.body) return;
+            ++revision;
+            goalPicker(item, null, screen.afterRowChoice());
+          });
           choices.set(item.listingId, { item, choose });
           next ??= choose;
-          const identity = node(doc, 'div');
           identity.dataset.focusContext = '';
-          identity.append(entry.querySelector('h3')!, choose);
+          identity.append(title, choose);
           entry.prepend(identity);
           list.append(entry);
         }
@@ -465,7 +479,7 @@ export function mountManualListings(
           ? 'One unassigned listing shown.' : choices.size + ' unassigned listings shown.');
         if (result.nextAfterListingId) {
           const more = button(doc, 'Load more unassigned listings', () => {
-            if (!more.hasAttribute('aria-disabled')) void load(result.nextAfterListingId, ++revision, more);
+            void load(result.nextAfterListingId, more);
           });
           list.append(more);
         }
@@ -473,7 +487,7 @@ export function mountManualListings(
         if (current(owner)) {
           screen.report('Unassigned listings could not be read.');
           const retry = button(doc, 'Try reading listings again', () => {
-            if (!retry.hasAttribute('aria-disabled')) void load(after, ++revision, retry);
+            void load(after, retry);
           });
           list.append(retry);
           next = retry;

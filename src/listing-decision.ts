@@ -119,16 +119,14 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     };
   }
 
-  // Browser assignment leaves the original listing and Back mounted. The
-  // next action carries one result only while the person is still waiting.
-  function afterAssignment() {
+  // Remember interruptions even when focus, selection or the scrollbar
+  // returns to its starting point before a delayed response.
+  function waitAtHeading() {
     pending?.abort();
     const owner = actionOwner(true);
     const controller = new AbortController();
     pending = controller;
     const options = { capture: true, signal: controller.signal };
-    const presses = new Set<number>();
-    let resume: (() => void) | undefined;
     const view = doc.defaultView!;
     const start = view.scrollY;
     let interrupted = doc.hidden || doc.activeElement !== heading;
@@ -140,19 +138,46 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     }, options);
     doc.addEventListener('visibilitychange', () => { if (doc.hidden) leave(); }, options);
     doc.addEventListener('keydown', leave, options);
+    doc.addEventListener('pointerdown', leave, options);
+    view.addEventListener('blur', leave, { signal: controller.signal });
+    doc.addEventListener('selectionchange', () => {
+      if (!doc.getSelection()?.isCollapsed) leave();
+    }, options);
+    const waiting = () => !interrupted && !doc.hidden && owner.current() && owner.waiting() && doc.hasFocus()
+      && section.isConnected && host.contains(section) && section.contains(controls);
+    return { controller, options, leave, waiting };
+  }
+
+  function afterRowChoice(): ListingFocus {
+    // The chosen row is outside the controls and will be removed. Reveal the
+    // persistent heading before measuring the position in the shorter view.
+    focus(heading);
+    const { controller, waiting } = waitAtHeading();
+    heading.addEventListener('blur', () => controller.abort(), { signal: controller.signal });
+    return target => {
+      if (controller.signal.aborted) return;
+      controller.abort();
+      pending = undefined;
+      if (waiting() && controls.contains(target) && !target.closest('[hidden], [inert], [aria-hidden="true"], :disabled')) {
+        focus(target);
+      }
+    };
+  }
+
+  // Browser assignment leaves the original listing and Back mounted. The
+  // next action carries one result only while the person is still waiting.
+  function afterAssignment() {
+    const { controller, options, leave, waiting } = waitAtHeading();
+    const presses = new Set<number>();
+    let resume: (() => void) | undefined;
     doc.addEventListener('pointerdown', event => {
-      leave();
       if (event.button === 0 && status.contains(event.target as Node)) presses.add(event.pointerId);
     }, options);
     const release = (event: PointerEvent) => { presses.delete(event.pointerId); resume?.(); };
     doc.addEventListener('pointerup', release, options);
     doc.addEventListener('pointercancel', release, options);
-    doc.defaultView?.addEventListener('blur', () => { leave(); presses.clear(); resume?.(); },
-      { signal: controller.signal });
-    doc.addEventListener('selectionchange', () => {
-      if (!doc.getSelection()?.isCollapsed) leave();
-      resume?.();
-    }, options);
+    doc.defaultView?.addEventListener('blur', () => { presses.clear(); resume?.(); }, { signal: controller.signal });
+    doc.addEventListener('selectionchange', () => resume?.(), options);
 
     return (target: HTMLButtonElement, message: string) => {
       function finish() {
@@ -164,8 +189,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
         controller.abort();
         pending = undefined;
         const destination = target === back ? back : controls;
-        const transfer = !interrupted && !doc.hidden && owner.current() && owner.waiting() && doc.hasFocus()
-          && section.contains(controls) && controls.contains(destination)
+        const transfer = waiting() && controls.contains(destination)
           && !destination.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled');
         if (transfer) {
           status.removeAttribute('role');
@@ -198,7 +222,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     };
   }
 
-  return { heading, status, controls, content, report, show, focus, afterAction, afterRead, afterAssignment,
+  return { heading, status, controls, content, report, show, focus, afterAction, afterRead, afterRowChoice, afterAssignment,
     dispose() {
       disposed = true;
       pending?.abort(); clearAssignment();
