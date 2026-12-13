@@ -108,3 +108,7 @@ The [record and view state guide](data-model.md) distinguishes a draft, a saved 
 ## Read each deliberate answer
 
 After another explicit goal read fails in exactly the same way, the person waiting hears the current action and explanation once. After a later Tab to the original exit and a scroll, returning to the retry action reveals the complete outline and its reason together when they fit. This extends FR-006 and FR-009 without changing the saved listing, available choices, Link, session or ownership of later input.
+
+## Keep my reading position through a resize
+
+When a goal read fails, I can see which action its explanation belongs to. After I revisit that action, I can select, copy or press there, or move to the part I want to read. Resizing then respects my place. A fresh keyboard visit still shows the action with its explanation. This continues FR-006 and FR-009 on manual listings and Browser inbox, including the session goal where supported.

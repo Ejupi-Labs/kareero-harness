@@ -109,3 +109,9 @@ Use the single chooser in `src/listing-decision.ts` with local listing styles in
 ## Keep a repeated result available on return
 
 Use the existing chooser handoff in `src/listing-decision.ts`. Preserve the exact page button and listener. A blur followed by focus on the same connected control gave only key echo on desktop WebKit. Only a genuinely new answer to the waiting page action can remount that action in place, in one turn, with its final name in place before focus. Honor the existing checks through imminent focus. Preserve the exit, ordinary reading, selection, held input and release. In `src/workspace-focus.ts` retain the existing context when it fits. When it cannot fit, allow the matching adjacent explanation inside it to serve the actual named action on a fresh reveal. Keep unrelated contexts and behavior unchanged. No new timers, global listeners, storage, operations or permissions.
+
+## Release a listing resize without changing the read
+
+Use the existing focus lifetime in `src/workspace-focus.ts`. Restrict this change to a listing action named by its current local result. Track both scroll coordinates at the settled reveal. Release its resize ownership independently of the capture used to decide a pending response. Use ordinary document and window events, removed on disposal. Keep existing wheel, navigation, touch, scroll, focus and exit rules. No other workspace, new request, asynchronous correction, storage change or new authority.
+
+In `src/styles.css`, let the direct result inside the listing actions occupy its own full row. Preserve wrapping, legibility, control order and the normal measure of text outside those actions. Reuse the current action and result nodes, names and status rules.
