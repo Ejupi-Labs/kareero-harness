@@ -106,6 +106,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let disposed = false;
   let restoringFocus = false;
   let focusVersion = 0;
+  let openingKey: string | null = null;
   let todayPosition = 0;
   const reading = watchReadingPosition(doc);
 
@@ -249,6 +250,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
 
   function render(focus: string | null = null, position: { top?: number; preserve?: boolean } = {}) {
     if (disposed) return;
+    if (route.kind !== 'editor') releaseOpeningKey();
     const searchGoal = route.kind === 'detail' && route.state === 'ready' ? route.goal ?? null : null;
     if (searchGoal && searchGoal.id === mountedSearchGoal) {
       restoreFocus(focus);
@@ -834,6 +836,26 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     announce(current.message);
   }
 
+  // A native button activates on keydown. Its repeats can reach a new submit control before keyup.
+  function enterKey(event: KeyboardEvent) {
+    return event.code || (event.location === KeyboardEvent.DOM_KEY_LOCATION_NUMPAD ? 'NumpadEnter' : 'Enter');
+  }
+  function releaseOpeningKey() { openingKey = null; }
+  function onEditorKeyDown(event: KeyboardEvent) {
+    if (event.key !== 'Enter' || event.defaultPrevented || event.isComposing) return;
+    const key = enterKey(event);
+    if (route.kind === 'today' && event.target instanceof HTMLButtonElement &&
+        event.target.matches('[data-action="create"], [data-action="resume"]')) {
+      openingKey = key;
+    } else if (openingKey === key) {
+      if (!event.repeat) releaseOpeningKey();
+      else if (route.kind === 'editor') event.preventDefault();
+    }
+  }
+  function onEditorKeyUp(event: KeyboardEvent) {
+    if (event.key === 'Enter' && enterKey(event) === openingKey) releaseOpeningKey();
+  }
+
   function onInput(event: Event) {
     if (!draft || route.kind !== 'editor' || draft.saving || draft.uncertain || draft.saved || draft.conflict) return;
     const target = event.target;
@@ -919,6 +941,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       case 'confirm-discard': if (draft && !draft.saving) { draft = null; notice = ''; goToday('editor'); } break;
     }
   }
+  root.addEventListener('keydown', onEditorKeyDown, true);
+  doc.addEventListener('keyup', onEditorKeyUp, true);
+  doc.defaultView?.addEventListener('blur', releaseOpeningKey);
   root.addEventListener('input', onInput);
   root.addEventListener('submit', onSubmit);
   root.addEventListener('click', onClick);
@@ -969,6 +994,10 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     stopEntrance();
     reading.dispose();
     doc.removeEventListener('focusin', onFocusIn, true);
+    releaseOpeningKey();
+    root.removeEventListener('keydown', onEditorKeyDown, true);
+    doc.removeEventListener('keyup', onEditorKeyUp, true);
+    doc.defaultView?.removeEventListener('blur', releaseOpeningKey);
     root.removeEventListener('input', onInput);
     root.removeEventListener('submit', onSubmit);
     root.removeEventListener('click', onClick);
