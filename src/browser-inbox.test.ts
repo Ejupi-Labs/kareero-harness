@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { savedTime } from './saved-opportunities';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
 import { revealWorkspaceControl } from './workspace-focus';
@@ -6,6 +7,10 @@ import { mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
 import { createBrowserInbox, type BrowserListing } from './browser-listings';
 import type { Goal, GoalAdapter } from './local-goals';
 
+const preciseTime = (goal: Goal) => new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  second: '2-digit', fractionalSecondDigits: 3, timeZone: 'UTC',
+}).format(new Date(goal.createdAt)) + ' UTC';
 const first: Goal = { id: '00000000-0000-4000-8000-000000000001', title: 'Environmental research', createdAt: '2026-11-29T11:00:00Z', aim: null };
 const second: Goal = { ...first, id: '12345678-0000-4000-8000-000000000001' };
 const listing: BrowserListing = {
@@ -84,7 +89,7 @@ describe('reviewing a listing received from the browser', () => {
     await view.click('Browser inbox');
     expect(view.root.textContent).toContain(listing.payload.title);
     await view.pickEarlier();
-    expect(view.root.textContent).toContain('Linked to Environmental research · saved ' + first.createdAt + ' · Reference ' + first.id + ' on this device.');
+    expect(view.root.textContent).toContain('Linked to Environmental research · saved ' + preciseTime(first) + ' · Reference ' + first.id + ' on this device.');
     expect(view.assigned.get(first.id)).toEqual([listing]);
     expect(view.assigned.has(second.id)).toBe(false);
     await view.click('Back');
@@ -124,7 +129,7 @@ describe('reviewing a listing received from the browser', () => {
     await settle(); await view.click('Browser inbox'); await view.pickEarlier();
     await view.click('Check assignment');
     expect(view.assigned.size).toBe(0);
-    await view.click('Retry linking to Environmental research · saved ' + first.createdAt + ' · Reference ' + first.id);
+    await view.click('Retry linking to Environmental research · saved ' + preciseTime(first) + ' · Reference ' + first.id);
     expect(view.assigned.get(first.id)).toEqual([listing]);
   });
 
@@ -345,6 +350,33 @@ describe('deciding where a browser listing belongs', () => {
         expect(press(true)).toBe(true); await settle();
         expect(view.assign).toHaveBeenCalledTimes(1);
       } else expect(view.back).toHaveBeenCalledTimes(1);
+    });
+
+  it.each(['minute', 'second', 'millisecond', 'literal label'])(
+    'keeps one browser choice across a new page distinguished by %s', async precision => {
+      const view = open(); await settle();
+      await view.click('Choose a goal');
+      const field = view.choose(second);
+      const added = { ...first, createdAt: precision === 'second' ? '2026-11-29T11:00:30.001Z'
+        : precision === 'millisecond' ? '2026-11-29T11:00:00.001Z' : '2026-11-29T11:04:00.123Z' };
+      const title = second.title + ' · saved ';
+      const literal = { ...second, id: '00000000-0000-4000-8000-000000000003', title: title + savedTime(second.createdAt) };
+      const goals = precision === 'literal label' ? [added, literal] : [added];
+      view.list.mockResolvedValueOnce({ ok: true, value: { goals, nextGoalId: null } });
+      await view.click('Show more goals');
+      const shown = [...field.options].slice(1).map(option => option.textContent);
+      const when = precision === 'millisecond' ? preciseTime(second)
+        : precision === 'second' ? new Intl.DateTimeFormat(undefined, {
+          dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC',
+        }).format(new Date(second.createdAt)) + ' UTC'
+        : savedTime(second.createdAt);
+      expect(shown[0]).toBe(title + when + (precision === 'literal label' ? ' · Reference ' + second.id : ''));
+      expect(new Set(shown).size).toBe(goals.length + 1);
+      expect(field.value).toBe(second.id);
+      expect(view.host.querySelector('.listing-destination')!.textContent).toBe('Destination · ' + shown[0]);
+      await view.click('Link to selected goal');
+      expect(view.host.querySelector('.listing-status')!.textContent).toBe('Linked to ' + shown[0] + ' on this device.');
+      expect(view.assign).toHaveBeenCalledExactlyOnceWith(listing, second.id);
     });
 
   it.each([false, true])('names each owned assignment result once and retains the exit for Agent=%s', async agent => {
@@ -571,7 +603,7 @@ describe('deciding where a browser listing belongs', () => {
     await view.click('Show more goals');
     const field = view.host.querySelector('select')!;
     expect(field.value).toBe(second.id);
-    const option = second.title + ' · saved ' + second.createdAt + ' · Reference ' + second.id;
+    const option = second.title + ' · saved ' + preciseTime(second) + ' · Reference ' + second.id;
     expect(field.selectedOptions[0].textContent).toBe(option);
     const description = view.action('Link to selected goal').getAttribute('aria-describedby');
     expect(document.getElementById(description!)?.textContent).toBe('Destination · ' + option);

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { savedTime } from './saved-opportunities';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createManualListings, reviewListing, type ManualListing, type ManualListingInput, type ManualListingPage } from './local-manual-listings';
 import { mountGoalManualListings } from './manual-listings';
@@ -7,6 +8,10 @@ import { createBrowserInbox, type BrowserListing } from './browser-listings';
 import type { Goal, GoalAdapter } from './local-goals';
 
 const uuid = (suffix: number) => 'aa010000-0000-4000-8000-' + String(suffix).padStart(12, '0');
+const preciseTime = (goal: Goal) => new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  second: '2-digit', fractionalSecondDigits: 3, timeZone: 'UTC',
+}).format(new Date(goal.createdAt)) + ' UTC';
 const earlier: Goal = { id: uuid(1), title: 'Environmental research', createdAt: '2026-11-29T11:00:00Z', aim: 'Water quality' };
 const recent: Goal = { ...earlier, id: uuid(2), aim: 'Air quality' };
 const originalUrl = 'HTTPS://example.test/jobs/Water-Quality?tag=@university#description';
@@ -923,6 +928,50 @@ describe('manual listing decisions before the evidence', () => {
       expect(f.calls('link_manual_listing')).toHaveLength(0);
     });
 
+  it.each([false, true])('updates the visible destination when another page needs finer precision, cleared=%s', async cleared => {
+    const { f, app } = await enter();
+    await app.review(); await app.click('Save listing'); await app.click('Choose a saved goal');
+    const field = app.root.querySelector('select')!;
+    expect(field.selectedOptions[0].textContent).toBe(recent.title);
+    if (cleared) { field.value = ''; field.dispatchEvent(new Event('change')); }
+    const namesake = (index: number, createdAt: string) => ({ ...recent, id: uuid(index), createdAt });
+    const earlierDay = namesake(50, '2026-11-28T23:59:59.978123Z');
+    const anotherMinute = namesake(51, '2026-11-29T11:03:01.998Z');
+    const anotherSecond = namesake(52, '2026-11-29T11:00:01.123456Z');
+    const anotherMillisecond = namesake(53, '2026-11-29T11:00:00.333456Z');
+    const nearly = namesake(54, '2026-11-29T11:00:00.333499Z');
+    const identical = namesake(55, '2026-11-29T11:00:00.0000000Z');
+    const rows = [earlierDay, anotherMinute, anotherSecond, anotherMillisecond, nearly, identical];
+    vi.spyOn(f.goals, 'listSavedGoals').mockResolvedValueOnce({ ok: true, value: { goals: rows, nextGoalId: null } });
+    await app.click('Load more saved goals');
+    const title = recent.title + ' · saved ';
+    const shown = [...field.options].slice(1).map(option => option.textContent);
+    expect(shown).toEqual([
+      title + preciseTime(recent) + ' · Reference ' + recent.id,
+      title + savedTime(earlierDay.createdAt),
+      title + savedTime(anotherMinute.createdAt),
+      title + new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'UTC' })
+        .format(new Date(anotherSecond.createdAt)) + ' UTC',
+      ...[anotherMillisecond, nearly, identical].map(goal => title + preciseTime(goal) + ' · Reference ' + goal.id),
+    ]);
+    const link = app.action('Link to selected goal');
+    const destination = document.getElementById(link.getAttribute('aria-describedby')!)!;
+    expect(field.value).toBe(cleared ? '' : recent.id);
+    expect(link.disabled).toBe(cleared);
+    expect(destination.textContent).toBe(cleared ? '' : 'Destination · ' + shown[0]);
+    if (cleared) {
+      field.value = anotherMillisecond.id; field.dispatchEvent(new Event('change'));
+    }
+    const choice = field.selectedOptions[0].textContent!;
+    f.faults.linkLost = true;
+    await activate(app, 'Link to selected goal');
+    continuation(app, 'Check this link', /could not confirm/, choice);
+    await activate(app, 'Check this link');
+    continuation(app, cleared ? 'Back to Listings' : 'Return to this goal', /check confirmed/i, choice);
+    expect(f.records.get(uuid(11))!.goalId).toBe(cleared ? anotherMillisecond.id : recent.id);
+    expect(f.calls('link_manual_listing')).toHaveLength(1);
+  });
+
   it('returns from the exact draft, keeps Save separate and has one exit after linking to its origin', async () => {
     const { f, app } = await enter();
     const context = (label: string) => {
@@ -1526,7 +1575,7 @@ describe('manual listing decisions before the evidence', () => {
     const field = app.root.querySelector('select')!;
     field.value = earlier.id; field.dispatchEvent(new Event('change'));
     const chosen = field.selectedOptions[0].textContent!;
-    expect(chosen).toBe(earlier.title + ' · saved ' + earlier.createdAt + ' · Reference ' + earlier.id);
+    expect(chosen).toBe(earlier.title + ' · saved ' + preciseTime(earlier) + ' · Reference ' + earlier.id);
     const described = app.action('Link to selected goal').getAttribute('aria-describedby');
     expect(document.getElementById(described!)?.textContent).toBe('Destination · ' + chosen);
     f.faults.refuseLink = 'unavailable';
