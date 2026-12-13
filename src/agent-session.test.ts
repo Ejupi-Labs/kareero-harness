@@ -1327,6 +1327,75 @@ describe('saved search ownership and assessment context', () => {
     view.button(search).click();
   }
 
+  it.each(['🙋'.repeat(151), 'Linden\u000bLab'])('keeps invalid local terms editable and out of the saved session', async terms => {
+    const native = vi.fn<Call>().mockResolvedValueOnce(empty()).mockResolvedValueOnce(results);
+    const view = setup(native, offline);
+    await view.open();
+    const input = view.root.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+    submit(view, terms);
+    await flush();
+    expect(native).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe(terms);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    const explanation = document.getElementById(input.getAttribute('aria-describedby')!)!;
+    expect(explanation.textContent).toMatch(/150 characters.*control characters/);
+    edit(view.root, 'agent-saved-terms', 'Linden');
+    expect(input.hasAttribute('aria-invalid')).toBe(false);
+    expect(document.getElementById(input.getAttribute('aria-describedby')!)?.textContent).toContain('Leave blank');
+    view.button(search).click();
+    await flush();
+    expect(native).toHaveBeenCalledTimes(2);
+    expect(view.root.querySelector('.agent-search-response')?.textContent).toContain('1 saved vacancy matched.');
+  });
+
+  it('accepts all 150 Unicode characters and counts the normalized search as submitted', async () => {
+    const native = vi.fn<Call>().mockResolvedValueOnce(empty()).mockResolvedValueOnce(results);
+    const view = setup(native, offline);
+    await view.open();
+    const input = view.root.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+    const query = '𠮷'.repeat(150);
+    expect(input.hasAttribute('maxlength')).toBe(false);
+    edit(view.root, 'agent-saved-terms', '\u2009' + query + '\u3000');
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await flush();
+    expect(native).toHaveBeenCalledTimes(2);
+    expect(native.mock.calls[1][1]?.input).toMatchObject({ action: { kind: 'search_saved_vacancies', terms: query } });
+    expect(input.value).toBe('\u2009' + query + '\u3000');
+    expect(view.root.querySelector('.agent-search-response')?.textContent).toContain('Results for · ' + query);
+  });
+
+  it.each(['stopped', 'running'] as const)('keeps the same selected reply and updates the %s control during a search', async status => {
+    const turn: AgentTurn = {
+      id: requestId, goalId, modelId: model.id, instruction: 'Find a job', status,
+      contextScope: { includeSessionNote: false, includeSelectedVacancy: false },
+      modelCalls: 1, toolCalls: 0,
+      entries: [{ id: 'reply', kind: 'reply', text: 'The laboratory opens on Saturday.', createdAt: at }],
+    };
+    const state = { ...results, turns: [turn] };
+    const pending = deferred();
+    const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? state : pending.promise);
+    const view = setup(native, offline);
+    await view.open();
+    const label = status === 'running' ? 'Stop turn' : 'Resume this turn';
+    const control = view.button(label);
+    submit(view);
+    expect(view.button(label).getAttribute('aria-disabled')).toBe('true');
+    const reply = view.root.querySelector('.agent-history .agent-verbatim')!.firstChild!;
+    const selected = document.getSelection()!;
+    selected.setBaseAndExtent(reply, 14, reply, 4);
+    pending.resolve({ ...changed, turns: structuredClone([turn]) });
+    await flush();
+    expect(selected.toString()).toBe('laboratory');
+    expect(selected.anchorNode).toBe(reply);
+    expect(selected.anchorOffset).toBe(14);
+    expect(view.button(label)).toBe(control);
+    expect(control.hasAttribute('aria-disabled')).toBe(false);
+    expect(native).toHaveBeenCalledTimes(2);
+    selected.removeAllRanges();
+  });
+
   it.each(['replaced', 'empty', 'same rows'])('does not claim earlier search terms for %s results from another search', async scenario => {
     const event = { id: operationId, kind: 'vacancies_searched', detail: 'Searched this goal.', createdAt: at };
     const current = { ...results, events: [event] };
