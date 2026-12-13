@@ -1566,6 +1566,64 @@ describe('saved search ownership and assessment context', () => {
     },
   );
 
+  it.each(['retained heading', 'reordered rows', 'changed references', 'same title replacement', 'no matches'].flatMap(
+    change => [false, true].map(backward => ({ change, backward }))))(
+    'keeps only the highlighted passage across $change (backward $backward)', async ({ change, backward }) => {
+      const first = { ...manualVacancy, employer: 'Materials <em>lab</em>\nNorth wing' };
+      const peer = { ...first, id: 'manual:' + secondManualId };
+      const heading = change === 'retained heading';
+      const pair = change === 'reordered rows' || change === 'changed references';
+      const state = { ...workingSession(), vacancies: pair ? [first, peer] : [first] };
+      const after = heading ? [first, vacancy] : change === 'reordered rows' ? [peer, first]
+        : change === 'changed references' ? [first] : change === 'no matches' ? [] : [peer];
+      const answer = deferred();
+      const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+      const view = setup(native);
+      await view.open();
+      submit(view, after.length ? 'research' : 'absent');
+      const active = document.activeElement;
+      const results = view.root.querySelector('.agent-saved-results')!;
+      const articles = results.querySelectorAll('article');
+      const from = heading ? results : articles[0];
+      const to = heading ? articles[1].querySelector('h4')!.firstChild!
+        : change === 'reordered rows' ? articles[1] : articles[0];
+      const start = heading ? 1 : 0;
+      const end = heading ? 4 : to.childNodes.length;
+      const selection = window.getSelection()!;
+      if (backward) selection.setBaseAndExtent(to, end, from, start);
+      else selection.setBaseAndExtent(from, start, to, end);
+      document.dispatchEvent(new Event('selectionchange'));
+      const original = selection.toString();
+      if (!heading) expect(original).toContain(first.employer);
+      answer.resolve({ ...state, revision: 4, vacancies: after });
+      await flush();
+      const passage = view.root.querySelector('.agent-earlier-selection')!;
+      expect(passage.querySelector('strong')!.textContent).toBe('Selected from earlier results');
+      expect(passage.querySelector('button, a, em, [tabindex]')).toBeNull();
+      expect(passage.closest('[aria-live], [role="status"], .agent-saved-results')).toBeNull();
+      expect(passage.querySelector('span')!.textContent).toBe(original);
+      expect(selection.toString()).toBe(original);
+      expect(passage.contains(selection.anchorNode)).toBe(true);
+      expect(selection.anchorOffset > selection.focusOffset).toBe(backward);
+      expect(results.querySelectorAll('li')).toHaveLength(after.length);
+      expect(document.activeElement).toBe(active);
+      expect(native).toHaveBeenCalledTimes(2);
+      if (heading) {
+        view.button('View saved listing').click();
+      } else if (change === 'same title replacement') {
+        view.dispose();
+      } else {
+        const title = results.querySelector('h4')!.firstChild!;
+        if (backward) selection.setBaseAndExtent(title, 1, title, 4);
+        else selection.removeAllRanges();
+        document.dispatchEvent(new Event('selectionchange'));
+        if (backward) expect(selection.anchorNode).toBe(title);
+      }
+      expect(passage.isConnected).toBe(false);
+      selection.removeAllRanges();
+    },
+  );
+
   it.each(['label', 'link text', 'focused link'])('retains a plan step’s %s while its status and guidance change', async kind => {
     const state = workingSession();
     const answer = deferred();
