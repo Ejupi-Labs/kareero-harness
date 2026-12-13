@@ -19,6 +19,7 @@
 
 - [ ] T006 [P] [US1] Add state-priority, same-title, paging and Back tests to `src/main.test.ts`. FR-001, FR-002.
   - First reproduce a corrected title or aim retaining its old error. Cover a still-invalid value, a server refusal, the other field, composition, paste, selection, Back and resume. Update only the affected description, invalid state and feedback. Run the [correction checks](quickstart.md#correct-a-goal-field).
+  - Add [held key controls](quickstart.md#held-key-at-the-editor-boundary) for a held opener crossing focus into a fresh, resumed or uncertain draft. Preserve a separate deliberate submission and the original retry identity. FR-002.
 - [ ] T007 [P] [US1] Protect exact save, replay and conflict cases in `src/local-goals.test.ts` using the [goal contract](../001-local-career-goal/contracts/local-goals.md). FR-002.
 - [ ] T008 [US1] Rework Today and goal entry in `src/main.ts` and `src/styles.css` using [`Goal.identity`, `Goal.input` and `Goal.return`](data-model.md#goal). Place the right action first, retain shortcuts and show the outcome alongside Open. FR-001, FR-002, FR-009, SC-001.
 - [ ] T009 [US1] Compare first visit, draft resume, confirmed save and earlier-goal return with [installed step 1](quickstart.md#installed-journey). SC-001, SC-005.

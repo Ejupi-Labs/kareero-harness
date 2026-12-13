@@ -41,3 +41,7 @@ Use [research decisions](research.md), [record and view state](data-model.md) an
 ## Field correction during goal entry
 
 Keep validation in the [existing draft rules](../../src/local-goals.ts). Reuse those rules on a changed field with an existing error. In [goal entry](../../src/goal-entry.ts) update the problem and description on the existing control. Keep the page, form and action nodes stable. Remove a stale live message only when it belongs to that field. Reserve new live validation announcements for an explicit Save. Preserve ordinary Enter submission, and check opening from Today with the keyboard for accidental submission. No new native operation, focus jump or saved data.
+
+## Keyboard activation across editor entry
+
+A button can open the form on keydown. Auto-repeat can then reach a newly focused field or action before keyup. Track that specific opening key while it is down, scope suppression to its own repeats in the editor and clear the tracking on release, a new press, loss of the window, departure or disposal. Handle the main and numeric keypad Enter keys. Leave ordinary typing, composition, pointer activation, Space and explicit Save untouched. No elapsed-time threshold or change to the request.
