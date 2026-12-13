@@ -373,6 +373,42 @@ describe('deciding where a browser listing belongs', () => {
     expect(document.activeElement).toBe(back);
   });
 
+  it.each(['same position', 'document scroll', 'window scroll', 'hidden then visible'])(
+    'keeps a later reading choice through %s during assignment', async change => {
+      const view = open(); await settle();
+      await view.click('Choose a goal'); view.choose(second);
+      let finish!: () => void;
+      view.assign.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+      const originalTop = window.scrollY;
+      try {
+        await view.click('Link to selected goal');
+        const heading = document.activeElement;
+        if (change === 'hidden then visible') {
+          for (const away of [true, false]) {
+            hidden.mockReturnValue(away);
+            document.dispatchEvent(new Event('visibilitychange'));
+          }
+        } else {
+          const target = change === 'document scroll' ? document : window;
+          for (const top of change === 'same position' ? [originalTop] : [originalTop + 341, originalTop]) {
+            window.scrollY = top;
+            target.dispatchEvent(new Event('scroll'));
+          }
+        }
+        finish(); await settle();
+        const back = view.action('Back'), status = view.host.querySelector('.listing-status')!;
+        expect(status.textContent).toContain('Linked to Environmental research');
+        expect(document.activeElement).toBe(change === 'same position' ? back : heading);
+        expect(back.hasAttribute('aria-labelledby')).toBe(change === 'same position');
+        expect(status.getAttribute('role')).toBe(change === 'same position' ? null : 'status');
+        expect(view.assign).toHaveBeenCalledTimes(1);
+      } finally {
+        window.scrollY = originalTop;
+        hidden.mockRestore();
+      }
+    });
+
   it.each(['occupied Back', 'focus return', 'wheel', 'press', 'selection', 'press and select', 'disposal'])(
     'keeps a later %s in control of delayed Link feedback', async later => {
       const view = open(true); await settle();
