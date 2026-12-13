@@ -269,7 +269,7 @@ describe('saved listings from the browser', () => {
 });
 
 describe('deciding where a browser listing belongs', () => {
-  function open() {
+  function open(agent = false) {
     const host = document.createElement('main');
     document.body.append(host);
     const assign = vi.fn(async (_item: BrowserListing, _goal: string) => {});
@@ -278,7 +278,10 @@ describe('deciding where a browser listing belongs', () => {
     const list = vi.fn<GoalAdapter['listSavedGoals']>(async after => ({ ok: true, value: after
       ? { goals: [first], nextGoalId: null } : { goals: [second], nextGoalId: second.id } }));
     const back = vi.fn();
-    cleanup.push(mountBrowserInbox(host, { pending, assign, forGoal }, { listSavedGoals: list }, back).dispose);
+    const { dispose } = mountBrowserInbox(host, { pending, assign, forGoal }, agent
+      ? { sessionGoalId: second.id, get: async () => ({ ok: true, value: second }) }
+      : { listSavedGoals: list }, back);
+    cleanup.push(dispose);
     const action = (label: string) => {
       const button = [...host.querySelectorAll('button')].find(element => element.textContent === label);
       if (!button) throw new Error('Missing ' + label);
@@ -291,8 +294,107 @@ describe('deciding where a browser listing belongs', () => {
       field.dispatchEvent(new Event('change'));
       return field;
     };
-    return { host, assign, pending, forGoal, list, back, action, click, choose };
+    return { host, assign, pending, forGoal, list, back, action, click, choose, dispose };
   }
+
+  function spokenResult(view: ReturnType<typeof open>, label: string, expected: RegExp, agent = false) {
+    const target = view.action(label), status = view.host.querySelector<HTMLElement>('.listing-status')!;
+    const ids = target.getAttribute('aria-labelledby')?.split(' ') ?? [];
+    expect(document.activeElement).toBe(target);
+    expect(ids).toHaveLength(2);
+    expect(document.getElementById(ids[0])).toBe(target);
+    expect(document.getElementById(ids[1])).toBe(status);
+    expect(status.textContent).toMatch(expected);
+    expect(status.hasAttribute('role')).toBe(false);
+    expect(status.hasAttribute('aria-live')).toBe(false);
+    expect(target.hasAttribute('aria-describedby')).toBe(false);
+    if (agent && label === 'Back') expect(target.getAttribute('aria-label')).toBe('Back to agent session');
+    return target;
+  }
+
+  it.each([false, true])('names each owned assignment result once and retains the exit for Agent=%s', async agent => {
+    const view = open(agent); await settle();
+    await view.click('Choose a goal'); view.choose(second);
+    const back = view.action('Back');
+    view.assign.mockRejectedValueOnce(new Error('Lost reply'));
+    await view.click('Link to selected goal');
+    const check = spokenResult(view, 'Check assignment', /could not confirm.*Environmental research/);
+    await view.click('Check assignment');
+    const retry = spokenResult(view, 'Retry linking to ' + second.title, /still waiting/);
+    expect(view.forGoal).toHaveBeenCalledExactlyOnceWith(second.id);
+    expect(view.pending).toHaveBeenCalledTimes(2);
+    expect(view.assign).toHaveBeenCalledTimes(1);
+    expect(check.hasAttribute('aria-labelledby')).toBe(false);
+    await view.click(retry.textContent!);
+    expect(spokenResult(view, 'Back', /Linked to Environmental research on this device/, agent)).toBe(back);
+    expect(retry.hasAttribute('aria-labelledby')).toBe(false);
+    expect(view.assign.mock.calls).toEqual([[listing, second.id], [listing, second.id]]);
+    check.click(); retry.click(); await settle();
+    expect(view.forGoal).toHaveBeenCalledTimes(1);
+    expect(view.assign).toHaveBeenCalledTimes(2);
+    back.click(); expect(view.back).toHaveBeenCalledTimes(1);
+    view.dispose();
+    expect(back.hasAttribute('aria-labelledby')).toBe(false);
+  });
+
+  it.each([false, true])('reads a matching assignment without another Link for Agent=%s', async agent => {
+    const left = open(agent), right = open(agent); await settle();
+    for (const view of [left, right]) {
+      await view.click('Choose a goal'); view.choose(second);
+      view.assign.mockRejectedValueOnce(new Error('Lost reply'));
+      view.forGoal.mockResolvedValueOnce([listing]);
+      await view.click('Link to selected goal');
+      await view.click('Check assignment');
+      spokenResult(view, 'Back', /Linked to Environmental research on this device/, agent);
+      expect(view.forGoal).toHaveBeenCalledExactlyOnceWith(second.id);
+      expect(view.pending).toHaveBeenCalledTimes(1);
+      expect(view.assign).toHaveBeenCalledTimes(1);
+    }
+    const ids = [left, right].flatMap(view => view.action('Back').getAttribute('aria-labelledby')!.split(' '));
+    expect(new Set(ids).size).toBe(4);
+  });
+
+  it.each(['occupied Back', 'focus return', 'wheel', 'press', 'selection', 'press and select', 'disposal'])(
+    'keeps a later %s in control of delayed Link feedback', async later => {
+      const view = open(true); await settle();
+      await view.click('Choose a goal'); view.choose(second);
+      let finish!: () => void;
+      view.assign.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await view.click('Link to selected goal');
+      const heading = view.host.querySelector('h1')!, status = view.host.querySelector<HTMLElement>('.listing-status')!;
+      const evidence = view.host.querySelector('article p')!;
+      const back = view.action('Back');
+      const text = status.firstChild!, before = text.textContent!;
+      const selection = document.getSelection()!;
+      if (later === 'occupied Back' || later === 'focus return') back.focus();
+      if (later === 'focus return') heading.focus();
+      if (later === 'wheel') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 10 }));
+      if (later === 'press') evidence.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 7 }));
+      if (later === 'selection') selection.setBaseAndExtent(evidence.firstChild!, 7, evidence.firstChild!, 1);
+      if (later === 'press and select') status.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 7 }));
+      if (later === 'disposal') view.dispose();
+      const active = document.activeElement;
+      finish(); await settle();
+      if (later === 'disposal') { expect(status.textContent).toBe(before); return; }
+      if (later === 'press and select') {
+        expect(status.firstChild).toBe(text);
+        selection.setBaseAndExtent(text, 7, text, 1);
+        status.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerId: 7 })); await settle();
+        expect(selection.toString()).toBe(before.slice(1, 7));
+        expect(status.firstChild).toBe(text);
+        selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await settle();
+      }
+      if (later === 'selection') {
+        expect(selection.anchorNode).toBe(evidence.firstChild);
+        expect([selection.anchorOffset, selection.focusOffset]).toEqual([7, 1]);
+      }
+      expect(status.textContent).toMatch(/Linked to Environmental research on this device/);
+      expect(status.getAttribute('role')).toBe('status');
+      expect(document.activeElement).toBe(active);
+      expect(back.getAttribute('aria-label')).toBe('Back to agent session');
+      expect(back.hasAttribute('aria-labelledby')).toBe(false);
+      expect(view.assign).toHaveBeenCalledExactlyOnceWith(listing, second.id);
+    });
 
   it('keeps the result, origin and active control together before the long evidence', async () => {
     const view = open(); await settle();
