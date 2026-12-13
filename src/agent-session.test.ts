@@ -1148,6 +1148,45 @@ describe('inspecting local saved vacancies from the current session', () => {
     return { ...view, native, state, forGoal, pending, assign };
   }
 
+  it.each(['back', 'closed', 'source return', 'hidden', 'inert'])('ignores a previously active search field after %s', async exit => {
+    const view = await opened();
+    const terms = view.root.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+    edit(view.root, terms.id, 'After hours');
+    if (exit === 'back') view.button('Back to goal').click();
+    if (exit === 'closed') view.dispose();
+    if (exit === 'source return') {
+      view.button('Choose a source').click();
+      view.button('Open Browser Inbox').click(); await flush();
+      view.button('Back').click(); await flush();
+      expect(view.root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('After hours');
+    }
+    if (exit === 'hidden' || exit === 'inert') terms.closest('.agent-local-search')!.setAttribute(exit, '');
+    await flush();
+    view.native.mockClear();
+    terms.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }));
+    await flush();
+    expect(view.native).not.toHaveBeenCalled();
+    expect(view.assign).not.toHaveBeenCalled();
+  });
+
+  it('keeps the old choice and other inspection unavailable behind listing detail', async () => {
+    const view = await opened();
+    const select = view.button('Use ' + browser.title);
+    const other = view.button('View saved listing');
+    view.button('View browser listing').click();
+    await flush();
+    expect(select.closest('[hidden]')).toBeTruthy();
+    expect(other.closest('[hidden]')).toBeTruthy();
+    other.click();
+    await flush();
+    select.click();
+    await flush();
+    expect(view.native).not.toHaveBeenCalled();
+    expect(view.forGoal).toHaveBeenCalledTimes(1);
+    expect(view.root.querySelector('.agent-listing-detail')?.textContent).toContain(listing.payload.excerpt);
+    expect(view.root.querySelector('.agent-listing-detail')?.textContent).not.toContain(manualEvidence.url);
+  });
+
   it('puts a local search before model choices and keeps the selected vacancy outside the named result list', async () => {
     const rows = Array.from({ length: 20 }, (_, i) => ({ ...vacancy, id: 'provider-' + i }));
     const view = await opened(rows);
