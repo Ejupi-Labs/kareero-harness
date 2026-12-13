@@ -16,6 +16,9 @@ export type AgentView = {
   instruction?: string; terms?: string; returnFocus?: string; handback?: AgentAction;
   searchSavedVacanciesFirst?: boolean; savedVacancySearchTerms?: string;
   choosingSource?: boolean;
+  // Source tools can temporarily unmount this view. Await the same attempt on
+  // return without sending it again or persisting any inspection evidence.
+  pendingSearch?: SavedSearchAttempt;
   campaignMail?: { packet: CampaignMailPacket; title: string };
 };
 type Options = {
@@ -45,6 +48,16 @@ type ModelReview = {
   savedVacancySearch: SavedVacancySearch | null;
 };
 type Request = { requestId: string; expectedRevision: number; mutation: AgentMutation };
+type SavedSearchRequest = Request & { mutation: {
+  command: 'update_goal_agent_session';
+  action: { kind: 'search_saved_vacancies'; terms: string };
+} };
+type SavedSearchAttempt = { request: SavedSearchRequest; response: Promise<AgentResult> };
+type SearchFeedback =
+  | { kind: 'loading'; terms: string; retrying: boolean; replaying: boolean }
+  | { kind: 'complete'; terms: string; revision: number }
+  | { kind: 'failed'; terms: string; message: string; checkFirst: boolean }
+  | { kind: 'unconfirmed'; terms: string; message: string; checked: boolean };
 type ListingInspection = {
   item: AgentVacancy;
   control: HTMLButtonElement;
@@ -53,7 +66,7 @@ type ListingInspection = {
   body: HTMLElement;
 };
 
-function isLocalSearch(request: Request) {
+function isLocalSearch(request: Request): request is SavedSearchRequest {
   return request.mutation.command === 'update_goal_agent_session' && request.mutation.action.kind === 'search_saved_vacancies';
 }
 
@@ -121,8 +134,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   let checkingChoices = false;
   let choices: AgentChoices = { models: [], accounts: [] };
   let snapshot: AgentSnapshot | null = null;
-  let savedSearchFeedback: { kind: 'loading'; terms: string; retryTerms?: string } | { kind: 'complete'; terms: string } |
-    { kind: 'failed'; terms: string; message: string } | null = null;
+  let savedSearchFeedback: SearchFeedback | null = null;
   let listingInspection: ListingInspection | null = null;
   let retryLocal: Request | null = null;
   let review: ModelReview | null = null;
@@ -256,7 +268,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   });
   const checkSearch = button('Check saved search', 'check-search', () => { void refresh(true); });
   const retrySearchRequest = button('Retry the same local action', 'retry-local', () => {
-    if (current && !mutating && retryLocal && isLocalSearch(retryLocal)) void perform(retryLocal);
+    if (view.pendingSearch && canRetrySearch()) void performSearch(view.pendingSearch.request);
   });
   const resultTerm = el('p', undefined, 'agent-search-description');
   response.append(savedHeading, outcome, prior, recoveryActions, resultTerm);
@@ -351,7 +363,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (disabled) control.setAttribute('aria-disabled', 'true');
     else control.removeAttribute('aria-disabled');
   }
-  function usable() { return current && snapshot !== null && !mutating && retryLocal === null; }
+  function usable() {
+    return current && snapshot !== null && !mutating && retryLocal === null && !view.pendingSearch;
+  }
+  function canRetrySearch() {
+    return current && !mutating && !reading && savedSearchFeedback?.kind === 'unconfirmed'
+      && savedSearchFeedback.checked && view.pendingSearch?.request.expectedRevision === snapshot?.revision;
+  }
   function selected(state = snapshot) { return state?.context.selectedVacancy ?? null; }
   function hasRunningTurn() { return snapshot?.turns.some(turn => turn.status === 'running') === true; }
   function preserveFocus(place: HTMLElement, draw: () => void, fallback?: HTMLElement) {
@@ -376,7 +394,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     block(ask, !usable() || startingTurn || uncertainTurn !== null || hasRunningTurn() || !modelSelection());
     block(check, reading);
     block(checkSearch, reading || mutating);
-    block(retrySearchRequest, !current || reading || mutating);
+    block(retrySearchRequest, !canRetrySearch());
     searchDetails.hidden = !searchFirst.input.checked;
     optionalContext.hidden = searchFirst.input.checked;
     includeNote.input.disabled = searchFirst.input.checked || !snapshot?.context.note;
@@ -392,6 +410,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     snapshot = next;
     current = true;
     if (!changed) return false;
+    if (savedSearchFeedback?.kind === 'complete' && next.revision !== savedSearchFeedback.revision) {
+      // Neither a model search nor another writer supplies our submitted query.
+      savedSearchFeedback = null;
+    }
     invalidateReview();
     if (!instructionEdited) instruction.value = next.context.note;
     if (uncertainTurn && next.revision > uncertainTurn.expectedRevision) {
@@ -458,25 +480,48 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
   async function refresh(interactive: boolean) {
     if (reading || !alive) return;
+    const waiting = view.pendingSearch;
+    // A passive poll or a check already in progress cannot clear a later loss.
+    const checkingSearch = interactive && !mutating && waiting && savedSearchFeedback?.kind === 'unconfirmed'
+      ? savedSearchFeedback : null;
+    if (checkingSearch) {
+      const message = 'Checking the saved search…';
+      savedSearchFeedback = { ...checkingSearch, message, checked: false };
+      setStatus(message, true);
+    }
     reading = true;
+    if (checkingSearch) drawSavedResults();
     refreshControls();
     let result: AgentResult;
     try { result = await adapter.read(goal.id); } catch { result = { ok: false, code: 'unavailable' }; }
     reading = false;
     if (!alive) return;
     const wasCurrent = current;
-    if (result.ok && result.value.goalId === goal.id) {
-      const initial = snapshot === null;
-      const changed = apply(result.value);
-      const superseded = retryLocal && isLocalSearch(retryLocal) && snapshot && snapshot.revision > retryLocal.expectedRevision;
-      if (superseded) {
-        retryLocal = null;
-        savedSearchFeedback = null;
-      }
+    const initial = snapshot === null;
+    const recovery = savedSearchFeedback?.kind === 'unconfirmed' ? savedSearchFeedback : null;
+    const sameCheck = checkingSearch && waiting === view.pendingSearch && recovery;
+    const received = result.ok && result.value.goalId === goal.id ? result.value : null;
+    const outdated = received && received.revision < Math.max(snapshot?.revision ?? 0,
+      view.pendingSearch?.request.expectedRevision ?? 0);
+    if (received && !outdated) {
+      const changed = apply(received);
+      const newer = view.pendingSearch && received.revision > view.pendingSearch.request.expectedRevision;
       if (current && snapshot) settleFences(snapshot);
-      if (superseded) setStatus('The session changed. Review the current results before searching again.');
-      else if (interactive || initial) setStatus(retryLocal ? 'Saved session checked. You can retry the same local action.' : 'Saved session checked.');
-      if (changed || interactive || !wasCurrent || superseded) draw();
+      if (recovery && newer) {
+        delete view.pendingSearch;
+        savedSearchFeedback = null;
+        setStatus('The session changed. Review the current results before searching again.');
+      } else if (sameCheck) {
+        const message = 'Saved session checked. You can retry the same local action.';
+        savedSearchFeedback = { ...sameCheck, message, checked: true };
+        setStatus(message, true);
+      } else if (savedSearchFeedback?.kind === 'failed' && savedSearchFeedback.checkFirst && interactive) {
+        savedSearchFeedback = null;
+        setStatus('Saved session checked. Review the current results before searching again.');
+      } else if (!recovery && (interactive || initial)) {
+        setStatus(retryLocal ? 'Saved session checked. You can retry the same local action.' : 'Saved session checked.');
+      }
+      if (changed || interactive || !wasCurrent || newer) draw();
       if (initial && view.returnFocus) {
         if (doc.activeElement === title) focusKey(view.returnFocus);
         delete view.returnFocus;
@@ -486,9 +531,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         delete view.handback;
         change(action);
       }
-    } else {
-      current = false;
-      if (interactive || !snapshot || wasCurrent) setStatus(failure.unavailable);
+    } else if (sameCheck || (!outdated && (!recovery || initial))) {
+      if (!outdated) current = false;
+      if (sameCheck) {
+        const message = 'Could not check the saved search. Check again before retrying.';
+        savedSearchFeedback = { ...sameCheck, message, checked: false };
+        setStatus(message, true);
+      } else if (interactive || !snapshot || wasCurrent) setStatus(failure.unavailable);
       draw();
     }
     refreshControls();
@@ -501,13 +550,72 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function start(mutation: AgentMutation) {
     if (!snapshot || !usable()) return;
     const request = { requestId: options.makeId(), expectedRevision: snapshot.revision, mutation };
-    void perform(request);
+    if (isLocalSearch(request)) void performSearch(request);
+    else void perform(request);
   }
+  async function updateSession(request: Request): Promise<AgentResult> {
+    try {
+      return await adapter.mutate({
+        goalId: goal.id, requestId: request.requestId, expectedRevision: request.expectedRevision,
+      }, request.mutation);
+    } catch { return { ok: false, code: 'unconfirmed' }; }
+  }
+
+  async function performSearch(request: SavedSearchRequest, returning?: SavedSearchAttempt) {
+    const query = request.mutation.action.terms;
+    const initiating = doc.activeElement;
+    const origin = !returning && initiating instanceof HTMLElement && searchArea.contains(initiating) ? initiating : null;
+    if (listingInspection) closeInspection();
+    mutating = true;
+    savedSearchFeedback = {
+      kind: 'loading', terms: query, retrying: origin === retrySearch,
+      replaying: !returning && request === view.pendingSearch?.request,
+    };
+    draw();
+    if (origin) revealWorkspaceControl(origin, searchArea);
+    const waitingHere = origin && position.capture();
+    setStatus(searchingSavedVacancies, true);
+    const attempt = returning ?? { request, response: updateSession(request) };
+    view.pendingSearch = attempt;
+    scheduleRead();
+    const result = await attempt.response;
+    if (!alive || view.pendingSearch !== attempt) return;
+    mutating = false;
+    delete view.pendingSearch;
+    const accepted = result.ok && result.value.goalId === goal.id && result.value.revision >= request.expectedRevision;
+    const revision = accepted ? result.value.revision : request.expectedRevision;
+    if (snapshot && snapshot.revision > revision) {
+      // A separate check or model turn advanced the session. This also applies
+      // to failed receipts, including a second loss after a deliberate retry.
+      savedSearchFeedback = null;
+      if (status.textContent === searchingSavedVacancies) setStatus(savedMatchCount(Math.min(20, snapshot.vacancies.length)), true);
+    } else if (accepted) {
+      apply(result.value);
+      if (snapshot) settleFences(snapshot);
+      savedSearchFeedback = { kind: 'complete', terms: query, revision };
+      setStatus(savedMatchCount(Math.min(20, result.value.vacancies.length)), true);
+    } else {
+      const code = result.ok ? 'unconfirmed' : result.code;
+      const message = code === 'unavailable' ? savedSearchFailure : failure[code];
+      const checkFirst = code === 'stale_revision' || code === 'request_conflict';
+      if (code === 'unconfirmed') {
+        view.pendingSearch = attempt;
+        savedSearchFeedback = { kind: 'unconfirmed', terms: query, message, checked: false };
+      } else {
+        if (checkFirst) current = false;
+        savedSearchFeedback = { kind: 'failed', terms: query, message, checkFirst };
+      }
+      setStatus(message, true);
+    }
+    draw();
+    if (origin && doc.activeElement === origin && waitingHere?.() && doc.getSelection()?.isCollapsed !== false) {
+      revealWorkspaceControl(origin, searchArea);
+    }
+    scheduleRead();
+  }
+
   async function perform(request: Request) {
     const { mutation } = request;
-    const savedSearch = mutation.command === 'update_goal_agent_session' && mutation.action.kind === 'search_saved_vacancies'
-      ? mutation.action : null;
-    const replayingSavedSearch = savedSearch !== null && retryLocal === request;
     const initiating = doc.activeElement instanceof HTMLElement ? doc.activeElement.dataset.agentFocus : undefined;
     const model = mutation.command === 'run_goal_agent_turn' ||
       (mutation.command === 'control_goal_agent_turn' && mutation.action === 'resume');
@@ -523,52 +631,20 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (sending) submittingApplication = sending;
     if (model) startingTurn = true;
     else mutating = true;
-    if (!replayingSavedSearch) retryLocal = null;
-    if (savedSearch) {
-      savedSearchFeedback = {
-        kind: 'loading', terms: savedSearch.terms,
-        retryTerms: initiating === 'retry-saved-search' ? savedSearch.terms : undefined,
-      };
-      if (listingInspection) closeInspection();
-    }
+    retryLocal = null;
     draw();
-    const origin = savedSearch && doc.activeElement instanceof HTMLElement && searchArea.contains(doc.activeElement)
-      ? doc.activeElement : null;
-    if (origin) revealWorkspaceControl(origin, searchArea);
-    const waitingHere = origin && position.capture();
-    setStatus(savedSearch ? searchingSavedVacancies :
-      model ? 'Waiting for the selected model…' : sending ? 'Waiting for the original send attempt…' : 'Working on this session…', !!savedSearch);
+    setStatus(model ? 'Waiting for the selected model…' : sending ? 'Waiting for the original send attempt…' : 'Working on this session…');
     scheduleRead();
-    let result: AgentResult;
-    try {
-      result = await adapter.mutate({ goalId: goal.id, requestId: request.requestId, expectedRevision: request.expectedRevision }, mutation);
-    } catch { result = { ok: false, code: 'unconfirmed' }; }
+    const result = await updateSession(request);
     if (!alive) return;
     if (sending) submittingApplication = null;
     if (model) startingTurn = false;
     else mutating = false;
-    if (replayingSavedSearch) {
-      retryLocal = null;
-      const acknowledged = result.ok
-        ? result.value.goalId === goal.id && result.value.revision >= request.expectedRevision
-        : result.code !== 'unconfirmed';
-      if (acknowledged && doc.activeElement === retrySearchRequest) focusKey('search-saved');
-    }
-    if (savedSearch && result.ok && snapshot && result.value.revision < snapshot.revision) {
-      savedSearchFeedback = null;
-      if (status.textContent === searchingSavedVacancies) setStatus(savedMatchCount(snapshot.vacancies.length));
-      draw();
-      scheduleRead();
-      return;
-    }
     if (result.ok && result.value.goalId === goal.id && result.value.revision >= request.expectedRevision) {
       apply(result.value);
       if (snapshot) settleFences(snapshot);
       if (model) uncertainTurn = null;
-      if (savedSearch) {
-        savedSearchFeedback = { kind: 'complete', terms: savedSearch.terms };
-        setStatus(savedMatchCount(Math.min(20, result.value.vacancies.length)), true);
-      } else setStatus(sending ? 'Application outcome checked.' : 'Session updated.');
+      setStatus(sending ? 'Application outcome checked.' : 'Session updated.');
     } else {
       const code = result.ok ? 'unconfirmed' : result.code;
       if (code === 'unconfirmed' || code === 'stale_revision' || code === 'request_conflict') current = false;
@@ -583,18 +659,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (sending && ['stale_revision', 'validation', 'application_not_found'].includes(code)) {
         writeFence(sending, null);
       }
-      if (savedSearch) {
-        const message = code === 'unavailable' ? savedSearchFailure : failure[code];
-        savedSearchFeedback = { kind: 'failed', terms: savedSearch.terms, message };
-        setStatus(message, true);
-      } else setStatus(failure[code]);
+      setStatus(failure[code]);
     }
     const active = doc.activeElement;
     const stillOwnsFocus = initiating && active instanceof HTMLElement && active.dataset.agentFocus === initiating;
     draw();
-    if (origin && doc.activeElement === origin && waitingHere?.() && doc.getSelection()?.isCollapsed !== false) {
-      revealWorkspaceControl(origin, searchArea);
-    }
     if (sending && stillOwnsFocus && doc.activeElement === check) {
       focusKey('application-' + sending);
     }
@@ -906,7 +975,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (!state) return;
     const feedback = savedSearchFeedback;
     const pending = feedback?.kind === 'loading';
-    const failed = feedback?.kind === 'failed';
+    const failed = feedback?.kind === 'failed' || feedback?.kind === 'unconfirmed';
     const searched = feedback?.kind === 'complete' || state.vacancies.length > 0 ||
       state.events.some(event => event.kind === 'vacancies_searched') ||
       state.turns.some(turn => turn.entries.some(entry => entry.kind === 'tool_result' &&
@@ -916,24 +985,24 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (node.textContent !== message) node.textContent = message;
       node.hidden = !message;
     };
-    const confirm = retryLocal && isLocalSearch(retryLocal);
+    const confirm = feedback?.kind === 'unconfirmed' || (pending && feedback.replaying);
     const retry = confirm ? [checkSearch, retrySearchRequest]
-      : failed && !current ? [checkSearch]
-      : failed || (pending && feedback.retryTerms !== undefined) ? [retrySearch] : [];
+      : failed && (!current || (feedback.kind === 'failed' && feedback.checkFirst)) ? [checkSearch]
+      : failed || (pending && feedback.retrying) ? [retrySearch] : [];
     const active = doc.activeElement;
     const held = active && recoveryActions.contains(active);
     if (retry.length !== recoveryActions.childElementCount || retry.some((node, i) => recoveryActions.children[i] !== node)) {
       recoveryActions.replaceChildren(...retry);
     }
     block(retrySearch, !usable() || pending);
-    block(retrySearchRequest, !current || reading || mutating);
+    block(retrySearchRequest, !canRetrySearch());
     block(checkSearch, reading || mutating);
     recoveryActions.hidden = !retry.length;
     savedHeading.hidden = !searched && !failed && !pending;
     say(outcome, failed ? feedback.message : pending ? searchingSavedVacancies
       : searched ? savedMatchCount(Math.min(20, state.vacancies.length)) : '');
     say(prior, (failed || pending) && state.vacancies.length ? 'Previous search results' : '');
-    say(resultTerm, confirm && !current ? 'Check the saved session before retrying the same search.'
+    say(resultTerm, feedback?.kind === 'unconfirmed' && !feedback.checked ? 'Check the saved session before retrying the same search.'
       : feedback && feedback.terms ? (failed ? 'Search attempted · ' : pending ? 'Searching for · ' : 'Results for · ') + feedback.terms
       : searched && feedback?.kind === 'complete' ? recentSavedVacancies : '');
     response.dataset.state = failed ? 'failed' : pending ? 'checking' : 'ready';
@@ -1175,7 +1244,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     preserveFocus(recovery, () => {
       recovery.replaceChildren();
       const request = retryLocal;
-      if (request && !isLocalSearch(request)) recovery.append(actions(button('Retry the same local action', 'retry-local',
+      if (request) recovery.append(actions(button('Retry the same local action', 'retry-local',
         () => { if (current && !mutating && retryLocal === request) void perform(request); }, false, !current || mutating)));
     }, check);
     preserveFocus(work, () => {
@@ -1212,6 +1281,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }, check);
   }
 
+  if (view.pendingSearch) void performSearch(view.pendingSearch.request, view.pendingSearch);
   draw();
   if (view.returnFocus === 'connections') { focusKey('connections'); delete view.returnFocus; }
   void refresh(false);
