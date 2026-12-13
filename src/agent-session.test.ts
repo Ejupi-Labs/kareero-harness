@@ -1122,6 +1122,197 @@ describe('agent connection and interrupted-operation contracts', () => {
   });
 });
 
+describe('inspecting local saved vacancies from the current session', () => {
+  const offline = { models: [], accounts: [] };
+  const listing: BrowserListing = {
+    commitReceiptId: requestId, operationId, payloadSha256: 'c'.repeat(64),
+    payload: {
+      schemaVersion: 1, title: manualVacancy.title, employer: null, observedAt: at,
+      excerpt: 'Survey the coast. <button>Read the map</button>', source: {
+        kind: 'odoo-recruitment', origin: 'https://shore.example', listingId: '45',
+        originalUrl: 'https://shore.example/jobs/coastal-research-45?team=water&place=outdoors#role',
+      },
+    },
+  };
+  const browser = { ...manualVacancy, id: 'browser:' + requestId + ':' + operationId + ':' + listing.payloadSha256, provider: 'Browser' };
+  async function opened(rows: AgentSnapshot['vacancies'] = [browser, manualVacancy]) {
+    const forGoal = vi.fn(async (_id: string) => [listing]);
+    const pending = vi.fn(async () => null);
+    const assign = vi.fn();
+    const state = { ...withApplication('review', 3), vacancies: rows };
+    const native = vi.fn<Call>(async name => name === 'get_goal_agent_session' ? state : manualEvidence);
+    const view = setup(native, offline, { inboxAdapter: { forGoal, pending, assign } });
+    await view.open();
+    forGoal.mockClear();
+    native.mockClear();
+    return { ...view, native, state, forGoal, pending, assign };
+  }
+
+  it('puts a local search before model choices and keeps the selected vacancy outside the named result list', async () => {
+    const rows = Array.from({ length: 20 }, (_, i) => ({ ...vacancy, id: 'provider-' + i }));
+    const view = await opened(rows);
+    const query = view.root.querySelector('#agent-saved-terms')!;
+    expect(query.compareDocumentPosition(view.root.querySelector('#agent-model')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const results = view.root.querySelector<HTMLOListElement>('ol[aria-labelledby="agent-saved-results"]')!;
+    expect(results).toBeTruthy();
+    expect(document.getElementById(results.getAttribute('aria-labelledby')!)?.textContent).toBe('Saved results');
+    expect(results.children).toHaveLength(20);
+    expect(results.textContent).not.toContain('Selected for this session');
+    expect(view.root.textContent).toContain('Selected outside these results');
+    expect(view.root.textContent).toContain('20 saved results shown.');
+    expect(view.native).not.toHaveBeenCalled();
+  });
+
+  it('inspects the exact browser receipt without Use, selection changes or a network action', async () => {
+    const view = await opened();
+    const action = view.button('View browser listing');
+    expect(action.getAttribute('aria-label')).toContain('View browser listing for ' + browser.title);
+    expect(view.button('View saved listing')).toBeTruthy();
+    expect(view.button('Use ' + browser.title)).toBeTruthy();
+    edit(view.root, 'agent-instruction', 'Keep the draft intact.');
+    edit(view.root, 'agent-saved-terms', 'coastal team');
+    const query = view.root.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+    query.setSelectionRange(2, 6, 'backward');
+    action.focus(); action.click();
+    const heading = document.activeElement;
+    expect(heading?.textContent).toBe(browser.title);
+    expect(heading?.tagName).toMatch(/^H[1-6]$/);
+    const refocus = vi.fn();
+    view.root.addEventListener('focusin', refocus);
+    await flush();
+    expect(document.activeElement).toBe(heading);
+    expect(refocus).not.toHaveBeenCalled();
+    const evidence = view.root.querySelector('.browser-observation')!;
+    for (const value of [listing.payload.source.originalUrl, listing.payload.excerpt, 'Odoo recruitment', at]) {
+      expect(evidence.textContent).toContain(value);
+    }
+    expect(evidence.querySelector('a,button,form')).toBeNull();
+    const back = view.button('Back to saved results');
+    expect(back.compareDocumentPosition(evidence) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    back.focus(); back.click();
+    expect(document.activeElement).toBe(action);
+    expect(view.root.querySelector('#agent-saved-terms')).toBe(query);
+    expect([query.value, query.selectionStart, query.selectionEnd, query.selectionDirection]).toEqual(['coastal team', 2, 6, 'backward']);
+    expect(view.root.querySelector<HTMLTextAreaElement>('#agent-instruction')?.value).toBe('Keep the draft intact.');
+    expect(view.root.textContent).toContain('Selected reviewed version 1 for ' + vacancy.title);
+    expect(view.forGoal).toHaveBeenCalledExactlyOnceWith(goalId);
+    for (const call of [view.native, view.pending, view.assign]) expect(call).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'digest', 'receipt', 'operation', 'duplicate', 'time', 'employer', 'title', 'failed'] as const)(
+    'withholds unconfirmed browser detail on %s and returns to its own row', async reason => {
+      const view = await opened();
+      const different: BrowserListing = {
+        ...listing, payload: { ...listing.payload, title: reason === 'title' ? 'Other role' : browser.title,
+          observedAt: reason === 'time' ? '2026-11-29T13:40:01Z' : at, employer: reason === 'employer' ? 'Other' : null },
+        commitReceiptId: reason === 'receipt' ? mandateId : requestId,
+        operationId: reason === 'operation' ? applicationId : operationId,
+        payloadSha256: reason === 'digest' ? 'a'.repeat(64) : listing.payloadSha256,
+      };
+      if (reason === 'failed') view.forGoal.mockRejectedValueOnce(new Error('Unavailable'));
+      else view.forGoal.mockResolvedValueOnce(reason === 'missing' ? [] : reason === 'duplicate' ? [listing, listing] : [different]);
+      const action = view.button('View browser listing');
+      action.click(); await flush();
+      expect(view.root.textContent).not.toContain(listing.payload.source.originalUrl);
+      expect(view.root.textContent).not.toContain(listing.payload.excerpt);
+      expect(view.root.textContent).toMatch(/listing unavailable|could not read/i);
+      view.button('Back to saved results').click();
+      expect(document.activeElement).toBe(action);
+      expect(view.native).not.toHaveBeenCalled();
+    });
+
+  it.each(['employer', 'title', 'enteredAt'])('withholds manual evidence with a changed %s', async field => {
+    const view = await opened();
+    view.native.mockResolvedValueOnce({ ...manualEvidence, [field]: field === 'enteredAt' ? '2026-11-30T03:10:04Z' : 'Changed' });
+    view.button('View saved listing').click(); await flush();
+    expect(view.root.textContent).not.toContain(manualEvidence.url);
+    expect(view.root.textContent).toContain('Could not read the saved listing.');
+    expect(view.forGoal).not.toHaveBeenCalled();
+  });
+
+  it('preserves the current query, selection direction and action while a response finishes', async () => {
+    const view = await opened();
+    const pending = deferred();
+    view.native.mockImplementationOnce(async () => pending.promise);
+    edit(view.root, 'agent-saved-terms', 'coastal');
+    const input = view.root.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+    const search = view.button('Search saved vacancies');
+    search.focus(); search.click(); search.click();
+    expect(view.root.textContent).toContain('Previous search results');
+    expect(view.button('Search saved vacancies')).toBe(search);
+    expect(search.getAttribute('aria-disabled')).toBe('true');
+    const currentInput = view.root.querySelector<HTMLInputElement>('#agent-saved-terms')!;
+    currentInput.focus(); edit(view.root, 'agent-saved-terms', 'later input');
+    currentInput.setSelectionRange(1, 9, 'backward');
+    pending.resolve({ ...view.state, revision: 4, vacancies: [browser] }); await flush();
+    expect(document.activeElement).toBe(input);
+    expect([input.value, input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual(['later input', 1, 9, 'backward']);
+    expect(view.native).toHaveBeenCalledTimes(1);
+    expect(view.root.querySelector('[role=status]')?.textContent).toBe('1 saved vacancy matched.');
+    expect(view.root.querySelector('#agent-opportunities')?.parentElement?.textContent).toContain('coastal');
+  });
+
+  it('ignores a late browser read after Back and opening the other source', async () => {
+    const view = await opened();
+    const pending = deferred();
+    view.forGoal.mockImplementationOnce(async () => await pending.promise as BrowserListing[]);
+    view.button('View browser listing').click();
+    view.button('Back to saved results').click();
+    view.button('View saved listing').click(); await flush();
+    view.button('Back to saved results').focus();
+    pending.resolve([listing]); await flush();
+    expect(view.root.textContent).not.toContain(listing.payload.source.originalUrl);
+    expect(view.root.textContent).toContain(manualEvidence.url);
+    expect(document.activeElement).toBe(view.button('Back to saved results'));
+    expect(view.native).toHaveBeenCalledExactlyOnceWith('get_goal_manual_listing', { goalId, listingId: manualId });
+  });
+
+  it('keeps the exact selected evidence text through a session refresh while inspecting', async () => {
+    const view = await opened();
+    view.button('View browser listing').click(); await flush();
+    const paragraph = view.root.querySelector('.browser-observation p')!;
+    const text = paragraph.firstChild!;
+    const selection = window.getSelection()!;
+    selection.setBaseAndExtent(text, 8, text, 1);
+    view.native.mockResolvedValueOnce({ ...view.state, revision: 4, vacancies: [manualVacancy] });
+    view.button('Check session').click(); await flush();
+    expect(selection.anchorNode).toBe(text);
+    expect([selection.anchorOffset, selection.focusOffset]).toEqual([8, 1]);
+    view.button('Back to saved results').click();
+    expect(document.activeElement?.textContent).toBe('Saved results');
+    expect(view.forGoal).toHaveBeenCalledTimes(1);
+  });
+
+  it('names two browser observations independently and falls back when a namesake has replaced a row', async () => {
+    const other = { ...browser, id: 'browser:' + applicationId + ':' + mandateId + ':' + 'b'.repeat(64) };
+    const view = await opened([browser, other]);
+    const actions = [...view.root.querySelectorAll('button')].filter(control => control.textContent === 'View browser listing');
+    expect(actions).toHaveLength(2);
+    expect(new Set(actions.map(control => control.getAttribute('aria-label'))).size).toBe(2);
+    actions[0].click(); await flush();
+    view.native.mockResolvedValueOnce({ ...view.state, revision: 4, vacancies: [other] });
+    view.button('Check session').click(); await flush();
+    view.button('Back to saved results').click();
+    expect(document.activeElement?.textContent).toBe('Saved results');
+  });
+
+  it('does not offer a stale same-request search after readback finds a newer session revision', async () => {
+    const view = await opened();
+    view.native.mockRejectedValueOnce(new Error('Lost response')).mockRejectedValueOnce(new Error('Still waiting'));
+    view.button('Search saved vacancies').click(); await flush();
+    expect(view.button('Retry the same local action').getAttribute('aria-disabled')).toBe('true');
+    view.native.mockResolvedValueOnce({ ...view.state, revision: 4, vacancies: [browser] });
+    view.button('Check session').click(); await flush();
+    expect(view.root.textContent).not.toContain('Retry the same local action');
+    expect(view.root.textContent).not.toContain('Previous search results');
+    expect(view.native.mock.calls.map(([name]) => name)).toEqual([
+      'update_goal_agent_session', 'update_goal_agent_session', 'get_goal_agent_session',
+    ]);
+    expect(view.button('View browser listing')).toBeTruthy();
+    expect(view.button('Search saved vacancies').getAttribute('aria-disabled')).toBeNull();
+  });
+});
+
 describe('saved manual listings in goal search', () => {
   const offline = { models: [], accounts: [] };
   const detailFocus = '[data-agent-focus="manual-listing-detail"]';
