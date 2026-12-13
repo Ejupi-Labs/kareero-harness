@@ -1,0 +1,258 @@
+import { isGoalId, validateDraft, type GoalAdapter, type GoalSummary } from './local-goals';
+import { focusWithoutMovingReadingPosition, focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
+
+export type ListingGoals = Pick<GoalAdapter, 'listSavedGoals'> | { sessionGoalId: string; get: GoalAdapter['get'] };
+export type ListingFocus = (destination: HTMLElement) => void;
+type Observation = { title: string; source: string; evidence: HTMLElement };
+type Review = { item?: Observation; controls?: HTMLElement[]; content?: HTMLElement[]; exit?: boolean };
+
+export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manual-listings', back: HTMLButtonElement) {
+  const doc = host.ownerDocument;
+  const heading = doc.createElement('h1');
+  heading.tabIndex = -1;
+  const section = doc.createElement('section');
+  section.className = kind + ' listing-workspace';
+  const decision = doc.createElement('div');
+  decision.className = 'listing-decision';
+  decision.dataset.focusContext = '';
+  const identity = doc.createElement('div');
+  const title = doc.createElement('h2');
+  const source = doc.createElement('p');
+  source.className = 'saved-caption';
+  identity.append(title, source);
+  const status = doc.createElement('p');
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-atomic', 'true');
+  status.className = 'listing-status';
+  const controls = doc.createElement('div');
+  controls.className = 'actions listing-controls';
+  const content = doc.createElement('div');
+  content.className = 'listing-content';
+  decision.append(identity, status, controls);
+  section.append(decision, content);
+  host.replaceChildren(heading, section);
+
+  const reading = watchReadingPosition(doc);
+  let generation = 0;
+  let disposed = false;
+  const count = () => { generation++; };
+  doc.addEventListener('focusin', count, true);
+
+  function report(text: string) {
+    if (status.textContent !== text) status.textContent = text;
+  }
+
+  function show(label: string, message: string, view: Review) {
+    if (heading.textContent !== label) heading.textContent = label;
+    const item = view.item;
+    identity.hidden = !item;
+    if (title.textContent !== (item?.title ?? '')) title.textContent = item?.title ?? '';
+    if (source.textContent !== (item?.source ?? '')) source.textContent = item?.source ?? '';
+    report(message);
+    // Keep the return control and surviving evidence mounted through local reads.
+    const children = view.controls ?? [];
+    for (const child of Array.from(controls.children)) {
+      if (child !== back || view.exit === false) child.remove();
+    }
+    controls.prepend(...children);
+    if (view.exit !== false && back.parentElement !== controls) controls.append(back);
+    controls.hidden = !controls.childElementCount;
+    if (item) {
+      if (!content.firstElementChild?.isEqualNode(item.evidence)) content.replaceChildren(item.evidence);
+    } else content.replaceChildren(...(view.content ?? []));
+    content.hidden = !content.childElementCount;
+  }
+
+  function focus(target: HTMLElement) {
+    focusWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));
+  }
+
+  function afterAction(replacing = false): ListingFocus {
+    if (replacing && controls.contains(doc.activeElement) && doc.activeElement !== back) focus(heading);
+    const previous = doc.activeElement;
+    const token = generation;
+    const samePosition = reading.capture();
+    return target => {
+      if (disposed || generation !== token || !target.isConnected || !host.contains(target)) return;
+      if (doc.activeElement !== previous && (previous?.isConnected || doc.activeElement !== doc.body)) return;
+      if (!previous || (previous.isConnected && !host.contains(previous))) return;
+      if (samePosition() && doc.getSelection()?.isCollapsed !== false) focus(target);
+      else focusWithoutMovingReadingPosition(target);
+    };
+  }
+  return { heading, status, controls, content, report, show, focus, afterAction,
+    dispose() {
+      disposed = true;
+      reading.dispose();
+      doc.removeEventListener('focusin', count, true);
+    },
+  };
+}
+
+function validSummary(goal: GoalSummary) {
+  if (!goal || !isGoalId(goal.id) || typeof goal.title !== 'string' || typeof goal.createdAt !== 'string') return false;
+  const created = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(goal.createdAt) && new Date(goal.createdAt);
+  const checked = validateDraft(goal.title, '');
+  return created && Number.isFinite(created.valueOf()) && created.toISOString().slice(0, 19) === goal.createdAt.slice(0, 19)
+    && checked.ok && checked.title === goal.title;
+}
+
+function button(doc: Document, label: string, primary = false) {
+  const node = doc.createElement('button');
+  node.type = 'button';
+  node.className = 'button ' + (primary ? 'button-primary' : 'button-secondary');
+  node.textContent = label;
+  return node;
+}
+
+type GoalChoice = {
+  kind: 'browser' | 'manual';
+  goals: ListingGoals;
+  suggest?: string;
+  exclude?: string | null;
+  screen: ReturnType<typeof listingDecision>;
+  onLink: (goal: GoalSummary, label: string) => void;
+};
+
+export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLink }: GoalChoice) {
+  const doc = screen.heading.ownerDocument;
+  const manual = kind === 'manual';
+  const session = 'sessionGoalId' in goals;
+  const selector = doc.createElement('select');
+  selector.id = kind + '-listing-goal';
+  const label = doc.createElement('label');
+  label.htmlFor = selector.id;
+  label.textContent = 'Saved goal';
+  const destination = doc.createElement('p');
+  destination.className = 'listing-destination';
+  destination.id = selector.id + '-choice';
+  const field = doc.createElement('div');
+  field.className = 'field';
+  field.append(label, selector, destination);
+  const submit = button(doc, 'Link to selected goal', true);
+  submit.setAttribute('aria-describedby', destination.id);
+  const next = button(doc, manual ? 'Load more saved goals' : 'Show more goals');
+  const pageLabel = next.textContent;
+  const items: GoalSummary[] = [];
+  const seen = new Set<string>();
+  let selected = '';
+  let picked = false;
+  let options: HTMLOptionElement[] = [];
+  let cursor: string | undefined;
+  let pending = false;
+  let linked = false;
+  let pageAvailable = true;
+  const mounted = () => screen.controls.isConnected && screen.controls.contains(next);
+  const active = () => mounted() && !linked && !pending;
+  const visible = (node: HTMLElement) => !node.closest('[hidden], [inert], [aria-hidden="true"]');
+
+  function describe(goal: GoalSummary) {
+    const peers = items.filter(other => other.title === goal.title);
+    if (peers.length === 1) return goal.title;
+    const sameTime = peers.some(other => other.id !== goal.id && other.createdAt === goal.createdAt);
+    return goal.title + ' · saved ' + goal.createdAt + (sameTime ? ' · Reference ' + goal.id : '');
+  }
+
+  function choice() {
+    const index = items.findIndex(goal => goal.id === selected);
+    const option = options[index];
+    if (index < 0 || !option || option.disabled || !visible(option) || !option.selected
+      || !field.contains(selector) || !screen.controls.contains(field) || !visible(field) || !visible(selector)
+      || selector.disabled || selector.value !== selected || selector.selectedOptions.length !== 1
+      || selector.selectedOptions[0] !== option || option.textContent !== describe(items[index])) return;
+    return items[index];
+  }
+  function confirm() {
+    const goal = choice();
+    destination.textContent = goal ? 'Destination · ' + describe(goal) : '';
+    destination.hidden = !goal;
+    submit.disabled = !goal || pending;
+  }
+  selector.onchange = () => {
+    if (!active()) return;
+    picked = true;
+    selected = selector.value;
+    confirm();
+  };
+  submit.onclick = () => {
+    if (!active() || !visible(submit) || !screen.controls.contains(submit) || submit.disabled) return;
+    const goal = choice();
+    if (!goal) { confirm(); screen.report('Choose a saved goal again before linking.'); return; }
+    linked = true;
+    onLink(goal, describe(goal));
+  };
+
+  async function page() {
+    if ('sessionGoalId' in goals) {
+      const result = await goals.get(goals.sessionGoalId);
+      if (!result.ok || result.value.id !== goals.sessionGoalId) throw new Error('Session goal unavailable');
+      return { goals: [result.value], nextGoalId: null };
+    }
+    const result = await goals.listSavedGoals(cursor);
+    if (!result.ok) throw new Error('Goal page unavailable');
+    return result.value;
+  }
+
+  async function load(resume?: ListingFocus) {
+    if (!active() || !pageAvailable) return;
+    const focus = resume ?? screen.afterAction();
+    pending = true;
+    field.hidden = submit.hidden = !items.length;
+    submit.disabled = true;
+    next.setAttribute('aria-disabled', 'true');
+    screen.report(session ? 'Checking the goal for this session…' : 'Checking saved goals…');
+    try {
+      const { goals: rows, nextGoalId } = await page();
+      if (!mounted()) return;
+      if (!Array.isArray(rows) || rows.length > 20 || !rows.every(validSummary)
+        || rows.some(goal => seen.has(goal.id)) || new Set(rows.map(goal => goal.id)).size !== rows.length
+        || (nextGoalId !== null && (!isGoalId(nextGoalId) || nextGoalId !== rows.at(-1)?.id))
+        || (cursor && !rows.length)) throw new Error('Inconsistent goal page');
+      for (const goal of rows) {
+        seen.add(goal.id);
+        if (goal.id !== exclude) items.push(goal);
+      }
+      cursor = nextGoalId ?? undefined;
+      pageAvailable = !!cursor;
+      const prompt = doc.createElement('option');
+      prompt.textContent = manual ? 'Select a saved goal' : 'Choose a saved goal';
+      prompt.value = '';
+      options = items.map(goal => {
+        const option = doc.createElement('option');
+        option.textContent = describe(goal);
+        option.value = goal.id;
+        return option;
+      });
+      selector.replaceChildren(prompt, ...options);
+      if (!picked && suggest && items.some(goal => goal.id === suggest)) selected = suggest;
+      selector.value = selected;
+      if (items.length && !screen.controls.contains(field)) next.before(field, submit);
+      field.hidden = submit.hidden = !items.length;
+      next.textContent = pageLabel;
+      next.hidden = !cursor;
+      if (items.length) {
+        screen.report(session ? 'Only the goal for this session is available.' :
+          'Choose the goal this listing belongs to. ' + items.length + (items.length === 1 ? ' goal shown.' : ' goals shown.'));
+      } else {
+        screen.report(cursor ? 'Load more saved goals to continue.' : exclude ? 'No other saved goals are available.' :
+          'Create a goal in Today, then return here. This listing will stay unassigned.');
+      }
+      const target = items.length ? selector : screen.controls.querySelector<HTMLElement>('button:not([hidden])');
+      if (target) focus(target);
+    } catch {
+      if (!mounted()) return;
+      next.hidden = false;
+      next.textContent = session ? 'Check goal again' : manual ? 'Try reading saved goals again' : 'Check goals again';
+      screen.report(session ? 'Kareero could not confirm the goal for this session. This listing is still waiting.' :
+        'Kareero could not read ' + (items.length ? 'more' : 'your') + ' saved goals.');
+      focus(next);
+    } finally {
+      pending = false;
+      next.removeAttribute('aria-disabled');
+      if (mounted()) confirm();
+    }
+  }
+  next.onclick = () => { if (!next.hidden) void load(); };
+  field.hidden = submit.hidden = next.hidden = true;
+  return { controls: [next], load };
+}

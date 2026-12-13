@@ -83,7 +83,7 @@ describe('reviewing a listing received from the browser', () => {
     await view.click('Browser inbox');
     expect(view.root.textContent).toContain(listing.payload.title);
     await view.pickEarlier();
-    expect(view.root.textContent).toContain('Linked to Environmental research · saved ' + first.createdAt + ' · 2 of 2 on this device.');
+    expect(view.root.textContent).toContain('Linked to Environmental research · saved ' + first.createdAt + ' · Reference ' + first.id + ' on this device.');
     expect(view.assigned.get(first.id)).toEqual([listing]);
     expect(view.assigned.has(second.id)).toBe(false);
     await view.click('Back');
@@ -123,7 +123,7 @@ describe('reviewing a listing received from the browser', () => {
     await settle(); await view.click('Browser inbox'); await view.pickEarlier();
     await view.click('Check assignment');
     expect(view.assigned.size).toBe(0);
-    await view.click('Retry linking to Environmental research · saved ' + first.createdAt + ' · 2 of 2');
+    await view.click('Retry linking to Environmental research · saved ' + first.createdAt + ' · Reference ' + first.id);
     expect(view.assigned.get(first.id)).toEqual([listing]);
   });
 
@@ -142,7 +142,7 @@ describe('reviewing a listing received from the browser', () => {
     await settle(); await view.click('Browser inbox'); await view.pickEarlier();
     await vi.waitFor(() => expect(view.root.textContent).toContain('could not confirm'));
     await view.click('Check assignment');
-    expect(view.root.textContent).toContain('2 of 2 on this device');
+    expect(view.root.textContent).toContain('Reference ' + first.id + ' on this device');
     expect(view.native.mock.calls.filter(([name]) => name === 'assign_browser_listing')).toHaveLength(1);
   });
 

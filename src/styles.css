@@ -132,7 +132,7 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 .profile select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .browser-inbox select, .manual-listings select { width: 100%; max-width: 100%; padding: .7rem .8rem; border: 1px solid var(--border); border-radius: .4rem; color: var(--ink); background: var(--surface); font: inherit; }
 .browser-inbox select:focus-visible, .manual-listings select:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
-.browser-inbox .button, .browser-shelf .button, .manual-listings .button { margin: .25rem .4rem .5rem 0; }
+.browser-shelf .button { margin: .25rem .4rem .5rem 0; }
 .manual-listing-evidence dd { white-space: pre-wrap; overflow-wrap: anywhere; }
 .browser-shelf { margin-block: 1.5rem; }
 .browser-shelf summary { cursor: pointer; color: var(--action); }
@@ -380,4 +380,46 @@ input[readonly], textarea[readonly] { background: var(--soft); }
 @media (forced-colors: active) {
   .saved-group > summary { color: LinkText; }
   .saved-sources, .saved-sources > div + div { border-color: CanvasText; }
+}
+
+/* Keep a local decision readable independently of the length of its source text. */
+.content:has(> .listing-workspace) { max-width: 52rem; padding-block-start: 2rem; }
+.listing-workspace { margin-block-start: 1.4rem; }
+.listing-workspace [hidden] { display: none; }
+.listing-decision { min-width: 0; }
+.listing-decision .saved-caption { margin-block-start: .3rem; }
+.listing-status { max-width: 68ch; line-height: 1.55; }
+.listing-decision > div:not([hidden]) + .listing-status:not(:empty) { margin-block-start: .7rem; }
+.listing-controls { margin-block-start: 1.15rem; gap: .75rem; }
+.listing-workspace .button { min-width: 0; margin: 0; }
+.listing-workspace .button:disabled { background: var(--soft); border-color: var(--border); color: var(--muted); cursor: not-allowed; }
+.listing-controls .field { min-width: 0; flex: 1 1 100%; margin: 0; }
+.listing-controls select { display: block; margin-block: .35rem; min-width: 0; }
+.listing-destination { margin-block-start: .55rem; color: var(--ink); font-weight: 600; }
+.listing-content > .detail-body, .unassigned-listings .detail-body {
+  margin-block: 1.7rem 0;
+  padding: 1.3rem 0 0;
+  border: 0;
+  border-block-start: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+.listing-workspace .vacancy-facts { margin-block: 1rem 0; line-height: 1.55; row-gap: .65rem; }
+.listing-workspace .vacancy-facts dt { font-size: .95rem; }
+.listing-workspace .vacancy-facts dd { min-width: 0; max-width: 68ch; }
+.listing-workspace .browser-observation p { line-height: 1.6; margin-block: .8rem; max-width: 72ch; }
+@media (max-width: 650px), (max-height: 500px) {
+  .content:has(> .listing-workspace) { padding-block-start: 1.15rem; }
+  .content:has(> .listing-workspace) > h1 { font-size: 1.75rem; }
+  .listing-workspace { margin-block-start: 1rem; }
+  .listing-controls { gap: .65rem; margin-block-start: .9rem; }
+  .listing-workspace .button { padding-inline: .9rem; }
+  .listing-content > .detail-body { margin-block-start: 1.35rem; padding-block-start: 1.05rem; }
+}
+@media (max-width: 34rem) {
+  .listing-workspace .vacancy-facts { grid-template-columns: minmax(0, 1fr); row-gap: .125rem; }
+  .listing-workspace .vacancy-facts dd { margin-block-end: .6rem; }
+}
+@media (forced-colors: active) {
+  .listing-workspace .button:disabled { color: GrayText; border-color: GrayText; }
 }
