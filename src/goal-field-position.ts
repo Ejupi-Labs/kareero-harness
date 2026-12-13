@@ -28,7 +28,8 @@ export function watchPendingGoalFields(content: HTMLElement) {
       }
       if (previousFocus instanceof HTMLInputElement && doc.activeElement === previousFocus &&
           !previousFocus.readOnly && previousFocus.id === 'goal-title' && anchor) {
-        return settleTitleCaret(previousFocus, anchor.field, changed);
+        const fields = initial.map(({ field }) => position(field));
+        return settleTitleCaret(previousFocus, anchor.field, fields, changed.some(p => p.field === previousFocus));
       }
     };
   };
@@ -36,7 +37,7 @@ export function watchPendingGoalFields(content: HTMLElement) {
 
 // WebKit can reveal the old title caret between the first two paints after readOnly clears.
 // Only repair a jump to that caret, never an arbitrary change to the page or a field.
-function settleTitleCaret(title: HTMLInputElement, anchor: GoalField, changed: Position[]) {
+function settleTitleCaret(title: HTMLInputElement, anchor: GoalField, fields: Position[], titleWasMoved: boolean) {
   const doc = title.ownerDocument;
   const view = doc.defaultView!;
   if (!view.requestAnimationFrame || title.selectionStart !== title.selectionEnd) return;
@@ -47,8 +48,8 @@ function settleTitleCaret(title: HTMLInputElement, anchor: GoalField, changed: P
   const line = anchor.getBoundingClientRect();
   const prior = doc.getSelection();
   const { anchorNode, anchorOffset, focusNode, focusOffset } = prior ?? {};
-  const fields = [title, ...changed.map(p => p.field).filter(field => field !== title)];
-  const selections = fields.map(field => ({
+  // Either field can receive a new reading position before the second paint.
+  const selections = fields.map(({ field }) => ({
     field, start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection,
   }));
   function current() {
@@ -56,7 +57,7 @@ function settleTitleCaret(title: HTMLInputElement, anchor: GoalField, changed: P
     return title.isConnected && anchor.isConnected && doc.activeElement === title && !title.readOnly &&
       selection?.anchorNode === anchorNode && selection?.anchorOffset === anchorOffset &&
       selection?.focusNode === focusNode && selection?.focusOffset === focusOffset &&
-      selections.every(({ field, start, end, direction }) => field.selectionStart === start &&
+      selections.every(({ field, start, end, direction }) => field.isConnected && field.selectionStart === start &&
         field.selectionEnd === end && field.selectionDirection === direction);
   }
 
@@ -66,10 +67,11 @@ function settleTitleCaret(title: HTMLInputElement, anchor: GoalField, changed: P
     view.addEventListener(type, stop, { capture: true, passive: true, signal: activity.signal });
   }
   let frame = view.requestAnimationFrame(() => {
-    if (!current() || view.scrollY !== y || changed.some(displaced)) return stop();
+    if (!current() || view.scrollY !== y || fields.some(displaced)) return stop();
     frame = view.requestAnimationFrame(() => {
       stop();
-      if (!current() || changed.some(p => p.field !== title && displaced(p))) return;
+      if (!current() || fields.some(p => p.field === title
+        ? p.field.scrollTop !== p.top : displaced(p))) return;
       const after = anchor.getBoundingClientRect();
       const pageShift = y - view.scrollY;
       if (line.width !== after.width || line.height !== after.height ||
@@ -78,6 +80,7 @@ function settleTitleCaret(title: HTMLInputElement, anchor: GoalField, changed: P
         Math.abs(title.getBoundingClientRect().top + inset) <= 2;
       if (pageShift && !movedToCaret) return;
       if (title.scrollLeft !== x) {
+        if (!titleWasMoved) return;
         const edge = caret === 0 ? 0 : caret === title.value.length ? title.scrollWidth - title.clientWidth : null;
         if (edge === null || Math.abs(title.scrollLeft - edge) > 1) return;
         title.scrollLeft = x;
