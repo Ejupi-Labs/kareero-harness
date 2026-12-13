@@ -30,7 +30,7 @@ function revealPacketChoice(control: HTMLElement) {
 }
 
 /** Keep the text being read in place until the selection or primary press ends. */
-export function watchPacketReading(host: HTMLElement) {
+export function watchPacketReading(host: HTMLElement, continuesEntry?: (event: KeyboardEvent) => boolean) {
   const doc = host.ownerDocument;
   const owner = new AbortController(), options = { signal: owner.signal, capture: true };
   const pressed = new Set<number>();
@@ -50,6 +50,7 @@ export function watchPacketReading(host: HTMLElement) {
   let tab: KeyboardEvent | undefined;
   function interrupt() { changes++; tab = undefined; }
   doc.addEventListener('keydown', event => {
+    if (continuesEntry?.(event)) return;
     interrupt();
     if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing || !host.contains(event.target as Node)) return;
     if (event.key === 'Tab' || (event.shiftKey && event.key === 'Unidentified' && event.code === 'Tab')) {

@@ -26,7 +26,16 @@ export type CampaignPacketService = {
   save(operation: PacketOperation): Promise<Available<PacketReceipt>>;
   check(operation: PacketOperation): Promise<{ outcome: 'observed'; value: PacketReceipt } | { outcome: 'not_observed' | 'unavailable' }>;
 };
-type Options = { context: PacketContext; service: CampaignPacketService; onBack: () => void; onPrepareMaterial?: (refuse: (message: string) => void) => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; announce?: (message: string) => void; deadlineMs?: number };
+type Options = {
+  context: PacketContext;
+  service: CampaignPacketService;
+  onBack: () => void;
+  onPrepareMaterial?: (refuse: (message: string) => void, currentEntry: () => boolean) => void;
+  onReviewEmail?: (packet: PacketReceipt) => void;
+  onReviewDelivery?: (packet: PacketReceipt) => void;
+  announce?: (message: string) => void;
+  deadlineMs?: number;
+};
 const uuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 export const validPacketScope = (value: {campaignId?: string; pantaContextId?: string}) =>
   (uuid(value.campaignId) && value.pantaContextId === undefined) || (uuid(value.pantaContextId) && value.campaignId === undefined);
@@ -184,10 +193,20 @@ export function createCampaignPacket(options: Options) {
     const h = doc.createElement('h1'); h.tabIndex = -1; h.dataset.packetFocus = 'heading'; h.textContent = 'Prepare documents'; section.append(h);
     const intro = doc.createElement('p'); intro.className = 'intro'; intro.textContent = 'Choose saved documents for this opportunity. Preparing a packet does not share files or submit an application.'; section.append(intro);
     const back = button(doc, 'Back', 'back', options.onBack, working || checking); section.append(back);
-    if (options.onPrepareMaterial) section.append(button(doc, 'Prepare a document from confirmed facts', 'prepare-material', () => options.onPrepareMaterial?.(message => {
-      if (!host || disposed) return;
-      say(message); render();
-    }), !contextValid || working || checking || !!pending || loading));
+    const prepare = options.onPrepareMaterial;
+    if (prepare) {
+      const entry = button(doc, 'Prepare a document from confirmed facts', 'prepare-material', () => {
+        const waiting = reading?.checkpoint();
+        if (!waiting) return;
+        const currentEntry = () => waiting() && !doc.hidden && !!live(entry) && editable() &&
+          !entry.disabled && entry.getAttribute('aria-disabled') !== 'true';
+        prepare(message => {
+          if (!currentEntry()) return;
+          say(message); render();
+        }, currentEntry);
+      }, !contextValid || !editable());
+      section.append(entry);
+    }
     if (status || loadFailures.size) {
       const feedback = doc.createElement('div'); feedback.className = 'feedback';
       for (const text of [status, ...loadFailures.values()]) {
@@ -569,11 +588,11 @@ export function createCampaignPacket(options: Options) {
     host?.replaceChildren(); host = null;
   }
   return {
-    mount(target: HTMLElement, focus = 'heading') {
+    mount(target: HTMLElement, focus = 'heading', continuesEntry?: (event: KeyboardEvent) => boolean) {
       if (disposed) return;
       if (host) unmount();
       host = target;
-      reading = watchPacketReading(target);
+      reading = watchPacketReading(target, continuesEntry);
       if (!contextValid) say('This opportunity is unavailable. Return to the campaign and review it again.');
       render(focus, true);
       if (contextValid) void load();
