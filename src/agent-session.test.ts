@@ -1498,6 +1498,61 @@ describe('saved search ownership and assessment context', () => {
     },
   );
 
+  it.each(['label', 'link text', 'focused link'])('retains a plan step’s %s while its status and guidance change', async kind => {
+    const state = workingSession();
+    const answer = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+    const view = setup(native);
+    await view.open();
+    submit(view);
+    const link = view.root.querySelector<HTMLAnchorElement>('.agent-plan li a')!;
+    const text = (kind === 'label' ? view.root.querySelector('.agent-plan li strong')! : link).firstChild!;
+    const selection = window.getSelection()!;
+    if (kind === 'focused link') link.focus();
+    else selection.setBaseAndExtent(text, 5, text, 1);
+    const moved = vi.fn();
+    view.root.addEventListener('focusin', moved);
+    answer.resolve({ ...state, revision: 4, plan: [{ ...state.plan[0], status: 'ready', detail: 'Review the new result.' }] });
+    await flush();
+    expect(view.root.querySelector('.agent-plan li')!.textContent).toContain('Review the new result.');
+    expect(view.root.querySelector('.agent-plan li')!.textContent).toContain('Ready');
+    expect(view.root.querySelector('.agent-plan li a')).toBe(link);
+    expect(moved).not.toHaveBeenCalled();
+    if (kind === 'focused link') expect(document.activeElement).toBe(link);
+    else {
+      expect(selection.anchorNode).toBe(text);
+      expect([selection.anchorOffset, selection.focusOffset]).toEqual([5, 1]);
+      selection.removeAllRanges();
+    }
+  });
+
+  it.each(['active', 'inactive'])('keeps an %s draft while a different application acquires an attempt record', async mode => {
+    const state = withApplication('approved', 3);
+    const answer = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+    const view = setup(native);
+    await view.open();
+    submit(view);
+    const body = view.root.querySelector<HTMLTextAreaElement>('#agent-message')!;
+    const content = 'I documented our samples.\n'.repeat(30);
+    body.focus();
+    edit(view.root, body.id, content);
+    body.setSelectionRange(14, 22, 'backward');
+    body.scrollTop = 93;
+    if (mode === 'inactive') view.button('Go to conversation').focus();
+    const active = document.activeElement;
+    localStorage.setItem('goal-agent-send.' + goalId + '.' + applicationId, requestId);
+    answer.resolve({ ...state, revision: 4, vacancies: [manualVacancy] });
+    await flush();
+    expect(view.button('Check saved application state')).toBeTruthy();
+    expect(view.root.textContent).not.toContain('Send approved application');
+    expect(view.root.querySelector('#agent-message')).toBe(body);
+    expect(document.activeElement).toBe(active);
+    expect([body.value, body.selectionStart, body.selectionEnd, body.selectionDirection, body.scrollTop])
+      .toEqual([content, 14, 22, 'backward', 93]);
+    expect(native).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps activity expanded and its summary focused as another event arrives', async () => {
     const state = workingSession();
     const answer = deferred();
