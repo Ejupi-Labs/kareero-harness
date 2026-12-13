@@ -108,6 +108,12 @@ When a person is waiting after Link, Check or a deliberate retry, put the visibl
 
 Respect a later reader, departure or cancellation. Keep a surviving control, a press or a selected passage intact. A still-current late result may provide ordinary feedback without taking focus, renaming a control being read or moving the reader. A replaced or disposed decision has no remaining authority. Retain the original request, exact readback, refusal and retry rules. No result or focus movement can initiate a request.
 
+## Hear the first Save
+
+From Today or a goal, an explicit Save records the listing without assigning it. After verification and recovery cleanup, a waiting reader hears **Choose a saved goal** and **This listing is saved without a goal** once in the same keyboard arrival. Keep the visible continuation first. Expose both pieces together on deliberate focus return while this is still the current outcome. Preserve the existing review evidence, recorded time, unassigned state and **Review later**. No second live copy, automatic goal choice or additional request.
+
+The same fact applies to a matching unassigned Check or deliberate retry. Preserve the verified destination and accurate continuation if a recovered item has already been linked. Distinguish an unavailable check, lost reply, conflict, failed recovery cleanup and refusal from either success. Show only a valid next action. Clear the previous qualification before another decision. If the person has moved to Back, pressed, selected or copied text, scrolled or left, respect that choice. Keep the occupied control stable. A still-current late result can give ordinary status feedback without taking focus or displacing a selected passage. Disposal or replacement retires the old presentation.
+
 ## Act on the current recovery choice
 
 A manual Save, Link or recovery decision replaces the previous invitation. Accept an action only from its displayed decision, under its original visible name and in its original controls. Hidden, inert, disabled, moved, replaced and disposed controls cannot read, write, remove recovery or navigate, even if they return to the same panel. A genuine retry still uses the original input. Retain the same conflict, refusal, record precedence and first-dispatch rules.
