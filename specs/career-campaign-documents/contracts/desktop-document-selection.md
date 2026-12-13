@@ -18,3 +18,7 @@ From the ordinary Documents view, a person can choose a local PDF, DOCX, plain-t
 Use only synthetic files and an empty isolated profile. At the renderer/service boundary exercise empty library → chooser → explicit review → import → refreshed library → selection and review in the normal eligible packet; compare the retained PDF and DOCX bytes and digest to the selected originals and repeat the read after a cold restart. Cover keyboard focus and status for selection, cancel, malformed/unsupported/oversized input, duplicate, unavailable chooser, stale/foreign token and a lost import response. Check that opening and cancellation create no document records and that Check never performs an import.
 
 Native tests use a deterministic picker seam and actual DocumentStore to exercise the same ownership, bounded reads, original replacement, exact-snapshot custody, concurrency and operation correlation without invoking a real dialog. Separately qualify the actual native chooser and app path on supported desktop platforms, including cancellation and focus return. ACL tests establish main-window-only command registration. A seam or build alone is not evidence that an installed application's native dialog was exercised.
+
+## Choose a retained document for a packet
+
+After import, use the [packet choice and return rules](packet-document-identity.md) for retained PDF and DOCX versions. The existing chooser, inspection token and import recovery stay independent of packet selection.

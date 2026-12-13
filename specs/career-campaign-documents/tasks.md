@@ -11,3 +11,29 @@
 - [ ] Implement and test existing and agent-created CV/letter drafts, optional photo, review, version-bound preview and export.
 - [ ] Verify normal desktop, keyboard/screen-reader, minimum layout, offline/failure/cold recovery and actual artifacts with independent QA.
 - [ ] Report exact platform/build evidence and unresolved limitations; do not perform real searches, applications or browser actions for this work.
+
+## Distinguish saved versions in the packet
+
+- [ ] Reproduce the [ambiguous choices and returns](contracts/packet-document-identity.md#verification) in the shared controller on both routes. Add failing selection and review assertions in `src/campaign-document-packet.test.ts` and adapter assertions in `src/native-campaign-document-packet.test.ts` before changing the renderer.
+- [ ] Keep each document version and its assigned role visible and accessible. Preserve selected evidence across bounded reads and return. Exercise an unseen older page, changed metadata, failure, deliberate removal and exact recovery without implicit action.
+- [ ] Identify retained packets, reviews and members before and after opening. Keep historical and pending paths separate. Check the original operation, exact ordered members, scope and disposal through delayed responses.
+- [ ] Run the [keyboard, visual and recovery comparisons](contracts/packet-document-identity.md#verification) and the existing packet, entry and renderer suites. Record exact scope, measured platforms and outstanding installation checks for independent review.
+
+## Keep reading during document entry
+
+- [ ] Reproduce the [delayed Panta entry](contracts/packet-document-identity.md#verify-the-panta-entry-check) before changing the adapter. Hold the existing lookup, count entry reads and announcements, and compare the selected version, role, focus, text nodes, selection and viewport on each reply.
+- [ ] Retire an interrupted activation permanently. Require the exact live owner on acceptance, refusal and lookup failure. Keep the initiating release, same-position notification, fresh recheck, Back and direct Campaign path working.
+- [ ] Check the actual keyboard, pointer, copied text and reader behavior separately from the mounted comparisons. Record the scoped and full renderer results and any installed checks still outstanding.
+- [ ] Reproduce [held Enter on Panta entry](contracts/packet-document-identity.md#one-press-for-panta-document-entry) with failing controls before changing the handler. Count requests, entries, announcements and subsequent actions through release. Verify both Enter keys, fast settlement, modifier transitions, cancellation, focus and visibility changes, independent input and fresh activation. Keep actual repeated events distinct from fixtures.
+
+## Present the document entry result
+
+- [ ] Reproduce the [first heading and refusal failures](contracts/packet-document-identity.md#verify-the-entry-result) before changing presentation. Add focused renderer controls in `src/native-campaign-document-packet.test.ts` and the packet or reviewed material tests where needed.
+- [ ] Expose the real heading on entry. Keep one current explanation beside its exact action. Check available height, later reading, restored choices, replacement of old reasons and a fresh activation through Back.
+- [ ] Verify keyboard, pointer, actual speech and paint against both themes and sizes. Repeat the ownership, held-key, packet and renderer suites and record any outstanding installation checks.
+- [ ] Reproduce the [missing first explanation](contracts/packet-document-identity.md#make-the-first-explanation-audible) with an actual reader. Add failing first-focus and retirement checks before the correction. Verify the ordinary name on deliberate return, one explanation on each fresh decision, no stale announcement, and intact keyboard and pointer behavior.
+
+## Keep Back visible during preparation
+
+- [ ] Add failing [Back arrival checks](contracts/generated-campaign-materials.md#verify-back-on-initial-preparation) in `src/campaign-reviewed-material.test.ts` before changing the view. Cover both directions, actual startup order, cancellation and later reading.
+- [ ] Provide local clearance and only the needed immediate keyboard reveal. Compare real ink, full outlines, visible guidance, command counts, speech and retained choices. Repeat the earlier entry and renderer checks.
