@@ -73,13 +73,42 @@ export function watchReadingPosition(doc: Document) {
   const view = doc.defaultView!;
   let movement = 0;
   let resizeOwner: HTMLElement | null = null;
-  let focusTop = view.scrollY;
-  const revealed = () => { focusTop = view.scrollY; };
+  let focusTop = view.scrollY, focusLeft = view.scrollX;
+  let resultVisit: AbortController | undefined;
+  const revealed = () => { focusTop = view.scrollY; focusLeft = view.scrollX; };
+  const releaseResize = () => {
+    resizeOwner = null;
+    resultVisit?.abort();
+    resultVisit = undefined;
+  };
+  function trackFocus(target: HTMLElement | null) {
+    releaseResize();
+    resizeOwner = target;
+    revealed();
+    const group = target?.parentElement;
+    if (!target?.id || !group?.matches('.listing-controls')) return;
+    // The first result precedes the controls. Later page results precede Retry.
+    const reason = group.parentElement?.querySelector<HTMLElement>('.listing-status[data-focus-identity]');
+    if (!reason?.id || (reason !== target.previousElementSibling && reason !== group.previousElementSibling) ||
+      target.getAttribute('aria-labelledby') !== target.id + ' ' + reason.id) return;
+    // Reading a returned answer ends only its resize reveal. It must not
+    // change the separate ownership of any pending request.
+    resultVisit = new AbortController();
+    const options = { signal: resultVisit.signal, capture: true };
+    view.addEventListener('pointerdown', event => {
+      if (event.button === 0 && event.isPrimary !== false) releaseResize();
+    }, options);
+    view.addEventListener('copy', releaseResize, options);
+    doc.addEventListener('selectionchange', () => {
+      if (doc.getSelection()?.isCollapsed === false) releaseResize();
+    }, options);
+  }
   const onScroll = () => {
     // Moving the scrollbar or an assistive scroll command need not send wheel or keyboard events.
     if (resizeOwner && Math.abs(view.scrollY - focusTop) > 1) moved();
+    else if (resultVisit && Math.abs(view.scrollX - focusLeft) > 1) releaseResize();
   };
-  const moved = () => { movement++; resizeOwner = null; };
+  const moved = () => { movement++; releaseResize(); };
   const onResize = () => {
     const active = resizeOwner;
     if (!active || doc.activeElement !== active || doc.getSelection()?.isCollapsed === false) return;
@@ -117,9 +146,9 @@ export function watchReadingPosition(doc: Document) {
   return {
     capture,
     revealed,
-    trackFocus(target: HTMLElement | null) { resizeOwner = target; revealed(); },
+    trackFocus,
     dispose() {
-      resizeOwner = null;
+      releaseResize();
       view.removeEventListener('resize', onResize);
       view.removeEventListener('scroll', onScroll);
       view.removeEventListener('blur', moved);
