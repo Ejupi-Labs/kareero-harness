@@ -273,6 +273,15 @@ function submitControls(draft: Draft, back: string) {
     <div class="actions">${save}${back}${discardControls(draft)}</div>`;
 }
 
+export function updateGoalFieldError(field: HTMLInputElement | HTMLTextAreaElement, message: string) {
+  const error = field.parentElement!.querySelector<HTMLElement>('.field-error')!;
+  if (error.textContent !== message) error.textContent = message;
+  error.hidden = !message;
+  field.setAttribute('aria-describedby', field.name + '-hint' + (message ? ' ' + error.id : ''));
+  if (message) field.setAttribute('aria-invalid', 'true');
+  else field.removeAttribute('aria-invalid');
+}
+
 /** Keep live fields, their directional selections and their own scroll across save and validation. */
 export function renderGoalEditor(content: HTMLElement, draft: Draft, keepReading: boolean) {
   const back = button('Back to Today', 'back-editor', { secondary: true });
@@ -301,13 +310,7 @@ export function renderGoalEditor(content: HTMLElement, draft: Draft, keepReading
     const field = content.querySelector<HTMLInputElement | HTMLTextAreaElement>('#goal-' + name)!;
     if (!existing) field.value = draft[name];
     field.readOnly = draft.saving || draft.uncertain || draft.conflict || !!saved;
-    const error = content.querySelector<HTMLElement>('#' + name + '-error')!;
-    const message = draft.error?.field === name ? draft.error.message : '';
-    if (error.textContent !== message) error.textContent = message;
-    error.hidden = !message;
-    field.setAttribute('aria-describedby', name + '-hint' + (message ? ' ' + error.id : ''));
-    if (message) field.setAttribute('aria-invalid', 'true');
-    else field.removeAttribute('aria-invalid');
+    updateGoalFieldError(field, draft.error?.field === name ? draft.error.message : '');
   }
   updateRegion(content, '.goal-submit', saved ? goalReceipt(saved, draft.message, back, true) : submitControls(draft, back));
   if (saved) content.querySelector<HTMLElement>('form .supporting')!.hidden = true;

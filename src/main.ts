@@ -1,6 +1,6 @@
 import './styles.css';
 import { button, escapeHtml } from './workspace-controls';
-import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
+import { earlierGoalFocus, isEarlierGoal, renderGoalEditor, renderToday, updateGoalFieldError, type Draft, type EarlierGoals, type TodayRead } from './goal-entry';
 import { focusWithoutMovingReadingPosition, focusWorkspaceControl, restoringReadingPosition, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { createConnectionSettings, createNativeConnectionSettingsService } from './connection-settings';
 import { createPortalCredentialSettings } from './portal-credentials';
@@ -44,7 +44,7 @@ import { mountLocalSearchSchedule } from './local-search-schedule';
 import type { VacancyAdapter } from './vacancy-reads';
 import type { ProfileAdapter } from './local-profile-facts';
 import { createNativeCareerDocuments } from './native-career-documents';
-import { createGoalAdapter, newGoalId, validateDraft, type Field, type Goal, type GoalAdapter, type GoalSummary, type Invoke } from './local-goals';
+import { createGoalAdapter, newGoalId, validateDraft, validateGoalField, type Field, type Goal, type GoalAdapter, type GoalSummary, type Invoke } from './local-goals';
 
 type DetailOrigin = 'recent' | 'confirmed' | 'saved' | 'earlier';
 type Detail = { kind: 'detail'; expandedSources?: string[]; returnFocus?: string; id: string; origin: DetailOrigin; state: 'loading' | 'ready' | 'unavailable' | 'missing'; goal?: Goal };
@@ -180,7 +180,9 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   let careerDocumentsMounted = false;
   let goalListings: ReturnType<typeof mountGoalBrowserListings> | null = null;
 
-  function announce(message: string) {
+  let announcedProblem: Draft['error'] = null;
+  function announce(message: string, problem: Draft['error'] = null) {
+    announcedProblem = problem;
     if (live.textContent !== message) live.textContent = message;
   }
 
@@ -756,7 +758,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         current.error = { field: checked.field, message: checked.message };
         current.message = '';
         render(checked.field);
-        announce(checked.message);
+        announce(checked.message, current.error);
         return;
       }
       if (!current.id) {
@@ -821,7 +823,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       current.error = { field: result.field, message: messages[result.field] };
       current.message = '';
       if (canRender) render(ownsFocus ? result.field : null, { preserve: !ownsFocus });
-      announce(current.error.message); return;
+      announce(current.error.message, current.error); return;
     } else if (result.code === 'validation') {
       current.conflict = true;
       current.message = 'This goal could not be prepared. Your entries are still here. Return or discard this draft before starting another.';
@@ -835,8 +837,18 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
   function onInput(event: Event) {
     if (!draft || route.kind !== 'editor' || draft.saving || draft.uncertain || draft.saved || draft.conflict) return;
     const target = event.target;
-    if (target instanceof HTMLInputElement && target.id === 'goal-title') draft.title = target.value;
-    if (target instanceof HTMLTextAreaElement && target.id === 'goal-aim') draft.aim = target.value;
+    if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return;
+    const field = target.id === 'goal-title' ? 'title' : target.id === 'goal-aim' ? 'aim' : null;
+    if (!field || draft[field] === target.value) return;
+    draft[field] = target.value;
+    const previous = draft.error;
+    if (previous?.field !== field) return;
+    // Keep an unrelated problem and the current editing range intact while typing.
+    const checked = validateGoalField(field, target.value);
+    if (!checked.ok && checked.message === previous.message) return;
+    draft.error = checked.ok ? null : { field, message: checked.message };
+    updateGoalFieldError(target, draft.error?.message ?? '');
+    if (announcedProblem === previous && live.textContent === previous.message) announce('');
   }
   function onSubmit(event: Event) {
     if (event.target instanceof HTMLFormElement && event.target.id === 'goal-form') { event.preventDefault(); void saveDraft(); }
