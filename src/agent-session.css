@@ -79,6 +79,8 @@
 }
 .agent-search-response > * { min-width: 0; }
 .agent-search-count { color: var(--muted); }
+.agent-search-count:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.agent-local-search .field:has(input[aria-invalid="true"]) + .hint { color: var(--ink); font-weight: 600; }
 .agent-search-response[data-state="failed"] .agent-search-count { color: var(--ink); font-weight: 600; }
 .agent-search-response .actions:not([hidden]), .agent-search-description, .agent-search-prior {
   flex-basis: 100%;

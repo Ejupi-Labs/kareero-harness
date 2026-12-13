@@ -233,10 +233,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   terms.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.isComposing && usable()) {
       event.preventDefault();
-      runSavedSearch();
+      runSavedSearch(terms);
     }
   });
-  function runSavedSearch() {
+  function runSavedSearch(initiator: HTMLElement) {
     if (!usable()) return;
     // The native limit counts Unicode characters after trimming. An HTML
     // maxlength would silently truncate pasted terms at a UTF-16 boundary.
@@ -248,9 +248,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       focusWorkspaceControl(terms, searchArea);
       return;
     }
-    change({ kind: 'search_saved_vacancies', terms: query });
+    start({ command: 'update_goal_agent_session', action: { kind: 'search_saved_vacancies', terms: query } }, initiator);
   }
-  const searchButton = button('Search saved vacancies', 'search-saved', runSavedSearch, true, true);
+  const searchButton = button('Search saved vacancies', 'search-saved', () => runSavedSearch(searchButton), true, true);
   const sourceOptions = el('div');
   sourceOptions.id = 'agent-search-sources';
   const chooseSource = button('Choose a source', 'choose-source', () => {
@@ -277,7 +277,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   savedHeading.dataset.agentFocus = 'saved-results';
   savedHeading.id = 'agent-saved-results';
   const response = el('div', undefined, 'agent-search-response');
-  const outcome = el('p', undefined, 'agent-search-count');
+  function resultMessage() {
+    const paragraph = el('p', undefined, 'agent-search-count');
+    paragraph.tabIndex = -1;
+    return paragraph;
+  }
+  let outcome = resultMessage();
+  const editSearch = button('Edit search terms', 'edit-saved-search', () => focusWorkspaceControl(terms, searchArea));
   const prior = el('p', undefined, 'agent-search-prior');
   const recoveryActions = el('div', undefined, 'actions');
   const retrySearch = button('Try again', 'retry-saved-search', () => {
@@ -567,10 +573,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function change(action: AgentAction) {
     start({ command: 'update_goal_agent_session', action });
   }
-  function start(mutation: AgentMutation) {
+  function start(mutation: AgentMutation, directSearch?: HTMLElement) {
     if (!snapshot || !usable()) return;
     const request = { requestId: options.makeId(), expectedRevision: snapshot.revision, mutation };
-    if (isLocalSearch(request)) void performSearch(request);
+    if (isLocalSearch(request)) void performSearch(request, undefined, directSearch);
     else void perform(request);
   }
   async function updateSession(request: Request): Promise<AgentResult> {
@@ -581,7 +587,53 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     } catch { return { ok: false, code: 'unconfirmed' }; }
   }
 
-  async function performSearch(request: SavedSearchRequest, returning?: SavedSearchAttempt) {
+  let cancelSearchFocus: (() => void) | null = null;
+  function followDirectSearch(origin: HTMLElement, request: SavedSearchRequest) {
+    const controller = new AbortController();
+    const options = { capture: true, signal: controller.signal };
+    const query = terms.value;
+    let owner = origin;
+    let transferring = false;
+    let stayedHere = position.capture();
+    const waiting = () => alive && view.pendingSearch?.request === request &&
+      doc.activeElement === owner && !controller.signal.aborted && stayedHere() &&
+      terms.value === query && doc.getSelection()?.isCollapsed !== false &&
+      (owner !== terms || terms.selectionStart === terms.selectionEnd);
+
+    // Most local reads settle immediately. A slow read has its own visible
+    // destination. Never interrupt later input or navigation, even a return
+    // to the original field with the original value.
+    const timer = setTimeout(() => {
+      if (!alive || view.pendingSearch?.request !== request || savedSearchFeedback?.kind !== 'loading'
+        || snapshot?.revision !== request.expectedRevision) return;
+      if (!waiting()) {
+        setStatus(searchingSavedVacancies, true);
+        return;
+      }
+      transferring = true;
+      focusWorkspaceControl(outcome, searchArea);
+      transferring = false;
+      owner = outcome;
+      stayedHere = position.capture();
+    }, 1000);
+    function cancel() {
+      clearTimeout(timer);
+      controller.abort();
+      if (cancelSearchFocus === cancel) cancelSearchFocus = null;
+    }
+    cancelSearchFocus = cancel;
+    for (const kind of ['keydown', 'input', 'pointerdown', 'compositionstart', 'visibilitychange']) {
+      doc.addEventListener(kind, cancel, options);
+    }
+    doc.addEventListener('focusout', () => { if (!transferring) cancel(); }, options);
+    doc.addEventListener('selectionchange', () => {
+      if (!transferring && (doc.getSelection()?.isCollapsed === false ||
+        (owner === terms && terms.selectionStart !== terms.selectionEnd))) cancel();
+    }, options);
+    return { waiting, cancel };
+  }
+
+  async function performSearch(request: SavedSearchRequest, returning?: SavedSearchAttempt, direct?: HTMLElement) {
     const query = request.mutation.action.terms;
     const initiating = doc.activeElement;
     const origin = !returning && initiating instanceof HTMLElement && searchArea.contains(initiating) ? initiating : null;
@@ -592,28 +644,34 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       replaying: !returning && request === view.pendingSearch?.request,
     };
     draw();
-    if (origin) revealWorkspaceControl(origin, searchArea);
-    const waitingHere = origin && position.capture();
-    setStatus(searchingSavedVacancies, true);
+    if (origin && (origin === direct || origin === retrySearch || origin === retrySearchRequest)) {
+      revealWorkspaceControl(origin, searchArea);
+    }
     const attempt = returning ?? { request, response: updateSession(request) };
     view.pendingSearch = attempt;
+    const follow = direct && origin === direct ? followDirectSearch(origin, request) : null;
+    setStatus(follow?.waiting() ? '' : searchingSavedVacancies, true);
     scheduleRead();
     const result = await attempt.response;
+    const stayed = follow?.waiting();
+    follow?.cancel();
     if (!alive || view.pendingSearch !== attempt) return;
     mutating = false;
     delete view.pendingSearch;
     const accepted = result.ok && result.value.goalId === goal.id && result.value.revision >= request.expectedRevision;
     const revision = accepted ? result.value.revision : request.expectedRevision;
-    if (snapshot && snapshot.revision > revision) {
+    const superseded = snapshot && snapshot.revision > revision ? snapshot : null;
+    if (superseded) {
       // A separate check or model turn advanced the session. This also applies
       // to failed receipts, including a second loss after a deliberate retry.
       savedSearchFeedback = null;
-      if (status.textContent === searchingSavedVacancies) setStatus(savedMatchCount(Math.min(20, snapshot.vacancies.length)), true);
+      if (!status.textContent || status.textContent === searchingSavedVacancies) {
+        setStatus(savedMatchCount(Math.min(20, superseded.vacancies.length)), true);
+      }
     } else if (accepted) {
       apply(result.value);
       if (snapshot) settleFences(snapshot);
       savedSearchFeedback = { kind: 'complete', terms: query, revision };
-      setStatus(savedMatchCount(Math.min(20, result.value.vacancies.length)), true);
     } else {
       const code = result.ok ? 'unconfirmed' : result.code;
       const message = code === 'unavailable' ? savedSearchFailure : failure[code];
@@ -625,12 +683,19 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         if (checkFirst) current = false;
         savedSearchFeedback = { kind: 'failed', terms: query, message, checkFirst };
       }
-      setStatus(message, true);
+    }
+    // Keep the loading node focused until the final paragraph can take over.
+    // The one polite fallback serves interrupted reads and recovery actions.
+    const focusResult = stayed && !superseded;
+    const loading = focusResult && doc.activeElement === outcome ? outcome : null;
+    if (loading) {
+      outcome = resultMessage();
+      loading.after(outcome);
     }
     draw();
-    if (origin && doc.activeElement === origin && waitingHere?.() && doc.getSelection()?.isCollapsed !== false) {
-      revealWorkspaceControl(origin, searchArea);
-    }
+    if (focusResult) focusWorkspaceControl(outcome, searchArea);
+    loading?.remove();
+    if (!superseded && (!focusResult || doc.activeElement !== outcome)) setStatus(outcome.textContent || '', true);
     scheduleRead();
   }
 
@@ -1022,7 +1087,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const confirm = feedback?.kind === 'unconfirmed' || (pending && feedback.replaying);
     const retry = confirm ? [checkSearch, retrySearchRequest]
       : failed && (!current || (feedback.kind === 'failed' && feedback.checkFirst)) ? [checkSearch]
-      : failed || (pending && feedback.retrying) ? [retrySearch] : [];
+      : failed || (pending && feedback.retrying) ? [retrySearch]
+      : !pending && searched && !state.vacancies.length ? [editSearch] : [];
     const active = doc.activeElement;
     const held = active && recoveryActions.contains(active);
     if (retry.length !== recoveryActions.childElementCount || retry.some((node, i) => recoveryActions.children[i] !== node)) {
@@ -1322,6 +1388,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   void loadChoices();
   return { dispose() {
     alive = false;
+    cancelSearchFocus?.();
     position.dispose();
     if (poll !== null) clearTimeout(poll);
     host.replaceChildren();
