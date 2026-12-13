@@ -497,13 +497,142 @@ describe('manual listing decisions before the evidence', () => {
     return { f, app };
   }
 
+  async function firstSave(from: 'Today' | 'goal') {
+    const f = fixture();
+    const app = f.mount();
+    await settle(); await app.click(from === 'goal' ? 'Open goal' : 'Listings');
+    await app.click('Add listing manually');
+    await app.review();
+    return { app, f };
+  }
+
+  const saved = /^This listing is saved without a goal\.$/;
+  const choose = 'Choose a saved goal';
+  const recovery = 'kareero.manual-listing.pending';
+
+  it.each((['Today', 'goal'] as const).flatMap(from => ['Enter', 'NumpadEnter', 'pointer', 'without focus'].flatMap(input =>
+    ['immediate', 'delayed', 'lost', 'retry'].map(response => ({ from, input, response })))))(
+    'names the first unassigned Save once from $from with $input and $response response',
+    async ({ from, input, response }) => {
+      const { f, app } = await firstSave(from);
+      const key = input === 'Enter' || input === 'NumpadEnter';
+      let reply!: () => void;
+      if (response === 'delayed') f.faults.holdSave = new Promise(resolve => { reply = resolve; });
+      f.faults.saveLost = response === 'lost' || response === 'retry';
+      const submit = app.action('Save listing');
+      if (input !== 'without focus') submit.focus();
+      if (key) expect(returnKey(input)).toBe(false);
+      else {
+        if (input === 'pointer') {
+          submit.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 7 }));
+          submit.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 7 }));
+        }
+        submit.click();
+      }
+      await settle();
+      if (response === 'delayed') {
+        expect(app.root.querySelector('h1')!.textContent).toBe('Saving listing');
+        expect(app.root.querySelector('.listing-status')!.textContent).toBe('Checking local records…');
+        if (key) expect(returnKey(input, true)).toBe(true);
+        reply(); await settle();
+      }
+      if (key) {
+        expect(returnKey(input, true)).toBe(true);
+        returnKey(input, false, 'keyup');
+      }
+      if (f.faults.saveLost) {
+        const check = continuation(app, 'Check this save', /could not confirm/);
+        expect(localStorage.getItem(recovery)).not.toBeNull();
+        if (response === 'retry') f.records.clear();
+        await activate(app, 'Check this save');
+        expect(check.hasAttribute('aria-labelledby')).toBe(false);
+        if (response === 'retry') {
+          f.faults.saveLost = false;
+          await activate(app, 'Retry the same save');
+        }
+      }
+      const next = continuation(app, choose, saved);
+      expect(app.root.textContent).toContain(enteredAt);
+      expect(app.root.textContent).toContain(originalUrl);
+      expect(localStorage.getItem(recovery)).toBeNull();
+      expect(f.calls('save_manual_listing')).toHaveLength(response === 'retry' ? 2 : 1);
+      expect(f.records.size).toBe(1);
+      expect(f.records.get(uuid(11))!.goalId).toBeNull();
+      app.action('Review later').focus(); next.focus();
+      expect(continuation(app, choose, saved)).toBe(next);
+      await app.click(choose);
+      expect(next.hasAttribute('aria-labelledby')).toBe(false);
+      expect(app.root.querySelector('.listing-status')!.getAttribute('role')).toBe('status');
+      await app.click('Back to listing');
+      expect(app.action(choose).hasAttribute('aria-labelledby')).toBe(false);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+    });
+
+  it.each((['Today', 'goal'] as const).flatMap(from =>
+    ['Back', 'Tab return', 'wheel', 'copy', 'press', 'selection', 'exit'].map(later => ({ from, later }))))(
+    'leaves a later $later in control of the first unassigned Save from $from',
+    async ({ from, later }) => {
+      const { f, app } = await firstSave(from);
+      let reply!: () => void;
+      f.faults.holdSave = new Promise(resolve => { reply = resolve; });
+      await activate(app, 'Save listing');
+      const heading = app.root.querySelector('h1')!;
+      const status = app.root.querySelector('.listing-status')!;
+      const text = status.firstChild!, before = text.textContent!;
+      const selection = document.getSelection()!;
+      const back = app.action(from === 'Today' ? 'Back to Today' : 'Back to goal');
+      const label = back.textContent!;
+      if (later === 'Back' || later === 'Tab return') back.focus();
+      if (later === 'Tab return') heading.focus();
+      if (later === 'wheel') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 10 }));
+      if (later === 'copy') heading.dispatchEvent(new Event('copy', { bubbles: true }));
+      if (later === 'exit') await app.click(label);
+      const press = (type: string, pointerId: number) => status.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, button: 0, pointerId }));
+      if (later === 'press') press('pointerdown', 3);
+      if (later === 'selection') {
+        selection.setBaseAndExtent(text, 7, text, 1);
+        document.dispatchEvent(new Event('selectionchange'));
+      }
+      const active = document.activeElement;
+      const recorded = localStorage.getItem(recovery);
+      reply(); await settle();
+      expect(f.calls('save_manual_listing')).toHaveLength(1);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+      expect(f.records.get(uuid(11))!.goalId).toBeNull();
+      expect(document.activeElement).toBe(active);
+      if (later === 'exit') {
+        expect(localStorage.getItem(recovery)).toBe(recorded);
+        expect(status.isConnected).toBe(false);
+        return;
+      }
+      expect(localStorage.getItem(recovery)).toBeNull();
+      if (later === 'press' || later === 'selection') {
+        expect(status.firstChild).toBe(text);
+        press('pointerdown', 5);
+        if (later === 'press') {
+          press('pointerup', 3);
+          selection.setBaseAndExtent(text, 7, text, 1);
+        }
+        press('pointerup', 5); await settle();
+        expect(selection.toString()).toBe(before.slice(1, 7));
+        expect(status.firstChild).toBe(text);
+        selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await settle();
+      }
+      expect(document.activeElement).toBe(active);
+      if (later === 'Back') expect(back.textContent).toBe(label);
+      expect(status.textContent).toMatch(saved);
+      expect(status.getAttribute('role')).toBe('status');
+      expect(app.action(choose).hasAttribute('aria-labelledby')).toBe(false);
+    });
+
   async function assignFrom(from: 'goal' | 'Today', goal = earlier) {
     const f = fixture();
     const app = f.mount();
     await settle(); await app.click(from === 'goal' ? 'Open goal' : 'Listings');
     await app.click('Add listing manually');
     await app.review(); await app.click('Save listing');
-    expect(app.action('Choose a saved goal').hasAttribute('aria-labelledby')).toBe(false);
+    continuation(app, choose, saved);
     expect(f.records.get(uuid(11))!.goalId).toBeNull();
     await app.click('Choose a saved goal'); await app.click('Load more saved goals');
     const select = app.root.querySelector('select')!;
@@ -511,7 +640,7 @@ describe('manual listing decisions before the evidence', () => {
     return { f, app, label: select.selectedOptions[0].textContent! };
   }
 
-  type ManualView = Awaited<ReturnType<typeof assignFrom>>['app'];
+  type ManualView = Awaited<ReturnType<typeof firstSave>>['app'];
   async function activate(app: ManualView, action: string) {
     app.action(action).focus();
     await app.click(action);
