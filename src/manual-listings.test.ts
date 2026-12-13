@@ -552,7 +552,7 @@ describe('manual listing decisions before the evidence', () => {
         }
       }
       const next = continuation(app, choose, saved);
-      expect(app.root.textContent).toContain(enteredAt);
+      expect(app.root.querySelector('time')?.dateTime).toBe(enteredAt);
       expect(app.root.textContent).toContain(originalUrl);
       expect(localStorage.getItem(recovery)).toBeNull();
       expect(f.calls('save_manual_listing')).toHaveLength(response === 'retry' ? 2 : 1);
