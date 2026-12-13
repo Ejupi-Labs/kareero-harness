@@ -703,13 +703,17 @@ describe('manual listing decisions before the evidence', () => {
         expect(continuation(app, label, reason)).toBe(target);
         await activate(app, 'Back to listing');
         expect(target.hasAttribute('aria-labelledby')).toBe(false);
-        continuation(app, choose, saved);
+        // Returning to the existing record is not a new Save.
+        expect(document.activeElement).toBe(app.action(choose));
+        expect(status.textContent).toMatch(saved);
+        expect(status.getAttribute('role')).toBe('status');
       } else {
         expect(document.activeElement).toBe(before);
         expect(back.hasAttribute('aria-labelledby')).toBe(false);
         if (later === 'exit') expect(status.textContent).not.toMatch(reason);
         else {
           expect(status.textContent).toMatch(reason);
+          expect(status.hasAttribute('role')).toBe(false);
           expect(app.action(label).hasAttribute('aria-labelledby')).toBe(false);
         }
       }
@@ -717,6 +721,30 @@ describe('manual listing decisions before the evidence', () => {
       expect(f.calls('save_manual_listing')).toHaveLength(1);
       expect(f.calls('link_manual_listing')).toHaveLength(0);
       expect(f.records.get(uuid(11))!.goalId).toBeNull();
+    });
+
+  it.each(['hidden', 'renamed', 'disabled', 'replaced', 'moved'])(
+    'does not give a different or unavailable return a goal explanation when %s', async state => {
+      const { f, app } = await firstSave('Today');
+      await activate(app, 'Save listing');
+      let finish!: () => void;
+      const read = vi.spyOn(f.goals, 'listSavedGoals').mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve({ ok: true, value: { goals: [], nextGoalId: null } });
+      }));
+      await activate(app, choose);
+      const back = app.action('Back to listing');
+      const origin = document.activeElement;
+      if (state === 'hidden') back.hidden = true;
+      if (state === 'disabled') back.setAttribute('aria-disabled', 'true');
+      if (state === 'renamed') back.textContent = 'Other return';
+      if (state === 'replaced') back.replaceWith(back.cloneNode(true));
+      if (state === 'moved') app.root.append(back);
+      finish(); await settle();
+      expect(document.activeElement).toBe(origin);
+      expect(app.root.querySelector('.listing-status')!.textContent).toContain('Create a goal in Today');
+      expect(app.root.querySelector('.listing-controls [aria-labelledby]')).toBeNull();
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
     });
 
   it.each([false, true])('explains an excluded goal with another page %s', async more => {
