@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountCampaignShortlist, type CampaignShortlist } from './campaign-shortlist';
 import { mountApp } from './main';
+import { createVacancyAdapter } from './vacancy-reads';
 import type { Goal, GoalAdapter } from './local-goals';
 
 type Entry = CampaignShortlist['eligible'][number];
@@ -139,16 +140,20 @@ it('ignores a late response from a closed goal and retries the local read for th
   current.dispose();
 });
 
-it('opens and reopens the shortlist from the saved goal workspace', async () => {
+function savedBakeryGoal(): GoalAdapter {
   const goal: Goal = {
     id: bakeryId, title: 'Part-time bakery', aim: null, createdAt: '2026-12-01T10:20:30Z',
   };
-  const adapter: GoalAdapter = {
+  return {
     today: async () => ({ ok: true, value: goal }),
     get: async () => ({ ok: true, value: goal }),
     listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }),
     create: async () => { throw new Error('Unexpected save'); },
   };
+}
+
+it('opens and reopens the shortlist from the saved goal workspace', async () => {
+  const adapter = savedBakeryGoal();
   const saved = JSON.stringify(records[bakeryId]);
   const read = vi.fn(async (): Promise<CampaignShortlist> => JSON.parse(saved));
   const host = document.createElement('div');
@@ -167,16 +172,83 @@ it('opens and reopens the shortlist from the saved goal workspace', async () => 
   cold.dispose();
 });
 
-it('keeps later shell focus when the returned Panta row is revalidated', async () => {
-  const saved: CampaignShortlist = {
-    goalId: bakeryId, eligible: [], otherDecisions: [], retainedPanta: { unavailable: false, rows: [{
-      contextId: operationsId, assessmentId: '306ea06d-57f1-4f2e-b6e8-a678d0381512', eligible: true,
+function assessedPantaVacancy(eligible = true, unavailable = false): CampaignShortlist {
+  return {
+    goalId: bakeryId, eligible: [], otherDecisions: [], retainedPanta: { unavailable, rows: [{
+      contextId: operationsId, assessmentId: '306ea06d-57f1-4f2e-b6e8-a678d0381512', eligible,
       selection: { goalId: bakeryId, vacancyId: 'panta-example', postingIndex: 0, revision: 'd'.repeat(64) },
       observation: { identity: { authority: 'lever', tenant: 'sample', postingId: 'posting-1' },
         verificationId: 'e521c7f1-ab15-4f28-a448-f3be203fc223', responseSha256: 'a'.repeat(64),
         contentSha256: 'b'.repeat(64), textSha256: 'c'.repeat(64), title: 'Baker', organization: null, location: null },
     }] },
   };
+}
+
+it.each([true, false])('keeps a Panta assessment separate from empty search references when references finish first is %s', async referencesFirst => {
+  const host = document.body.appendChild(document.createElement('main'));
+  let returnDecision!: (value: CampaignShortlist) => void;
+  let returnSearch!: (value: { vacancies: [] }) => void;
+  const read = vi.fn(() => new Promise<CampaignShortlist>(resolve => { returnDecision = resolve; }));
+  const search = vi.fn(() => new Promise<{ vacancies: [] }>(resolve => { returnSearch = resolve; }));
+  const app = mountApp(host, {
+    adapter: savedBakeryGoal(), readCampaignShortlist: read, vacancyAdapter: createVacancyAdapter(search), entrance: false,
+  });
+  try {
+    await vi.waitFor(() => expect(host.querySelector('[data-action="open-recent"]')).toBeTruthy());
+    host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
+    await vi.waitFor(() => expect(search).toHaveBeenCalledOnce());
+    const summary = host.querySelector<HTMLElement>('.panta-shelf summary')!;
+    const shelf = summary.closest('details')!;
+    const shortlist = host.querySelector('.goal-shortlist')!;
+    summary.focus();
+    shelf.open = true;
+    const finishSearch = () => returnSearch({ vacancies: [] });
+    const finishDecision = () => returnDecision(assessedPantaVacancy());
+    if (referencesFirst) {
+      finishSearch();
+      await vi.waitFor(() => expect(summary.textContent).toContain('None saved'));
+      expect(shortlist.textContent).toContain('Opening');
+      finishDecision();
+    } else {
+      finishDecision();
+      await vi.waitFor(() => expect(shortlist.querySelector('h4')?.textContent).toBe('Baker'));
+      expect(summary.textContent).toContain('Checking');
+      finishSearch();
+    }
+    await vi.waitFor(() => {
+      expect(summary.getAttribute('aria-label')).toBe('Panta search references, None saved');
+      expect(shortlist.querySelector('h3')?.textContent).toBe('Assessed vacancies from Panta');
+    });
+    expect(shelf.textContent).toContain('For assessed vacancies, see Campaign shortlist.');
+    expect(shelf.querySelector('button')).toBeNull();
+    expect(shortlist.querySelector('button[aria-label*="Baker"]')).toBeTruthy();
+    expect(document.activeElement).toBe(summary);
+    expect(shelf.open).toBe(true);
+    expect(read.mock.calls).toEqual([[bakeryId, true]]);
+    expect(search.mock.calls).toEqual([['list_goal_vacancies', { input: { goalId: bakeryId } }]]);
+  } finally { app.dispose(); }
+});
+
+it('names unavailable assessments without qualifying an ineligible Panta vacancy or hiding its review', async () => {
+  const host = document.body.appendChild(document.createElement('main'));
+  const read = vi.fn(async () => assessedPantaVacancy(false)).mockResolvedValueOnce(assessedPantaVacancy(false, true));
+  const view = mountCampaignShortlist(host, bakeryId, read, undefined, true);
+  await loadView();
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('Some vacancy assessments from Panta');
+  expect(host.querySelector('h3')?.textContent).toBe('Assessed vacancies from Panta');
+  expect(host.textContent).toContain('Document review history');
+  expect(host.textContent).not.toContain('Prepare application');
+  host.querySelector<HTMLButtonElement>('button')!.click();
+  await loadView();
+  expect(read.mock.calls).toEqual([[bakeryId, true], [bakeryId, true]]);
+  expect(host.textContent).not.toContain('Some vacancy assessments');
+  expect(host.querySelector('h4')?.textContent).toBe('Baker');
+  expect(host.textContent).not.toContain('Prepare application');
+  view.dispose();
+});
+
+it('keeps later shell focus when the returned Panta row is revalidated', async () => {
+  const saved = assessedPantaVacancy();
   let release!: () => void;
   const read = vi.fn(async () => saved).mockImplementationOnce(async () => saved)
     .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(saved); }));

@@ -1696,7 +1696,7 @@ it('starts all three saved sources independently and keeps a later selection thr
   const group = (name: string) => summaries.find(node => node.textContent?.includes(name))!;
   const received = group('From your browser');
   expect(received.textContent).toMatch(/unavailable/i);
-  expect(group('Saved with Panta').textContent).toContain('Checking');
+  expect(group('Panta search references').textContent).toContain('Checking');
   const entered = group('Entered manually');
   entered.closest('details')!.open = true;
   manualRead.resolve({ listings: [{ listingId: id, goalId: id, title: 'Water research placement', employer: null,
@@ -1716,7 +1716,10 @@ it('starts all three saved sources independently and keeps a later selection thr
   expect(entered.closest('details')!.open).toBe(true);
   expect(selection.toString()).toBe('Water research placement');
   expect(document.activeElement).toBe(byAction('open-agent'));
-  expect(group('Saved with Panta').textContent).toContain('No Panta references');
+  const references = group('Panta search references');
+  expect(references.getAttribute('aria-label')).toBe('Panta search references, None saved');
+  expect(references.closest('details')!.textContent).toContain('For assessed vacancies, see Campaign shortlist.');
+  expect(references.closest('details')!.querySelector('button')).toBeNull();
   expect(received.textContent).toMatch(/unavailable/i);
   expect(browser).toHaveBeenCalledTimes(1);
   expect(manual).toHaveBeenCalledTimes(1);
