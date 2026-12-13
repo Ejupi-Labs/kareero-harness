@@ -90,3 +90,44 @@ describe('native campaign packet adapter', () => {
     expect(root.textContent).toContain(`Version ${doc.fileVersionId}`); expect(root.textContent).toContain(`Version ${created.fileVersionId}`); controller.dispose();
   });
 });
+
+it.each(['Campaign', 'Panta'])('keeps the exact %s file choice across a document preparation return', async entry => {
+  const scope = entry === 'Campaign' ? context : {
+    pantaContextId: id(15), assessmentId: context.assessmentId, selection: context.selection,
+  };
+  const cv = { ...doc, filename: 'CV variant.docx', format: 'docx' };
+  const copy = { ...cv, fileVersionId: id(35), duplicateOf: cv.fileVersionId };
+  let files = [cv, copy];
+  const call = vi.fn(async (command: string, args: Record<string, unknown>) => {
+    if (command === 'list_career_documents') return { documents: files, nextBefore: null };
+    if (command === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
+    if (command === 'list_profile_facts') return { facts: [] };
+    if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+    if (command === 'read_campaign_cv_draft') return null;
+    if (command === 'review_campaign_document_packet') return {
+      ...review, binding: { ...scope, members: (args.input as { members: unknown }).members,
+        source: review.binding.source, eligibility: review.binding.eligibility },
+    };
+    throw new Error('Unexpected command ' + command);
+  });
+  const host = document.createElement('main'); document.body.append(host);
+  const controller = createNativeCampaignPacket({ context: scope, onBack: vi.fn(), call });
+  const control = (key: string) => host.querySelector<HTMLButtonElement>(`[data-packet-focus="${key}"]`)!;
+  try {
+    controller.mount(host); await flush();
+    control('doc-' + copy.fileVersionId).click();
+    const select = () => host.querySelector<HTMLSelectElement>(`[data-packet-focus="role-${copy.fileVersionId}"]`)!;
+    select().value = 'other'; select().dispatchEvent(new Event('change'));
+    control('prepare-material').click(); await flush();
+    files = [copy, cv];
+    host.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
+    expect(document.activeElement).toBe(control('prepare-material'));
+    expect(select().value).toBe('other');
+    expect(host.textContent).toContain(copy.fileVersionId);
+    expect(call.mock.calls.some(([name]) => name.startsWith('review_'))).toBe(false);
+    control('start').click(); await flush();
+    expect(call).toHaveBeenCalledWith('review_campaign_document_packet', { input: { ...scope,
+      members: [{ fileVersionId: copy.fileVersionId, role: 'other', filename: copy.filename, contentDigest: copy.contentDigest }] } });
+    expect(call.mock.calls.every(([name]) => !name.startsWith('save_'))).toBe(true);
+  } finally { controller.dispose(); }
+});

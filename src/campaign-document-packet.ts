@@ -1,4 +1,7 @@
 import type { SavedDocument } from './career-documents';
+import { captureDocumentScroll } from './document-recovery-feedback';
+import { packetRoles, PacketChoices } from './campaign-packet-choices';
+import { watchPacketReading } from './campaign-packet-reading';
 
 export type PacketRole = 'cv' | 'cover_letter' | 'other';
 export type PacketMember = { role: PacketRole; fileVersionId: string; filename: string; contentDigest: string };
@@ -27,7 +30,7 @@ type Options = { context: PacketContext; service: CampaignPacketService; onBack:
 const uuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 export const validPacketScope = (value: {campaignId?: string; pantaContextId?: string}) =>
   (uuid(value.campaignId) && value.pantaContextId === undefined) || (uuid(value.pantaContextId) && value.campaignId === undefined);
-const digest = (value: string) => /^[a-f0-9]{64}$/u.test(value);
+const digest = (value: string) => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
 const filename = (value: string) => typeof value === 'string' && !!value && new TextEncoder().encode(value).length <= 255 && !/[\u0000-\u001f\\/:]/u.test(value);
 const sameOperation = (a: PacketOperation, b: PacketOperation) => a.packetVersionId === b.packetVersionId && a.reviewDigest === b.reviewDigest;
 const sameSelection = (a: PacketSelection, b: PacketSelection) => a.goalId === b.goalId && a.vacancyId === b.vacancyId && a.postingIndex === b.postingIndex && a.revision === b.revision;
@@ -72,7 +75,10 @@ function validGoalReceipt(value: PacketReceipt, goalId: string): boolean {
 function validLibraryRecord(value: SavedDocument): boolean {
   if (!value) return false;
   const limit = value.format === 'history_json' ? 1024 * 1024 : ['text', 'markdown'].includes(value.format) ? 256 * 1024 : 16 * 1024 * 1024;
-  return uuid(value.fileVersionId) && filename(value.filename) && digest(value.contentDigest)
+  return uuid(value.fileVersionId) && (value.parentVersionId === null ||
+      (uuid(value.parentVersionId) && value.parentVersionId !== value.fileVersionId))
+    && (value.duplicateOf == null || (uuid(value.duplicateOf) && value.duplicateOf !== value.fileVersionId))
+    && filename(value.filename) && digest(value.contentDigest)
     && Number.isSafeInteger(value.byteLength) && value.byteLength > 0 && value.byteLength <= limit
     && (validDocument(value) || (['text', 'markdown'].includes(value.format) && ['narrative', 'fact_candidate'].includes(value.interpretation)) || (value.format === 'history_json' && value.interpretation === 'history'));
 }
@@ -82,6 +88,8 @@ function validDocument(value: SavedDocument): boolean {
     && Number.isSafeInteger(value.byteLength) && value.byteLength > 0 && value.byteLength <= 16 * 1024 * 1024;
 }
 
+let packetInstance = 0;
+
 /** A persistent, scoped controller. Reads do not grant a save or an external action. */
 export function createCampaignPacket(options: Options) {
   const context = structuredClone(options.context);
@@ -89,24 +97,89 @@ export function createCampaignPacket(options: Options) {
     && uuid(context.selection.goalId) && typeof context.selection.vacancyId === 'string' && !!context.selection.vacancyId && context.selection.vacancyId.length <= 200
     && digest(context.selection.revision) && (context.selection.postingIndex === null || (typeof context.selection.postingIndex === 'number' && Number.isSafeInteger(context.selection.postingIndex) && context.selection.postingIndex >= 0));
   let host: HTMLElement | null = null, disposed = false, generation = 0, listGeneration = 0;
-  let documents: SavedDocument[] = [], history: PacketReceipt[] = [], selected = new Map<string, PacketRole | null>();
+  let documents: SavedDocument[] = [], history: PacketReceipt[] = [];
+  const prefix = 'campaign-packet-' + ++packetInstance + '-';
+  const choices = new PacketChoices();
+  const confirmed = new Map<string, PacketReceipt>(), conflicting = new Set<string>();
+  const loadFailures = new Map<string, string>();
+  let controls = new WeakSet<Element>();
+  let reading: ReturnType<typeof watchPacketReading> | undefined;
+  let awaitingRelease = false;
   let documentCursor: string | null = null, packetCursor: string | null = null;
   let documentSeen = new Set<string>(), packetSeen = new Set<string>();
   let loading = false, working = false, checking = false, review: PacketReceipt | null = null, status = '';
   let docsAvailable = false, historyAvailable = false;
   let pending: { kind: 'review'; members: PacketMember[] } | { kind: 'save'; receipt: PacketReceipt } | null = null;
-  const say = (text: string) => { status = text; if (host && !disposed) options.announce?.(text); };
+  const say = (text: string, announce = true) => {
+    status = text;
+    if (announce && host && !disposed) options.announce?.(text);
+  };
+  const loadFailure = (key: string, text: string, announce: boolean) => {
+    loadFailures.set(key, text);
+    if (announce && host && !disposed) options.announce?.(text);
+  };
   const scoped = (value: PacketReceipt) => validReceipt(value, context);
-  const selectedMembers = (): PacketMember[] => documents.flatMap(d => { const role = selected.get(d.fileVersionId); return role ? [{ role, fileVersionId: d.fileVersionId, filename: d.filename, contentDigest: d.contentDigest }] : []; });
-  const selectionReady = () => selected.size > 0 && selected.size <= 32 && selectedMembers().length === selected.size;
+  const editable = () => !pending && !working && !checking && !loading;
+  const live = (node: HTMLElement) => !disposed && controls.has(node) && node.isConnected && host?.contains(node) && !node.closest('[hidden], [inert]') &&
+    (!awaitingRelease || node.dataset.packetFocus === 'back');
+
+  function consistent(item: PacketReceipt) {
+    const prior = confirmed.get(item.operation.packetVersionId);
+    return (!prior || (sameOperation(prior.operation, item.operation) && sameBinding(prior, item)
+      && (prior.state !== 'saved' || item.state === 'saved'))) && item.binding.members.every(member => choices.agrees(member));
+  }
+  function remember(item: PacketReceipt) {
+    const id = item.operation.packetVersionId;
+    choices.rememberMembers(item.binding.members);
+    confirmed.set(id, item); conflicting.delete(id);
+    if (!pending && review?.operation.packetVersionId === id) review = item;
+  }
+  // A filtered or rejected page cannot confirm a new state. It can still
+  // contradict a receipt we already know, including the one open for Save.
+  function withholdChangedReceipts(items: PacketReceipt[]) {
+    for (const item of items) {
+      const id = item?.operation?.packetVersionId;
+      const prior = confirmed.get(id);
+      if (prior && (!validGoalReceipt(item, context.selection.goalId) ||
+        item.state !== prior.state || !sameOperation(prior.operation, item.operation) || !sameBinding(prior, item))) {
+        conflicting.add(id);
+      }
+    }
+  }
+  function retain(items: PacketReceipt[]) {
+    withholdChangedReceipts(items.filter(item => !belongs(item)));
+    return items.filter(belongs).map(item => {
+      const id = item.operation.packetVersionId;
+      if (!consistent(item)) {
+        conflicting.add(id);
+        return confirmed.get(id) ?? item;
+      }
+      remember(item);
+      return item;
+    });
+  }
+  const held = (item: PacketReceipt) => conflicting.has(item.operation.packetVersionId) || !consistent(item);
+  const canUse = (item: PacketReceipt) => editable() && item === review && scoped(item) && !held(item);
+  const canPresent = (item: PacketReceipt) => !loading && historyAvailable && !working && !checking && !held(item) &&
+    (!pending || (pending.kind === 'review' && sameMembers(item.binding.members, pending.members)));
   const button = (doc: Document, label: string, key: string, action: () => void, disabled = false) => {
     const node = doc.createElement('button'); node.type = 'button'; node.className = 'button button-secondary'; node.textContent = label; node.dataset.packetFocus = key;
-    if (disabled) node.setAttribute('aria-disabled', 'true'); node.onclick = () => { if (!disabled) action(); }; return node;
+    if (disabled) node.setAttribute('aria-disabled', 'true');
+    node.onclick = () => { if (live(node) && !disabled && node.getAttribute('aria-disabled') !== 'true') action(); };
+    return node;
   };
-  function render(focus?: string, force = false) {
+  function render(focus?: string, force = false, passive = false) {
     if (!host || disposed) return;
+    awaitingRelease = reading?.defer(() => render(undefined, false, true)) ?? false;
+    if (awaitingRelease) {
+      host.querySelectorAll<HTMLElement>('[data-packet-focus]:is(input,select,button)').forEach(node => {
+        if (node.dataset.packetFocus !== 'back') node.setAttribute('aria-disabled', 'true');
+      });
+      return;
+    }
     const root = host, doc = root.ownerDocument;
     const previous = doc.activeElement instanceof HTMLElement && root.contains(doc.activeElement) ? doc.activeElement.dataset.packetFocus : undefined;
+    const scroll = passive ? captureDocumentScroll(doc) : undefined;
     root.replaceChildren(); const section = doc.createElement('section'); section.className = 'profile campaign-document-packet';
     const h = doc.createElement('h1'); h.tabIndex = -1; h.dataset.packetFocus = 'heading'; h.textContent = 'Prepare documents'; section.append(h);
     const intro = doc.createElement('p'); intro.className = 'intro'; intro.textContent = 'Choose saved documents for this opportunity. Preparing a packet does not share files or submit an application.'; section.append(intro);
@@ -115,23 +188,38 @@ export function createCampaignPacket(options: Options) {
       if (!host || disposed) return;
       say(message); render();
     }), !contextValid || working || checking || !!pending || loading));
-    if (status) { const feedback = doc.createElement('div'); feedback.className = 'feedback'; const p = doc.createElement('p'); p.textContent = status; feedback.append(p); section.append(feedback); }
+    if (status || loadFailures.size) {
+      const feedback = doc.createElement('div'); feedback.className = 'feedback';
+      for (const text of [status, ...loadFailures.values()]) {
+        if (text) { const p = doc.createElement('p'); p.textContent = text; feedback.append(p); }
+      }
+      section.append(feedback);
+    }
     if (pending?.kind === 'save' && !working) section.append(button(doc, 'Check this save', 'check', () => void check(), checking));
     if (pending?.kind === 'review' && !working) section.append(button(doc, 'Refresh saved reviews', 'refresh', () => void load(), loading));
     if (review) {
+      const blocked = held(review);
       const card = doc.createElement('section'); const title = doc.createElement('h2'); title.tabIndex = -1; title.dataset.packetFocus = 'review'; title.textContent = review.state === 'saved' ? 'Saved packet' : 'Review your packet'; card.append(title);
+      const packetId = doc.createElement('p');
+      packetId.textContent = 'Packet version ' + review.operation.packetVersionId; card.append(packetId);
       const source = doc.createElement('p'); source.textContent = `Opportunity: ${review.binding.source.listingTitle}`; card.append(source);
       const identity = review.binding.eligibility.vacancySourceIdentity; const reference = doc.createElement('p'); reference.textContent = `Verified source: ${identity.authority} · ${identity.tenant} · Posting reference: ${identity.postingId}`; card.append(reference);
       const list = doc.createElement('ul'); for (const member of review.binding.members) { const item = doc.createElement('li'); item.textContent = `${member.filename} · ${member.role === 'cv' ? 'CV' : member.role === 'cover_letter' ? 'Cover letter' : 'Other document'} · Version ${member.fileVersionId} · ${member.contentDigest}`; list.append(item); } card.append(list);
       const note = doc.createElement('p'); note.textContent = 'This view identifies the exact files. It does not show their contents or verify their claims.'; card.append(note);
-      if (review.state === 'reviewed') {
-        card.append(button(doc, 'Save this packet', 'save', () => void save(), !!pending || working || checking));
+      if (blocked) {
+        const warning = doc.createElement('p');
+        warning.textContent = 'This packet could not be verified. Refresh documents and reviews.';
+        card.append(warning);
+      } else if (review.state === 'reviewed') {
+        card.append(button(doc, 'Save this packet', 'save', () => void save(), !canUse(review)));
       } else if (scoped(review)) {
         const saved = review;
+        const next = options.onReviewDelivery ?? options.onReviewEmail;
+        const continueReview = () => { if (canUse(saved)) next?.(saved); };
         if (options.onReviewDelivery) {
-          card.append(button(doc, 'Review application channels', 'review-delivery', () => options.onReviewDelivery?.(saved), !!pending || working || checking));
+          card.append(button(doc, 'Review application channels', 'review-delivery', continueReview, !canUse(saved)));
         } else if (options.onReviewEmail) {
-          card.append(button(doc, 'Use packet for Gmail review', 'review-gmail', () => options.onReviewEmail?.(saved), !!pending || working || checking));
+          card.append(button(doc, 'Use packet for Gmail review', 'review-gmail', continueReview, !canUse(saved)));
         }
       }
       section.append(card);
@@ -140,39 +228,185 @@ export function createCampaignPacket(options: Options) {
     if (loading) { const p = doc.createElement('p'); p.textContent = 'Loading saved documents and reviews…'; library.append(p); }
     else if (!docsAvailable) { const p = doc.createElement('p'); p.textContent = 'Saved documents could not be loaded.'; library.append(p); }
     else if (!documents.length) { const p = doc.createElement('p'); p.textContent = 'No saved PDF or Word documents were found.'; library.append(p); }
+    for (const choice of choices.held()) {
+      const d = choice.document, id = d.fileVersionId;
+      const row = doc.createElement('div'); row.className = 'packet-file packet-held';
+      const original = doc.createElement('p');
+      original.textContent = `${d.filename} · ${d.format.toUpperCase()} · Version ${id} · ${choice.role ? packetRoles[choice.role] : 'No role chosen'}`;
+      const reason = doc.createElement('p'); reason.id = prefix + 'reason-' + id;
+      reason.textContent = choices.conflicting(id)
+        ? 'The file version does not match your original choice. Refresh documents and reviews or remove this choice.'
+        : documentCursor && docsAvailable
+          ? 'This choice has not been confirmed. Load more documents or remove this choice.'
+          : 'This choice is unavailable. Refresh documents and reviews or remove this choice.';
+      const remove = button(doc, 'Remove this choice', 'remove-' + id, () => {
+        if (!editable()) return;
+        choices.clear(id); review = null; status = ''; render('library');
+      }, !editable());
+      remove.setAttribute('aria-label', `Remove this choice · ${d.filename} · Version ${id}`);
+      remove.setAttribute('aria-describedby', reason.id);
+      row.append(original, reason, remove); library.append(row);
+    }
     for (const d of documents) {
-      const row = doc.createElement('div'); const label = doc.createElement('label'); const check = doc.createElement('input'); check.type = 'checkbox'; check.dataset.packetFocus = `doc-${d.fileVersionId}`; check.checked = selected.has(d.fileVersionId); check.disabled = !!pending || working || checking || loading || !docsAvailable;
-      check.onchange = () => { if (check.checked) selected.set(d.fileVersionId, null); else selected.delete(d.fileVersionId); review = null; render(); };
-      label.append(check, doc.createTextNode(` ${d.filename} · ${d.format.toUpperCase()}`)); row.append(label);
-      if (check.checked) { const roleLabel = doc.createElement('label'); roleLabel.textContent = ` Use ${d.filename} as `; const role = doc.createElement('select'); role.dataset.packetFocus = `role-${d.fileVersionId}`; role.disabled = check.disabled;
-        role.required = true; for (const [value, text] of [['', 'Choose a role'], ['cv', 'CV'], ['cover_letter', 'Cover letter'], ['other', 'Other document']]) { const option = doc.createElement('option'); option.value = value; option.textContent = text; role.append(option); }
-        role.value = selected.get(d.fileVersionId) ?? ''; role.onchange = () => { if (role.value === '' || ['cv', 'cover_letter', 'other'].includes(role.value)) { selected.set(d.fileVersionId, role.value ? role.value as PacketRole : null); review = null; render(); } }; roleLabel.append(role); row.append(roleLabel); }
+      const id = d.fileVersionId, selected = choices.checked(id), conflict = choices.conflicting(id);
+      if (conflict && selected) continue;
+      const row = doc.createElement('div'); row.className = 'packet-file';
+      const choice = doc.createElement('div'); choice.className = 'packet-file-choice';
+      const name = doc.createElement('p'); name.id = prefix + 'file-' + id;
+      const version = doc.createElement('span'); version.textContent = 'Version ' + id;
+      name.append(`${d.filename} · ${d.format.toUpperCase()} `, version);
+      const check = doc.createElement('input'); check.type = 'checkbox'; check.dataset.packetFocus = 'doc-' + id;
+      check.setAttribute('aria-labelledby', name.id);
+      check.checked = !!selected; check.disabled = !editable() || !docsAvailable || conflict;
+      check.onchange = () => {
+        if (!live(check) || check.disabled || !editable()) return;
+        if (check.checked) choices.choose(id); else choices.clear(id);
+        review = null; status = ''; render();
+      };
+      choice.append(check, name); row.append(choice);
+      if (conflict) {
+        const warning = doc.createElement('p'); warning.id = prefix + 'warning-' + id;
+        warning.textContent = 'Conflicting file details. Refresh documents and reviews.';
+        check.setAttribute('aria-describedby', warning.id);
+        row.append(warning);
+      } else if (selected) {
+        const label = doc.createElement('label'); label.textContent = 'Use as'; label.id = prefix + 'label-' + id;
+        const role = doc.createElement('select'); role.dataset.packetFocus = 'role-' + id;
+        label.htmlFor = role.id = prefix + 'role-' + id;
+        role.setAttribute('aria-labelledby', label.id + ' ' + name.id);
+        role.disabled = check.disabled; role.required = true;
+        for (const [value, text] of [['', 'Choose a role'], ...Object.entries(packetRoles)]) {
+          const option = doc.createElement('option'); option.value = value; option.textContent = text; role.append(option);
+        }
+        role.value = selected.role ?? '';
+        role.onchange = () => {
+          if (!live(role) || role.disabled || !editable()) return;
+          choices.setRole(id, role.value); review = null; status = ''; render();
+        };
+        row.append(label, role);
+      }
       library.append(row);
     }
     if (documentCursor && docsAvailable) library.append(button(doc, 'Load more documents', 'more-documents', () => void moreDocuments(), loading || working || checking));
-    library.append(button(doc, 'Review selected documents', 'start', () => void start(), !selectionReady() || !docsAvailable || !!pending || working || checking || loading)); section.append(library);
+    library.append(button(doc, 'Review selected documents', 'start', () => void start(), !choices.members() || !docsAvailable || !editable())); section.append(library);
     const prior = doc.createElement('section'); const ph = doc.createElement('h2'); ph.tabIndex = -1; ph.dataset.packetFocus = 'history'; ph.textContent = 'Saved reviews and packets'; prior.append(ph);
     if (!loading && !historyAvailable) { const p = doc.createElement('p'); p.textContent = 'Saved reviews could not be loaded.'; prior.append(p); }
-    for (const item of history) { const row = doc.createElement('div'); const text = doc.createElement('p'); const names = item.binding.members.map(m => `${m.filename} (${m.contentDigest.slice(0, 12)})`).join(', '); const state = scoped(item) ? item.state === 'saved' ? 'Saved' : 'Review' : item.state === 'saved' ? 'Earlier saved packet, review again before use' : 'Earlier review, needs a new review'; text.textContent = `${state} · ${names}`; row.append(text); if (scoped(item)) { const open = button(doc, 'Open review', `open-${item.operation.packetVersionId}`, () => void present(item), loading || !historyAvailable || working || checking || pending?.kind === 'save'); open.setAttribute('aria-label', `Open ${state.toLowerCase()} for ${names}`); row.append(open); } else if (item.state === 'saved') { const view = button(doc, 'View saved packet', `view-${item.operation.packetVersionId}`, () => showHistorical(item), loading || !historyAvailable || working || checking || !!pending); view.setAttribute('aria-label', `View earlier saved packet for ${names}`); row.append(view); } prior.append(row); }
+    for (const item of history) {
+      const row = doc.createElement('div'); row.className = 'packet-record';
+      const id = item.operation.packetVersionId, active = scoped(item);
+      const state = active ? item.state === 'saved' ? 'Saved' : 'Review'
+        : item.state === 'saved' ? 'Earlier saved packet, review again before use' : 'Earlier review, needs a new review';
+      const name = doc.createElement('p'); name.textContent = state + ' · Packet version ' + id;
+      const members = doc.createElement('ul'); members.id = prefix + 'members-' + id;
+      for (const member of item.binding.members) {
+        const file = doc.createElement('li');
+        file.textContent = `${packetRoles[member.role]} · ${member.filename} · Version ${member.fileVersionId}`;
+        members.append(file);
+      }
+      row.append(name);
+      if (held(item)) {
+        const warning = doc.createElement('p');
+        warning.textContent = 'Conflicting packet details. Refresh documents and reviews.';
+        row.append(warning);
+      } else if (active || item.state === 'saved') {
+        const label = active ? 'Open review' : 'View saved packet';
+        const open = button(doc, label, (active ? 'open-' : 'view-') + id,
+          () => active ? void present(item) : showHistorical(item), !canPresent(item) || (!active && !!pending));
+        open.setAttribute('aria-label', `${label} · ${name.textContent}`);
+        open.setAttribute('aria-describedby', members.id);
+        row.append(open);
+      }
+      row.append(members);
+      prior.append(row);
+    }
     if (packetCursor && historyAvailable) prior.append(button(doc, 'Load more reviews', 'more-reviews', () => void morePackets(), loading || working || checking));
     prior.append(button(doc, 'Refresh documents and reviews', 'refresh-all', () => void load(), !contextValid || loading || working || checking));
-    section.append(prior); root.append(section);
-    const target = previous || force ? focus ?? previous : undefined; if (target) Array.from(root.querySelectorAll<HTMLElement>('[data-packet-focus]')).find(el => el.dataset.packetFocus === target)?.focus();
+    section.append(prior);
+    controls = new WeakSet(section.querySelectorAll('button, input, select'));
+    root.append(section);
+    const target = previous || force ? focus ?? previous : undefined;
+    if (target) {
+      const find = (key: string) => root.querySelector<HTMLElement>(`[data-packet-focus="${key}"]`);
+      const fallback = target === 'more-documents' || target.startsWith('doc-') || target.startsWith('role-') || target.startsWith('remove-')
+        ? 'library' : 'history';
+      const control = find(target);
+      (control && !control.matches(':disabled') ? control : find(fallback))?.focus({ preventScroll: passive });
+    }
+    scroll?.restore();
   }
-  async function load() {
-    if (!contextValid || disposed) return;
-    const epoch = ++listGeneration; loading = true; render();
-    const timer = setTimeout(() => { if (!disposed && epoch === listGeneration && loading) { loading = false; listGeneration++; docsAvailable = false; historyAvailable = false; say('The refresh is unavailable. Try again.'); render('refresh-all'); } }, options.deadlineMs ?? 10_000);
-    let docs: Awaited<ReturnType<CampaignPacketService['documents']>>, packets: Awaited<ReturnType<CampaignPacketService['list']>>;
-    try { [docs, packets] = await Promise.all([options.service.documents(null), options.service.list(context.selection.goalId, null)]); } catch { docs = { outcome: 'unavailable' }; packets = { outcome: 'unavailable' }; }
-    clearTimeout(timer); if (disposed || epoch !== listGeneration) return; loading = false;
-    docsAvailable = docs.outcome === 'available' && validDocumentPage(docs.value);
-    if (docs.outcome === 'available' && docsAvailable) { documents = structuredClone(docs.value.documents.filter(validDocument)); documentCursor = docs.value.nextBefore; documentSeen = new Set(docs.value.documents.map(d => d.fileVersionId)); }
-    else { documents = []; say('Saved documents are unavailable. Refresh to try again.'); }
-    historyAvailable = packets.outcome === 'available' && validPacketPage(packets.value);
-    if (packets.outcome === 'available' && historyAvailable) { history = structuredClone(packets.value.packets.filter(belongs)); packetCursor = packets.value.nextBefore; packetSeen = new Set(packets.value.packets.map(p => p.operation.packetVersionId)); }
-    else { history = []; say('Saved reviews are unavailable. Refresh to try again.'); }
-    render();
+  function beginPage(failure: string, focus: string, passive = false) {
+    const epoch = ++listGeneration;
+    loading = true;
+    render(undefined, false, passive);
+    const owns = reading?.checkpoint();
+    const timeout = setTimeout(() => {
+      if (disposed || epoch !== listGeneration) return;
+      listGeneration++; loading = false;
+      if (focus === 'refresh-all') {
+        docsAvailable = historyAvailable = false;
+        documents = []; choices.accept([]); history = [];
+        loadFailures.clear();
+      }
+      const current = !passive && !!owns?.();
+      loadFailure(focus, failure, current);
+      render(current ? focus : undefined, false, !current);
+    }, options.deadlineMs ?? 10_000);
+    return () => {
+      clearTimeout(timeout);
+      if (disposed || epoch !== listGeneration) return null;
+      loading = false;
+      return !passive && !!owns?.();
+    };
+  }
+  async function load(passive = false) {
+    if (!contextValid || disposed || !host) return;
+    const finish = beginPage('The refresh is unavailable. Try again.', 'refresh-all', passive);
+    const epoch = listGeneration;
+    // Either response can contradict a known identity before its sibling
+    // returns. Only the complete, current read may publish a page or recover it.
+    async function portion<T>(request: () => Promise<Available<T>>, compare: (value: T) => void) {
+      try {
+        const result = await request();
+        if (epoch === listGeneration && result?.outcome === 'available') compare(result.value);
+        return result;
+      } catch { return null; }
+    }
+    const [docs, packets] = await Promise.all([
+      portion(() => options.service.documents(null), page => {
+        if (Array.isArray(page?.documents)) choices.reject(page.documents);
+      }),
+      portion(() => options.service.list(context.selection.goalId, null), page => {
+        if (Array.isArray(page?.packets)) withholdChangedReceipts(page.packets);
+      }),
+    ]);
+    const current = finish();
+    if (current === null) return;
+    loadFailures.clear();
+    docsAvailable = docs?.outcome === 'available' && validDocumentPage(docs.value);
+    if (docs?.outcome === 'available' && docsAvailable) {
+      const raw = structuredClone(docs.value.documents);
+      choices.accept(raw); documents = raw.filter(validDocument);
+      documentCursor = docs.value.nextBefore;
+      documentSeen = new Set(raw.map(d => d.fileVersionId));
+    } else {
+      documents = []; choices.accept([]);
+      loadFailure('documents', 'Saved documents are unavailable. Refresh to try again.', current);
+    }
+    historyAvailable = packets?.outcome === 'available' && validPacketPage(packets.value);
+    if (packets?.outcome === 'available' && historyAvailable) {
+      history = retain(structuredClone(packets.value.packets));
+      // The first packet can identify a member that was unknown when the
+      // library replied. Compare again without accepting any rejected row.
+      if (!docsAvailable && docs?.outcome === 'available' && Array.isArray(docs.value?.documents)) {
+        choices.reject(docs.value.documents);
+      }
+      packetCursor = packets.value.nextBefore;
+      packetSeen = new Set(packets.value.packets.map(p => p.operation.packetVersionId));
+    } else {
+      history = [];
+      loadFailure('reviews', 'Saved reviews are unavailable. Refresh to try again.', current);
+    }
+    render(undefined, false, !current);
   }
   function belongs(p: PacketReceipt) { return p.binding.campaignId === context.campaignId && p.binding.pantaContextId === context.pantaContextId && p.binding.selection.vacancyId === context.selection.vacancyId; }
   function validDocumentPage(page: { documents: SavedDocument[]; nextBefore: string | null }) {
@@ -184,59 +418,167 @@ export function createCampaignPacket(options: Options) {
       && (page.nextBefore === null || (page.packets.length === 50 && page.nextBefore === page.packets[page.packets.length - 1].operation.packetVersionId));
   }
   async function moreDocuments() {
-    const cursor = documentCursor; if (!cursor || loading || working || checking) return; loading = true; const epoch = ++listGeneration; render();
-    const timer = setTimeout(() => { if (!disposed && epoch === listGeneration && loading) { loading = false; listGeneration++; say('More documents could not be loaded. Try again.'); render('more-documents'); } }, options.deadlineMs ?? 10_000);
-    let response: Awaited<ReturnType<CampaignPacketService['documents']>>; try { response = await options.service.documents(cursor); } catch { response = { outcome: 'unavailable' }; }
-    clearTimeout(timer); if (disposed || epoch !== listGeneration) return; loading = false;
-    if (response.outcome === 'available' && validDocumentPage(response.value) && response.value.nextBefore !== cursor && !response.value.documents.some(d => documentSeen.has(d.fileVersionId))) { for (const d of response.value.documents) documentSeen.add(d.fileVersionId); documents.push(...structuredClone(response.value.documents.filter(validDocument))); documentCursor = response.value.nextBefore; }
-    else say('More documents could not be loaded. Try again.'); render(documentCursor ? 'more-documents' : 'library');
+    const cursor = documentCursor;
+    if (!cursor || !docsAvailable || loading || working || checking) return;
+    const failure = 'More documents could not be loaded. Try again.';
+    const finish = beginPage(failure, 'more-documents');
+    const result = await options.service.documents(cursor).catch(() => null);
+    const current = finish();
+    if (current === null) return;
+    const page = result?.outcome === 'available' ? result.value : undefined;
+    if (page && validDocumentPage(page) && page.documents.length && !page.documents.some(d => documentSeen.has(d.fileVersionId))) {
+      loadFailures.delete('more-documents');
+      const raw = structuredClone(page.documents);
+      for (const doc of raw) documentSeen.add(doc.fileVersionId);
+      choices.accept(raw, true); documents.push(...raw.filter(validDocument));
+      documentCursor = page.nextBefore;
+    } else {
+      if (Array.isArray(page?.documents)) choices.reject(page.documents);
+      loadFailure('more-documents', failure, current);
+    }
+    render(current ? documentCursor ? 'more-documents' : 'library' : undefined, false, !current);
   }
   async function morePackets() {
-    const cursor = packetCursor; if (!cursor || loading || working || checking) return; loading = true; const epoch = ++listGeneration; render();
-    const timer = setTimeout(() => { if (!disposed && epoch === listGeneration && loading) { loading = false; listGeneration++; say('More reviews could not be loaded. Try again.'); render('more-reviews'); } }, options.deadlineMs ?? 10_000);
-    let response: Awaited<ReturnType<CampaignPacketService['list']>>; try { response = await options.service.list(context.selection.goalId, cursor); } catch { response = { outcome: 'unavailable' }; }
-    clearTimeout(timer); if (disposed || epoch !== listGeneration) return; loading = false;
-    if (response.outcome === 'available' && validPacketPage(response.value) && response.value.nextBefore !== cursor && !response.value.packets.some(p => packetSeen.has(p.operation.packetVersionId))) { for (const p of response.value.packets) packetSeen.add(p.operation.packetVersionId); history.push(...structuredClone(response.value.packets.filter(belongs))); packetCursor = response.value.nextBefore; }
-    else say('More reviews could not be loaded. Try again.'); render(packetCursor ? 'more-reviews' : 'history');
+    const cursor = packetCursor;
+    if (!cursor || !historyAvailable || loading || working || checking) return;
+    const failure = 'More reviews could not be loaded. Try again.';
+    const finish = beginPage(failure, 'more-reviews');
+    const result = await options.service.list(context.selection.goalId, cursor).catch(() => null);
+    const current = finish();
+    if (current === null) return;
+    const page = result?.outcome === 'available' ? result.value : undefined;
+    if (page && validPacketPage(page) && page.packets.length && !page.packets.some(p => packetSeen.has(p.operation.packetVersionId))) {
+      loadFailures.delete('more-reviews');
+      for (const item of page.packets) packetSeen.add(item.operation.packetVersionId);
+      history.push(...retain(structuredClone(page.packets)));
+      packetCursor = page.nextBefore;
+    } else {
+      if (Array.isArray(page?.packets)) withholdChangedReceipts(page.packets);
+      loadFailure('more-reviews', failure, current);
+    }
+    render(current ? packetCursor ? 'more-reviews' : 'history' : undefined, false, !current);
   }
   function showHistorical(item: PacketReceipt) {
-    if (disposed || loading || !historyAvailable || working || checking || pending || item.state !== 'saved' || !validGoalReceipt(item, context.selection.goalId) || !belongs(item)) return;
-    review = structuredClone(item); say('This earlier packet is saved. Review it again before using it for the current opportunity.'); render('review');
+    if (pending || !canPresent(item) || item.state !== 'saved' || !validGoalReceipt(item, context.selection.goalId) || !belongs(item)) return;
+    review = structuredClone(item);
+    say('This earlier packet is saved. Review it again before using it for the current opportunity.');
+    render('review');
+  }
+
+  function beginAction(message: string, timeoutMessage: string, recovery: string) {
+    const epoch = ++generation;
+    working = true;
+    say(message); render();
+    const owns = reading?.checkpoint();
+    const timeout = setTimeout(() => {
+      if (disposed || epoch !== generation) return;
+      // An expired read loses ownership. The original Review or Save can
+      // still return its receipt unless another action has superseded it.
+      if (checking || recovery === 'refresh-all') generation++;
+      working = checking = false;
+      const current = !!owns?.();
+      say(timeoutMessage, current);
+      render(current ? recovery : undefined, false, !current);
+    }, options.deadlineMs ?? 10_000);
+    return () => {
+      clearTimeout(timeout);
+      if (disposed || epoch !== generation) return null;
+      working = checking = false;
+      return !!owns?.();
+    };
+  }
+  function finishReview(item: PacketReceipt, message: string, current: boolean) {
+    pending = null; review = structuredClone(item); remember(review);
+    const index = history.findIndex(row => sameOperation(row.operation, item.operation));
+    if (index !== -1) history[index] = review;
+    say(message, current); render(current ? 'review' : undefined, false, !current);
   }
   async function start() {
-    const members = selectedMembers(); if (pending || working || checking || !selectionReady() || !members.every(validMember)) return;
-    const request = { kind: 'review' as const, members: structuredClone(members) }; pending = request; working = true; review = null; const epoch = ++generation; say('Preparing the review…'); render();
-    const timer = setTimeout(() => { if (pending === request && epoch === generation && working) { working = false; say('The review is not confirmed. Refresh saved reviews before continuing.'); render('refresh'); } }, options.deadlineMs ?? 10_000);
-    let result: Awaited<ReturnType<CampaignPacketService['review']>>; try { result = await options.service.review(structuredClone(context), request.members); } catch { result = { outcome: 'unavailable' }; }
-    clearTimeout(timer); if (disposed || pending !== request || epoch !== generation) return; working = false;
-    if (result.outcome === 'available' && scoped(result.value) && sameMembers(result.value.binding.members, request.members)) { review = structuredClone(result.value); pending = null; say(result.value.state === 'saved' ? 'This packet is already saved.' : 'Review the exact files before saving.'); render('review'); void load(); }
-    else { say('The review is not confirmed. Refresh saved reviews before continuing.'); render('refresh'); }
+    const members = choices.members();
+    if (!editable() || !docsAvailable || !members || !members.every(validMember)) return;
+    const request = { kind: 'review' as const, members };
+    pending = request; review = null;
+    const failure = 'The review is not confirmed. Refresh saved reviews before continuing.';
+    const finish = beginAction('Preparing the review…', failure, 'refresh');
+    const result = await options.service.review(structuredClone(context), structuredClone(members)).catch(() => null);
+    const current = finish();
+    if (current === null || pending !== request) return;
+    if (result?.outcome === 'available' && scoped(result.value) && sameMembers(result.value.binding.members, members) &&
+        consistent(result.value)) {
+      finishReview(result.value, result.value.state === 'saved' ? 'This packet is already saved.' : 'Review the exact files before saving.', current);
+      void load(!current);
+    } else {
+      say(failure, current); render(current ? 'refresh' : undefined, false, !current);
+    }
   }
   async function present(item: PacketReceipt) {
-    if (loading || !historyAvailable || working || checking || pending?.kind === 'save' || !scoped(item)) return;
-    working = true; const epoch = ++generation; say('Opening the review…'); render();
-    const timer = setTimeout(() => { if (epoch === generation && working) { working = false; generation++; say('This review is unavailable. Refresh saved reviews.'); render('refresh-all'); } }, options.deadlineMs ?? 10_000);
-    let result: Awaited<ReturnType<CampaignPacketService['present']>>; try { result = await options.service.present(structuredClone(item.operation)); } catch { result = { outcome: 'unavailable' }; }
-    clearTimeout(timer); if (disposed || epoch !== generation) return; working = false;
-    if (result.outcome === 'available' && scoped(result.value) && sameOperation(result.value.operation, item.operation) && sameBinding(result.value, item)) { pending = null; review = structuredClone(result.value); say(result.value.state === 'saved' ? 'This packet is saved.' : 'Review the exact files before saving.'); render('review'); }
-    else { say('This review is unavailable or has changed. Refresh saved reviews.'); render('refresh'); }
+    if (!canPresent(item) || !scoped(item)) return;
+    const recovering = pending?.kind === 'review';
+    const finish = beginAction('Opening the review…', 'This review is unavailable. Refresh saved reviews.', 'refresh-all');
+    const result = await options.service.present(structuredClone(item.operation)).catch(() => null);
+    const current = finish();
+    if (current === null) return;
+    if (result?.outcome === 'available' && scoped(result.value) && sameOperation(result.value.operation, item.operation) &&
+        sameBinding(result.value, item) && consistent(result.value)) {
+      const message = result.value.state === 'saved' ? 'This packet is saved.' : 'Review the exact files before saving.';
+      finishReview(result.value, recovering ? 'Opened the selected record. The earlier request remains unconfirmed. ' + message : message, current);
+    } else {
+      conflicting.add(item.operation.packetVersionId);
+      say('This review is unavailable or has changed. Refresh saved reviews.', current);
+      render(current ? recovering ? 'refresh' : 'refresh-all' : undefined, false, !current);
+    }
+  }
+
+  function savedResult(value: PacketReceipt | null, original: PacketReceipt, current: boolean, failure: string) {
+    if (value && scoped(value) && value.state === 'saved' && sameOperation(value.operation, original.operation) &&
+        sameBinding(value, original) && consistent(value)) {
+      finishReview(value, 'Packet saved on this device. Nothing has been shared.', current);
+      void load(!current);
+    } else {
+      say(failure, current); render(current ? 'check' : undefined, false, !current);
+    }
   }
   async function save() {
-    if (!review || review.state !== 'reviewed' || pending || working || checking) return;
-    const request = { kind: 'save' as const, receipt: structuredClone(review) }; pending = request; working = true; const epoch = ++generation; say('Saving the packet…'); render();
-    const timer = setTimeout(() => { if (pending === request && epoch === generation && working) { working = false; say('The save is not confirmed. Check this same save.'); render('check'); } }, options.deadlineMs ?? 10_000);
-    let result: Awaited<ReturnType<CampaignPacketService['save']>>; try { result = await options.service.save(structuredClone(request.receipt.operation)); } catch { result = { outcome: 'unavailable' }; }
-    clearTimeout(timer); if (disposed || pending !== request || epoch !== generation) return; working = false;
-    if (result.outcome === 'available' && scoped(result.value) && result.value.state === 'saved' && sameOperation(result.value.operation, request.receipt.operation) && sameBinding(result.value, request.receipt)) { review = structuredClone(result.value); pending = null; say('Packet saved on this device. Nothing has been shared.'); render('review'); void load(); }
-    else { say('The save is not confirmed. Check this same save.'); render('check'); }
+    if (!review || review.state !== 'reviewed' || !canUse(review)) return;
+    const request = { kind: 'save' as const, receipt: structuredClone(review) };
+    pending = request;
+    const failure = 'The save is not confirmed. Check this same save.';
+    const finish = beginAction('Saving the packet…', failure, 'check');
+    const result = await options.service.save(structuredClone(request.receipt.operation)).catch(() => null);
+    const current = finish();
+    if (current === null || pending !== request) return;
+    savedResult(result?.outcome === 'available' ? result.value : null, request.receipt, current, failure);
   }
   async function check() {
-    if (!pending || pending.kind !== 'save' || working || checking) return; const request = pending, epoch = ++generation; checking = true; render();
-    const timer = setTimeout(() => { if (pending === request && epoch === generation && checking) { checking = false; generation++; say('The check is unavailable. You can check the same save again.'); render('check'); } }, options.deadlineMs ?? 10_000);
-    let result: Awaited<ReturnType<CampaignPacketService['check']>>; try { result = await options.service.check(structuredClone(request.receipt.operation)); } catch { result = { outcome: 'unavailable' }; }
-    clearTimeout(timer); if (disposed || pending !== request || epoch !== generation) return; checking = false;
-    if (result.outcome === 'observed' && scoped(result.value) && result.value.state === 'saved' && sameOperation(result.value.operation, request.receipt.operation) && sameBinding(result.value, request.receipt)) { review = structuredClone(result.value); pending = null; say('Packet saved on this device. Nothing has been shared.'); render('review'); void load(); }
-    else { say('The save is not confirmed. A reviewed record does not show whether a save is still running.'); render('check'); }
+    if (pending?.kind !== 'save' || working || checking) return;
+    const request = pending;
+    checking = true;
+    const finish = beginAction('Checking this save…', 'The check is unavailable. You can check the same save again.', 'check');
+    const result = await options.service.check(structuredClone(request.receipt.operation)).catch(() => null);
+    const current = finish();
+    if (current === null || pending !== request) return;
+    savedResult(result?.outcome === 'observed' ? result.value : null, request.receipt, current,
+      'The save is not confirmed. A reviewed record does not show whether a save is still running.');
   }
-  return { mount(target: HTMLElement, focus = 'heading') { if (disposed) return; host = target; if (!contextValid) say('This opportunity is unavailable. Return to the campaign and review it again.'); render(focus, true); if (contextValid) void load(); }, unmount() { host?.replaceChildren(); host = null; }, dispose() { disposed = true; generation++; listGeneration++; host?.replaceChildren(); host = null; } };
+  function unmount() {
+    generation++; listGeneration++;
+    reading?.dispose(); reading = undefined;
+    if (working && pending) status = pending.kind === 'save' ? 'The save is not confirmed. Check this same save.'
+      : 'The review is not confirmed. Refresh saved reviews before continuing.';
+    working = checking = loading = awaitingRelease = false;
+    host?.replaceChildren(); host = null;
+  }
+  return {
+    mount(target: HTMLElement, focus = 'heading') {
+      if (disposed) return;
+      if (host) unmount();
+      host = target;
+      reading = watchPacketReading(target);
+      if (!contextValid) say('This opportunity is unavailable. Return to the campaign and review it again.');
+      render(focus, true);
+      if (contextValid) void load();
+    },
+    unmount,
+    dispose() { disposed = true; unmount(); },
+  };
 }
