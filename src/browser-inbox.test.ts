@@ -454,6 +454,27 @@ describe('deciding where a browser listing belongs', () => {
     expect(choose.isConnected).toBe(true);
   });
 
+  it.each(['hidden inbox', 'inert controls', 'hidden Back', 'replaced Back'])(
+    'reports a delayed assignment without focusing an unavailable destination with %s', async state => {
+      const view = open(); await settle();
+      await view.click('Choose a goal'); view.choose(second);
+      let finish!: () => void;
+      view.assign.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await view.click('Link to selected goal');
+      const back = view.action('Back'), status = view.host.querySelector('.listing-status')!;
+      const waiting = document.activeElement;
+      if (state === 'hidden inbox') view.host.hidden = true;
+      if (state === 'inert controls') back.parentElement!.setAttribute('inert', '');
+      if (state === 'hidden Back') back.setAttribute('aria-hidden', 'true');
+      if (state === 'replaced Back') back.replaceWith(document.createElement('button'));
+      finish(); await settle();
+      expect(status.textContent).toContain('Linked to Environmental research');
+      expect(status.getAttribute('role')).toBe('status');
+      expect(back.hasAttribute('aria-labelledby')).toBe(false);
+      expect(document.activeElement).toBe(waiting);
+      expect(view.assign).toHaveBeenCalledTimes(1);
+    });
+
   it.each(['occupied Back', 'focus return', 'wheel', 'press', 'selection', 'press and select', 'disposal'])(
     'keeps a later %s in control of delayed Link feedback', async later => {
       const view = open(true); await settle();
