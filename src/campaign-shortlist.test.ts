@@ -121,7 +121,7 @@ it('reopens the ranked bakery and operations views with requirements, rationale 
 it('ignores a late response from a closed goal and retries the local read for the active goal', async () => {
   let resolveFirst!: (result: CampaignShortlist) => void;
   const late = new Promise<CampaignShortlist>(resolve => { resolveFirst = resolve; });
-  const host = document.createElement('main');
+  const host = document.body.appendChild(document.createElement('main'));
   const previous = mountCampaignShortlist(host, bakeryId, () => late);
   previous.dispose();
   const read = vi.fn(async (): Promise<CampaignShortlist> => {
@@ -244,6 +244,18 @@ it('names unavailable assessments without qualifying an ineligible Panta vacancy
   expect(host.textContent).not.toContain('Some vacancy assessments');
   expect(host.querySelector('h4')?.textContent).toBe('Baker');
   expect(host.textContent).not.toContain('Prepare application');
+  view.dispose();
+});
+
+it('ignores a retry that still belongs to a detached shortlist', async () => {
+  const host = document.body.appendChild(document.createElement('main'));
+  const read = vi.fn(async () => assessedPantaVacancy(false, true));
+  const view = mountCampaignShortlist(host, bakeryId, read, undefined, true);
+  await loadView();
+  const retry = host.querySelector('button')!;
+  host.remove();
+  retry.click(); await loadView();
+  expect(read).toHaveBeenCalledTimes(1);
   view.dispose();
 });
 

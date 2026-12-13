@@ -1813,6 +1813,31 @@ describe('Reading saved opportunity results from the keyboard', () => {
     } finally { scroll.mockRestore(); }
   });
 
+  it.each(['waiting', 'press', 'returned focus'] as const)(
+    'uses the shortlist heading once without starting another reveal on resize after %s', async mode => {
+      const { shortlist } = await unavailableSources();
+      const hold = deferred<void>();
+      shortlist.mockImplementationOnce(async () => { await hold.promise; throw new Error('Unavailable'); });
+      const area = root.querySelector<HTMLElement>('.campaign-shortlist')!;
+      const retry = area.querySelector('button')!;
+      const heading = area.querySelector('h2')!;
+      retry.focus(); await flush(); retry.click(); await flush();
+      expect(document.activeElement).toBe(heading);
+      if (mode === 'press') root.querySelector('h1')!.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+      if (mode === 'returned focus') { byAction('open-agent').focus(); heading.focus(); await flush(); }
+      const bounds = vi.spyOn(heading, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, window.innerHeight - 15, 400, 50));
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      try {
+        hold.resolve(); await flush(); await flush();
+        expect(area.textContent).toContain('could not open the saved shortlist');
+        window.dispatchEvent(new Event('resize')); await flush();
+        expect(document.activeElement).toBe(heading);
+        expect(scroll).not.toHaveBeenCalled();
+        expect(shortlist).toHaveBeenCalledTimes(2);
+      } finally { bounds.mockRestore(); scroll.mockRestore(); }
+    },
+  );
+
   it.each(['press', 'returned focus', 'scroll round trip'] as const)(
     'leaves a passive keyboard destination after a later %s during a reference check', async change => {
       const { panta } = await unavailableSources();
@@ -1847,7 +1872,7 @@ describe('Reading saved opportunity results from the keyboard', () => {
       panta.mockReturnValueOnce(pending.promise);
       const shelf = root.querySelector<HTMLElement>('.panta-shelf')!;
       const retry = shelf.querySelector('button')!;
-      const target = byAction('open-agent');
+      const target = [...root.querySelectorAll('button')].find(button => button.textContent === 'Open Panta search')!;
       retry.focus(); await flush(); retry.click();
       target.focus(); await flush();
       const top = situation === 'already clipped' ? 3 : 55;
