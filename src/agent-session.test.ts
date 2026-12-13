@@ -1509,7 +1509,9 @@ describe('saved search ownership and assessment context', () => {
       const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
       const view = setup(native);
       await view.open();
-      submit(view, leaving ? manualVacancy.employer! : '');
+      const terms = leaving ? 'Coastal' : 'research';
+      submit(view, terms);
+      expect(native.mock.calls[1][1]?.input).toMatchObject({ action: { kind: 'search_saved_vacancies', terms } });
       const article = [...view.root.querySelectorAll('.agent-saved-results article')]
         .find(row => row.querySelector('h4')!.textContent === vacancy.title)!;
       const title = article.querySelector('h4')!.firstChild!;
