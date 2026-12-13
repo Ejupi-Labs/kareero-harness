@@ -40,6 +40,8 @@ function evidence(doc: Document, item: BrowserListing) {
   return article;
 }
 
+export { evidence as browserListingEvidence, consistentListings as consistentBrowserListings };
+
 function exactCapture(a: BrowserListing, b: BrowserListing) {
   const left = a.payload, right = b.payload;
   return sameListing(a, b) && left.observedAt === right.observedAt && left.title === right.title

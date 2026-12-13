@@ -311,6 +311,7 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
         const session = route;
         agentSession = mountAgentSession(content, {
           goal: session.goal, view: session.view, adapter: agentAdapter, readChoices: readAgentChoices, makeId,
+          readBrowserListings: id => inboxApi.forGoal(id),
           back: () => { if (route === session) void openGoal(session.from.id, session.from.origin, 'open-agent'); },
           connections: () => { if (route === session) openSettings('connections'); },
           inbox: () => openAgentTool(session, { kind: 'browser-inbox' }),
@@ -914,7 +915,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     const tracked = target instanceof HTMLElement && root.contains(target) &&
       target.closest('.today-summary, .today-destinations, .goal-editor, .app-header, [data-action="back-detail"], ' +
         '.goal-heading, .goal-task, .saved-group > summary, .saved-actions, .saved-pagination, .vacancy-saved-row, ' +
-        '.panta-start, .goal-panta .panta-fields, .goal-panta .panta-review, .listing-workspace');
+        '.panta-start, .goal-panta .panta-fields, .goal-panta .panta-review, .listing-workspace, ' +
+        '.agent-heading, .agent-saved');
     const preserve = target instanceof HTMLElement && restoringReadingPosition(target);
     reading.trackFocus(tracked && !preserve ? target : null);
     if (restoringFocus || preserve) return;

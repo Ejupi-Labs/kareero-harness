@@ -45,3 +45,89 @@
   .agent-session .button[aria-disabled='true'] { color: GrayText; border-color: GrayText; }
   .agent-session select:focus-visible { outline-color: Highlight; }
 }
+
+/* Let the saved search keep its own reading position and visible response. */
+.app-shell[data-route="agent"] .content { padding-block-start: clamp(1.25rem, 3vw, 2.5rem); }
+.agent-session { max-width: 54rem; }
+.agent-session [hidden] { display: none; }
+.agent-session :is(input, textarea, select, .button) { min-width: 0; max-width: 100%; }
+.agent-heading, .agent-vacancy {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .9rem 1.25rem;
+  flex-wrap: wrap;
+}
+.agent-heading > div:first-child, .agent-vacancy-identity { flex: 1 1 17rem; min-width: 0; }
+.agent-heading .intro { margin-block-start: .25rem; }
+.agent-heading .actions, .agent-vacancy .actions { margin: 0; min-width: 0; gap: .75rem; }
+.agent-saved {
+  margin-block-start: 1.5rem;
+  padding-block-start: 1.25rem;
+}
+.agent-saved .field { margin-block-start: .85rem; }
+.agent-local-search > .actions { gap: .75rem; }
+.agent-local-search input { font-size: 1rem; }
+.agent-search-response {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .3rem 1.25rem;
+  margin-block-start: 1.1rem;
+}
+.agent-search-response > * { min-width: 0; }
+.agent-search-count { color: var(--muted); }
+.agent-search-response[data-state="failed"] .agent-search-count { color: var(--ink); font-weight: 600; }
+.agent-search-response .actions:not([hidden]), .agent-search-description, .agent-search-prior {
+  flex-basis: 100%;
+}
+.agent-search-response .actions { margin-block: .55rem; }
+.agent-search-prior { font-weight: 650; }
+.agent-search-description { font-size: .9375rem; color: var(--muted); white-space: pre-wrap; }
+.agent-saved-results ol {
+  padding: 0 1.15rem;
+  margin: .85rem 0 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: .75rem;
+  background: var(--surface);
+}
+.agent-saved-results li + li { border-block-start: 1px solid var(--border); }
+.agent-vacancy { padding-block: 1.1rem; }
+.agent-vacancy h4 { margin: 0 0 .25rem; font-size: 1.125rem; line-height: 1.35; }
+.agent-vacancy .saved-caption, .agent-vacancy .agent-state { font-size: .925rem; margin-block-start: .35rem; }
+.agent-vacancy .agent-state { color: var(--success); font-weight: 600; }
+.agent-vacancy .actions { flex: 0 1 20rem; }
+.agent-vacancy .button { text-align: start; }
+.agent-vacancy .button[data-agent-focus^="saved-listing-"] { color: var(--action); }
+.agent-retained-vacancy { margin-block-start: 1.45rem; }
+.agent-retained-vacancy .agent-vacancy { border-block-end: 1px solid var(--border); }
+.agent-listing-detail { margin-block-start: 1.35rem; }
+.agent-detail-heading h3 { font-size: 1.35rem; line-height: 1.3; }
+.agent-detail-heading .supporting { margin-block-start: .55rem; }
+.agent-listing-detail .detail-body { margin-block: 1.1rem 0; }
+.agent-listing-detail :is(dd, p) { overflow-wrap: anywhere; white-space: pre-wrap; }
+.agent-listing-detail .browser-observation > p { max-width: 70ch; margin-block: .75rem; }
+.agent-saved :is(h2, h3, button, input):focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+.agent-section > .field { margin-block-start: 1rem; }
+.agent-selected-work:not(:empty) { margin-block-start: .85rem; }
+@media (max-width: 48rem) {
+  .agent-heading .actions, .agent-vacancy .actions { flex-basis: 100%; }
+  .agent-heading h1 { font-size: 1.875rem; }
+  .agent-saved { margin-block-start: 1.15rem; padding-block-start: .9rem; }
+  .agent-search-response { margin-block-start: .95rem; }
+  .agent-saved-results ol { padding-inline: 1rem; }
+  .agent-vacancy { padding-block: 1rem; }
+  .agent-listing-detail .vacancy-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: .15rem;
+  }
+  .agent-listing-detail dd { margin-block-end: .65rem; margin-inline-start: 0; }
+}
+@media (forced-colors: active) {
+  .agent-saved :focus-visible { outline-color: Highlight; }
+  .agent-vacancy .button { color: ButtonText; }
+}
