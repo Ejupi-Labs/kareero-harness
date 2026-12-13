@@ -407,9 +407,10 @@ describe('Goal field position when a browser reveals the caret after the reply',
     let pageY = 608;
     const y = vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => pageY);
     Object.defineProperties(title, { scrollWidth: { value: 940 }, clientWidth: { value: 220 } });
-    title.style.paddingTop = '22px';
+    title.style.paddingTop = '19.2px';
+    title.style.borderTop = '2px solid';
     vi.spyOn(title, 'getBoundingClientRect').mockImplementation(() =>
-      new DOMRect(30, (page ? -163 : 120) + 608 - pageY, 220, 90));
+      new DOMRect(30, (page ? -163.28125 : 120) + 608 - pageY, 220, 90));
     vi.spyOn(aim, 'getBoundingClientRect').mockImplementation(() => new DOMRect(30, 226 + 608 - pageY, 220, 144));
     try {
       pending.resolve({ ok: false, code: 'validation', field: 'title' }); await flush();
