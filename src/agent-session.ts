@@ -56,6 +56,7 @@ type SavedSearchAttempt = { request: SavedSearchRequest; response: Promise<Agent
 type SearchFeedback =
   | { kind: 'loading'; terms: string; retrying: boolean; replaying: boolean }
   | { kind: 'complete'; terms: string; revision: number }
+  | { kind: 'advanced'; terms?: never; revision: number }
   | { kind: 'failed'; terms: string; message: string; checkFirst: boolean }
   | { kind: 'unconfirmed'; terms: string; message: string; checked: boolean };
 type ListingInspection = {
@@ -79,6 +80,7 @@ const planState = { ready: 'Ready', pending: 'Pending', complete: 'Complete', bl
 const recentSavedVacancies = 'Recent saved vacancies';
 const savedSearchFailure = 'Could not read saved vacancies for this goal.';
 const searchingSavedVacancies = 'Searching saved vacancies…';
+const laterSessionResults = 'The session changed. Showing the latest saved results.';
 
 function savedMatchCount(count: number) {
   if (count === 0) return 'No saved vacancies match this search.';
@@ -436,7 +438,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     snapshot = next;
     current = true;
     if (!changed) return false;
-    if (savedSearchFeedback?.kind === 'complete' && next.revision !== savedSearchFeedback.revision) {
+    if (savedSearchFeedback && 'revision' in savedSearchFeedback && next.revision !== savedSearchFeedback.revision) {
       // Neither a model search nor another writer supplies our submitted query.
       savedSearchFeedback = null;
     }
@@ -548,10 +550,6 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         setStatus(retryLocal ? 'Saved session checked. You can retry the same local action.' : 'Saved session checked.');
       }
       if (changed || interactive || !wasCurrent || newer) draw();
-      if (initial && view.returnFocus) {
-        if (doc.activeElement === title) focusKey(view.returnFocus);
-        delete view.returnFocus;
-      }
       if (view.handback && usable()) {
         const action = view.handback;
         delete view.handback;
@@ -658,8 +656,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (!alive || view.pendingSearch !== attempt) return;
     mutating = false;
     delete view.pendingSearch;
-    const accepted = result.ok && result.value.goalId === goal.id && result.value.revision >= request.expectedRevision;
+    // A replay returns today's session, including changes committed after
+    // this operation. Only the immediate successor can carry its search terms.
+    const accepted = result.ok && result.value.goalId === goal.id && result.value.revision > request.expectedRevision;
     const revision = accepted ? result.value.revision : request.expectedRevision;
+    const advanced = accepted && revision !== request.expectedRevision + 1;
     const superseded = snapshot && snapshot.revision > revision ? snapshot : null;
     if (superseded) {
       // A separate check or model turn advanced the session. This also applies
@@ -671,7 +672,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     } else if (accepted) {
       apply(result.value);
       if (snapshot) settleFences(snapshot);
-      savedSearchFeedback = { kind: 'complete', terms: query, revision };
+      savedSearchFeedback = advanced ? { kind: 'advanced', revision } : { kind: 'complete', terms: query, revision };
     } else {
       const code = result.ok ? 'unconfirmed' : result.code;
       const message = code === 'unavailable' ? savedSearchFailure : failure[code];
@@ -686,7 +687,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
     // Keep the loading node focused until the final paragraph can take over.
     // The one polite fallback serves interrupted reads and recovery actions.
-    const focusResult = stayed && !superseded;
+    const focusResult = stayed && !superseded && !advanced;
     const loading = focusResult && doc.activeElement === outcome ? outcome : null;
     if (loading) {
       outcome = resultMessage();
@@ -695,7 +696,9 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     draw();
     if (focusResult) focusWorkspaceControl(outcome, searchArea);
     loading?.remove();
-    if (!superseded && (!focusResult || doc.activeElement !== outcome)) setStatus(outcome.textContent || '', true);
+    if (!superseded && (!focusResult || doc.activeElement !== outcome)) {
+      setStatus(advanced ? laterSessionResults : outcome.textContent || '', true);
+    }
     scheduleRead();
   }
 
@@ -1075,7 +1078,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const feedback = savedSearchFeedback;
     const pending = feedback?.kind === 'loading';
     const failed = feedback?.kind === 'failed' || feedback?.kind === 'unconfirmed';
-    const searched = feedback?.kind === 'complete' || state.vacancies.length > 0 ||
+    const searched = feedback?.kind === 'complete' || feedback?.kind === 'advanced' || state.vacancies.length > 0 ||
       state.events.some(event => event.kind === 'vacancies_searched') ||
       state.turns.some(turn => turn.entries.some(entry => entry.kind === 'tool_result' &&
         typeof entry.result === 'object' && entry.result !== null && 'kind' in entry.result &&
@@ -1102,7 +1105,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     say(outcome, failed ? feedback.message : pending ? searchingSavedVacancies
       : searched ? savedMatchCount(Math.min(20, state.vacancies.length)) : '');
     say(prior, (failed || pending) && state.vacancies.length ? 'Previous search results' : '');
-    say(resultTerm, feedback?.kind === 'unconfirmed' && !feedback.checked ? 'Check the saved session before retrying the same search.'
+    say(resultTerm, feedback?.kind === 'advanced' ? laterSessionResults
+      : feedback?.kind === 'unconfirmed' && !feedback.checked ? 'Check the saved session before retrying the same search.'
       : feedback && feedback.terms ? (failed ? 'Search attempted · ' : pending ? 'Searching for · ' : 'Results for · ') + feedback.terms
       : searched && feedback?.kind === 'complete' ? recentSavedVacancies : '');
     response.dataset.state = failed ? 'failed' : pending ? 'checking' : 'ready';
@@ -1379,6 +1383,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         work.append(activity);
       }
     }, check);
+    // A pending request may be the first successful read on returning from
+    // an inbox. The slower passive read must not restore the action twice.
+    if (snapshot && view.returnFocus) {
+      if (doc.activeElement === title) focusKey(view.returnFocus);
+      delete view.returnFocus;
+    }
   }
 
   if (view.pendingSearch) void performSearch(view.pendingSearch.request, view.pendingSearch);
