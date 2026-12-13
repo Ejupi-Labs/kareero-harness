@@ -1624,6 +1624,33 @@ describe('saved search ownership and assessment context', () => {
     },
   );
 
+  it('respects a later selection through a second delayed reply and cleanup of earlier text', async () => {
+    const state = workingSession();
+    const first = deferred(), second = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state)
+      .mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const view = setup(native);
+    await view.open();
+    const title = () => view.root.querySelector('.agent-saved-results h4')!.firstChild!;
+    const selection = window.getSelection()!;
+    submit(view, 'Field');
+    selection.setBaseAndExtent(title(), 1, title(), 5);
+    first.resolve({ ...state, revision: 4, vacancies: [vacancy] });
+    await flush();
+    expect(view.root.querySelector('.agent-earlier-selection span')!.textContent).toBe('oast');
+    submit(view, 'research');
+    const chosen = title();
+    selection.setBaseAndExtent(chosen, 5, chosen, 1);
+    document.dispatchEvent(new Event('selectionchange'));
+    second.resolve({ ...state, revision: 5 });
+    await flush();
+    expect(view.root.querySelector('.agent-earlier-selection')).toBeNull();
+    expect(selection.anchorNode).toBe(chosen);
+    expect([selection.anchorOffset, selection.focusOffset, selection.toString()]).toEqual([5, 1, 'ield']);
+    expect(native).toHaveBeenCalledTimes(3);
+    selection.removeAllRanges();
+  });
+
   it.each(['label', 'link text', 'focused link'])('retains a plan step’s %s while its status and guidance change', async kind => {
     const state = workingSession();
     const answer = deferred();

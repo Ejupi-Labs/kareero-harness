@@ -989,6 +989,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
 
   async function inspectListing(item: AgentVacancy, control: HTMLButtonElement) {
     if (!alive || !savedItems.contains(control) || listingInspection) return;
+    clearEarlierSelection();
     const listingId = manualListingId(item.id);
     const heading = el('h3', item.title);
     heading.tabIndex = -1;
@@ -1098,6 +1099,27 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const retainedHeading = el('h3', 'Selected outside these results');
   let displayed: ReturnType<typeof savedResult>[] = [];
   let lastRows = '';
+  let earlierSelection: HTMLParagraphElement | null = null;
+  function clearEarlierSelection() {
+    earlierSelection?.remove();
+    earlierSelection = null;
+  }
+
+  function showEarlierSelection(selection: Selection, words: string, backward: boolean) {
+    clearEarlierSelection();
+    const text = el('span', words);
+    text.dir = 'auto';
+    earlierSelection = el('p', undefined, 'agent-earlier-selection');
+    earlierSelection.append(el('strong', 'Selected from earlier results'), text);
+    savedItems.before(earlierSelection);
+    const passage = text.firstChild!;
+    selection.setBaseAndExtent(passage, backward ? words.length : 0, passage, backward ? 0 : words.length);
+  }
+
+  function selectedRecords(range: Range) {
+    return displayed.filter(({ record }) => range.intersectsNode(record)).map(({ record }) => record);
+  }
+
   // Selection offsets on a list describe positions between its old children.
   // Carry a boundary with the article it encloses when that article moves.
   function rememberResultSelection() {
@@ -1106,6 +1128,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       !selection.anchorNode || !selection.focusNode ||
       !(savedItems.contains(selection.anchorNode) || savedItems.contains(selection.focusNode))) return;
     const range = selection.getRangeAt(0);
+    const backward = selection.focusNode === range.startContainer && selection.focusOffset === range.startOffset;
+    const words = savedItems.contains(selection.anchorNode) && savedItems.contains(selection.focusNode)
+      ? selection.toString() : '';
+    const original = selectedRecords(range);
     function endpoint(node: Node, offset: number) {
       const start = node === range.startContainer && offset === range.startOffset;
       let child: Node | null = node.childNodes[offset - (start ? 0 : 1)];
@@ -1120,12 +1146,22 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     }
     const anchor = endpoint(selection.anchorNode, selection.anchorOffset);
     const focus = endpoint(selection.focusNode, selection.focusOffset);
+    // Equal text on a replacement listing is not the person's original range.
+    const stillSelected = () => {
+      if (!selection.rangeCount || selection.toString() !== words) return false;
+      const current = selection.getRangeAt(0);
+      if (backward !== (selection.focusNode === current.startContainer && selection.focusOffset === current.startOffset)) return false;
+      const records = selectedRecords(current);
+      return original.length === records.length && original.every((record, i) => record === records[i]);
+    };
     return () => {
-      if (!valid(anchor) || !valid(focus)) return;
-      if (selection.anchorNode !== anchor.node || selection.anchorOffset !== anchor.offset ||
-        selection.focusNode !== focus.node || selection.focusOffset !== focus.offset) {
+      if (words && stillSelected()) return;
+      if (valid(anchor) && valid(focus) &&
+        (selection.anchorNode !== anchor.node || selection.anchorOffset !== anchor.offset ||
+          selection.focusNode !== focus.node || selection.focusOffset !== focus.offset)) {
         selection.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
       }
+      if (words && !stillSelected()) showEarlierSelection(selection, words, backward);
     };
   }
 
@@ -1138,6 +1174,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const all = shownVacancies();
       const active = doc.activeElement;
       const keep = active instanceof HTMLElement && savedItems.contains(active) ? active.dataset.agentFocus : undefined;
+      if (displayed.find(entry => entry.selected)?.item.id !== choice?.id) clearEarlierSelection();
       const restoreSelection = rememberResultSelection();
       const previous = displayed.slice();
       displayed = all.map(item => {
@@ -1179,6 +1216,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     return false;
   }
   function releaseEarlierMessages() {
+    if (earlierSelection && !readingMessage(earlierSelection)) clearEarlierSelection();
     for (const item of earlierMessages) {
       if (readingMessage(item)) continue;
       const wasFocused = doc.activeElement === item;
@@ -1586,6 +1624,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     alive = false;
     cancelSearchFocus?.();
     doc.removeEventListener('selectionchange', releaseEarlierMessages);
+    clearEarlierSelection();
     position.dispose();
     if (poll !== null) clearTimeout(poll);
     host.replaceChildren();

@@ -90,6 +90,13 @@
 .agent-earlier-status { flex-basis: 100%; color: var(--muted); white-space: pre-wrap; }
 .agent-earlier-status:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .agent-search-description { font-size: .9375rem; color: var(--muted); white-space: pre-wrap; }
+.agent-earlier-selection {
+  margin-block: .85rem;
+  max-width: 70ch;
+  overflow-wrap: anywhere;
+}
+.agent-earlier-selection strong { display: block; font-size: .925rem; color: var(--muted); }
+.agent-earlier-selection span { white-space: pre-wrap; }
 .agent-saved-results ol {
   padding: 0 1.15rem;
   margin: .85rem 0 0;
