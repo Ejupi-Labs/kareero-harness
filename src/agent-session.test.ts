@@ -1498,6 +1498,41 @@ describe('saved search ownership and assessment context', () => {
     },
   );
 
+  it.each(['into matches', 'out of matches'].flatMap(direction =>
+    ['start', 'end'].flatMap(edge => [true, false].map(backward => ({ direction, edge, backward })))))(
+    'preserves a selection at the $edge of a result moving $direction (backward $backward)', async ({ direction, edge, backward }) => {
+      const together = [manualVacancy, vacancy];
+      const separate = [manualVacancy];
+      const leaving = direction === 'out of matches';
+      const state = { ...workingSession(), vacancies: leaving ? together : separate };
+      const answer = deferred();
+      const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+      const view = setup(native);
+      await view.open();
+      submit(view, leaving ? manualVacancy.employer! : '');
+      const article = [...view.root.querySelectorAll('.agent-saved-results article')]
+        .find(row => row.querySelector('h4')!.textContent === vacancy.title)!;
+      const title = article.querySelector('h4')!.firstChild!;
+      const group = article.closest('ol, .agent-retained-vacancy')!;
+      const atStart = edge === 'start';
+      const boundary = group.childNodes.length - (atStart ? 1 : 0);
+      const selection = window.getSelection()!;
+      if (atStart !== backward) selection.setBaseAndExtent(group, boundary, title, 4);
+      else selection.setBaseAndExtent(title, 4, group, boundary);
+      document.dispatchEvent(new Event('selectionchange'));
+      const original = selection.toString();
+      expect(original.length).toBeGreaterThan(0);
+      answer.resolve({ ...state, vacancies: leaving ? separate : together, revision: 4 });
+      await flush();
+      expect(article.isConnected).toBe(true);
+      expect(article.closest('.agent-retained-vacancy') !== null).toBe(leaving);
+      expect(selection.toString()).toBe(original);
+      expect(atStart !== backward ? selection.focusNode : selection.anchorNode).toBe(title);
+      expect(native).toHaveBeenCalledTimes(2);
+      selection.removeAllRanges();
+    },
+  );
+
   it.each(['label', 'link text', 'focused link'])('retains a plan step’s %s while its status and guidance change', async kind => {
     const state = workingSession();
     const answer = deferred();
