@@ -317,6 +317,48 @@ describe('deciding where a browser listing belongs', () => {
     return target;
   }
 
+  it.each([false, true].flatMap(agent => ['Enter', 'NumpadEnter'].flatMap(code =>
+    ['confirmed', 'uncertain', 'pending'].map(outcome => ({ agent, code, outcome })))))(
+    'retains the $outcome decision across Shift with $code and Agent=$agent', async ({ agent, code, outcome }) => {
+      const view = open(agent); await settle();
+      await view.click('Choose a goal'); view.choose(second);
+      let finish!: () => void;
+      if (outcome === 'uncertain') view.assign.mockRejectedValueOnce(Error('Unconfirmed'));
+      if (outcome === 'pending') view.assign.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const dispatch = (type = 'keydown', shift = false) => {
+        const active = document.activeElement!;
+        const input = new KeyboardEvent(type, { bubbles: true, cancelable: true,
+          key: shift ? 'Shift' : 'Enter', code: shift ? 'ShiftRight' : code });
+        if (active.dispatchEvent(input) && !shift && type === 'keydown' && active instanceof HTMLButtonElement) active.click();
+        return input.defaultPrevented;
+      };
+      view.action('Link to selected goal').focus();
+      expect(dispatch()).toBe(false); await settle();
+      const uncertain = outcome === 'uncertain';
+      const label = uncertain ? 'Check assignment' : 'Back';
+      const next = outcome === 'pending' ? view.host.querySelector('h1')! :
+        spokenResult(view, label, uncertain ? /could not confirm/ : /Linked/, agent);
+      for (const edge of ['keydown', 'keyup']) {
+        expect(dispatch(edge, true)).toBe(false);
+        expect(dispatch()).toBe(true); await settle();
+        expect(document.activeElement).toBe(next);
+      }
+      if (outcome === 'pending') {
+        finish(); await settle();
+        expect(document.activeElement).toBe(next);
+        view.action(label).focus();
+        expect(dispatch()).toBe(true);
+      }
+      expect(view.forGoal).not.toHaveBeenCalled();
+      expect(view.back).not.toHaveBeenCalled();
+      expect(view.assign).toHaveBeenCalledExactlyOnceWith(listing, second.id);
+      expect(dispatch('keyup')).toBe(false);
+      expect(dispatch()).toBe(false); await settle();
+      if (uncertain) expect(view.forGoal).toHaveBeenCalledExactlyOnceWith(second.id);
+      else expect(view.back).toHaveBeenCalledTimes(1);
+      expect(view.assign).toHaveBeenCalledTimes(1);
+    });
+
   it.each([false, true].flatMap(agent => ['confirmed', 'uncertain', 'slow'].map(outcome => ({ agent, outcome }))))(
     'keeps a held Return on the $outcome Browser assignment for Agent=$agent', async ({ agent, outcome }) => {
       const view = open(agent); await settle();

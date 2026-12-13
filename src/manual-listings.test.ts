@@ -969,6 +969,107 @@ describe('manual listing decisions before the evidence', () => {
     return event.defaultPrevented;
   }
 
+  function changeModifier(type: 'keydown' | 'keyup', key = 'Shift', code = 'ShiftLeft') {
+    const event = new KeyboardEvent(type, { key, code, bubbles: true, cancelable: true });
+    expect(document.activeElement!.dispatchEvent(event)).toBe(true);
+  }
+
+  const returns = ['Enter', 'NumpadEnter'];
+  it.each((['Today', 'goal'] as const).flatMap(from => returns.flatMap(code =>
+    ['down then up', 'already down', 'lost Save', 'slow Save'].map(step => ({ from, code, step })))))(
+    'keeps one $from decision through $step while holding $code', async ({ from, code, step }) => {
+      const { f, app } = await firstSave(from);
+      let finish!: () => void;
+      if (step === 'slow Save') f.faults.holdSave = new Promise(resolve => { finish = resolve; });
+      f.faults.saveLost = step === 'lost Save';
+      app.action('Save listing').focus();
+      if (step === 'already down') changeModifier('keydown');
+      expect(returnKey(code)).toBe(false); await settle();
+      const waiting = step === 'slow Save';
+      const result = () => f.faults.saveLost ? continuation(app, 'Check this save', /could not confirm/)
+        : continuation(app, choose, saved);
+      const next = waiting ? app.root.querySelector('h1')! : result();
+      expect(document.activeElement).toBe(next);
+      if (step !== 'already down') {
+        changeModifier('keydown');
+        expect(returnKey(code)).toBe(true);
+        expect(returnKey(code, true)).toBe(true);
+      }
+      returnKey(code === 'Enter' ? 'NumpadEnter' : 'Enter', false, 'keyup');
+      changeModifier('keyup');
+      expect(returnKey(code)).toBe(true); await settle();
+      expect(document.activeElement).toBe(next);
+      if (waiting) {
+        finish(); await settle();
+        expect(document.activeElement).toBe(next);
+        expect(app.action(choose).hasAttribute('aria-labelledby')).toBe(false);
+        app.action(choose).focus();
+      } else expect(result()).toBe(next);
+      const destination = document.activeElement;
+      expect(returnKey(code)).toBe(true);
+      expect(document.activeElement).toBe(destination);
+      expect(f.calls('save_manual_listing')).toHaveLength(1);
+      expect(f.calls('get_manual_listing')).toHaveLength(0);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+      expect(!!localStorage.getItem(recovery)).toBe(f.faults.saveLost);
+      returnKey(code, false, 'keyup');
+      expect(returnKey(code)).toBe(false); await settle();
+      if (f.faults.saveLost) {
+        expect(f.calls('get_manual_listing')).toHaveLength(1);
+        continuation(app, choose, saved);
+      } else expect(document.activeElement).toBe(app.action('Back to listing'));
+      expect(f.calls('save_manual_listing')).toHaveLength(1);
+    });
+
+  it.each(returns.flatMap(code => ['cancel', 'other key', 'blur', 'hidden', 'keyup', 'select', 'composition',
+    'dispose', 'Space', 'copy', 'no change'].map(step => ({ code, step }))))(
+    'preserves ordinary input on $step through a $code decision', async ({ code, step }) => {
+      const { app, f } = await assignFrom('Today');
+      const target = app.action('Link to selected goal');
+      target.focus();
+      const dispatch = (input: KeyboardEventInit) => document.activeElement!.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', code, ...input }));
+      if (step === 'cancel') target.addEventListener('keydown', event => event.preventDefault(), { once: true });
+      expect(dispatch({})).toBe(step !== 'cancel');
+      if (step !== 'no change') changeModifier('keydown');
+      if (step === 'blur') window.dispatchEvent(new Event('blur'));
+      if (step === 'hidden') {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+        document.dispatchEvent(new Event('visibilitychange')); hidden.mockRestore();
+      }
+      if (step === 'keyup') returnKey(code, false, 'keyup');
+      if (step === 'select') app.root.querySelector('select')!.focus();
+      if (step === 'dispose') { app.close(); document.body.append(app.root, target); target.focus(); }
+      if (step === 'cancel') expect(dispatch({ repeat: true })).toBe(true);
+      const other = code === 'Enter' ? 'NumpadEnter' : 'Enter';
+      expect(dispatch(step === 'Space' ? { key: ' ', code: 'Space' } :
+        step === 'copy' ? { key: 'c', code: 'KeyC', ctrlKey: true } :
+        { code: step === 'other key' ? other : code, isComposing: step === 'composition', shiftKey: true })).toBe(true);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+    });
+
+  it.each([['Shift', 'ShiftRight'], ['Control', 'ControlLeft'], ['Alt', 'AltRight'], ['Meta', 'MetaLeft'],
+    ['CapsLock', 'CapsLock'], ['AltGraph', 'AltRight'], ['Unidentified', 'ShiftLeft']])(
+    'waits for a fresh Check and Retry after %s (%s)', async (key, code) => {
+      const { f, app } = await assignFrom('Today');
+      f.native.mockRejectedValueOnce(Error('unconfirmed'));
+      app.action('Link to selected goal').focus();
+      for (const action of ['Check this link', 'Retry the same link', 'Back to Listings']) {
+        expect(returnKey('Enter')).toBe(false); await settle();
+        const result = app.action(action);
+        expect(document.activeElement).toBe(result);
+        changeModifier('keydown', key, code);
+        expect(returnKey('Enter')).toBe(true);
+        changeModifier('keyup', key, code);
+        expect(returnKey('Enter')).toBe(true); await settle();
+        expect(document.activeElement).toBe(result);
+        returnKey('Enter', false, 'keyup');
+      }
+      expect(f.calls('get_manual_listing')).toHaveLength(1);
+      expect(f.calls('link_manual_listing')).toHaveLength(2);
+      expect(f.records.get(uuid(11))!.goalId).toBe(earlier.id);
+    });
+
   it.each(['Enter', 'NumpadEnter'].flatMap(code => ['quick', 'slow', 'Tab', 'wheel', 'other release']
     .map(step => ({ code, step }))))('holds $code through a $step unresolved Link without trying again', async ({ code, step }) => {
     const { f, app, label } = await assignFrom('Today');
@@ -1021,6 +1122,10 @@ describe('manual listing decisions before the evidence', () => {
     expect(document.activeElement).toBe(app.action('Check local recovery'));
     storage.mockRestore();
     expect(returnKey('Enter', true)).toBe(true); await settle();
+    changeModifier('keydown');
+    expect(returnKey('Enter')).toBe(true);
+    changeModifier('keyup');
+    expect(returnKey('Enter')).toBe(true);
     expect(f.calls('save_manual_listing')).toHaveLength(0);
     returnKey('Enter', false, 'keyup');
     expect(returnKey('Enter')).toBe(false); await settle();
