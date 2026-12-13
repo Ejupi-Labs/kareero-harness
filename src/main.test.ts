@@ -315,6 +315,66 @@ describe('Seeing a field explanation after submitting a goal', () => {
   );
 });
 
+describe('Reading a long field during a pending goal save', () => {
+  for (const origin of ['title', 'save']) {
+    for (const field of ['title', 'aim'] as const) {
+      it.each(['unchanged', 'title', 'aim'] as const)(
+        'submitting from ' + origin + ' and refusing ' + field + ' respects the later position within %s',
+        async changed => {
+          const m = mocks(); const pending = deferred<SaveResult>();
+          m.create.mockReturnValue(pending.promise);
+          mount(m.adapter); await flush(); byAction('create').click();
+          setField('goal-title', 'Research in the city '.repeat(8));
+          setField('goal-aim', 'Review the next saved application.\n'.repeat(32));
+          const title = root.querySelector<HTMLInputElement>('#goal-title')!;
+          const aim = root.querySelector<HTMLTextAreaElement>('#goal-aim')!;
+          title.setSelectionRange(10, 10);
+          if (origin === 'save') saveButton().focus();
+          root.querySelector<HTMLFormElement>('#goal-form')!.requestSubmit();
+          await flush();
+          expect(aim.readOnly && title.readOnly).toBe(true);
+          if (changed === 'title') { title.scrollLeft = 214; title.dispatchEvent(new Event('scroll')); }
+          if (changed === 'aim') { aim.scrollTop = 198; aim.dispatchEvent(new Event('scroll')); }
+          const target = field === 'title' ? title : aim;
+          const view = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+          vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, window.innerHeight + 20, 200, 80));
+          try {
+            pending.resolve({ ok: false, code: 'validation', field }); await flush();
+            const key = changed === 'unchanged' ? field : origin;
+            expect(document.activeElement).toBe(root.querySelector(`[data-focus="${key}"]`));
+            expect(target.getAttribute('aria-invalid')).toBe('true');
+            expect(title.scrollLeft).toBe(changed === 'title' ? 214 : 0);
+            expect(aim.scrollTop).toBe(changed === 'aim' ? 198 : 0);
+            expect(aim.readOnly || title.readOnly).toBe(false);
+            expect(view.mock.calls.length).toBe(changed === 'unchanged' ? 1 : 0);
+            expect(m.create).toHaveBeenCalledTimes(1);
+          } finally { view.mockRestore(); }
+        },
+      );
+    }
+  }
+
+  it('keeps the scrolled lines at the same height when a reason appears above them', async () => {
+    const m = mocks(); const pending = deferred<SaveResult>();
+    m.create.mockReturnValue(pending.promise);
+    mount(m.adapter); await flush(); byAction('create').click();
+    setField('goal-title', goal.title); setField('goal-aim', 'Stock count\n'.repeat(100));
+    const aim = root.querySelector<HTMLTextAreaElement>('#goal-aim')!;
+    const reason = root.querySelector<HTMLElement>('#title-error')!;
+    root.querySelector<HTMLFormElement>('#goal-form')!.requestSubmit(); await flush();
+    aim.scrollTop = 601;
+    aim.dispatchEvent(new WheelEvent('wheel', { deltaY: 105 }));
+    vi.spyOn(aim, 'getBoundingClientRect').mockImplementation(() => new DOMRect(10, reason.hidden ? 160 : 246, 410, 144));
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      pending.resolve({ ok: false, code: 'validation', field: 'title' }); await flush();
+      expect(scroll).toHaveBeenCalledWith({ top: 86, behavior: 'instant' });
+      expect(aim.scrollTop).toBe(601);
+      expect(document.activeElement?.id).toBe('goal-title');
+    } finally { scroll.mockRestore(); }
+  });
+});
+
 describe('Today and goal editor', () => {
   it.each(['insertText', 'insertFromPaste', 'insertCompositionText'])(
     'retires the corrected title explanation on %s and preserves the same field and selection',
