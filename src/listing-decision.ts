@@ -129,8 +129,16 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     const options = { capture: true, signal: controller.signal };
     const presses = new Set<number>();
     let resume: (() => void) | undefined;
-    let interrupted = doc.activeElement !== heading;
+    const view = doc.defaultView!;
+    const start = view.scrollY;
+    let interrupted = doc.hidden || doc.activeElement !== heading;
     const leave = () => { interrupted = true; };
+    // A scrollbar or assistive command can return to the same point without
+    // sending a wheel or key event. Ignore queued events from our own reveal.
+    view.addEventListener('scroll', () => {
+      if (view.scrollY !== start || !owner.waiting()) leave();
+    }, options);
+    doc.addEventListener('visibilitychange', () => { if (doc.hidden) leave(); }, options);
     doc.addEventListener('keydown', leave, options);
     doc.addEventListener('pointerdown', event => {
       leave();
@@ -155,7 +163,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
         }
         controller.abort();
         pending = undefined;
-        const transfer = !interrupted && owner.current() && owner.waiting() && doc.hasFocus();
+        const transfer = !interrupted && !doc.hidden && owner.current() && owner.waiting() && doc.hasFocus();
         if (transfer) {
           status.removeAttribute('role');
           status.removeAttribute('aria-atomic');

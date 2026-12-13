@@ -57,12 +57,30 @@ function consistentListings(items: BrowserListing[]) {
 
 export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: ListingGoals, back: () => void) {
   const doc = host.ownerDocument;
-  const exit = control(doc, 'Back', back);
+  const exit = control(doc, 'Back', () => { if (available(exit)) back(); });
   if ('sessionGoalId' in goals) exit.setAttribute('aria-label', 'Back to agent session');
   const screen = listingDecision(host, 'browser-inbox', exit);
   const title = 'Browser inbox';
   let live = true;
   let busy = false;
+  let continuation: HTMLButtonElement | undefined;
+
+  function available(button: HTMLButtonElement) {
+    return live && host.contains(screen.controls) && screen.controls.contains(button)
+      && !button.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"]');
+  }
+
+  // A later review can reuse the same controls container. Only the current
+  // invitation to continue may load, choose, check or retry for this inbox.
+  function nextAction(name: string, run: () => void) {
+    const button = control(doc, name, () => {
+      if (busy || continuation !== button || !available(button)) return;
+      continuation = undefined;
+      run();
+    }, true);
+    continuation = button;
+    return button;
+  }
 
   function review(item: BrowserListing) {
     const article = evidence(doc, item);
@@ -80,17 +98,6 @@ export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: L
     function link(goal: GoalSummary, label: string) {
       type Finish = ReturnType<typeof screen.afterAssignment>;
       const done = (finish: Finish) => finish(exit, 'Linked to ' + label + ' on this device.');
-      let continuation: HTMLButtonElement | undefined;
-      function nextAction(name: string, run: () => Promise<void>) {
-        const button = control(doc, name, () => {
-          if (!live || busy || continuation !== button || !screen.controls.contains(button)
-            || button.closest('[hidden], [inert], [aria-disabled="true"]')) return;
-          continuation = undefined;
-          void run();
-        }, true);
-        continuation = button;
-        return button;
-      }
       function uncertain(finish: Finish) {
         const verify = nextAction('Check assignment', check);
         finish(verify, 'Kareero could not confirm whether this listing was linked to ' + label + '.');
@@ -135,13 +142,12 @@ export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: L
       void assign();
     }
 
-    const choose = control(doc, 'Choose a goal', () => {
-      if (!live || busy) return;
+    const choose = nextAction('Choose a goal', () => {
       const focus = screen.afterAction(true);
       const chooser = listingGoalChoice({ kind: 'browser', goals, screen, onLink: link });
       present('', chooser.controls);
       void chooser.load(focus);
-    }, true);
+    });
     screen.show(title, 'Received on this device. This listing is waiting for a goal.', {
       item: observation, controls: [choose], exit: { label: 'Review later' },
     });
@@ -152,8 +158,8 @@ export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: L
     if (!live || busy) return;
     busy = true;
     const show = screen.afterRead(action);
-    const retry = control(doc, 'Check again', () => void load(retry), true);
     const empty = (message: string) => show(() => {
+      const retry = nextAction('Check again', () => void load(retry));
       screen.show(title, message, { controls: [retry] });
       return retry;
     });
