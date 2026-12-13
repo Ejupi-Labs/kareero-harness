@@ -1,4 +1,5 @@
 import './agent-session.css';
+import { visibleResultText } from './visible-result-text';
 import {
   agentToolOutcome, manualListingId, validSearchTerms, type AgentAction, type AgentAdapter, type AgentApplication, type AgentChoices, type AgentContextScope,
   type AgentModelChoice, type AgentMutation, type AgentResult, type AgentSnapshot, type AgentTurn,
@@ -1139,14 +1140,21 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const visible = before.findIndex(line => line.bottom > top && line.top < bottom);
     if (visible < 0) return;
     const owner = doc.activeElement;
+    const action = owner instanceof HTMLElement && savedItems.contains(owner) ? owner.dataset.agentFocus : undefined;
     const priorPassage = earlierSelection;
     const words = selection.toString();
+    const locate = before[0].top < top && before[before.length - 1].bottom > bottom
+      ? visibleResultText(selection.getRangeAt(0), words, top, bottom) : undefined;
     return () => {
-      if (!words || owner !== doc.activeElement || selection.toString() !== words) return;
+      const active = doc.activeElement;
+      const fallback = action && !owner?.isConnected && (active === savedHeading ||
+        active instanceof HTMLElement && savedItems.contains(active) && active.dataset.agentFocus === action);
+      if (!words || (owner !== active && !fallback) || selection.toString() !== words) return;
       const after = lines();
       if (!after.length) return;
       const line = after[Math.min(visible, after.length - 1)];
-      let shift = line.top - before[visible].top;
+      const anchored = locate?.(selection.getRangeAt(0));
+      let shift = anchored ?? line.top - before[visible].top;
       // Show a new quotation with its source. For long passages keep the
       // visible line, without recentering on a later refresh.
       if (earlierSelection && earlierSelection !== priorPassage) {
@@ -1154,7 +1162,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         const clearance = 10;
         if (box.height > 0 && box.height + 2 * clearance <= bottom - top) {
           shift = Math.min(box.top - top - clearance, Math.max(box.bottom - bottom + clearance, shift));
-        } else {
+        } else if (anchored === undefined) {
           // Wrapping and row controls can change the number of rectangles.
           // Preserve the last visible words when the start is above the window.
           const end = before[before.length - 1].bottom;
