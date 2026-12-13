@@ -417,17 +417,27 @@ export function mountManualListings(
     const start = heldDraft()[0] ?? button(doc, 'Add listing manually', edit, true);
     const unassigned = node(doc, 'h2', 'Unassigned listings');
     const list = node(doc, 'div');
-    const choices = new Map<string, { item: ManualListing; choose: HTMLButtonElement }>();
+    const choices = new Map<string, { item: ManualListing; choose: HTMLButtonElement; label: string }>();
+    const unavailable = '[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled';
     list.className = 'unassigned-listings';
     screen.show('Listings', 'Checking saved listings…', {
       controls: [start], content: [unassigned, list],
     });
     screen.focus(heading);
+    let pageAction: { button: HTMLButtonElement; label: string } | undefined;
+    function appendPageAction(label: string, after: string | null) {
+      const control = button(doc, label, () => void load(after, control));
+      pageAction = { button: control, label };
+      list.append(control);
+      return control;
+    }
     void load(null);
     async function load(after: string | null, action?: HTMLButtonElement) {
       if (!current(token) || list.parentElement !== screen.content) return;
       if (action) {
-        if (action.hasAttribute('aria-disabled') || action.parentElement !== list) return;
+        if (action.closest(unavailable) || action.parentElement !== list || action.textContent !== pageAction?.label
+          || action !== pageAction?.button) return;
+        pageAction = undefined;
         token = ++revision;
         action.setAttribute('aria-disabled', 'true');
         screen.report('Checking more saved listings…');
@@ -445,10 +455,11 @@ export function mountManualListings(
           const identity = node(doc, 'div');
           const title = entry.querySelector('h3')!;
           const choose = button(doc, '', event => {
+            const choice = choices.get(item.listingId);
             if (!current(token) || list.parentElement !== screen.content || entry.parentElement !== list
               || identity.parentElement !== entry || title.parentElement !== identity || title.textContent !== item.title
-              || choose.parentElement !== identity || choices.get(item.listingId)?.choose !== choose
-              || choose.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) return;
+              || choose.parentElement !== identity || choice?.choose !== choose || choice.label !== choose.textContent
+              || choose.closest(unavailable)) return;
             // A native click need not move focus in WebKit. A retired control
             // cannot take over from a different focused action.
             const active = doc.activeElement;
@@ -456,7 +467,7 @@ export function mountManualListings(
             ++revision;
             goalPicker(item, null, screen.afterRowChoice());
           });
-          choices.set(item.listingId, { item, choose });
+          choices.set(item.listingId, { item, choose, label: '' });
           next ??= choose;
           identity.dataset.focusContext = '';
           identity.append(title, choose);
@@ -468,29 +479,24 @@ export function mountManualListings(
           const suffix = id.slice(-8);
           suffixCounts.set(suffix, (suffixCounts.get(suffix) ?? 0) + 1);
         }
-        for (const [id, { item, choose }] of choices) {
+        for (const [id, choice] of choices) {
+          const { item, choose } = choice;
           const suffix = id.slice(-8);
           const reference = suffixCounts.get(suffix) === 1 ? suffix : id;
           const label = `Choose a goal for ${item.title} · Listing ${reference}`;
+          choice.label = label;
           if (choose.textContent !== label) choose.textContent = label;
         }
         next ??= start;
         screen.report(!choices.size ? 'No unassigned listings.' : choices.size === 1
           ? 'One unassigned listing shown.' : choices.size + ' unassigned listings shown.');
         if (result.nextAfterListingId) {
-          const more = button(doc, 'Load more unassigned listings', () => {
-            void load(result.nextAfterListingId, more);
-          });
-          list.append(more);
+          appendPageAction('Load more unassigned listings', result.nextAfterListingId);
         }
       } catch {
         if (current(owner)) {
           screen.report('Unassigned listings could not be read.');
-          const retry = button(doc, 'Try reading listings again', () => {
-            void load(after, retry);
-          });
-          list.append(retry);
-          next = retry;
+          next = appendPageAction('Try reading listings again', after);
         }
       } finally {
         if (current(owner) && action && next) {

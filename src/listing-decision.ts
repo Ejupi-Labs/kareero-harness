@@ -1,5 +1,5 @@
 import { isGoalId, validateDraft, type GoalAdapter, type GoalSummary } from './local-goals';
-import { focusWithoutMovingReadingPosition, focusWorkspaceControl, watchReadingPosition } from './workspace-focus';
+import { focusWithoutMovingReadingPosition, focusWorkspaceControl, measureWorkspaceFocus, watchReadingPosition } from './workspace-focus';
 
 export type ListingGoals = Pick<GoalAdapter, 'listSavedGoals'> | { sessionGoalId: string; get: GoalAdapter['get'] };
 export type ListingFocus = (destination: HTMLElement) => void;
@@ -53,6 +53,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
 
   let named: HTMLButtonElement | undefined;
   let pending: AbortController | undefined;
+  let readingGoals: AbortController | undefined;
   function clearAssignment() {
     if (!named) return;
     named.removeAttribute('aria-labelledby');
@@ -64,6 +65,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   }
 
   function show(label: string, message: string, view: Review) {
+    readingGoals?.abort();
     clearAssignment();
     if (heading.textContent !== label) heading.textContent = label;
     const item = view.item;
@@ -145,29 +147,13 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     }, options);
     const waiting = () => !interrupted && !doc.hidden && owner.current() && owner.waiting() && doc.hasFocus()
       && section.isConnected && host.contains(section) && section.contains(controls);
-    return { controller, options, leave, waiting };
+    return { controller, leave, waiting };
   }
 
-  function afterRowChoice(): ListingFocus {
-    // The chosen row is outside the controls and will be removed. Reveal the
-    // persistent heading before measuring the position in the shorter view.
-    focus(heading);
-    const { controller, waiting } = waitAtHeading();
-    heading.addEventListener('blur', () => controller.abort(), { signal: controller.signal });
-    return target => {
-      if (controller.signal.aborted) return;
-      controller.abort();
-      pending = undefined;
-      if (waiting() && controls.contains(target) && !target.closest('[hidden], [inert], [aria-hidden="true"], :disabled')) {
-        focus(target);
-      }
-    };
-  }
-
-  // Browser assignment leaves the original listing and Back mounted. The
-  // next action carries one result only while the person is still waiting.
-  function afterAssignment() {
-    const { controller, options, leave, waiting } = waitAtHeading();
+  // A held press can become a range after the response. Do not remove
+  // its text until both the originating pointer and the range are clear.
+  function whenStatusFree(controller: AbortController, leave: () => void) {
+    const options = { capture: true, signal: controller.signal };
     const presses = new Set<number>();
     let resume: (() => void) | undefined;
     doc.addEventListener('pointerdown', event => {
@@ -178,8 +164,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     doc.addEventListener('pointercancel', release, options);
     doc.defaultView?.addEventListener('blur', () => { presses.clear(); resume?.(); }, { signal: controller.signal });
     doc.addEventListener('selectionchange', () => resume?.(), options);
-
-    return (target: HTMLButtonElement, message: string) => {
+    return (apply: () => void) => {
       function finish() {
         if (controller.signal.aborted || disposed || !section.isConnected || !host.contains(section)) return;
         const selection = doc.getSelection();
@@ -187,26 +172,89 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
           leave(); resume = finish; return;
         }
         controller.abort();
-        pending = undefined;
-        const destination = target === back ? back : controls;
-        const transfer = waiting() && controls.contains(destination)
-          && !destination.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled');
-        if (transfer) {
-          status.removeAttribute('role');
-          status.removeAttribute('aria-atomic');
-          const id = 'browser-assignment-' + ++assignmentNumber;
-          status.id = id + '-result';
-          target.id = id + '-action';
-          target.setAttribute('aria-labelledby', target.id + ' ' + status.id);
-          named = target;
-        }
-        report(message);
-        if (target !== back) controls.prepend(target);
-        if (transfer) focus(target);
+        apply();
       }
       finish();
     };
   }
+
+  // A later Tab owns its own place. Correct only new clipping caused by
+  // these controls changing height, without moving focus a second time.
+  function afterGoalRead(arrive: ListingFocus) {
+    readingGoals?.abort();
+    const controller = new AbortController();
+    readingGoals = controller;
+    const options = { capture: true, signal: controller.signal };
+    const view = doc.defaultView!;
+    let interrupted = false;
+    let retained: Element | null = null;
+    let top = view.scrollY;
+    const leave = () => { interrupted = true; retained = null; };
+    for (const event of ['pointerdown', 'keydown', 'wheel', 'touchmove', 'visibilitychange', 'blur']) {
+      view.addEventListener(event, leave, options);
+    }
+    doc.addEventListener('selectionchange', () => { if (!doc.getSelection()?.isCollapsed) leave(); }, options);
+    doc.addEventListener('focusin', () => {
+      leave();
+      const active = doc.activeElement;
+      if (!active || !controls.contains(active)) return;
+      retained = active;
+      top = view.scrollY;
+      // The application reveals the newly visited control in this turn.
+      queueMicrotask(() => { if (retained === active) top = view.scrollY; });
+    }, options);
+    view.addEventListener('scroll', () => { if (view.scrollY !== top) leave(); }, options);
+    const finish = whenStatusFree(controller, leave);
+    return (render: (focus: ListingFocus) => void) => finish(() => {
+      readingGoals = undefined;
+      if (controls.parentElement !== decision || !section.contains(decision)) return;
+      const available = !doc.hidden && !controls.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"]');
+      const keep = available && retained === doc.activeElement && view.scrollY === top && doc.getSelection()?.isCollapsed
+        ? measureWorkspaceFocus(controls) : undefined;
+      render(target => {
+        if (available && !interrupted && doc.getSelection()?.isCollapsed !== false) arrive(target);
+      });
+      keep?.();
+    });
+  }
+
+  function afterRowChoice(): ListingFocus {
+    // The chosen row is outside the controls and will be removed. Reveal the
+    // persistent heading before measuring the position in the shorter view.
+    focus(heading);
+    const owner = actionOwner(false);
+    return target => {
+      if (owner.current() && owner.waiting() && doc.hasFocus() && doc.activeElement === heading
+        && heading.parentElement === host && controls.contains(target)
+        && !target.closest('[hidden], [inert], [aria-hidden="true"], :disabled')) focus(target);
+    };
+  }
+
+  // Browser assignment leaves the original listing and Back mounted. The
+  // next action carries one result only while the person is still waiting.
+  function afterAssignment() {
+    const { controller, leave, waiting } = waitAtHeading();
+    const finish = whenStatusFree(controller, leave);
+    return (target: HTMLButtonElement, message: string) => finish(() => {
+      pending = undefined;
+      const destination = target === back ? back : controls;
+      const transfer = waiting() && controls.contains(destination)
+        && !destination.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled');
+      if (transfer) {
+        status.removeAttribute('role');
+        status.removeAttribute('aria-atomic');
+        const id = 'browser-assignment-' + ++assignmentNumber;
+        status.id = id + '-result';
+        target.id = id + '-action';
+        target.setAttribute('aria-labelledby', target.id + ' ' + status.id);
+        named = target;
+      }
+      report(message);
+      if (target !== back) controls.prepend(target);
+      if (transfer) focus(target);
+    });
+  }
+
   // Someone can leave a pending Check or More and return to it before the read
   // finishes. Only replace that focus if this render removes the active control.
   function afterRead(action?: HTMLButtonElement) {
@@ -222,10 +270,10 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     };
   }
 
-  return { heading, status, controls, content, report, show, focus, afterAction, afterRead, afterRowChoice, afterAssignment,
+  return { heading, status, controls, content, report, show, focus, afterAction, afterRead, afterRowChoice, afterGoalRead, afterAssignment,
     dispose() {
       disposed = true;
-      pending?.abort(); clearAssignment();
+      pending?.abort(); readingGoals?.abort(); clearAssignment();
       reading.dispose();
       doc.removeEventListener('focusin', count, true);
     },
@@ -340,15 +388,21 @@ export function listingGoalChoice({ kind, goals, suggest, exclude, screen, onLin
 
   async function load(resume?: ListingFocus) {
     if (!active() || !pageAvailable) return;
-    const focus = resume ?? screen.afterAction();
+    const finish = screen.afterGoalRead(resume ?? screen.afterAction());
     pending = true;
     field.hidden = submit.hidden = !items.length;
     submit.disabled = true;
     next.setAttribute('aria-disabled', 'true');
     screen.report(session ? 'Checking the goal for this session…' : 'Checking saved goals…');
+    const result = await page().catch(() => undefined);
+    finish(focus => publish(result, focus));
+  }
+
+  function publish(result: Awaited<ReturnType<typeof page>> | undefined, focus: ListingFocus) {
+    if (!mounted()) return;
     try {
-      const { goals: rows, nextGoalId } = await page();
-      if (!mounted()) return;
+      if (!result) throw new Error('Goal page unavailable');
+      const { goals: rows, nextGoalId } = result;
       if (!Array.isArray(rows) || rows.length > 20 || !rows.every(validSummary)
         || rows.some(goal => seen.has(goal.id)) || new Set(rows.map(goal => goal.id)).size !== rows.length
         || (nextGoalId !== null && (!isGoalId(nextGoalId) || nextGoalId !== rows.at(-1)?.id))
