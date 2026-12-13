@@ -1626,6 +1626,7 @@ describe('saved search ownership and assessment context', () => {
 
   it.each([
     { reading: 'a replaced title', before: 145, after: -115, removed: true, shift: -260 },
+    { reading: 'a title after its action disappears', before: 59, after: -66, removed: true, shift: -125, lost: true },
     { reading: 'a surviving title', before: 122, after: 237, removed: false, shift: 115 },
     { reading: 'a selection above the window', before: -75, after: -223, removed: true, shift: 0 },
     { reading: 'a selection below the window', before: 900, after: 642, removed: false, shift: 0 },
@@ -1634,13 +1635,14 @@ describe('saved search ownership and assessment context', () => {
     { reading: 'a line within a taller quotation', before: 32, after: -100, removed: true, shift: -132, box: [-900, 1300] },
     { reading: 'the visible end after rewrapping', before: 220, after: 68, removed: true, shift: -152, box: [-910, 1010], wrapped: true },
   ].flatMap(entry => [false, true].map(backward => ({ ...entry, backward }))))(
-    'keeps the reading position for $reading on completion (backward $backward)', async ({ before, after, removed, shift, backward, box, wrapped }) => {
+    'keeps the reading position for $reading on completion (backward $backward)', async ({ before, after, removed, shift, backward, box, wrapped, lost }) => {
       const state = workingSession();
       const answer = deferred();
       const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
       const view = setup(native);
       await view.open();
       submit(view, 'Field');
+      if (lost) view.button('View saved listing').focus();
       const active = document.activeElement;
       const title = view.root.querySelector('.agent-saved-results h4')!.firstChild!;
       const selection = window.getSelection()!;
@@ -1665,7 +1667,7 @@ describe('saved search ownership and assessment context', () => {
         expect(earlier.hidden).toBe(true);
         expect(selection.toString()).toBe('oast');
         expect(selection.anchorOffset > selection.focusOffset).toBe(backward);
-        expect(document.activeElement).toBe(active);
+        expect(document.activeElement).toBe(lost ? view.root.querySelector('#agent-saved-results') : active);
         expect(native).toHaveBeenCalledTimes(2);
         expect(scroll).toHaveBeenCalledTimes(shift ? 1 : 0);
         if (shift) expect(scroll).toHaveBeenCalledWith({ top: 1200 + shift, behavior: 'instant' });
@@ -1685,6 +1687,44 @@ describe('saved search ownership and assessment context', () => {
       }
     },
   );
+
+  it.each([false, true])('keeps the same repeated words visible in a long rewrapped selection (backward %s)', async backward => {
+    const title = 'Coastal field group · Coastal field group · Coastal field group';
+    const state = { ...workingSession(), vacancies: [{ ...manualVacancy, title }] };
+    const answer = deferred();
+    const view = setup(vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise));
+    await view.open();
+    submit(view, 'absent');
+    const text = view.root.querySelector('.agent-saved-results h4')!.firstChild!;
+    const selection = window.getSelection()!;
+    selection.setBaseAndExtent(text, backward ? title.length : 0, text, backward ? 0 : title.length);
+    const geometry = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects');
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    vi.stubGlobal('scrollY', 1200);
+    vi.stubGlobal('visualViewport', { offsetTop: 0, height: 320 });
+    Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value(this: Range) {
+      // The first group takes one extra line before the selected middle
+      // occurrence. The same rectangle index now points at the last group.
+      const current = this.startContainer === text;
+      const lines = current ? [[0, -180], [9, -72], [22, 104], [44, 550]] : [[0, -480], [22, -96], [44, 365]];
+      return lines.filter(([offset], index) =>
+        offset < this.endOffset && (lines[index + 1]?.[0] ?? title.length) > this.startOffset)
+        .map(([, y]) => new DOMRect(25, y, 150, 26));
+    } });
+    try {
+      answer.resolve({ ...state, revision: 4, vacancies: [] });
+      await flush();
+      expect(selection.toString()).toBe(title);
+      expect(selection.anchorOffset > selection.focusOffset).toBe(backward);
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: 1000, behavior: 'instant' });
+    } finally {
+      if (geometry) Object.defineProperty(Range.prototype, 'getClientRects', geometry);
+      else Reflect.deleteProperty(Range.prototype, 'getClientRects');
+      scroll.mockRestore();
+      vi.unstubAllGlobals();
+      selection.removeAllRanges();
+    }
+  });
 
   it('respects a later selection through a second delayed reply and cleanup of earlier text', async () => {
     const state = workingSession();
