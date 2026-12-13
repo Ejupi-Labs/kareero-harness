@@ -409,6 +409,51 @@ describe('deciding where a browser listing belongs', () => {
       }
     });
 
+  it.each(['Choose', 'hidden Check', 'hidden Retry', 'disposed Back'])(
+    'blocks an obsolete or unavailable %s without changing the waiting destination', async kind => {
+      const view = open(true); await settle();
+      const choose = view.action('Choose a goal');
+      await view.click('Choose a goal'); view.choose(second);
+      view.assign.mockRejectedValueOnce(new Error('Lost reply'));
+      await view.click('Link to selected goal');
+      const check = view.action('Check assignment'), back = view.action('Back');
+      if (kind === 'hidden Check') {
+        check.setAttribute('aria-hidden', 'true');
+        check.click(); await settle();
+        expect(view.forGoal).not.toHaveBeenCalled();
+      } else {
+        await view.click('Check assignment');
+        const retry = view.action('Retry linking to ' + second.title);
+        if (kind === 'Choose') { back.before(choose); choose.click(); }
+        if (kind === 'hidden Retry') { retry.setAttribute('aria-hidden', 'true'); retry.click(); }
+        if (kind === 'disposed Back') { view.dispose(); back.click(); }
+        await settle();
+        expect(view.back).not.toHaveBeenCalled();
+        expect(view.host.querySelector('select')).toBeNull();
+        expect(view.forGoal).toHaveBeenCalledTimes(1);
+        expect(view.assign).toHaveBeenCalledTimes(1);
+        expect(retry.isConnected).toBe(true);
+      }
+    });
+
+  it('cannot load a different item from a reattached empty-inbox action', async () => {
+    const host = document.createElement('main');
+    document.body.append(host);
+    const pending = vi.fn<() => Promise<BrowserListing | null>>(async () => listing).mockResolvedValueOnce(null);
+    const inbox = mountBrowserInbox(host, { pending, assign: vi.fn(), forGoal: vi.fn() },
+      { listSavedGoals: vi.fn() }, vi.fn());
+    cleanup.push(inbox.dispose);
+    await settle();
+    const check = host.querySelector('button')!;
+    expect(check.textContent).toBe('Check again');
+    check.click(); await settle();
+    const choose = host.querySelector('button')!;
+    expect(choose.textContent).toBe('Choose a goal');
+    choose.before(check); check.click(); await settle();
+    expect(pending).toHaveBeenCalledTimes(2);
+    expect(choose.isConnected).toBe(true);
+  });
+
   it.each(['occupied Back', 'focus return', 'wheel', 'press', 'selection', 'press and select', 'disposal'])(
     'keeps a later %s in control of delayed Link feedback', async later => {
       const view = open(true); await settle();
