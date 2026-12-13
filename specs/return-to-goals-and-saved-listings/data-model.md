@@ -8,6 +8,7 @@ These are existing domain constraints and temporary presentation state for the [
 | --- | --- |
 | `Goal.identity` | Use the saved goal ID. The timestamp and title distinguish displayed rows. A same-title goal is a different destination. Opening a record never changes stored recency. |
 | `Goal.input` | Preserve the [goal rules](../../src/local-goals.ts). A title is required, one line up to 200 characters. Aim is optional up to 2,000. Retain raw draft text for editing and the exact normalized request for uncertain replay. |
+| `Goal.validation` | Show at most the reported field problem. Recheck that field against its own local rules after a changed value. Retire a server response for the superseded value. A different field or identical input cannot dismiss it. Preserve all unrelated status, conflict and uncertain save states. |
 | `Goal.return` | Draft, recent read, last known, separately confirmed save and earlier pages have distinct roles. Coalesce matching saved IDs only. Preserve the existing page cursor and invoking control. A draft survives in the current open app only. |
 
 ## Collection
