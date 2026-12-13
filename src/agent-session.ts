@@ -563,7 +563,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       setStatus(message, true);
     }
     reading = true;
-    if (checkingSearch) drawSavedResults();
+    if (checkingSearch) {
+      const restore = rememberVisiblePassage();
+      drawSavedResults();
+      restore?.();
+    }
     refreshControls();
     let result: AgentResult;
     try { result = await adapter.read(goal.id); } catch { result = { ok: false, code: 'unavailable' }; }
@@ -1116,6 +1120,53 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     selection.setBaseAndExtent(passage, backward ? words.length : 0, passage, backward ? 0 : words.length);
   }
 
+  // Measure just before drawing, after any reading or scrolling while the
+  // request was pending. A removed row can reappear as a shorter quotation.
+  function rememberVisiblePassage() {
+    const viewport = doc.defaultView;
+    const selection = doc.getSelection();
+    if (!viewport || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return;
+    function lines() {
+      if (selection?.rangeCount !== 1 || selection.isCollapsed) return [];
+      const range = selection.getRangeAt(0);
+      if (!savedItems.contains(range.commonAncestorContainer) &&
+        !earlierSelection?.contains(range.commonAncestorContainer)) return [];
+      return Array.from(range.getClientRects?.() ?? []).filter(rect => rect.width > 0 && rect.height > 0);
+    }
+    const before = lines();
+    const top = viewport.visualViewport?.offsetTop ?? 0;
+    const bottom = top + (viewport.visualViewport?.height ?? viewport.innerHeight);
+    const visible = before.findIndex(line => line.bottom > top && line.top < bottom);
+    if (visible < 0) return;
+    const owner = doc.activeElement;
+    const priorPassage = earlierSelection;
+    const words = selection.toString();
+    return () => {
+      if (!words || owner !== doc.activeElement || selection.toString() !== words) return;
+      const after = lines();
+      if (!after.length) return;
+      const line = after[Math.min(visible, after.length - 1)];
+      let shift = line.top - before[visible].top;
+      // Show a new quotation with its source. For long passages keep the
+      // visible line, without recentering on a later refresh.
+      if (earlierSelection && earlierSelection !== priorPassage) {
+        const box = earlierSelection.getBoundingClientRect();
+        const clearance = 10;
+        if (box.height > 0 && box.height + 2 * clearance <= bottom - top) {
+          shift = Math.min(box.top - top - clearance, Math.max(box.bottom - bottom + clearance, shift));
+        } else {
+          // Wrapping and row controls can change the number of rectangles.
+          // Preserve the last visible words when the start is above the window.
+          const end = before[before.length - 1].bottom;
+          shift = before[0].top < top && end > top && end <= bottom
+            ? after[after.length - 1].bottom - end
+            : line.top - Math.min(bottom - line.height, Math.max(top, before[visible].top));
+        }
+      }
+      if (Math.abs(shift) > 1) viewport.scrollTo({ top: viewport.scrollY + shift, behavior: 'instant' });
+    };
+  }
+
   function selectedRecords(range: Range) {
     return displayed.filter(({ record }) => range.intersectsNode(record)).map(({ record }) => record);
   }
@@ -1593,6 +1644,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
 
   function draw() {
     if (!alive) return;
+    const restorePassage = rememberVisiblePassage();
     refreshControls();
     drawHistory();
     drawSavedResults();
@@ -1613,6 +1665,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (doc.activeElement === title) focusKey(view.returnFocus);
       delete view.returnFocus;
     }
+    restorePassage?.();
   }
 
   if (view.pendingSearch) void performSearch(view.pendingSearch.request, view.pendingSearch);
