@@ -247,7 +247,34 @@ it('names unavailable assessments without qualifying an ineligible Panta vacancy
   view.dispose();
 });
 
-it('keeps later shell focus when the returned Panta row is revalidated', async () => {
+it.each(['partial', 'failed'] as const)('leaves a %s retry on the shortlist heading through settlement', async first => {
+  const host = document.body.appendChild(document.createElement('main'));
+  let release!: () => void;
+  const read = vi.fn(async () => assessedPantaVacancy(false, true));
+  if (first === 'failed') read.mockRejectedValueOnce(new Error('Unavailable'));
+  else read.mockResolvedValueOnce(assessedPantaVacancy(false, true));
+  read.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(assessedPantaVacancy()); }));
+  const view = mountCampaignShortlist(host, bakeryId, read, undefined, true);
+  await loadView();
+  const heading = host.querySelector('h2')!;
+  const check = host.querySelector('button')!;
+  const arrived = vi.fn();
+  heading.addEventListener('focus', arrived);
+  check.focus(); check.click();
+  expect(document.activeElement).toBe(heading);
+  release(); await loadView();
+  expect(document.activeElement).toBe(heading);
+  expect(arrived).toHaveBeenCalledTimes(1);
+  check.click();
+  const removed = host.querySelector('button')!;
+  removed.remove(); removed.click();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(host.querySelector('h4')?.textContent).toBe('Baker');
+  view.dispose();
+});
+
+it.each(['uninterrupted', 'focus', 'focus round trip', 'wheel', 'touch', 'press', 'selection', 'blur'] as const)(
+  'respects the current reader after returning to a Panta assessment with %s', async interaction => {
   const saved = assessedPantaVacancy();
   let release!: () => void;
   const read = vi.fn(async () => saved).mockImplementationOnce(async () => saved)
@@ -264,9 +291,22 @@ it('keeps later shell focus when the returned Panta row is revalidated', async (
   host.querySelector<HTMLButtonElement>('button[aria-label*="Panta"]')!.click();
   host.querySelector<HTMLButtonElement>('button')!.click();
   expect(document.activeElement).toBe(host.querySelector('h2'));
-  other.focus();
+  const heading = host.querySelector('h2')!;
+  const selection = document.getSelection()!;
+  if (interaction === 'focus' || interaction === 'focus round trip') other.focus();
+  if (interaction === 'focus round trip') heading.focus();
+  if (interaction === 'wheel') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 10 }));
+  if (interaction === 'touch') window.dispatchEvent(new Event('touchmove'));
+  if (interaction === 'blur') window.dispatchEvent(new Event('blur'));
+  if (interaction === 'press') other.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+  if (interaction === 'selection') selection.setBaseAndExtent(other.firstChild!, 7, other.firstChild!, 1);
   release(); await loadView();
-  expect(host.querySelector('button[aria-label*="Panta"]')).toBeTruthy();
-  expect(document.activeElement).toBe(other);
+  const exactRow = host.querySelector('button[aria-label*="Panta"]');
+  expect(exactRow).toBeTruthy();
+  expect(document.activeElement).toBe(interaction === 'focus' ? other : interaction === 'uninterrupted' ? exactRow : heading);
+  if (interaction === 'selection') {
+    expect(selection.toString()).toBe('ack to');
+    expect([selection.anchorOffset, selection.focusOffset]).toEqual([7, 1]);
+  }
   view.dispose();
 });

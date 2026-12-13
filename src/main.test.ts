@@ -1728,22 +1728,50 @@ it('starts all three saved sources independently and keeps a later selection thr
 
 describe('Reading saved opportunity results from the keyboard', () => {
   async function unavailableSources() {
-    const { adapter, today } = mocks();
+    const { adapter, today, get } = mocks();
     today.mockResolvedValue({ ok: true, value: goal });
     const unavailable = async () => { throw new Error('Unavailable on this device'); };
     const browser = vi.fn(unavailable);
-    const manual = vi.fn(unavailable);
+    const manual = vi.fn<() => Promise<unknown>>(unavailable);
     const panta = vi.fn<() => Promise<unknown>>(unavailable);
+    const mutate = vi.fn();
     const shortlist = vi.fn(unavailable);
     dispose = mountApp(root, {
       adapter, entrance: false, inboxAdapter: createBrowserInbox(browser),
       manualListingsAdapter: createManualListings(manual), vacancyAdapter: createVacancyAdapter(panta),
       readCampaignShortlist: shortlist,
+      readAgentChoices: async () => ({ models: [], accounts: [] }),
+      agentAdapter: {
+        read: async () => ({ ok: true, value: {
+          goalId: id, revision: 1, plan: [], events: [], turns: [], applications: [], vacancies: [],
+          context: { note: '', selectedVacancyId: null, selectedVacancy: null }, packet: null, assessment: null,
+        } }),
+        mutate, readManualListing: vi.fn(),
+      },
     }).dispose;
     await flush(); byAction('open-recent').click(); await flush(); await flush();
     for (const group of root.querySelectorAll<HTMLDetailsElement>('.saved-group')) group.open = true;
-    return { browser, manual, panta, shortlist };
+    return { browser, manual, panta, shortlist, get, mutate };
   }
+
+  it.each([true, false])('keeps expansion choices on a return from Agent with a failed goal read of %s', async retry => {
+    const { get, browser, manual, panta, shortlist, mutate } = await unavailableSources();
+    const groups = () => [...root.querySelectorAll<HTMLDetailsElement>('.saved-group')];
+    groups()[1].open = false;
+    byAction('open-agent').click(); await flush(); await flush();
+    setField('agent-saved-terms', 'water quality');
+    if (retry) get.mockResolvedValueOnce({ ok: false, code: 'store_unavailable' });
+    const back = [...root.querySelectorAll('button')].find(button => button.textContent === 'Back to goal')!;
+    back.click(); await flush(); await flush();
+    if (retry) {
+      expect(document.activeElement).toBe(byAction('retry-detail'));
+      byAction('retry-detail').click(); await flush(); await flush();
+    }
+    expect(document.activeElement).toBe(byAction('open-agent'));
+    expect(groups().map(group => group.open)).toEqual([true, false, true]);
+    for (const read of [browser, manual, panta, shortlist]) expect(read).toHaveBeenCalledTimes(2);
+    expect(mutate).not.toHaveBeenCalled();
+  });
 
   for (const [source, selector] of [
     ['browser', '.browser-shelf'], ['manual', '.manual-shelf'],
@@ -1783,6 +1811,108 @@ describe('Reading saved opportunity results from the keyboard', () => {
       retry.focus(); await flush();
       expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: -88, behavior: 'instant' });
     } finally { scroll.mockRestore(); }
+  });
+
+  it.each(['press', 'returned focus', 'scroll round trip'] as const)(
+    'leaves a passive keyboard destination after a later %s during a reference check', async change => {
+      const { panta } = await unavailableSources();
+      const pending = deferred<unknown>();
+      panta.mockReturnValueOnce(pending.promise);
+      const shelf = root.querySelector<HTMLElement>('.panta-shelf')!;
+      const retry = shelf.querySelector('button')!;
+      retry.focus(); await flush(); retry.click();
+      if (change === 'press') root.querySelector('h1')!.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+      if (change === 'returned focus') { byAction('open-agent').focus(); retry.focus(); await flush(); }
+      if (change === 'scroll round trip') {
+        vi.stubGlobal('scrollY', 90); window.dispatchEvent(new Event('scroll'));
+        vi.stubGlobal('scrollY', 0); window.dispatchEvent(new Event('scroll'));
+      }
+      const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockReturnValue(new DOMRect(30, window.innerHeight + 110, 400, 96));
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      try {
+        pending.resolve({ vacancies: [] }); await flush(); await flush();
+        expect(document.activeElement).toBe(shelf.querySelector('summary'));
+        window.dispatchEvent(new Event('resize')); await flush();
+        expect(scroll).not.toHaveBeenCalled();
+        expect(panta).toHaveBeenCalledTimes(2);
+      } finally { bounds.mockRestore(); scroll.mockRestore(); vi.unstubAllGlobals(); }
+    },
+  );
+
+  it.each(['clipped', 'still visible', 'already clipped', 'held press'] as const)(
+    'preserves a later control when a reply changes the height above it and the result is %s', async situation => {
+      const { panta } = await unavailableSources();
+      const pending = deferred<unknown>();
+      panta.mockReturnValueOnce(pending.promise);
+      const shelf = root.querySelector<HTMLElement>('.panta-shelf')!;
+      const retry = shelf.querySelector('button')!;
+      const target = byAction('open-agent');
+      retry.focus(); await flush(); retry.click();
+      target.focus(); await flush();
+      const top = situation === 'already clipped' ? 3 : 55;
+      const shift = situation === 'still visible' ? 42 : window.innerHeight;
+      vi.stubGlobal('scrollY', 80);
+      const bounds = vi.spyOn(target, 'getBoundingClientRect').mockImplementation(() =>
+        new DOMRect(30, top + (retry.isConnected ? 0 : shift), 300, 56));
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      try {
+        if (situation === 'held press') root.querySelector('h1')!.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+        pending.resolve({ vacancies: [] }); await flush(); await flush();
+        expect(document.activeElement).toBe(target);
+        if (situation === 'clipped') expect(scroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ top: 80 + shift }));
+        else expect(scroll).not.toHaveBeenCalled();
+        expect(panta).toHaveBeenCalledTimes(2);
+      } finally { scroll.mockRestore(); bounds.mockRestore(); vi.unstubAllGlobals(); }
+    },
+  );
+
+  it.each(['anchored', 'scrolled'] as const)('keeps the taller manual retry readable after the waiting summary is %s', async mode => {
+    const { manual } = await unavailableSources();
+    const listing = { listingId: id, goalId: id, title: 'Field technician', employer: null, excerpt: null,
+      enteredAt: goal.createdAt, url: 'https://example.org/field' };
+    manual.mockResolvedValueOnce({ listings: [listing], nextAfterListingId: id });
+    const group = root.querySelector<HTMLElement>('.manual-shelf .saved-group')!;
+    group.querySelector('button')!.click(); await flush(); await flush();
+    const more = group.querySelector('button')!;
+    expect(more.textContent).toBe('Load more linked listings');
+    more.focus(); await flush();
+    const page = deferred<unknown>();
+    manual.mockReturnValueOnce(page.promise);
+    vi.stubGlobal('innerHeight', 480);
+    const rootScroll = Object.getOwnPropertyDescriptor(document, 'scrollingElement');
+    Object.defineProperty(document, 'scrollingElement', { value: document.documentElement, configurable: true });
+    const setScroll = (top: number) => {
+      vi.stubGlobal('scrollY', top);
+      document.documentElement.scrollTop = top;
+    };
+    setScroll(1564);
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === more) {
+        // The extra summary line adds 45 pixels. Browser anchoring keeps the same visible button top.
+        if (group.dataset.state === 'checking') setScroll(1609);
+        return new DOMRect(20, 373, 400, 96);
+      }
+      if (group.contains(this) && this.tagName === 'BUTTON') return new DOMRect(20, 373 + 1609 - window.scrollY, 400, 140);
+      return new DOMRect();
+    });
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((arg: number | ScrollToOptions) => {
+      if (typeof arg === 'object' && arg.top !== undefined) setScroll(arg.top);
+    });
+    try {
+      more.click(); more.getBoundingClientRect(); window.dispatchEvent(new Event('scroll'));
+      if (mode === 'scrolled') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 10 }));
+      page.resolve(null); await flush(); await flush();
+      expect(document.activeElement?.textContent).toBe('Try reading linked listings again');
+      if (mode === 'anchored') expect(scroll).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ top: 1652 }));
+      else expect(scroll).not.toHaveBeenCalled();
+      expect(manual).toHaveBeenCalledTimes(3);
+    } finally {
+      bounds.mockRestore(); scroll.mockRestore(); vi.unstubAllGlobals();
+      document.documentElement.scrollTop = 0;
+      if (rootScroll) Object.defineProperty(document, 'scrollingElement', rootScroll);
+      else Reflect.deleteProperty(document, 'scrollingElement');
+    }
   });
 
   it('respects a later scroll and selection when the retry replaces its own button', async () => {

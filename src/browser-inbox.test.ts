@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountApp } from './main';
+import { revealWorkspaceControl } from './workspace-focus';
 import { mountBrowserInbox, mountGoalBrowserListings } from './browser-inbox';
 import { createBrowserInbox, type BrowserListing } from './browser-listings';
 import type { Goal, GoalAdapter } from './local-goals';
@@ -204,6 +205,33 @@ describe('saved listings from the browser', () => {
     expect(group.textContent).toContain(listing.commitReceiptId);
     expect(document.activeElement).toBe(summary);
     expect(call.mock.calls).toEqual([['get_goal_browser_listings', { goalId: first.id }]]);
+  });
+
+  it('shows the title and distinguishing caption with Assess when the second action will not fit', async () => {
+    const sibling = { ...listing, commitReceiptId: first.id, operationId: second.id };
+    const { call, group } = mount(async () => [listing, sibling]);
+    await settle();
+    group.open = true;
+    const row = group.querySelectorAll('article')[1];
+    const assess = row.querySelector('button')!;
+    const title = row.querySelector('h3')!, caption = row.querySelector('.saved-caption')!;
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this === assess) return new DOMRect(30, 50, 350, 96);
+      if (this.contains(title) && this.contains(caption)) {
+        return new DOMRect(30, -185, 350, this.contains(assess) ? window.innerHeight + 30 : 220);
+      }
+      return new DOMRect();
+    });
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      assess.focus();
+      revealWorkspaceControl(assess, assess.closest('[data-focus-context]'));
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: -195, behavior: 'instant' });
+      expect(assess.getAttribute('aria-label')).toContain(caption.textContent);
+      expect(caption.textContent).toContain(first.id);
+      expect(document.activeElement).toBe(assess);
+      expect(call).toHaveBeenCalledTimes(1);
+    } finally { scroll.mockRestore(); rect.mockRestore(); }
   });
 
   it('refuses a repeated receipt or operation and retries only this source', async () => {
