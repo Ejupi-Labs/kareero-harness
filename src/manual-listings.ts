@@ -85,7 +85,7 @@ export function mountManualListings(
   }
 
   function heldDraft() {
-    return draftSave ? [button(doc, 'Resume listing draft', edit)] : [];
+    return draftSave ? [screen.action('Resume listing draft', edit)] : [];
   }
 
   function stored() {
@@ -160,7 +160,7 @@ export function mountManualListings(
 
   function showLinked(item: ManualListing, source: 'save' | 'link' | 'check', finish: ManualResult) {
     const returns = origin?.id === item.goalId;
-    const done = returns ? leave : button(doc, 'Back to Listings', home, true);
+    const done = returns ? leave : screen.action('Back to Listings', home, true);
     const goal = item.goalId && target(item.goalId, item);
     const reference = goal ? ' Goal · ' + goal : ' Goal reference · ' + item.goalId;
     const linked = goal ? 'Linked to ' + goal + ' on this device.' : 'The listing was linked to the selected goal.' + reference;
@@ -173,38 +173,41 @@ export function mountManualListings(
     }, done);
   }
 
+  function localRecovery(action: PendingListingAction, retryRaw: string | undefined, problem: string) {
+    const intent = action.kind === 'save' ? 'will save this listing' :
+      'will link this listing to ' + (target(action.goalId, action.listing) ?? 'the chosen goal');
+    const consequence = retryRaw === undefined
+      ? 'If nothing is pending and recovery works, checking ' + intent + '. A recorded action takes priority.'
+      : 'Check the recorded action before trying again. A missing record cannot start another request.' + chosenDestination(action);
+    const retry = screen.action('Check local recovery', () => {
+      let entry;
+      try { entry = stored(); }
+      catch { localRecovery(action, retryRaw, 'Local recovery is still unavailable.'); return; }
+      if (entry) {
+        recover(entry.action, entry.raw, 'Check the recorded action before continuing.', screen.beginManualDecision());
+      } else if (retryRaw === undefined) void dispatch(action);
+      else localRecovery(action, retryRaw, 'The original recovery record could not be found.');
+    }, true);
+    const finish = screen.beginManualDecision();
+    finish('Listing needs attention', problem + ' No new request was sent. ' + consequence,
+      { item: actionEvidence(action), controls: [retry] }, retry);
+  }
+
   async function dispatch(action: PendingListingAction, retryRaw?: string) {
     const token = ++revision;
     let raw: string;
     let firstDispatch: boolean;
     try { ({ raw, firstDispatch } = remember(action, retryRaw)); }
-    catch {
-      const focus = screen.afterAction(true);
-      const intent = action.kind === 'save' ? 'will save this listing' :
-        'will link this listing to ' + (target(action.goalId, action.listing) ?? 'the chosen goal');
-      const consequence = retryRaw === undefined
-        ? 'If nothing is pending and recovery works, checking ' + intent + '. A recorded action takes priority.'
-        : 'Check the recorded action before trying again. A missing record cannot start another request.';
-      const retry = button(doc, 'Check local recovery', () => {
-        try {
-          const entry = stored();
-          if (entry) recover(entry.action, entry.raw, 'Check the recorded action before continuing.', present(screen.afterAction(true)));
-          else if (retryRaw === undefined) void dispatch(action);
-          else screen.report('The original recovery record could not be found. ' + consequence);
-        } catch { screen.report('Local recovery is still unavailable. ' + consequence); }
-      }, true);
-      page('Listing needs attention', 'Kareero could not verify local recovery. No new request was sent. ' + consequence,
-        actionEvidence(action), retry);
-      focus(retry);
-      return;
-    }
+    catch { localRecovery(action, retryRaw, 'Kareero could not verify local recovery.'); return; }
     let finish: ManualResult;
     if (action.kind === 'save' && firstDispatch) {
       finish = present(screen.afterAction(true));
       page('Saving listing', 'Checking local records…', actionEvidence(action));
     } else {
-      finish = screen.beginManualDecision(action.kind === 'save' ? 'Saving listing' : 'Linking listing',
-        'Checking local records…' + chosenDestination(action), actionEvidence(action));
+      finish = screen.beginManualDecision({
+        label: action.kind === 'save' ? 'Saving listing' : 'Linking listing',
+        message: 'Checking local records…' + chosenDestination(action), item: actionEvidence(action),
+      });
     }
     let item: ManualListing;
     try {
@@ -235,15 +238,17 @@ export function mountManualListings(
   }
 
   function recover(action: PendingListingAction, raw: string, message: string, finish = present()) {
-    const inspect = button(doc, action.kind === 'save' ? 'Check this save' : 'Check this link', () => void check(action, raw), true);
+    const inspect = screen.action(action.kind === 'save' ? 'Check this save' : 'Check this link', () => void check(action, raw), true);
     finish('Check a listing action', message + chosenDestination(action), {
       item: actionEvidence(action), controls: [inspect],
     }, inspect);
   }
   async function check(action: PendingListingAction, raw: string) {
     const token = ++revision;
-    const finish = screen.beginManualDecision('Check a listing action',
-      'Checking the original local record…' + chosenDestination(action), actionEvidence(action));
+    const finish = screen.beginManualDecision({
+      label: 'Check a listing action', message: 'Checking the original local record…' + chosenDestination(action),
+      item: actionEvidence(action),
+    });
     function currentRecord() {
       const entry = stored();
       if (entry?.raw === raw) return entry;
@@ -269,7 +274,7 @@ export function mountManualListings(
       const safeRetry = action.kind === 'save' ? item === null
         : !!item && item.goalId === null && sameManualObservation(item, action.listing);
       if (entry.refused && action.kind === 'link' && item && safeRetry) {
-        const choose = button(doc, 'Choose another goal', () => {
+        const choose = screen.action('Choose another goal', () => {
           try { forget(raw); goalPicker(item, action.goalId); }
           catch { status.textContent = 'Local recovery could not be updated.'; }
         }, true);
@@ -279,7 +284,7 @@ export function mountManualListings(
         return;
       }
       if (safeRetry) {
-        const retry = button(doc, action.kind === 'save' ? 'Retry the same save' : 'Retry the same link',
+        const retry = screen.action(action.kind === 'save' ? 'Retry the same save' : 'Retry the same link',
           () => void dispatch(action, raw), true);
         const message = action.kind === 'link'
           ? 'This listing is still unassigned. You can retry the same link.' + chosenDestination(action)
@@ -288,7 +293,7 @@ export function mountManualListings(
         return;
       }
       if (item) {
-        const dismiss = button(doc, 'Return to Listings', () => {
+        const dismiss = screen.action('Return to Listings', () => {
           try {
             forget(raw);
             home();
@@ -306,7 +311,7 @@ export function mountManualListings(
   }
   function showSaved(item: ManualListing, finish: ManualResult) {
     if (item.goalId !== null) { showLinked(item, 'save', finish); return; }
-    const choose = button(doc, 'Choose a saved goal', () => goalPicker(item), true);
+    const choose = screen.action('Choose a saved goal', () => goalPicker(item), true);
     finish('Listing saved', 'This listing is saved without a goal.', {
       item: observation(item, item.enteredAt), controls: [choose, ...heldDraft()], exit: { label: 'Review later' },
     }, choose);
@@ -321,7 +326,7 @@ export function mountManualListings(
         void dispatch({ kind: 'link', listing: item, goalId: goal.id });
       },
     });
-    const cancel = button(doc, 'Back to listing', () => {
+    const cancel = screen.action('Back to listing', () => {
       ++revision;
       showSaved(item, present(screen.focus));
     });
@@ -397,14 +402,14 @@ export function mountManualListings(
         return;
       }
       page('Review listing', 'Review the text that will be saved on this device.', observation(checked.fields),
-        button(doc, 'Save listing', () => {
+        screen.action('Save listing', () => {
           let listingId: string;
           try { listingId = makeId(); } catch { status.textContent = 'A listing identity could not be created.'; return; }
           const action: PendingListingAction = { kind: 'save', input: { listingId, ...checked.fields } };
           if (!isPendingListingAction(action)) { status.textContent = 'A listing identity could not be created.'; return; }
           draftSave = action;
           void dispatch(action);
-        }, true), button(doc, 'Back to editing', edit), button(doc, 'Cancel import', cancel));
+        }, true), screen.action('Back to editing', edit), screen.action('Cancel import', cancel));
       screen.focus(heading);
     };
     const actions = node(doc, 'div');
@@ -423,12 +428,12 @@ export function mountManualListings(
       const waiting = stored();
       if (waiting) { recover(waiting.action, waiting.raw, 'A previous listing action needs checking.'); screen.focus(heading); return; }
     } catch {
-      screen.show('Listings', 'Local recovery could not be read.', { controls: [button(doc, 'Try reading again', home, true)] });
+      screen.show('Listings', 'Local recovery could not be read.', { controls: [screen.action('Try reading again', home, true)] });
       screen.focus(heading);
       return;
     }
     if (openEditor) { edit(); return; }
-    const start = heldDraft()[0] ?? button(doc, 'Add listing manually', edit, true);
+    const start = heldDraft()[0] ?? screen.action('Add listing manually', edit, true);
     const unassigned = node(doc, 'h2', 'Unassigned listings');
     const list = node(doc, 'div');
     const choices = new Map<string, { item: ManualListing; choose: HTMLButtonElement; label: string }>();

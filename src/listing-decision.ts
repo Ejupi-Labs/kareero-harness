@@ -54,6 +54,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     if (status.textContent !== text) status.textContent = text;
   }
 
+  let displayed: readonly HTMLElement[] = [];
   let named: HTMLButtonElement | undefined;
   let pending: AbortController | undefined;
   let readingGoals: AbortController | undefined;
@@ -96,6 +97,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     report(message);
     // Keep the return control and surviving evidence mounted through local reads.
     const children = view.controls ?? [];
+    displayed = children;
     for (const child of Array.from(controls.children)) {
       if (child !== back || view.exit === false) child.remove();
     }
@@ -273,13 +275,26 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
     });
   }
 
+  // A retired recovery control can still be connected if it is restored
+  // under the persistent button group. Act only on the current invitation.
+  function action(label: string, run: () => void, primary = false) {
+    const target = button(doc, label, primary);
+    target.onclick = () => {
+      if (disposed || !section.isConnected || section.parentElement !== host || decision.parentElement !== section
+        || controls.parentElement !== decision || target.parentElement !== controls || !displayed.includes(target)
+        || target.textContent !== label || target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) return;
+      run();
+    };
+    return target;
+  }
+
   // Link, Check and Retry can also replace the heading, the return label
   // or the recovered observation. Commit a verified read independently of
   // when the person finishes reading the pending view.
-  function beginManualDecision(label: string, message: string, item: Observation): ManualResult {
+  function beginManualDecision(progress?: { label: string; message: string; item: Observation }): ManualResult {
     const active = doc.activeElement;
     const starting = active === doc.body || (active !== back && controls.contains(active));
-    show(label, message, { item });
+    if (progress) show(progress.label, progress.message, { item: progress.item });
     if (starting) focus(heading);
     const current = currentReview();
     const { controller, leave, waiting } = waitAtHeading();
@@ -294,7 +309,11 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
         const unavailable = '[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled';
         const transfer = waiting() && !controls.closest(unavailable) && !next.closest(unavailable)
           && (next === back ? back.parentElement === controls : view.controls?.includes(next));
-        show(title, result, view, transfer ? next : undefined);
+        // The occupied exit still goes to the same place. Keep its name
+        // stable when a result arrives after the person moved to Back.
+        const occupied = next === back && doc.activeElement === back && view.exit;
+        show(title, result, occupied ? { ...view, exit: { ...occupied, label: back.textContent! } } : view,
+          transfer ? next : undefined);
         if (transfer) focus(next);
       }, changing);
     };
@@ -324,7 +343,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   }
 
   return { heading, status, controls, content, report, show, focus, afterAction, afterRead,
-    currentReview, afterRowChoice, afterGoalRead, afterAssignment, beginManualDecision,
+    currentReview, afterRowChoice, afterGoalRead, afterAssignment, beginManualDecision, action,
     dispose() {
       disposed = true;
       pending?.abort(); readingGoals?.abort(); clearAssignment();
