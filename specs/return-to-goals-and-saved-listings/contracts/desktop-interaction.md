@@ -55,6 +55,18 @@ On returning from a Panta assessment packet, begin at the named shortlist headin
 
 For these checks and the three source groups, respect a later primary press before it becomes a selection. Also respect either direction of selected text, deliberate scrolling including a wheel or touch gesture that ends at the earlier offset, and a focus change even if the person returns. Leave their destination, selection and reading position intact. Valid content may still appear. When an owned button disappears, preserve the existing passive keyboard fallback without scrolling or collapsing a selection. Never click, reissue a read, open a packet or restore an old interaction on release, resize or teardown. No change to the editor inside a packet.
 
+### Keep the current reading position when a source changes height
+
+Before updating a source group or the shortlist, note the active control in this goal and its position in the actual viewport. If it stays connected and a layout change alone would newly clip a previously visible outline, keep the same control at the same top within one CSS pixel, limited by available scroll range and the room needed for the full outline. Preserve horizontal position. If the browser already kept the control visible, do nothing. Never retrieve a deliberately clipped or offscreen control. Do not shift focus, disturb a selection or interrupt an active press. Apply the adjustment as part of the update, with no later corrective scroll.
+
+A pending read can change the height of its own summary. When browser scrolling exactly compensates for that change, the focused control can stay in place while the scroll offset changes. Use the actual control and its position as well as input and scroll evidence. On an uninterrupted read, reveal the complete owned replacement even when it is taller. A later interaction or independent scroll still takes precedence, including movement back to the same offset.
+
+### Return from Agent to this goal
+
+After the existing departure checks allow entry to Agent, remember which of the three saved sources are open. Carry that choice only through this same-goal round trip. On Back, reread the same goal. Restore the groups as the page opens, including after a failed goal read and a successful retry. Let each source load independently. A later disclosure choice takes priority over a read. Return to the Agent opener when it still owns the return.
+
+Maintain these choices on a return from local results or a listing inside Agent. Keep the existing in-session query and exact selected posting rules. Do not repeat a search or change a selection on Back. No new query persistence, expansion storage, permission or remote action. Fresh visits and other goals use their normal initial state.
+
 ## Inbox and manual decisions
 
 | State | Outcome and owned continuation |

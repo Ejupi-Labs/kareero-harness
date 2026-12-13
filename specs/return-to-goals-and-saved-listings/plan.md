@@ -69,3 +69,9 @@ Use the existing saved opportunity group, current workspace focus handler and me
 ## Return focus only to a still-owned decision
 
 Reuse the reading position checks and exact publication comparison. Mark a later primary press as a change of reading intent, with cleanup on settlement or disposal. Handle first-page and partial shortlist checks together. Keep the normal packet return separate from a passive result after later activity. Use the shortest fitting browser identity beside its own action without changing accessible names or eligibility.
+
+## Preserve what the person is reading
+
+Bracket saved source updates with a measurement of the actual active control, viewport and document scroll root. Reuse the current reading position checks for later input. A browser can compensate for layout before delivery of the scroll event. Do not mistake that compensation for a deliberate departure. Preserve an already visible later owner on reflow without taking its focus. Keep packet internals and unrelated history controls under their existing owners.
+
+Reuse the listing routes’ in-memory expansion state for a trip from a ready goal through Agent. Capture it only after the current leave guard succeeds. Reuse the same goal read and retry on return. Do not cache rows, post a search or introduce persistent state.
