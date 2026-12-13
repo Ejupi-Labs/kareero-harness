@@ -250,7 +250,7 @@ function editorField(field: 'title' | 'aim') {
     <label for="goal-${field}">${label}</label>
     <p id="${field}-hint" class="hint">${hint}</p>
     ${title ? `<input ${attrs} type="text">` : `<textarea ${attrs} rows="2"></textarea>`}
-    <p id="${field}-error" class="field-error" hidden></p>
+    <p id="${field}-error" class="field-error" data-focus-explanation hidden></p>
   </div>`;
 }
 

@@ -187,10 +187,19 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
     if (live.textContent !== message) live.textContent = message;
   }
 
-  function restoreFocus(key: string | null, selection?: [number | null, number | null, 'backward' | 'forward' | 'none' | null], preserveScroll = false) {
+  function restoreFocus(key: string | null, selection?: [number | null, number | null, 'backward' | 'forward' | 'none' | null],
+    preserveScroll = false, revealCurrentProblem = false) {
     if (!key) return;
     const target = root.querySelector<HTMLElement>(`[data-focus="${key}"]`);
-    if (!target || target === doc.activeElement) return;
+    if (!target) return;
+    if (target === doc.activeElement) {
+      // An implicit submit can add a reason below the field without changing focus.
+      if (revealCurrentProblem && !preserveScroll) {
+        revealWorkspaceControl(target, target.closest<HTMLElement>('[data-focus-context]'));
+        reading.revealed();
+      }
+      return;
+    }
     restoringFocus = true;
     try {
       if (preserveScroll) {
@@ -437,7 +446,8 @@ export function mountApp(root: HTMLElement, options: Options = {}): { dispose():
       search.mount(place('.goal-search-host'), searchGoal);
     }
     if (position.top !== undefined && doc.scrollingElement) doc.scrollingElement.scrollTop = position.top;
-    restoreFocus(focus ?? oldKey, focus ? undefined : selection, position.preserve);
+    const showProblem = route.kind === 'editor' && draft?.error?.field === focus;
+    restoreFocus(focus ?? oldKey, focus ? undefined : selection, position.preserve, showProblem);
   }
 
   async function loadEarlierGoals(afterGoalId?: string) {

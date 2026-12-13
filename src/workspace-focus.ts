@@ -8,12 +8,20 @@ export function revealWorkspaceControl(control: HTMLElement, context?: HTMLEleme
   const min = viewport?.offsetTop ?? 0;
   const max = min + (viewport?.height ?? view.innerHeight);
   const clearance = 10;
-  const related = context?.getBoundingClientRect();
   let top = target.top - clearance, bottom = target.bottom + clearance;
-  if (related && related.height > 0) {
+  function include(element?: Element | null) {
+    const related = element?.getBoundingClientRect();
+    if (!related || related.height <= 0) return false;
     const start = Math.min(related.top - clearance, top);
     const end = Math.max(related.bottom + clearance, bottom);
-    if (end - start <= max - min) { top = start; bottom = end; }
+    if (end - start > max - min) return false;
+    top = start;
+    bottom = end;
+    return true;
+  }
+  // With enlarged text the field and the reason can fit even when the label and hint cannot.
+  if (!include(context) && control.getAttribute('aria-invalid') === 'true') {
+    include(context?.querySelector('[data-focus-explanation]:not([hidden])'));
   }
   const distance = top < min ? Math.floor(top - min) : bottom > max ? Math.ceil(bottom - max) : 0;
   // Absolute coordinates keep the painted position aligned with the DOM at enlarged GTK text scales.
