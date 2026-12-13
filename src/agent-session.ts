@@ -154,6 +154,36 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (style) node.className = style;
     return node;
   }
+  // Keep surviving nodes in place. Replacing a parent would clear browser
+  // selections, collapse disclosures and reset textarea scroll positions.
+  function reconcileChildren(parent: HTMLElement, nodes: HTMLElement[]) {
+    const wanted = new Set(nodes);
+    for (const old of Array.from(parent.children)) {
+      if (!wanted.has(old as HTMLElement)) old.remove();
+    }
+    for (const [index, node] of nodes.entries()) {
+      const here = parent.children[index];
+      if (here !== node) parent.insertBefore(node, here ?? null);
+    }
+  }
+  // Each list owns only its current rows. Match by displayed data so that a
+  // changed neighbour alone does not destroy selection in a stable item.
+  function listRows<T>(list: HTMLElement, key: (value: T) => unknown, render: (value: T) => HTMLElement) {
+    let previous = new Map<string, HTMLElement[]>();
+    return (items: T[]) => {
+      const current = new Map<string, HTMLElement[]>();
+      const nodes = items.map(item => {
+        const id = JSON.stringify(key(item));
+        const row = previous.get(id)?.shift() ?? render(item);
+        const bucket = current.get(id) ?? [];
+        bucket.push(row);
+        current.set(id, bucket);
+        return row;
+      });
+      reconcileChildren(list, nodes);
+      previous = current;
+    };
+  }
   function acceptsInput(control: HTMLElement) {
     return alive && control.isConnected && panel.contains(control) &&
       !control.closest('[hidden], [inert]') && control.getAttribute('aria-disabled') !== 'true';
@@ -290,7 +320,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
   let outcome = resultMessage();
   const editSearch = button('Edit search terms', 'edit-saved-search', () => focusWorkspaceControl(terms, searchArea));
-  const prior = el('p', undefined, 'agent-search-prior');
+  let prior = el('p', undefined, 'agent-search-prior');
   const recoveryActions = el('div', undefined, 'actions');
   const retrySearch = button('Try again', 'retry-saved-search', () => {
     if (savedSearchFeedback?.kind === 'failed' && usable()) {
@@ -301,7 +331,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const retrySearchRequest = button('Retry the same local action', 'retry-local', () => {
     if (view.pendingSearch && canRetrySearch()) void performSearch(view.pendingSearch.request);
   });
-  const resultTerm = el('p', undefined, 'agent-search-description');
+  let resultTerm = el('p', undefined, 'agent-search-description');
+  response.dataset.focusContext = '';
   response.append(savedHeading, outcome, prior, recoveryActions, resultTerm);
   searchArea.append(field('Search terms for saved vacancies', terms), searchGuide, actions(searchButton, chooseSource), sourceOptions, response);
   const savedItems = el('div', undefined, 'agent-saved-results');
@@ -322,6 +353,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   instruction.value = view.instruction ?? '';
   const modelInput = el('select');
   modelInput.id = 'agent-model';
+  // Mount the real empty selection before focusing the session. Adding or
+  // replacing the selected option later interrupts the title in Orca.
+  const noModel = el('option', 'No model selected');
+  noModel.value = '';
+  modelInput.append(noModel);
   const searchFirst = checkbox('Search saved vacancies before asking the model');
   searchFirst.input.checked = view.searchSavedVacanciesFirst ?? false;
   searchFirst.input.dataset.agentFocus = 'agent-search-first';
@@ -411,7 +447,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const caret = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
       ? [active.selectionStart, active.selectionEnd, active.selectionDirection] as const : null;
     draw();
-    if (!key) return;
+    if (!key || (active && place.contains(active) && doc.activeElement === active)) return;
     const choices = Array.from(place.querySelectorAll<HTMLElement>('[data-agent-focus]'));
     const next = choices.find(node => node.dataset.agentFocus === key)
       ?? (fallbackKey ? choices.find(node => node.dataset.agentFocus === fallbackKey) : undefined);
@@ -447,7 +483,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       savedSearchFeedback = null;
     }
     invalidateReview();
-    if (!instructionEdited) instruction.value = next.context.note;
+    if (!instructionEdited && instruction.value !== next.context.note) instruction.value = next.context.note;
     if (uncertainTurn && next.revision > uncertainTurn.expectedRevision) {
       const turn = next.turns.find(item => item.id === uncertainTurn?.id);
       if (turn && (!uncertainTurn.resumed || turn.status === 'running')) uncertainTurn = null;
@@ -493,17 +529,18 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (!alive) return;
     const previous = modelSelection();
     choices = next ?? { models: [], accounts: [] };
-    const placeholder = el('option', choices.models.length ? 'Choose a model' : 'No model selected');
-    placeholder.value = '';
-    modelInput.replaceChildren(placeholder);
-    for (const model of choices.models) {
-      const entry = el('option', model.label + ' · ' + model.destination);
-      entry.value = model.generation;
-      modelInput.append(entry);
-    }
-    if (previous && choices.models.some(model => model.generation === previous.generation && model.id === previous.id)) {
-      modelInput.value = previous.generation;
-    }
+    const keep = previous && choices.models.some(model => model.generation === previous.generation && model.id === previous.id);
+    if (!keep && modelInput.value !== '') modelInput.value = '';
+    const entries = new Map(Array.from(modelInput.options, entry => [entry.value, entry]));
+    const modelOptions = choices.models.map(model => {
+      const label = model.label + ' · ' + model.destination;
+      const entry = entries.get(model.generation) ?? el('option');
+      if (entry.textContent !== label) entry.textContent = label;
+      if (entry.value !== model.generation) entry.value = model.generation;
+      return entry;
+    });
+    reconcileChildren(modelInput, [noModel, ...modelOptions]);
+    if (keep && modelInput.value !== previous.generation) modelInput.value = previous.generation;
     if (previous && !modelSelection()) invalidateReview();
     modelHelp.textContent = next === null
       ? 'Kareero could not check Connections. Manual tools are available.'
@@ -698,7 +735,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       loading.after(outcome);
     }
     draw();
-    if (focusResult) focusWorkspaceControl(outcome, searchArea);
+    if (focusResult) {
+      const next = recoveryActions.querySelector('button') ?? matches.querySelector('button');
+      focusWorkspaceControl(outcome, next ?? response);
+    }
     loading?.remove();
     if (!superseded && (!focusResult || doc.activeElement !== outcome)) {
       setStatus(advanced ? laterSessionResults : outcome.textContent || '', true);
@@ -1013,7 +1053,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     const listingId = manualListingId(item.id);
     const browser = item.provider === 'Browser' || item.id.startsWith('browser:');
     const source = vacancySource(item);
-    const duplicate = rows.some(other => other.id !== item.id && other.title === item.title && other.provider === item.provider);
+    const duplicate = duplicateTitle(item, rows);
     const reference = listingId ?? (browser ? item.id.split(':')[1] : item.id);
     const heading = el('div', undefined, 'agent-vacancy-identity');
     const when = el('time', listingId || browser ? savedTime(item.observedAt) : item.observedAt);
@@ -1043,6 +1083,19 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     return record;
   }
 
+  function duplicateTitle(item: AgentVacancy, rows: AgentVacancy[]) {
+    return rows.some(other => other.id !== item.id && other.title === item.title && other.provider === item.provider);
+  }
+
+  type ResultRow = { item: AgentVacancy; selected: boolean; all: AgentVacancy[] };
+  const updateRows = listRows<ResultRow>(matches,
+    row => [row.item, row.selected, duplicateTitle(row.item, row.all)],
+    row => {
+      const li = el('li');
+      li.append(savedResult(row.item, row.selected, row.all));
+      return li;
+    });
+  let lastRetained = '';
   let lastRows = '';
   function showSavedRows(state: AgentSnapshot) {
     const choice = selected(state);
@@ -1053,25 +1106,59 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const all = shownVacancies();
       const active = doc.activeElement;
       const keep = active instanceof HTMLElement && savedItems.contains(active) ? active.dataset.agentFocus : undefined;
-      matches.replaceChildren();
-      retained.replaceChildren();
-      for (const item of rows) {
-        const li = el('li');
-        li.append(savedResult(item, item.id === choice?.id, all));
-        matches.append(li);
-      }
-      if (choice && !rows.some(row => row.id === choice.id)) {
-        retained.append(el('h3', 'Selected outside these results'), savedResult(choice, true, all));
+      updateRows(rows.map(item => ({ item, selected: item.id === choice?.id, all })));
+      const outside = choice && !rows.some(row => row.id === choice.id) ? choice : null;
+      const context = JSON.stringify(outside && [outside, duplicateTitle(outside, all)]);
+      if (context !== lastRetained) {
+        lastRetained = context;
+        retained.replaceChildren();
+        if (outside) retained.append(el('h3', 'Selected outside these results'), savedResult(outside, true, all));
       }
       matches.hidden = rows.length === 0;
       retained.hidden = !retained.childElementCount;
-      if (keep && !listingInspection) {
+      if (keep && !listingInspection && active !== doc.activeElement) {
         const next = Array.from(savedItems.querySelectorAll<HTMLElement>('[data-agent-focus]'))
           .find(node => node.dataset.agentFocus === keep);
         focusWithoutMovingReadingPosition(next ?? savedHeading);
       }
     }
     for (const use of savedItems.querySelectorAll<HTMLButtonElement>('[data-agent-focus^="vacancy-"]')) block(use, !usable());
+  }
+
+  // A slow search can finish while someone is copying its visible status.
+  // Keep the selected text node, including the direction of the selection.
+  // Its replacement carries the current message and any new focus.
+  const earlierMessages = new Set<HTMLElement>();
+  function readingMessage(node: HTMLElement) {
+    const selection = doc.getSelection();
+    if (!selection || selection.isCollapsed) return false;
+    for (let i = 0; i < selection.rangeCount; i++) {
+      if (selection.getRangeAt(i).intersectsNode(node)) return true;
+    }
+    return false;
+  }
+  function releaseEarlierMessages() {
+    for (const item of earlierMessages) {
+      if (readingMessage(item)) continue;
+      const wasFocused = doc.activeElement === item;
+      earlierMessages.delete(item);
+      item.remove();
+      if (wasFocused && alive) focusWithoutMovingReadingPosition(outcome.hidden ? searchButton : outcome);
+    }
+  }
+  doc.addEventListener('selectionchange', releaseEarlierMessages);
+  function showMessage(node: HTMLParagraphElement, message: string) {
+    if (node.textContent !== message && readingMessage(node)) {
+      const next = node.cloneNode(false) as HTMLParagraphElement;
+      node.before(next);
+      node.className = 'agent-earlier-status';
+      node.prepend(el('strong', 'Earlier status · '));
+      earlierMessages.add(node);
+      node = next;
+    }
+    if (node.textContent !== message) node.textContent = message;
+    node.hidden = !message;
+    return node;
   }
 
   function drawSavedResults() {
@@ -1087,10 +1174,6 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       state.turns.some(turn => turn.entries.some(entry => entry.kind === 'tool_result' &&
         typeof entry.result === 'object' && entry.result !== null && 'kind' in entry.result &&
         entry.result.kind === 'search_saved_vacancies'));
-    const say = (node: HTMLElement, message: string) => {
-      if (node.textContent !== message) node.textContent = message;
-      node.hidden = !message;
-    };
     const confirm = feedback?.kind === 'unconfirmed' || (pending && feedback.replaying);
     const retry = confirm ? [checkSearch, retrySearchRequest]
       : failed && (!current || (feedback.kind === 'failed' && feedback.checkFirst)) ? [checkSearch]
@@ -1106,10 +1189,10 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     block(checkSearch, reading || mutating);
     recoveryActions.hidden = !retry.length;
     savedHeading.hidden = !searched && !failed && !pending;
-    say(outcome, failed ? feedback.message : pending ? searchingSavedVacancies
+    outcome = showMessage(outcome, failed ? feedback.message : pending ? searchingSavedVacancies
       : searched ? savedMatchCount(Math.min(20, state.vacancies.length)) : '');
-    say(prior, (failed || pending) && state.vacancies.length ? 'Previous search results' : '');
-    say(resultTerm, feedback?.kind === 'advanced' ? laterSessionResults
+    prior = showMessage(prior, (failed || pending) && state.vacancies.length ? 'Previous search results' : '');
+    resultTerm = showMessage(resultTerm, feedback?.kind === 'advanced' ? laterSessionResults
       : feedback?.kind === 'unconfirmed' && !feedback.checked ? 'Check the saved session before retrying the same search.'
       : feedback && feedback.terms ? (failed ? 'Search attempted · ' : pending ? 'Searching for · ' : 'Results for · ') + feedback.terms
       : searched && feedback?.kind === 'complete' ? recentSavedVacancies : '');
@@ -1191,6 +1274,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     return parent;
   }
 
+  function applicationAction(label: string, key: string, run: () => void, primary = false, eligible = true) {
+    const action = button(label, key, () => { if (eligible && usable()) run(); }, primary, !eligible || !usable());
+    // Temporary session locks can change independently of the reviewed
+    // evidence. Never lift an account, packet or delivery restriction here.
+    if (eligible) action.dataset.requiresSession = '';
+    return action;
+  }
   function drawReviewForm(parent: HTMLElement) {
     const account = el('select');
     account.id = 'agent-account';
@@ -1221,7 +1311,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     body.addEventListener('input', () => { mailDraft.body = body.value; });
     const campaign = options.view.campaignMail;
     parent.append(field('Gmail account', account), field(campaign ? 'Application email published on the vacancy' : 'Recipient email', recipient), field('Subject', subject),
-      field('Message', body), actions(button('Review application', 'review-application', () => {
+      field('Message', body), actions(applicationAction('Review application', 'review-application', () => {
         const selectedAccount = choices.accounts.find(choice => choice.generation === account.value);
         if (!selectedAccount) { setStatus('Choose the Gmail account for this application.'); account.focus(); return; }
         if (!recipient.value.trim() || !recipient.validity.valid) { setStatus('Enter one recipient email address.'); recipient.focus(); return; }
@@ -1230,7 +1320,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         change({ kind: 'review_application', accountId: selectedAccount.id,
           accountGeneration: selectedAccount.generation, recipient: recipient.value.trim(), subject: subject.value,
           body: body.value, ...(campaign && ('campaignId' in campaign.packet ? { campaignPacket: campaign.packet } : { pantaPacket: campaign.packet })) });
-      }, true, !usable())));
+      }, true)));
   }
   function drawFollowup(parent: HTMLElement, item: AgentApplication) {
     const note = el('textarea');
@@ -1245,11 +1335,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     note.addEventListener('input', edit);
     reminder.addEventListener('input', edit);
     parent.append(field('Follow-up note', note), field('Local reminder date', reminder),
-      actions(button('Save follow-up', 'save-followup-' + item.id, () => change({
+      actions(applicationAction('Save follow-up', 'save-followup-' + item.id, () => change({
         kind: 'save_followup', applicationId: item.id, note: note.value, reminderOn: reminder.value || null,
-      }), false, !usable())));
+      }))));
   }
-  function drawApplications(state: AgentSnapshot) {
+  function drawApplications(state: AgentSnapshot, held: Set<string>) {
     const parent = section('Applications', 'agent-applications');
     if (options.gmailApprovals) {
       parent.append(actions(button('Manage Gmail approvals', 'open-gmail-approvals', options.gmailApprovals)));
@@ -1278,7 +1368,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       applicationHeading.dataset.agentFocus = 'application-' + item.id;
       let status = deliveryState[item.status];
       if (item.status === 'approved' && submittingApplication === item.id) status = 'Submitting the approved application…';
-      else if (item.status === 'approved' && fenced(item.id)) status = 'Submission unconfirmed. Check the saved session before continuing.';
+      else if (item.status === 'approved' && held.has(item.id)) status = 'Submission unconfirmed. Check the saved session before continuing.';
       const stateLabel = el('p', status, 'agent-state');
       stateLabel.id = 'agent-application-status-' + item.id;
       applicationHeading.setAttribute('aria-describedby', stateLabel.id);
@@ -1303,39 +1393,39 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       } else if (item.status === 'review') {
         const exact = (!!reviewed.campaignMail || reviewed.packetOperationId === packet?.operationId)
           && choices.accounts.some(account => account.id === reviewed.accountId && account.generation === reviewed.accountGeneration);
-        record.append(actions(button('Approve this application', 'approve-' + item.id,
-          () => change({ kind: 'approve_application', applicationId: item.id, reviewDigest: item.reviewDigest }), false, !usable() || !exact)));
+        record.append(actions(applicationAction('Approve this application', 'approve-' + item.id,
+          () => change({ kind: 'approve_application', applicationId: item.id, reviewDigest: item.reviewDigest }), false, exact)));
       } else if (item.status === 'approved' && item.mandateId) {
-        drawApproval(record, item, item.mandateId);
+        drawApproval(record, item, item.mandateId, held.has(item.id));
       } else if (item.status === 'sending' || item.status === 'uncertain') {
-        record.append(actions(button('Check this attempt', 'check-attempt-' + item.id,
-          () => start({ command: 'reconcile_goal_agent_application', applicationId: item.id }), false, !usable())),
+        record.append(actions(applicationAction('Check this attempt', 'check-attempt-' + item.id,
+          () => start({ command: 'reconcile_goal_agent_application', applicationId: item.id }))),
         el('p', 'Checking keeps the original attempt. With Gmail send-only access, the outcome can remain unconfirmed.', 'supporting'));
       }
       parent.append(record);
     }
     return parent;
   }
-  function drawApproval(record: HTMLElement, item: AgentApplication, mandateId: string) {
+  function drawApproval(record: HTMLElement, item: AgentApplication, mandateId: string, held: boolean) {
     if (revokeId === item.id) {
-      const confirm = button('Confirm revocation', 'confirm-revoke-' + item.id, () => {
+      const confirm = applicationAction('Confirm revocation', 'confirm-revoke-' + item.id, () => {
         revokeId = null;
         change({ kind: 'revoke_application', applicationId: item.id, mandateId });
-      }, true, !usable());
+      }, true);
       record.append(el('p', 'Revocation prevents a send that has not been claimed.', 'supporting'), actions(confirm,
         button('Keep approval', 'keep-approval-' + item.id, () => { revokeId = null; draw(); focusKey('revoke-' + item.id); })));
       return;
     }
     const accountReady = choices.accounts.some(account => account.id === item.review.accountId && account.generation === item.review.accountGeneration);
     const submitting = submittingApplication === item.id;
-    const send = fenced(item.id) && !submitting
+    const send = held && !submitting
       ? button('Check saved application state', 'check-fenced-' + item.id, () => void refresh(true))
-      : button(submitting ? 'Submitting application…' : 'Send approved application', 'send-' + item.id,
+      : applicationAction(submitting ? 'Submitting application…' : 'Send approved application', 'send-' + item.id,
         () => start({ command: 'send_goal_agent_application', applicationId: item.id, mandateId }), true,
-        !usable() || submitting || sendStorageUnavailable || !accountReady);
-    record.append(actions(send, button('Revoke approval', 'revoke-' + item.id, () => {
+        !submitting && !sendStorageUnavailable && accountReady);
+    record.append(actions(send, applicationAction('Revoke approval', 'revoke-' + item.id, () => {
       revokeId = item.id; draw(); focusKey('confirm-revoke-' + item.id);
-    }, false, !usable())));
+    })));
   }
 
   function focusKey(key: string) {
@@ -1343,6 +1433,62 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     target?.focus();
     return !!target;
   }
+  const plan = section('Plan', 'agent-plan');
+  const planList = el('ol', undefined, 'agent-plan');
+  const emptyPlan = el('p', 'No plan steps have been recorded for this goal.', 'supporting');
+  plan.append(planList, emptyPlan);
+  type PlanStep = AgentSnapshot['plan'][number];
+  function destination(step: PlanStep) {
+    return step.id === 'assessment' && !selected() ? planLinks.search : planLinks[step.id];
+  }
+  const updatePlan = listRows<PlanStep>(planList, step => [step, destination(step)], step => {
+    const item = el('li');
+    item.append(el('strong', step.label), el('span', ' · ' + planState[step.status], 'agent-state'), el('p', step.detail));
+    const [target, label] = destination(step);
+    const link = el('a', label);
+    link.href = '#' + target;
+    link.dataset.agentFocus = 'plan-' + step.id;
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      doc.getElementById(target)?.focus();
+    });
+    item.append(link);
+    return item;
+  });
+  const activity = el('details', undefined, 'agent-section');
+  const events = el('ol');
+  activity.append(el('summary', 'Activity on this goal'), events);
+  const updateEvents = listRows<AgentSnapshot['events'][number]>(events, item => item,
+    item => el('li', item.detail + ' · ' + item.createdAt));
+  let materials: { key: string; node: HTMLElement } | undefined;
+  let applications: { key: string; node: HTMLElement } | undefined;
+
+  function drawWork(state: AgentSnapshot) {
+    updatePlan(state.plan);
+    planList.hidden = !state.plan.length;
+    emptyPlan.hidden = !!state.plan.length;
+    updateEvents(state.events);
+    const choice = selected(state);
+    const packet = state.packet?.vacancyId === choice?.id ? state.packet : null;
+    const packetKey = JSON.stringify([choice?.id, choice?.title, packet]);
+    if (materials?.key !== packetKey) materials = { key: packetKey, node: drawPacket(state) };
+
+    const held = new Set(state.applications.filter(item => item.status === 'approved' && fenced(item.id)).map(item => item.id));
+    const applicationKey = JSON.stringify([
+      choice?.id, packet?.operationId, options.view.campaignMail, choices.accounts, state.applications,
+      revokeId, submittingApplication, [...held], sendStorageUnavailable,
+    ]);
+    if (applications?.key !== applicationKey) {
+      applications = { key: applicationKey, node: drawApplications(state, held) };
+    }
+    for (const action of applications.node.querySelectorAll<HTMLElement>('[data-requires-session]')) {
+      block(action, !usable());
+    }
+    const sections = [plan, materials.node, applications.node];
+    if (state.events.length) sections.push(activity);
+    reconcileChildren(work, sections);
+  }
+
   function draw() {
     if (!alive) return;
     refreshControls();
@@ -1356,36 +1502,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         () => { if (current && !mutating && retryLocal === request) void perform(request); }, false, !current || mutating)));
     }, check);
     preserveFocus(work, () => {
-      work.replaceChildren();
-      const state = snapshot;
-      if (!state) return;
-      const plan = section('Plan', 'agent-plan');
-      const list = el('ol', undefined, 'agent-plan');
-      for (const step of state.plan) {
-        const item = el('li');
-        item.append(el('strong', step.label), el('span', ' · ' + planState[step.status], 'agent-state'), el('p', step.detail));
-        const [target, label] = step.id === 'assessment' && !selected(state) ? planLinks.search : planLinks[step.id];
-        const link = el('a', label);
-        link.href = '#' + target;
-        link.dataset.agentFocus = 'plan-' + step.id;
-        link.addEventListener('click', event => {
-          event.preventDefault();
-          doc.getElementById(target)?.focus();
-        });
-        item.append(link);
-        list.append(item);
-      }
-      if (state.plan.length) plan.append(list);
-      else plan.append(el('p', 'No plan steps have been recorded for this goal.', 'supporting'));
-      work.append(plan, drawPacket(state), drawApplications(state));
-      if (state.events.length) {
-        const activity = el('details', undefined, 'agent-section');
-        activity.append(el('summary', 'Activity on this goal'));
-        const events = el('ol');
-        for (const item of state.events) events.append(el('li', item.detail + ' · ' + item.createdAt));
-        activity.append(events);
-        work.append(activity);
-      }
+      if (snapshot) drawWork(snapshot);
+      else work.replaceChildren();
     }, check);
     // A pending request may be the first successful read on returning from
     // an inbox. The slower passive read must not restore the action twice.
@@ -1403,6 +1521,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   return { dispose() {
     alive = false;
     cancelSearchFocus?.();
+    doc.removeEventListener('selectionchange', releaseEarlierMessages);
     position.dispose();
     if (poll !== null) clearTimeout(poll);
     host.replaceChildren();

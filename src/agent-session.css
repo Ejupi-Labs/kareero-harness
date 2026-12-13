@@ -87,6 +87,8 @@
 }
 .agent-search-response .actions { margin-block: .55rem; }
 .agent-search-prior { font-weight: 650; }
+.agent-earlier-status { flex-basis: 100%; color: var(--muted); white-space: pre-wrap; }
+.agent-earlier-status:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .agent-search-description { font-size: .9375rem; color: var(--muted); white-space: pre-wrap; }
 .agent-saved-results ol {
   padding: 0 1.15rem;

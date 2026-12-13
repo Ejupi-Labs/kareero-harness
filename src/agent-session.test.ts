@@ -1520,6 +1520,9 @@ describe('saved search ownership and assessment context', () => {
       selection.setBaseAndExtent(anchor, 6, anchor, 1);
       document.dispatchEvent(new Event('selectionchange'));
       const text = selection.toString();
+      const reader = document.activeElement;
+      const moved = vi.fn();
+      view.root.addEventListener('focusin', moved);
       answer.resolve({ ...state, revision: 4, vacancies: [manualVacancy] });
       await flush();
       expect(selection.anchorNode).toBe(anchor);
@@ -1528,7 +1531,8 @@ describe('saved search ownership and assessment context', () => {
       const current = view.root.querySelector('.agent-search-count')!;
       expect(current.textContent).toBe('1 saved vacancy matched.');
       expect(view.root.querySelector('.agent-search-description')?.textContent).toBe('Results for · Coastal');
-      expect(document.activeElement).not.toBe(current);
+      expect(moved).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(reader);
       expect(view.root.querySelector('.agent-search-response')?.textContent).toContain('Earlier status');
       selection.removeAllRanges();
       document.dispatchEvent(new Event('selectionchange'));
@@ -1537,6 +1541,66 @@ describe('saved search ownership and assessment context', () => {
       expect(native).toHaveBeenCalledTimes(2);
     },
   );
+
+  it.each(['approved', 'review'] as const)('keeps account restrictions during and after search for %s', async status => {
+    const state = withApplication(status, 3);
+    const answer = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+    const view = setup(native, { models: [], accounts: [{ ...account, generation: 'later-generation' }] });
+    await view.open();
+    const label = status === 'approved' ? 'Send approved application' : 'Approve this application';
+    const action = view.button(label);
+    expect(action.getAttribute('aria-disabled')).toBe('true');
+    submit(view);
+    expect(view.button('Review application').getAttribute('aria-disabled')).toBe('true');
+    action.click();
+    answer.resolve({ ...state, revision: 4, vacancies: [manualVacancy] });
+    await flush();
+    expect(view.button(label)).toBe(action);
+    expect(action.getAttribute('aria-disabled')).toBe('true');
+    expect(view.button('Review application').hasAttribute('aria-disabled')).toBe(false);
+    action.click();
+    expect(native).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks the local attempt before an unchanged review becomes actionable again', async () => {
+    const state = withApplication('approved', 3);
+    const answer = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+    const view = setup(native);
+    await view.open();
+    const send = view.button('Send approved application');
+    expect(send.hasAttribute('aria-disabled')).toBe(false);
+    submit(view);
+    expect(send.getAttribute('aria-disabled')).toBe('true');
+    send.click();
+    localStorage.setItem('goal-agent-send.' + goalId + '.' + applicationId, requestId);
+    answer.resolve({ ...state, revision: 4, vacancies: [manualVacancy] });
+    await flush();
+    expect(send.isConnected).toBe(false);
+    expect(view.button('Check saved application state')).toBeTruthy();
+    expect(view.root.textContent).not.toContain('Send approved application');
+    send.click();
+    expect(native).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a changed packet from carrying forward a previous approval control', async () => {
+    const state = withApplication('review', 3);
+    const answer = deferred();
+    const native = vi.fn<Call>().mockResolvedValueOnce(state).mockReturnValueOnce(answer.promise);
+    const view = setup(native);
+    await view.open();
+    const approve = view.button('Approve this application');
+    expect(approve.hasAttribute('aria-disabled')).toBe(false);
+    submit(view);
+    expect(approve.getAttribute('aria-disabled')).toBe('true');
+    answer.resolve({ ...state, revision: 4, packet: { ...state.packet!, operationId: secondManualId } });
+    await flush();
+    expect(view.button('Approve this application').getAttribute('aria-disabled')).toBe('true');
+    approve.click();
+    view.button('Approve this application').click();
+    expect(native).toHaveBeenCalledTimes(2);
+  });
 
   it('accepts all 150 Unicode characters and counts the normalized search as submitted', async () => {
     const native = vi.fn<Call>().mockResolvedValueOnce(empty()).mockResolvedValueOnce(results);
