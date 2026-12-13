@@ -767,6 +767,135 @@ describe('manual listing decisions before the evidence', () => {
     expect(f.calls('link_manual_listing')).toHaveLength(1);
   });
 
+  async function loadingSavedGoals() {
+    const f = fixture();
+    const item = { ...fields, goalId: null, listingId: uuid(13), enteredAt };
+    f.records.set(item.listingId, item);
+    const app = f.mount(); await settle(); await app.click('Listings');
+    let reply!: (result: Awaited<ReturnType<GoalAdapter['listSavedGoals']>>) => void;
+    const read = vi.spyOn(f.goals, 'listSavedGoals').mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+    const row = app.root.querySelector<HTMLButtonElement>('.unassigned-listings button')!;
+    row.focus(); row.click(); await settle();
+    const status = app.root.querySelector<HTMLElement>('.listing-status')!;
+    const heading = app.root.querySelector<HTMLElement>('main h1')!;
+    const controls = app.root.querySelector<HTMLElement>('.listing-controls')!;
+    expect(document.activeElement).toBe(heading);
+    const deliver = async (result = 'available') => {
+      reply(result === 'failed' ? { ok: false, code: 'store_unavailable' } : {
+        ok: true, value: { goals: result === 'empty' ? [] : [recent], nextGoalId: null },
+      });
+      await settle();
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+    };
+    return { app, f, deliver, status, heading, controls };
+  }
+
+  it.each(['available', 'empty', 'failed'].flatMap(result =>
+    ['up', 'cancel', 'forward', 'reverse', 'heading', 'before selection', 'title only', 'leave'].map(input => ({ result, input }))))(
+    'preserves a $input reading of the manual status until the $result page can appear', async ({ result, input }) => {
+      const { app, status, heading, deliver } = await loadingSavedGoals();
+      const text = status.firstChild!, title = heading.firstChild!, range = document.getSelection()!;
+      const pointer = (kind: string, pointerId = 32) => status.dispatchEvent(
+        new PointerEvent('pointer' + kind, { bubbles: true, button: 0, pointerId }));
+      if (['up', 'cancel', 'before selection', 'leave'].includes(input)) pointer('down');
+      if (input === 'forward') range.setBaseAndExtent(text, 1, text, 7);
+      if (input === 'reverse') range.setBaseAndExtent(text, 7, text, 1);
+      if (input === 'heading') range.setBaseAndExtent(text, 7, title, 2);
+      if (input === 'title only') range.setBaseAndExtent(title, 7, title, 1);
+      const selection = () => [range.anchorNode, range.anchorOffset, range.focusNode, range.focusOffset, range.toString()];
+      const prior = selection();
+      await deliver(result);
+      expect(selection()).toEqual(prior);
+      if (input !== 'title only') {
+        expect(status.firstChild).toBe(text);
+        expect(status.textContent).toBe('Checking saved goals…');
+      }
+      if (input === 'leave') {
+        await app.click('Back to listing');
+        pointer('up'); await settle();
+        expect(app.root.querySelector('select')).toBeNull();
+        expect(status.textContent).toContain('saved without a goal');
+        return;
+      }
+      if (input === 'before selection') range.setBaseAndExtent(text, 7, text, 1);
+      if (input === 'up' || input === 'cancel') {
+        pointer('up', 33); await settle();
+        expect(status.firstChild).toBe(text);
+      }
+      pointer(input === 'cancel' ? 'cancel' : 'up');
+      if (!range.isCollapsed && input !== 'title only') expect(status.firstChild).toBe(text);
+      if (input === 'title only') expect(status.firstChild).not.toBe(text);
+      range.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await settle();
+      expect(document.activeElement).toBe(heading);
+      expect(status.textContent).toContain(result === 'available' ? '1 goal shown' :
+        result === 'failed' ? 'could not read' : 'stay unassigned');
+      expect(!!app.root.querySelector('select')).toBe(result === 'available');
+    });
+
+  it.each(['Back to listing', 'Back to Today'].flatMap(label =>
+    ['available', 'failed', 'empty', 'wheel', 'scrolled back', 'selected', 'pressed', 'clipped', 'still fits', 'blurred']
+      .map(state => ({ label, state }))))('preserves the current $label during $state reflow', async ({ label, state }) => {
+    const { app, deliver, status } = await loadingSavedGoals();
+    const back = app.action(label);
+    back.focus(); await settle();
+    const view = window, start = view.scrollY;
+    const scrolled = vi.spyOn(view, 'scrollTo').mockImplementation(() => {});
+    const focused = vi.spyOn(back, 'focus');
+    const before = state === 'clipped' ? -12 : 130;
+    const displacement = state === 'still fits' ? 100 : view.innerHeight;
+    vi.spyOn(back, 'getBoundingClientRect').mockImplementation(() =>
+      new DOMRect(25, before + (status.textContent?.startsWith('Checking') ? 0 : displacement), 268, 96));
+    if (state === 'wheel') view.dispatchEvent(new WheelEvent('wheel'));
+    if (state === 'blurred') view.dispatchEvent(new Event('blur'));
+    if (state === 'scrolled back') {
+      for (const y of [start + 130, start]) { view.scrollY = y; document.dispatchEvent(new Event('scroll')); }
+    }
+    const title = app.root.querySelector('.listing-decision h2')!;
+    if (state === 'pressed') title.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 7 }));
+    if (state === 'selected') document.getSelection()!.setBaseAndExtent(title.firstChild!, 7, title.firstChild!, 1);
+    await deliver(state);
+    expect(document.activeElement).toBe(back);
+    expect(focused).not.toHaveBeenCalled();
+    if (['available', 'failed', 'empty'].includes(state)) {
+      expect(scrolled).toHaveBeenCalledExactlyOnceWith({ top: start + displacement, behavior: 'instant' });
+    } else expect(scrolled).not.toHaveBeenCalled();
+    document.getSelection()!.removeAllRanges();
+  });
+
+  it.each(['replaced heading', 'missing heading', 'disabled', 'inert', 'hidden', 'moved controls'])(
+    'rejects automatic transfer after a %s change during the manual read', async change => {
+      const { app, controls, heading, deliver } = await loadingSavedGoals();
+      if (change === 'replaced heading') heading.replaceWith(heading.cloneNode(true));
+      if (change === 'missing heading') heading.remove();
+      if (change === 'disabled') controls.setAttribute('aria-disabled', 'true');
+      if (change === 'hidden') controls.hidden = true;
+      if (change === 'inert') controls.setAttribute('inert', '');
+      if (change === 'moved controls') app.root.append(controls);
+      const active = document.activeElement;
+      await deliver();
+      expect(document.activeElement).toBe(active);
+    });
+
+  it.each(['first', 'more'].flatMap(page => ['hidden', 'inert', 'disabled', 'replaced'].map(edge => ({ page, edge }))))(
+    'does not read the $page page from a $edge unassigned control', async ({ page, edge }) => {
+      const f = fixture();
+      const app = f.mount(); await settle();
+      const row = { ...fields, goalId: null, listingId: uuid(13), enteredAt };
+      if (page === 'first') f.native.mockRejectedValueOnce('unavailable');
+      else f.native.mockResolvedValueOnce({ listings: [row], nextAfterListingId: row.listingId });
+      await app.click('Listings');
+      const action = app.action(page === 'first' ? 'Try reading listings again' : 'Load more unassigned listings');
+      const list = action.parentElement!;
+      if (edge === 'hidden') action.hidden = true;
+      if (edge === 'inert') list.setAttribute('inert', '');
+      if (edge === 'disabled') list.setAttribute('aria-disabled', 'true');
+      if (edge === 'replaced') action.textContent = 'Another action';
+      action.click(); await settle();
+      expect(f.calls('list_unassigned_manual_listings')).toHaveLength(1);
+      expect(f.calls('link_manual_listing')).toHaveLength(0);
+    });
+
   it.each(['first', 'next', 'retry', 'pending'])('opens a current unassigned row after %s page input', async state => {
     const f = fixture();
     const app = f.mount(); await settle();
@@ -836,7 +965,7 @@ describe('manual listing decisions before the evidence', () => {
       expect(f.calls('link_manual_listing')).toHaveLength(0);
     });
 
-  it.each(['hidden', 'inert', 'moved', 'retired', 'reparented', 'article', 'unavailable', 'replaced'])(
+  it.each(['hidden', 'inert', 'moved', 'retired', 'reparented', 'article', 'unavailable', 'renamed', 'replaced'])(
     'will not reopen the manual choice from a %s listing row', async state => {
       const f = fixture();
       const entry = { ...fields, goalId: null, listingId: uuid(13), enteredAt };
@@ -851,6 +980,7 @@ describe('manual listing decisions before the evidence', () => {
         expect(read).toHaveBeenCalledTimes(1);
         app.root.querySelector('.listing-content')!.append(list);
       }
+      if (state === 'renamed') row.textContent = 'Choose a goal for a different listing';
       if (state === 'reparented') list.append(row);
       if (state === 'article') list.before(row.closest('article')!);
       if (state === 'unavailable') row.setAttribute('aria-disabled', 'true');

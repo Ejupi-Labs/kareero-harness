@@ -604,6 +604,49 @@ describe('deciding where a browser listing belongs', () => {
     },
   );
 
+  it.each([true, false].flatMap(agent => ['selected', 'later Back', 'pressed', 'retired'].map(state => ({ agent, state }))))(
+    'keeps the active $state during an inbox goal lookup with restricted=$agent', async ({ state, agent }) => {
+      const host = document.body.appendChild(document.createElement('main'));
+      let reply!: () => void;
+      const response = new Promise<void>(resolve => { reply = resolve; });
+      const get = vi.fn<GoalAdapter['get']>(async () => { await response; return { ok: true, value: second }; });
+      const list = vi.fn<GoalAdapter['listSavedGoals']>(async () => {
+        await response; return { ok: true, value: { goals: [second, first], nextGoalId: null } };
+      });
+      const assign = vi.fn();
+      const panel = mountBrowserInbox(host, { pending: async () => listing, assign, forGoal: vi.fn() },
+        agent ? { sessionGoalId: second.id, get } : { listSavedGoals: list }, vi.fn());
+      cleanup.push(panel.dispose); await settle();
+      const pick = host.querySelector<HTMLButtonElement>('.listing-controls button')!;
+      pick.focus(); pick.click(); await settle();
+      const message = host.querySelector<HTMLElement>('.listing-status')!;
+      const text = message.firstChild!;
+      const back = [...host.querySelectorAll('button')].find(item => item.textContent === 'Back')!;
+      back.focus(); await settle();
+      const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+      try {
+        vi.spyOn(back, 'getBoundingClientRect').mockImplementation(() =>
+          new DOMRect(14, message.firstChild === text ? 152 : window.innerHeight + 152, 165, 48));
+        if (state === 'selected') document.getSelection()!.setBaseAndExtent(text, 8, text, 1);
+        const pointer = (kind: string) => message.dispatchEvent(new PointerEvent(kind, { bubbles: true, button: 0, pointerId: 6 }));
+        if (state === 'pressed') pointer('pointerdown');
+        if (state === 'retired') panel.dispose();
+        reply(); await settle();
+        expect(document.activeElement).toBe(back);
+        if (state !== 'later Back') expect(message.firstChild).toBe(text);
+        if (state === 'later Back') expect(scroll).toHaveBeenCalledExactlyOnceWith({ top: window.scrollY + window.innerHeight, behavior: 'instant' });
+        else expect(scroll).not.toHaveBeenCalled();
+        pointer('pointerup');
+        document.getSelection()!.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await settle();
+        expect(document.activeElement).toBe(back);
+        expect(back.getAttribute('aria-label')).toBe(agent ? 'Back to agent session' : null);
+        expect(host.querySelectorAll('option')).toHaveLength(state === 'retired' ? 0 : agent ? 2 : 3);
+        expect(get).toHaveBeenCalledTimes(agent ? 1 : 0);
+        expect(list).toHaveBeenCalledTimes(agent ? 0 : 1);
+        expect(assign).not.toHaveBeenCalled();
+      } finally { scroll.mockRestore(); }
+    });
+
   it.each(['clear', 'choose'])('keeps a later %s during a goal read without permitting early Link', async change => {
     const view = open(); await settle(); await view.click('Choose a goal');
     const field = view.host.querySelector('select')!;
