@@ -885,6 +885,90 @@ describe('The next action on Today', () => {
   });
 });
 
+describe('choosing a destination for a browser listing from the desktop', () => {
+  const other = { ...goal, id: '123e4567-e89b-42d3-a456-426614174030', title: 'Ocean monitoring' };
+  function action(label: string) {
+    const match = [...root.querySelectorAll('button')].find(button => button.textContent === label);
+    if (!match) throw new Error('Expected ' + label);
+    return match;
+  }
+  async function open(from: 'Today' | 'goal' | 'session') {
+    const m = mocks();
+    m.today.mockResolvedValue({ ok: true, value: goal });
+    m.listSavedGoals.mockResolvedValue({ ok: true, value: { goals: [goal, other], nextGoalId: null } });
+    const assign = vi.fn();
+    const pending = vi.fn(async () => ({
+      commitReceiptId: '123e4567-e89b-42d3-a456-426614174002', operationId: '123e4567-e89b-42d3-a456-426614174003',
+      payloadSha256: 'a'.repeat(64), payload: {
+        title: 'Research associate', employer: 'Linden Field Lab', observedAt: goal.createdAt,
+        schemaVersion: 1 as const, excerpt: 'Document the results of research on reusable packaging.',
+        source: { kind: 'odoo-recruitment', origin: 'https://linden.example', originalUrl: 'https://linden.example/jobs/research-5', listingId: '5' },
+      },
+    }));
+    const mutate = vi.fn();
+    dispose = mountApp(root, {
+      adapter: m.adapter, entrance: false, makeId: () => id, readAgentChoices: async () => ({ models: [], accounts: [] }),
+      inboxAdapter: { pending, assign, forGoal: async () => [] },
+      agentAdapter: {
+        read: async () => ({ ok: true, value: {
+          goalId: id, revision: 1, plan: [], events: [], turns: [], applications: [], vacancies: [],
+          context: { note: '', selectedVacancyId: null, selectedVacancy: null }, packet: null, assessment: null,
+        } }),
+        mutate, readManualListing: vi.fn(),
+      },
+    }).dispose;
+    await flush();
+    if (from === 'Today') byAction('browser-inbox').click();
+    else {
+      byAction('open-recent').click(); await flush(); await flush();
+      if (from === 'goal') action('Review browser inbox').click();
+      else {
+        byAction('open-agent').click(); await flush();
+        setField('agent-saved-terms', 'packaging');
+        action('Choose a source').click();
+        action('Open Browser Inbox').click();
+      }
+    }
+    await flush();
+    expect(document.activeElement?.textContent).toBe('Browser inbox');
+    m.listSavedGoals.mockClear(); m.get.mockClear();
+    return { ...m, assign, pending, mutate };
+  }
+
+  it.each(['Today', 'goal', 'session'] as const)('keeps the destination and return scoped to %s', async from => {
+    const m = await open(from);
+    action('Choose a goal').click(); await flush();
+    const choice = root.querySelector<HTMLSelectElement>('#browser-listing-goal')!;
+    expect([...choice.options].map(row => row.value)).toEqual(from === 'session' ? ['', id] : ['', id, other.id]);
+    expect(choice.value).toBe('');
+    expect(action('Link to selected goal').disabled).toBe(true);
+    expect(m.get.mock.calls).toEqual(from === 'session' ? [[id]] : []);
+    expect(m.listSavedGoals).toHaveBeenCalledTimes(from === 'session' ? 0 : 1);
+    action('Back').click(); await flush(); await flush();
+    if (from === 'session') {
+      expect(document.activeElement).toBe(action('Open Browser Inbox'));
+      expect(root.querySelector<HTMLInputElement>('#agent-saved-terms')?.value).toBe('packaging');
+    } else expect(document.activeElement).toBe(from === 'Today' ? byAction('browser-inbox') : action('Review browser inbox'));
+    expect(m.assign).not.toHaveBeenCalled();
+    expect(m.mutate).not.toHaveBeenCalled();
+  });
+
+  it.each(['unavailable', 'different goal'])('refuses to widen the Agent chooser after %s', async outcome => {
+    const m = await open('session');
+    m.get.mockResolvedValueOnce(outcome === 'unavailable'
+      ? { ok: false, code: 'store_unavailable' } : { ok: true, value: other });
+    action('Choose a goal').click(); await flush();
+    expect(root.textContent).toContain('could not confirm the goal');
+    expect(root.textContent).not.toContain(other.title);
+    expect(root.querySelector('#browser-listing-goal')).toBeNull();
+    expect(root.textContent).not.toContain('Link to selected goal');
+    expect(action('Check goal again')).toBe(document.activeElement);
+    expect(m.listSavedGoals).not.toHaveBeenCalled();
+    expect(m.assign).not.toHaveBeenCalled();
+    expect(m.mutate).not.toHaveBeenCalled();
+  });
+});
+
 describe('Workspace reading position', () => {
   it('returns from a receipt to the saved goal when the current read confirms it', async () => {
     const m = mocks();
