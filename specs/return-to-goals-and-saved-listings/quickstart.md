@@ -66,3 +66,7 @@ Report each criterion as passed, failed or incomplete for the exact tested build
 ## Held key at the editor boundary
 
 From Today use a single physical Return press long enough for repeat, once on Create and once on Resume. Repeat with keypad Enter, a populated draft and an uncertain Save. Before release and again after release require no new submit, validation, creation or retry. Check the actual focus, text, request counts and unchanged data. Release and deliberately press Enter again. Require the normal single validation or explicit save behavior with the same draft identity. Compare a short press, Space, a pointer click, another control, multiline editing, composition, departure, window blur and remount. Exercise a real compact desktop and measure repeated keydown as well as keyup.
+
+## Visibility of a new field explanation
+
+At 600 × 480 and 960 × 480 with default and double text, deliberately submit a blank title from the field with Enter. Repeat with a delayed title validation refusal, an aim problem and the Save button. Record focus, ring clearance and the painted explanation. Make the field and its reason fit without the hint in a separate case. When the pair cannot fit, keep the focus indicator visible and the explanation reachable. If focus, reading position or selection changes before a delayed response, require no unsolicited movement. Confirm correction, editing and retry still work.

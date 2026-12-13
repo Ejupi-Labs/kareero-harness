@@ -45,3 +45,7 @@ Keep validation in the [existing draft rules](../../src/local-goals.ts). Reuse t
 ## Keyboard activation across editor entry
 
 A button can open the form on keydown. Auto-repeat can then reach a newly focused field or action before keyup. Track that specific opening key while it is down, scope suppression to its own repeats in the editor and clear the tracking on release, a new press, loss of the window, departure or disposal. Handle the main and numeric keypad Enter keys. Leave ordinary typing, composition, pointer activation, Space and explicit Save untouched. No elapsed-time threshold or change to the request.
+
+## Validation after deliberate submission
+
+Re-evaluate the field’s visible bounds after rendering the current reason on an owned submission. This includes a submit that returns to the same focused element. Use the existing viewport clearance and absolute scroll helper. If the entire group is too tall, consider the field with its reason before the field alone. Retain the same element, selection, reading-position and late-result checks. No extra focus event or duplicate announcement. Leave unrelated controls and per-keystroke correction alone.
