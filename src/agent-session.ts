@@ -1098,6 +1098,35 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const retainedHeading = el('h3', 'Selected outside these results');
   let displayed: ReturnType<typeof savedResult>[] = [];
   let lastRows = '';
+  // Selection offsets on a list describe positions between its old children.
+  // Carry a boundary with the article it encloses when that article moves.
+  function rememberResultSelection() {
+    const selection = doc.getSelection();
+    if (!selection || selection.rangeCount !== 1 || selection.isCollapsed ||
+      !selection.anchorNode || !selection.focusNode ||
+      !(savedItems.contains(selection.anchorNode) || savedItems.contains(selection.focusNode))) return;
+    const range = selection.getRangeAt(0);
+    function endpoint(node: Node, offset: number) {
+      const start = node === range.startContainer && offset === range.startOffset;
+      const child = node.childNodes[offset - (start ? 0 : 1)];
+      const item = displayed.find(({ record, row }) => child === row || child === record);
+      if (item) return { node: item.record, offset: start ? 0 : item.record.childNodes.length };
+      return { node, offset };
+    }
+    function valid({ node, offset }: ReturnType<typeof endpoint>) {
+      return node.isConnected && offset <= (node instanceof CharacterData ? node.length : node.childNodes.length);
+    }
+    const anchor = endpoint(selection.anchorNode, selection.anchorOffset);
+    const focus = endpoint(selection.focusNode, selection.focusOffset);
+    return () => {
+      if (!valid(anchor) || !valid(focus)) return;
+      if (selection.anchorNode !== anchor.node || selection.anchorOffset !== anchor.offset ||
+        selection.focusNode !== focus.node || selection.focusOffset !== focus.offset) {
+        selection.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+      }
+    };
+  }
+
   function showSavedRows(state: AgentSnapshot) {
     const choice = selected(state);
     const rows = state.vacancies.slice(0, 20);
@@ -1107,12 +1136,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       const all = shownVacancies();
       const active = doc.activeElement;
       const keep = active instanceof HTMLElement && savedItems.contains(active) ? active.dataset.agentFocus : undefined;
-      // The selected listing can cross the result boundary. Keep its real
-      // article and restore surviving text endpoints if reparenting moves them.
-      const selection = doc.getSelection();
-      const range = selection && !selection.isCollapsed && selection.anchorNode && selection.focusNode &&
-        (savedItems.contains(selection.anchorNode) || savedItems.contains(selection.focusNode))
-        ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] as const : null;
+      const restoreSelection = rememberResultSelection();
       const previous = displayed.slice();
       displayed = all.map(item => {
         const chosen = item.id === choice?.id;
@@ -1135,8 +1159,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           .find(node => node.dataset.agentFocus === keep);
         focusWithoutMovingReadingPosition(next ?? savedHeading);
       }
-      if (range && selection && range[0].isConnected && range[2].isConnected &&
-        (selection.anchorNode !== range[0] || selection.focusNode !== range[2])) selection.setBaseAndExtent(...range);
+      restoreSelection?.();
     }
     for (const use of savedItems.querySelectorAll<HTMLButtonElement>('[data-agent-focus^="vacancy-"]')) block(use, !usable());
   }
