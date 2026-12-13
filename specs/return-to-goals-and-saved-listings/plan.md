@@ -49,3 +49,7 @@ A button can open the form on keydown. Auto-repeat can then reach a newly focuse
 ## Validation after deliberate submission
 
 Re-evaluate the field’s visible bounds after rendering the current reason on an owned submission. This includes a submit that returns to the same focused element. Use the existing viewport clearance and absolute scroll helper. If the entire group is too tall, consider the field with its reason before the field alone. Retain the same element, selection, reading-position and late-result checks. No extra focus event or duplicate announcement. Leave unrelated controls and per-keystroke correction alone.
+
+## Reading inside the editor while Save is pending
+
+Record both rendered goal fields and their horizontal and vertical offsets when entering the pending state. Treat a displaced field as later reading intent when deciding who owns the focus and reveal request. Limit this additional comparison to the active editor. Preserve the existing request, result, selection and page ownership checks. Keep an accessible destination if the pending action itself is replaced.

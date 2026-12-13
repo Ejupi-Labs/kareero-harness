@@ -70,3 +70,7 @@ From Today use a single physical Return press long enough for repeat, once on Cr
 ## Visibility of a new field explanation
 
 At 600 × 480 and 960 × 480 with default and double text, deliberately submit a blank title from the field with Enter. Repeat with a delayed title validation refusal, an aim problem and the Save button. Record focus, ring clearance and the painted explanation. Make the field and its reason fit without the hint in a separate case. When the pair cannot fit, keep the focus indicator visible and the explanation reachable. If focus, reading position or selection changes before a delayed response, require no unsolicited movement. Confirm correction, editing and retry still work.
+
+## Scrolling a pending field
+
+Use a long title and a multiline aim. Submit with Enter in the title and repeat with Save. While read-only, move only the aim’s vertical position or the title’s horizontal position, without a wheel event or page movement. Check refusals for each field. Require the current explanation without returning to an earlier focus or scrolling either the page or the field. Check the same cases without later movement, an explicit scroll using a wheel or the keyboard and leaving the editor. Distinguish tests with simulated field offsets from behavior with an actual scrollbar.
