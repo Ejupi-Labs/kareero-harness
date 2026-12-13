@@ -56,25 +56,47 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
   const lifetime = new AbortController();
   const input = { capture: true, signal: lifetime.signal };
   const repeats = new WeakSet<Event>();
-  const pressed = new Set<string>();
-  const enterKey = (event: KeyboardEvent) => event.code ||
-    (event.location === KeyboardEvent.DOM_KEY_LOCATION_NUMPAD ? 'NumpadEnter' : 'Enter');
+  const pressed = new Map<string, { start: KeyboardEvent; modifierChanged: boolean }>();
+  const enterKey = (event: KeyboardEvent) => event.code === 'Enter' || event.code === 'NumpadEnter' ? event.code :
+    event.location === KeyboardEvent.DOM_KEY_LOCATION_NUMPAD ? 'NumpadEnter' : 'Enter';
   const window = doc.defaultView!;
+  const modifiers = new Set([
+    'Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn', 'FnLock',
+  ]);
+  function owns(target: EventTarget | null) {
+    return target instanceof HTMLElement && target === doc.activeElement && !doc.hidden && host.isConnected &&
+      section.parentElement === host && (target === heading && heading.parentElement === host || section.contains(target));
+  }
+  // WebKit can label the next held Return as a new press on either
+  // edge of a modifier. A modifier flag alone cannot establish that.
+  function observeModifier(event: KeyboardEvent) {
+    if (!pressed.size || event.isComposing || !owns(event.target)) return;
+    if (modifiers.has(event.key) || modifiers.has(event.code) || /^(Shift|Control|Alt|Meta)(Left|Right)$/.test(event.code)) {
+      for (const press of pressed.values()) press.modifierChanged = true;
+    }
+  }
   window.addEventListener('keydown', event => {
-    if (event.key !== 'Enter' || event.isComposing) return;
+    if (event.key !== 'Enter') { observeModifier(event); return; }
+    if (event.isComposing) return;
     const key = enterKey(event);
-    if (!event.repeat) pressed.delete(key);
+    const press = pressed.get(key);
+    // A listener later in dispatch may have cancelled the opener.
+    const held = press && !press.start.defaultPrevented && (event.repeat || press.modifierChanged);
+    if (!held) pressed.delete(key);
     const target = event.target;
-    if (target !== doc.activeElement || !host.isConnected || section.parentElement !== host) return;
-    const action = target instanceof HTMLButtonElement && section.contains(target);
-    if (event.repeat && pressed.has(key) && (target === heading || action)) {
+    if (!owns(target)) return;
+    const action = target instanceof HTMLButtonElement;
+    if (held && (target === heading || action)) {
       event.preventDefault();
       repeats.add(event);
     } else if (action && !event.repeat && !event.defaultPrevented &&
-      !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) pressed.add(key);
+      !target.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"], :disabled')) {
+      pressed.set(key, { start: event, modifierChanged: false });
+    }
   }, input);
   window.addEventListener('keyup', event => {
     if (event.key === 'Enter') pressed.delete(enterKey(event));
+    else observeModifier(event);
   }, input);
   // A press on a destination can precede both the change and a page read.
   const presses = new Map<number, Node>();
@@ -391,7 +413,7 @@ export function listingDecision(host: HTMLElement, kind: 'browser-inbox' | 'manu
       disposed = true;
       lifetime.abort();
       readingDestination?.abort();
-      presses.clear();
+      pressed.clear(); presses.clear();
       pending?.abort(); readingGoals?.abort(); clearAssignment();
       reading.dispose();
       doc.removeEventListener('focusin', count, true);
