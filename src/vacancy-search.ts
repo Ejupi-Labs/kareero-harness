@@ -331,6 +331,7 @@ export function mountVacancySearch(
     })));
     for (const [i, item] of stored.entries()) {
       const line = el('article', undefined, 'vacancy-saved-row');
+      line.dataset.focusContext = '';
       const open = action('Open ' + item.lead.title, () => {
         if (alive && !loading && shelf.group.isConnected && shelf.body.contains(line)) void openSaved(item.vacancyId);
       });

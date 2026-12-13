@@ -72,6 +72,7 @@ export function mountCampaignShortlist(
   const region = host.ownerDocument.createElement('section');
   region.className = 'campaign-shortlist vacancy-search vacancy-assessment';
   region.setAttribute('aria-label', 'Campaign shortlist');
+  region.dataset.focusContext = '';
   let live = true;
   const navigation = rowPacketNavigation(host, region, openPacket, (row, ownedFocus) => {
     if (!('contextId' in row)) return false;
@@ -131,6 +132,7 @@ export function mountCampaignShortlist(
 
   function posting(entry: ShortlistEntry, heading: 'h3' | 'h4') {
     const row = element('li', undefined, 'vacancy-item');
+    row.dataset.focusContext = '';
     row.dataset.assessmentId = entry.assessmentId;
     const location = [entry.location, entry.sourceHost].filter(Boolean).join(' · ');
     const summary = element('p', dispositionLabel[entry.disposition], 'supporting');
@@ -163,6 +165,7 @@ export function mountCampaignShortlist(
 
   function pantaPosting(entry: RetainedPantaRow) {
     const row = element('li', undefined, 'vacancy-item');
+    row.dataset.focusContext = '';
     const { observation, selection, contextId, assessmentId } = entry;
     const { title, organization, location, identity } = observation;
     const source = [organization, location, `Panta · ${identity.authority} / ${identity.tenant} / ${identity.postingId}`]

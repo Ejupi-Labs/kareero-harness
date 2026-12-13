@@ -6,6 +6,7 @@ export const savedTime = (at: string) => displayTime.format(new Date(at)) + ' UT
 export function savedGroup(doc: Document, name: string) {
   const group = doc.createElement('details');
   group.className = 'saved-group';
+  group.dataset.focusContext = '';
   const summary = doc.createElement('summary');
   const title = doc.createElement('span');
   title.textContent = name;
@@ -20,6 +21,7 @@ export function savedGroup(doc: Document, name: string) {
 
   function report(message: string, state: 'checking' | 'ready' | 'failed' = 'ready') {
     group.dataset.state = state;
+    body.toggleAttribute('data-focus-explanation', state === 'failed');
     body.setAttribute('aria-busy', String(state === 'checking'));
     if (status.textContent !== message) {
       summary.setAttribute('aria-label', name + ', ' + message);

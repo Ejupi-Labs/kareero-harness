@@ -19,9 +19,10 @@ export function revealWorkspaceControl(control: HTMLElement, context?: HTMLEleme
     bottom = end;
     return true;
   }
-  // With enlarged text the field and the reason can fit even when the label and hint cannot.
-  if (!include(context) && control.getAttribute('aria-invalid') === 'true') {
-    include(context?.querySelector('[data-focus-explanation]:not([hidden])'));
+  // At enlarged text the explanation and action can fit even when the complete group cannot.
+  if (!include(context)) {
+    const explanation = context?.querySelector('[data-focus-explanation]:not([hidden])');
+    if (control.getAttribute('aria-invalid') === 'true' || explanation?.contains(control)) include(explanation);
   }
   const distance = top < min ? Math.floor(top - min) : bottom > max ? Math.ceil(bottom - max) : 0;
   // Absolute coordinates keep the painted position aligned with the DOM at enlarged GTK text scales.

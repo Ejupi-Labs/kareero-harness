@@ -212,7 +212,10 @@ export function mountGoalBrowserListings(
       button.setAttribute('aria-label', `${button.textContent} for ${item.payload.title}, from your browser, ${label}`);
     }
     actions.append(assess, packet);
-    article.querySelector('h3')!.after(caption, actions);
+    const decision = doc.createElement('div');
+    decision.dataset.focusContext = '';
+    decision.append(article.querySelector('h3')!, caption, actions);
+    article.prepend(decision);
     body.append(article);
     return returnTo && sameListing(returnTo.item, item) ? (returnTo.kind === 'packet' ? packet : assess) : null;
   }
