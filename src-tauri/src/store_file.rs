@@ -110,11 +110,6 @@ impl ProfileLifecycle {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_inspection(_: &Path) -> Result<Self, FileError> {
-        Err(FileError)
-    }
-
     pub(crate) fn recheck(&self, expected: Identity) -> Result<(), FileError> {
         if identity(&self.directory, true, false)? != expected
             || identity(&open_bound(&self.root, true)?, true, false)? != expected

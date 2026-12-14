@@ -1,5 +1,9 @@
 //! Assesses retained public evidence locally without creating a vacancy or dispatch authority.
 #[cfg(test)]
+use super::super::public_opening_request::CompletenessConfirmation;
+use super::super::public_opening_request::ReviewInput;
+pub(super) use super::super::public_opening_request::{AssessInput, HistoryCursor};
+#[cfg(test)]
 use super::{assessment_observation, goal_error, positive_age};
 use super::{proof_key, valid_key};
 #[cfg(test)]
@@ -17,7 +21,7 @@ use crate::{
     campaign::{self, Error, Result, database_error, digest, stored, wire},
     store_file::Witness,
     vacancy_assessment::{
-        matching::{self, Decision, FactRef, LocalAssessmentBinding},
+        matching::{self, Decision, LocalAssessmentBinding},
         official_observation::OfficialObservation,
     },
 };
@@ -58,6 +62,7 @@ enum StableOwner {
 pub(crate) struct PersonAuthority(StableOwner);
 
 impl PersonAuthority {
+    #[cfg(target_os = "linux")]
     pub(super) fn from_entry(held: &crate::saved_goal_entries::HeldSavedGoal<'_>) -> Self {
         Self(StableOwner::Enrolled {
             applicant: held.applicant.applicant_id,
@@ -102,31 +107,6 @@ impl PersonAuthority {
         super::require_person_window(label)?;
         Ok(Self(StableOwner::Legacy(Actor::Person)))
     }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CompletenessConfirmation {
-    criterion: String,
-    selected_facts: Vec<FactRef>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ReviewInput {
-    version: u8,
-    operation_id: Uuid,
-    context_id: Uuid,
-    context_revision: i64,
-    reference: String,
-    completeness: Vec<CompletenessConfirmation>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct AssessInput {
-    review: ReviewInput,
-    review_digest: String,
 }
 
 #[cfg(test)]
@@ -386,13 +366,6 @@ pub(super) fn read_exact(
         return Err(Error::StoreUnavailable);
     }
     Ok(Some(receipt))
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct HistoryCursor {
-    after: Uuid,
-    seal: String,
 }
 
 #[derive(Serialize)]

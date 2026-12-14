@@ -155,7 +155,9 @@ pub(super) struct BatchMailClaim {
     digest: String,
     delivery_key: String,
     reserved: super::history::SubmissionIdentity,
+    #[cfg(target_os = "linux")]
     prior_revision: u64,
+    #[cfg(target_os = "linux")]
     prior_version: i64,
 }
 
@@ -247,7 +249,21 @@ pub(crate) struct Lookup {
 pub(crate) enum MailResult {
     Sent(String),
     NotSent,
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "The guarded sender produces this outcome only on Linux"
+        )
+    )]
     HandoffRefused(provider_connections::gmail_handoff::HandoffRefusal),
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "The guarded sender produces this outcome only on Linux"
+        )
+    )]
     ExpiredBeforeHandoff {
         proof: BeforeHandoffExpiry,
         original: OriginalMailAuthority,
@@ -1173,8 +1189,12 @@ pub(super) async fn batch(
                         };
                         let members = batch.application_ids.clone();
                         let cutoff = batch.expires_at.clone();
+                        #[cfg(target_os = "linux")]
                         let prior_revision = session.revision;
+                        #[cfg(target_os = "linux")]
                         let prior_version = store::verified_application_history_version(tx)?;
+                        #[cfg(not(target_os = "linux"))]
+                        store::verified_application_history_version(tx)?;
                         let app = session.application(&id)?;
                         if app.approved_until.as_deref() != Some(cutoff.as_str())
                             || !members.contains(&id)
@@ -1202,7 +1222,9 @@ pub(super) async fn batch(
                                 digest: app.review_digest.clone(),
                                 delivery_key: delivery_key(&app.review)?,
                                 reserved,
+                                #[cfg(target_os = "linux")]
                                 prior_revision,
+                                #[cfg(target_os = "linux")]
                                 prior_version,
                             },
                         )));

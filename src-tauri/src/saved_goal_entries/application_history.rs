@@ -212,6 +212,13 @@ pub(crate) fn offer_prior_application_report(
     }
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Keep the typed History request even when this reader is unavailable"
+    )
+)]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ReadApplicationHistoryInput {

@@ -2,23 +2,25 @@
 #![cfg(test)]
 
 use super::*;
+use crate::{
+    saved_cv_inspection::{contract::SavedBinding, native_custody::CustodyUnavailable},
+    store_file::{StoreFile, Witness},
+};
+#[cfg(target_os = "linux")]
 use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
 mod original;
+#[cfg(unix)]
 use crate::{
     career_documents::{DocumentMember, DocumentOrigin},
     saved_cv_inspection::{
         contract::{
             FileFormat, FileInterpretation, LegacyProof, OfficialObservation, Opportunity,
-            OpportunityContext, ReviewKey, SavedBinding, SavedLineage, VerifiedSavedVersion,
+            OpportunityContext, ReviewKey, SavedLineage, VerifiedSavedVersion,
         },
-        native_custody::{
-            CustodyUnavailable, FirstInspectionAuthority, InspectionProfile,
-            NativeInspectionCustody,
-        },
+        native_custody::{FirstInspectionAuthority, InspectionProfile, NativeInspectionCustody},
     },
-    store_file::{StoreFile, Witness},
     vacancy_assessment::matching::ObservationVersion,
 };
 
@@ -41,12 +43,14 @@ impl LegacySaveProof {
     }
 }
 
+#[cfg(unix)]
 pub(crate) struct HistoricalInspection {
     pub(crate) file: VerifiedSavedVersion,
     pub(crate) custody: NativeInspectionCustody,
 }
 
 /// Held only by the fresh, authorized Start. Never serialize review bytes into custody.
+#[cfg(target_os = "linux")]
 pub(crate) struct OriginalMaterials {
     stored: Stored,
     goal: Uuid,
@@ -65,6 +69,7 @@ pub(crate) struct LegacyEntry<'a> {
 
 /// Hold the profile before collecting the original evidence. All source guards are
 /// released by resolve before submit enters custody. A detached supplier cannot start.
+#[cfg(unix)]
 pub(crate) fn with_still_v1_admission<T>(
     profile: &InspectionProfile,
     authority: Option<&FirstInspectionAuthority>,
@@ -73,18 +78,28 @@ pub(crate) fn with_still_v1_admission<T>(
 ) -> Result<T, CustodyUnavailable> {
     let order = authority.ok_or(CustodyUnavailable)?.enter(profile)?;
     let (file, proof, stored) = resolve(profile.root(), entry, true)?;
+    #[cfg(target_os = "linux")]
     let original = Arc::new(OriginalMaterials {
         stored,
         goal: entry.goal,
         review: entry.review.clone(),
         document: entry.document.clone(),
     });
-    let custody = profile.for_still_v1_save(&file, proof, &order, &original)?;
+    #[cfg(not(target_os = "linux"))]
+    let _ = stored;
+    let custody = profile.for_still_v1_save(
+        &file,
+        proof,
+        &order,
+        #[cfg(target_os = "linux")]
+        &original,
+    )?;
     Ok(submit(HistoricalInspection { file, custody }))
 }
 
 /// An upgraded record is legible as a prior v1 inspection only with independently retained
 /// provider evidence. The source recheck and the ledger reads release their guards separately.
+#[cfg(unix)]
 pub(crate) fn recover_recorded_v1(
     profile: &InspectionProfile,
     entry: LegacyEntry<'_>,
@@ -99,6 +114,7 @@ pub(crate) fn recover_recorded_v1(
     Ok(HistoricalInspection { file, custody })
 }
 
+#[cfg(unix)]
 fn resolve(
     root: &Path,
     entry: LegacyEntry<'_>,
@@ -265,6 +281,7 @@ fn material_in_snapshot(
     Ok(stored)
 }
 
+#[cfg(unix)]
 fn review_key(review: &Operation) -> ReviewKey {
     ReviewKey {
         operation_id: review.operation_id.to_string(),
@@ -399,7 +416,10 @@ mod tests {
             bound.recheck().unwrap();
             drop(bound);
 
-            assert_eq!(reviews.check(root, &fixture.cv).unwrap(), Some(document));
+            assert_eq!(
+                reviews.check(root, &fixture.cv).unwrap().as_ref(),
+                Some(entry.document)
+            );
             assert_eq!(store_bytes(root), before);
         });
     }

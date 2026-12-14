@@ -1,0 +1,118 @@
+//! All platforms validate the same IPC input before deciding whether the original reader is available.
+use crate::vacancy_assessment::matching::FactRef;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Continuation {
+    pub(super) offset: usize,
+    pub(super) seal: String,
+}
+
+#[cfg_attr(
+    not(any(test, target_os = "linux")),
+    expect(
+        dead_code,
+        reason = "Only the supported reader and portable projection tests inspect this query"
+    )
+)]
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Search {
+    pub(super) terms: String,
+    pub(super) continuation: Option<Continuation>,
+}
+
+#[cfg_attr(
+    not(any(test, target_os = "linux")),
+    expect(
+        dead_code,
+        reason = "Only the supported reader and portable projection tests inspect this query"
+    )
+)]
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Preview {
+    pub(super) reference: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct CompletenessConfirmation {
+    pub(super) criterion: String,
+    pub(super) selected_facts: Vec<FactRef>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReviewInput {
+    pub(super) version: u8,
+    pub(super) operation_id: Uuid,
+    pub(super) context_id: Uuid,
+    pub(super) context_revision: i64,
+    pub(super) reference: String,
+    pub(super) completeness: Vec<CompletenessConfirmation>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AssessInput {
+    pub(super) review: ReviewInput,
+    pub(super) review_digest: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HistoryCursor {
+    pub(super) after: Uuid,
+    pub(super) seal: String,
+}
+
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Platforms without the original Campaign reader reject all four typed requests"
+    )
+)]
+#[derive(Clone, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Read {
+    Search(Search),
+    Preview(Preview),
+    Check { original: AssessInput },
+    History { continuation: Option<HistoryCursor> },
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::campaign::GoalCampaignSearch;
+    use serde_json::{Value, json};
+    use uuid::Uuid;
+
+    #[test]
+    fn current_opening_search_and_preview_accept_only_the_typed_child_and_the_passive_query() {
+        let child = Uuid::new_v4();
+        let base = json!({"action":"current_verified_opening","entry":child,
+            "request":{"action":"search","terms":"engineer","continuation":null}});
+        assert!(serde_json::from_value::<GoalCampaignSearch>(base.clone()).is_ok());
+        let mut preview = base.clone();
+        preview["request"] = json!({"action":"preview","reference":"ab".repeat(32)});
+        assert!(serde_json::from_value::<GoalCampaignSearch>(preview).is_ok());
+        for key in [
+            "goalId",
+            "applicantId",
+            "originGoalLabel",
+            "parent",
+            "feature",
+        ] {
+            let mut caller_owned = base.clone();
+            caller_owned[key] = Value::String(child.to_string());
+            assert!(serde_json::from_value::<GoalCampaignSearch>(caller_owned).is_err());
+            let mut query_owned = base.clone();
+            query_owned["request"][key] = Value::String(child.to_string());
+            assert!(serde_json::from_value::<GoalCampaignSearch>(query_owned).is_err());
+        }
+    }
+}

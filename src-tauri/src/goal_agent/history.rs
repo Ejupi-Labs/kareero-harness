@@ -526,6 +526,7 @@ impl SubmissionIdentity {
         )?)
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn unclaimed(&self, db: &Connection, attempt: &str) -> Result<bool> {
         Ok(db.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM submission_sources WHERE attempt=?1 OR posting_key=?2 OR url_key=?3)",

@@ -23,6 +23,13 @@ enum RequestedAction {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PreparationInput {
     version: u8,
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "Every valid action stays held without a native preparation owner"
+        )
+    )]
     action: RequestedAction,
     operation_id: Uuid,
     context_id: Uuid,

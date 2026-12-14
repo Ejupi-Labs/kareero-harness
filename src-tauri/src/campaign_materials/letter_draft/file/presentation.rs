@@ -53,14 +53,14 @@ pub(super) struct PresentedClaim<'a> {
 #[derive(Default)]
 pub(crate) struct Presentations {
     current: Mutex<Current>,
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     publish_fixture: std::sync::atomic::AtomicBool,
 }
 
 impl Presentations {
     /// Called only by the native applicant/view owner. The renderer cannot
     /// establish its own active applicant or preserve a retired generation.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn set_active(&self, active: Option<ActiveView>) -> Result<(), Error> {
         if active
             .as_ref()
@@ -78,13 +78,13 @@ impl Presentations {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn allow_controlled_presentation(&self) {
         self.publish_fixture
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn expire_current(&self) {
         if let Some(shown) = self.current.lock().unwrap().shown.as_mut() {
             shown.deadline = Instant::now();
@@ -92,12 +92,12 @@ impl Presentations {
     }
 
     fn may_present(&self) -> bool {
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         {
             self.publish_fixture
                 .load(std::sync::atomic::Ordering::Acquire)
         }
-        #[cfg(not(test))]
+        #[cfg(not(all(test, target_os = "linux")))]
         {
             false
         }

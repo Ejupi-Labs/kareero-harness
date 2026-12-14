@@ -1,6 +1,8 @@
 use super::*;
 pub mod application_channel;
 pub(super) mod official_api;
+pub(super) mod public_opening_request;
+#[cfg(any(test, target_os = "linux"))]
 pub(super) mod public_openings;
 use crate::vacancy_assessment::{
     matching::AssessmentBinding, official_observation::OfficialObservation,

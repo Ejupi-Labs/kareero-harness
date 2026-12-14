@@ -1,5 +1,7 @@
 //! Resolve a saved Campaign shortlist occurrence in its original physical workspace.
-use super::{matching, verify};
+#[cfg(target_os = "linux")]
+use super::matching;
+use super::verify;
 use crate::{
     saved_goal_entries::Unavailable,
     vacancy_assessment::matching::{AssessmentBinding, Decision, ObservationVersion},
@@ -9,6 +11,13 @@ use serde::{Deserialize, Serialize};
 use std::{fs::File, path::Path};
 use uuid::Uuid;
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Validate both identifiers on every platform before refusing unsupported reads"
+    )
+)]
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ShortlistRow {
@@ -142,8 +151,12 @@ pub(crate) struct OriginalPosting {
     parent: File,
     #[cfg(target_os = "linux")]
     campaign: File,
+    #[cfg(target_os = "linux")]
     row: ShortlistRow,
+    #[cfg(target_os = "linux")]
     selected: OwnedPosting,
+    #[cfg(not(target_os = "linux"))]
+    _unavailable: (),
 }
 
 #[cfg(target_os = "linux")]

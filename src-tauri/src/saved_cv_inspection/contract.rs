@@ -2,13 +2,20 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-// Admission and reading-state contracts are exercised by the native and
-// isolated inspection tests until those operations have a production issuer.
+// The custody supplier and the reader-state tests share these admission identities.
 #[cfg(test)]
 #[path = "contract/operations.rs"]
 mod operations;
 #[cfg(test)]
 pub use operations::*;
+
+// Library reader-state tests use the Unix profile ordering gate. The standalone
+// test target also loads these portable contracts on Windows.
+#[cfg(all(test, unix))]
+#[path = "contract/reading.rs"]
+mod reading;
+#[cfg(all(test, unix))]
+pub use reading::*;
 
 pub type Id = String;
 pub type Hash = String;
@@ -38,7 +45,7 @@ pub fn valid_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
-fn display_text(value: &str, max: usize) -> bool {
+pub(crate) fn display_text(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
 

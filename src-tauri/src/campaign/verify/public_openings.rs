@@ -1,4 +1,5 @@
 //! Passive workspace-owned search and exact preview of verified public openings.
+use super::public_opening_request::{Continuation, Preview, Search};
 use super::{
     Error, Evidence, PRODUCER_KEY, ProducerRoute, Receipt, Result, State, database_error, digest,
     greenhouse_approval_matches, greenhouse_target_matches, stored, stored_producer,
@@ -17,7 +18,7 @@ use crate::{
 #[cfg(test)]
 use rusqlite::Transaction;
 use rusqlite::{Connection, params};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -31,6 +32,7 @@ use uuid::Uuid;
 pub(crate) mod assessment;
 #[path = "public_opening_case_fold.rs"]
 mod case_fold;
+#[cfg(target_os = "linux")]
 #[path = "public_opening_entry.rs"]
 pub(crate) mod entry;
 
@@ -47,13 +49,6 @@ const ORDER_SCOPE: &str = "greenhouse-public-opening/title-employer-identity-v1"
 
 type OpeningIdentity = (String, String);
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Continuation {
-    offset: usize,
-    seal: String,
-}
-
 /// Native ownership of one live page sequence. This value never comes from IPC.
 #[derive(Clone, Copy, Serialize)]
 pub(crate) struct PageOwner {
@@ -62,19 +57,6 @@ pub(crate) struct PageOwner {
     pub(crate) applicant: Uuid,
     pub(crate) enrollment_generation: Uuid,
     pub(crate) selection_generation: Uuid,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Search {
-    terms: String,
-    continuation: Option<Continuation>,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Preview {
-    reference: String,
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -36,6 +36,7 @@ pub(crate) enum ReviewAction {
     },
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ApplicantReviewPresentation {
@@ -44,8 +45,8 @@ pub(crate) struct ApplicantReviewPresentation {
     workspace_code: String,
 }
 
+#[cfg(target_os = "linux")]
 impl ApplicantReviewPresentation {
-    #[cfg(target_os = "linux")]
     fn new(display_name: String) -> Self {
         let review_id = Uuid::new_v4();
         let code = review_id.simple().to_string();
@@ -78,10 +79,12 @@ pub(crate) enum ReviewStatus {
     Generation {
         generation: Uuid,
     },
+    #[cfg(target_os = "linux")]
     Proposed {
         operation: Uuid,
         generation: Uuid,
     },
+    #[cfg(target_os = "linux")]
     NamedProposal {
         presentation: ApplicantReviewPresentation,
     },
@@ -91,6 +94,7 @@ pub(crate) enum ReviewStatus {
 
 struct Proposal {
     request: Request,
+    #[cfg(target_os = "linux")]
     operation: Uuid,
     #[cfg(target_os = "linux")]
     presentation: Option<ApplicantReviewPresentation>,

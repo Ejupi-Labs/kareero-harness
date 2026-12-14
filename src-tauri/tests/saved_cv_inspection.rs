@@ -1,5 +1,15 @@
 #[path = "../src/saved_cv_inspection/contract.rs"]
-mod contract;
+mod shared_contract;
+
+#[cfg(not(unix))]
+#[path = "../src/saved_cv_inspection/contract/reading.rs"]
+mod reading;
+
+mod contract {
+    #[cfg(not(unix))]
+    pub use super::reading::*;
+    pub use super::shared_contract::*;
+}
 #[path = "../src/saved_cv_inspection/tests/contract.rs"]
 mod contract_tests;
 #[path = "../src/saved_cv_inspection/tests/fault_controls.rs"]

@@ -1,20 +1,24 @@
 //! Independent native reservation authority for one positively provisioned profile generation.
 use super::contract::*;
+#[cfg(target_os = "linux")]
+use crate::campaign_materials::historical_inspection::OriginalMaterials;
 use crate::{
     campaign_materials::{
         draft_order::{SavedCvEntry, read_historical_saved_cv},
-        historical_inspection::{LegacySaveProof, OriginalMaterials},
+        historical_inspection::LegacySaveProof,
     },
     career_document_db::{self, BoundDatabase, StoreKind},
     store_file::{ProfileLifecycle, StoreFile, Witness},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::sync::Arc;
 use std::{
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Weak},
+    sync::Weak,
 };
 use uuid::Uuid;
 
@@ -66,10 +70,12 @@ pub(crate) struct FirstInspectionGuard(ProfileLifecycle);
 /// Independent evidence that all possible Materials upgrades for this physical
 /// profile and generation participate in the ordering protocol. Registration
 /// alone cannot provide this evidence. Production has no issuer yet.
+#[cfg(unix)]
 pub(crate) struct FirstInspectionAuthority {
     profile: ProvisionRecord,
 }
 
+#[cfg(unix)]
 impl FirstInspectionAuthority {
     #[cfg(test)]
     pub(crate) fn for_controlled_writers(profile: &InspectionProfile) -> Self {
@@ -96,12 +102,14 @@ impl InspectionProfile {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .ok_or(CustodyUnavailable)?;
-        let mut directory = fs::DirBuilder::new();
+        let directory = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let directory = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut directory = directory;
             directory.mode(0o700);
-        }
+            directory
+        };
         directory.create(root).checked()?;
         sync_directory(parent)?;
         Self::initialize_new_root(root)
@@ -198,17 +206,21 @@ impl InspectionProfile {
         Ok((saved, supplier))
     }
 
+    #[cfg(unix)]
     pub(crate) fn for_still_v1_save(
         &self,
         verified: &VerifiedSavedVersion,
         proof: LegacySaveProof,
         order: &Arc<FirstInspectionGuard>,
-        original: &Arc<OriginalMaterials>,
+        #[cfg(target_os = "linux")] original: &Arc<OriginalMaterials>,
     ) -> Result<NativeInspectionCustody> {
         order.0.recheck(self.record.ledger.0).checked()?;
         let mut supplier = self.legacy_supplier(verified, proof)?;
         supplier.fresh_order = Arc::downgrade(order);
-        supplier.original = Arc::downgrade(original);
+        #[cfg(target_os = "linux")]
+        {
+            supplier.original = Arc::downgrade(original);
+        }
         Ok(supplier)
     }
 
@@ -261,6 +273,7 @@ impl InspectionProfile {
             binding: verified.binding().clone(),
             legacy,
             fresh_order: Weak::new(),
+            #[cfg(target_os = "linux")]
             original: Weak::new(),
         }
     }
@@ -333,6 +346,7 @@ pub(crate) struct NativeInspectionCustody {
     binding: SavedBinding,
     legacy: Option<LegacySaveProof>,
     fresh_order: Weak<FirstInspectionGuard>,
+    #[cfg(target_os = "linux")]
     original: Weak<OriginalMaterials>,
 }
 

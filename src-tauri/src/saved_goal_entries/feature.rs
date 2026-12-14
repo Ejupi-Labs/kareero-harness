@@ -71,6 +71,13 @@ pub(crate) struct FeatureChild {
     parent_generation: Uuid,
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Only the original Linux readers consume the full held identity and file context"
+    )
+)]
 pub(crate) struct HeldSavedGoal<'a> {
     pub(crate) window_instance: Uuid,
     pub(crate) child_generation: Uuid,
@@ -93,6 +100,7 @@ impl HeldSavedGoal<'_> {
 }
 
 /// No serializer or public constructor. Only this process can return the original result.
+#[cfg(target_os = "linux")]
 pub(crate) struct PendingFeatureRead<T> {
     caller: Caller,
     feature: SavedGoalFeature,
@@ -194,7 +202,10 @@ impl Entries {
             Ok((handle, Some((handle, route))))
         })
     }
+}
 
+#[cfg(target_os = "linux")]
+impl Entries {
     fn with_feature_for<T>(
         &self,
         caller: &Caller,

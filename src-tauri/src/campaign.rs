@@ -318,37 +318,37 @@ pub(crate) struct GoalRun {
 pub(crate) enum GoalCampaignSearch {
     CurrentVerifiedOpening {
         entry: Uuid,
-        request: verify::public_openings::entry::Read,
+        request: verify::public_opening_request::Read,
     },
     PreviouslyVerifiedOpenings {
         #[serde(rename = "goalId")]
         _goal_id: Uuid,
         #[serde(rename = "request")]
-        _request: verify::public_openings::Search,
+        _request: verify::public_opening_request::Search,
     },
     PreviewPreviouslyVerifiedOpening {
         #[serde(rename = "goalId")]
         _goal_id: Uuid,
         #[serde(rename = "request")]
-        _request: verify::public_openings::Preview,
+        _request: verify::public_opening_request::Preview,
     },
     ReviewPublicOpeningAssessment {
         #[serde(rename = "goalId")]
         _goal_id: Uuid,
         #[serde(rename = "request")]
-        _request: verify::public_openings::assessment::ReviewInput,
+        _request: verify::public_opening_request::ReviewInput,
     },
     AssessPreviouslyVerifiedOpening {
         #[serde(rename = "goalId")]
         _goal_id: Uuid,
         #[serde(rename = "request")]
-        _request: verify::public_openings::assessment::AssessInput,
+        _request: verify::public_opening_request::AssessInput,
     },
     CheckPublicOpeningAssessment {
         #[serde(rename = "goalId")]
         _goal_id: Uuid,
         #[serde(rename = "request")]
-        _request: verify::public_openings::assessment::AssessInput,
+        _request: verify::public_opening_request::AssessInput,
     },
     ReviewCandidates {
         goal_id: Uuid,
@@ -1481,7 +1481,13 @@ pub(crate) async fn goal_campaign_search(
 ) -> Result<tauri::ipc::Response> {
     let ordinary = match input {
         GoalCampaignSearch::CurrentVerifiedOpening { entry, request } => {
+            #[cfg(target_os = "linux")]
             return verify::public_openings::entry::read(window, entry, request).await;
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (window, entry, request);
+                return Err(Error::ReviewUnavailable);
+            }
         }
         other => other,
     };

@@ -1,26 +1,13 @@
 //! Release a passive verified opening only from this native child and its original Campaign snapshot.
-use super::{PageOwner, Preview, Search, assessment, page_from_snapshot, preview_from_snapshot};
+use super::super::public_opening_request::Read;
+use super::{PageOwner, assessment, page_from_snapshot, preview_from_snapshot};
 use crate::{
     campaign::{self, Error, Result},
     saved_goal_entries::{Entries, HeldSavedGoal, SavedGoalFeature, Unavailable},
 };
-use serde::Deserialize;
 use std::sync::Arc;
 use tauri::{Manager, WebviewWindow, ipc::Response};
 use uuid::Uuid;
-
-#[derive(Clone, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Read {
-    Search(Search),
-    Preview(Preview),
-    Check {
-        original: assessment::AssessInput,
-    },
-    History {
-        continuation: Option<assessment::HistoryCursor>,
-    },
-}
 
 fn project(
     held: &HeldSavedGoal<'_>,
@@ -77,7 +64,6 @@ fn project(
     .map_err(|_| Error::StoreUnavailable)
 }
 
-#[cfg(target_os = "linux")]
 mod supported {
     use super::*;
     use private_sqlite::{PrivateStore, read_snapshot_with_file_check};
@@ -210,67 +196,27 @@ mod supported {
 }
 
 pub(crate) async fn read(window: WebviewWindow, child: Uuid, request: Read) -> Result<Response> {
-    #[cfg(target_os = "linux")]
-    {
-        let state = window
-            .try_state::<Arc<Entries>>()
-            .ok_or(Error::ReviewUnavailable)?;
-        let entries = Arc::clone(state.inner());
-        let feature = SavedGoalFeature::VerifiedOpenings;
-        tauri::async_runtime::spawn_blocking(move || {
-            let pending = entries
-                .compute_feature(&window, child, feature, |held| {
-                    let original = supported::OriginalCampaign::pin(held)?;
-                    let wire = original.read(held, &request, None)?;
-                    Ok((original, wire))
-                })
-                .map_err(|_| Error::ReviewUnavailable)?;
-            entries
-                .release_feature(&window, feature, pending, |held, (original, wire)| {
-                    original
-                        .read(held, &request, Some(&wire))
-                        .map(Response::new)
-                })
-                .map_err(|_| Error::ReviewUnavailable)
-        })
-        .await
-        .map_err(|_| Error::ReviewUnavailable)?
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (window, child, request);
-        Err(Error::ReviewUnavailable)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::campaign::GoalCampaignSearch;
-    use serde_json::{Value, json};
-    use uuid::Uuid;
-
-    #[test]
-    fn current_opening_search_and_preview_accept_only_the_typed_child_and_the_passive_query() {
-        let child = Uuid::new_v4();
-        let base = json!({"action":"current_verified_opening","entry":child,
-            "request":{"action":"search","terms":"engineer","continuation":null}});
-        assert!(serde_json::from_value::<GoalCampaignSearch>(base.clone()).is_ok());
-        let mut preview = base.clone();
-        preview["request"] = json!({"action":"preview","reference":"ab".repeat(32)});
-        assert!(serde_json::from_value::<GoalCampaignSearch>(preview).is_ok());
-        for key in [
-            "goalId",
-            "applicantId",
-            "originGoalLabel",
-            "parent",
-            "feature",
-        ] {
-            let mut caller_owned = base.clone();
-            caller_owned[key] = Value::String(child.to_string());
-            assert!(serde_json::from_value::<GoalCampaignSearch>(caller_owned).is_err());
-            let mut query_owned = base.clone();
-            query_owned["request"][key] = Value::String(child.to_string());
-            assert!(serde_json::from_value::<GoalCampaignSearch>(query_owned).is_err());
-        }
-    }
+    let state = window
+        .try_state::<Arc<Entries>>()
+        .ok_or(Error::ReviewUnavailable)?;
+    let entries = Arc::clone(state.inner());
+    let feature = SavedGoalFeature::VerifiedOpenings;
+    tauri::async_runtime::spawn_blocking(move || {
+        let pending = entries
+            .compute_feature(&window, child, feature, |held| {
+                let original = supported::OriginalCampaign::pin(held)?;
+                let wire = original.read(held, &request, None)?;
+                Ok((original, wire))
+            })
+            .map_err(|_| Error::ReviewUnavailable)?;
+        entries
+            .release_feature(&window, feature, pending, |held, (original, wire)| {
+                original
+                    .read(held, &request, Some(&wire))
+                    .map(Response::new)
+            })
+            .map_err(|_| Error::ReviewUnavailable)
+    })
+    .await
+    .map_err(|_| Error::ReviewUnavailable)?
 }

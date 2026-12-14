@@ -126,7 +126,7 @@ impl Entries {
         Ok(handle)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn accept_goal(
         &self,
         caller: &Caller,
