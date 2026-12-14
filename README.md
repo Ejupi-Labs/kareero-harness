@@ -28,6 +28,8 @@ npm ci
 npm run tauri -- dev
 ```
 
+On Linux, install the distribution D-Bus development files alongside the Tauri prerequisites. Use `libdbus-1-dev` and `pkg-config` on Debian or Ubuntu, or `dbus-devel` and `pkgconf-pkg-config` on Fedora. Check discovery with `pkg-config --modversion dbus-1`. Install GNU binutils for `readelf`. The Linux packager checks that the desktop shares the system D-Bus library with GTK and AT-SPI. If packaging fails on D-Bus, check the development package and the locked Cargo feature graph for a vendored copy, then rebuild from clean inputs.
+
 For a release-mode desktop build, run `npm run tauri -- build --no-bundle -- --locked`. The repository also contains a CLI. Its `setup draft-goal` command reads a versioned JSON draft on standard input and stages it for review in the app.
 
 ## Platform and packaging

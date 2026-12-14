@@ -129,7 +129,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf
+          sudo apt-get install -y --no-install-recommends build-essential binutils pkg-config libdbus-1-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev libssl-dev librsvg2-dev patchelf
           rustup toolchain install 1.96.0 --profile minimal
           rustup target add x86_64-unknown-linux-gnu --toolchain 1.96.0
       - name: Verify separate checkout provenance
@@ -144,11 +144,13 @@ jobs:
           git diff --quiet HEAD
           git diff --cached --quiet
           test -z "$(git status --porcelain --untracked-files=all)"
-          python3 - <<'PY'
+          python3 -B - <<'PY'
           import hashlib, json, os
           from pathlib import Path
+          from tools.distribution.package_unix import check_linux_desktop_dbus
           artifact = Path('src-tauri/target/x86_64-unknown-linux-gnu/release/kareero')
           data = artifact.read_bytes()
+          check_linux_desktop_dbus(data)
           print(json.dumps({'schema':'current-desktop-build-v1', 'outcome':'PASS',
                             'sourceRevision':os.environ['EXPECTED_REVISION'], 'platform':'linux-x86_64',
                             'sha256':hashlib.sha256(data).hexdigest(), 'bytes':len(data)}))

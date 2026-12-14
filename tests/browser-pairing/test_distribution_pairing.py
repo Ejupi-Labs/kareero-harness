@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import unittest
 import uuid
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,7 +35,10 @@ class InstalledBrowserPairing(unittest.TestCase):
             spec = importlib.util.spec_from_file_location("package_unix", ROOT / "tools/distribution/package_unix.py")
             package = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(package)
-            archive = package.linux_archive(ROOT, programs, scratch, "a" * 40, "0.1.0")
+            # The receiver stands in for the unexecuted desktop in this pairing-only fixture.
+            with patch.object(package, "check_linux_desktop_dbus") as inspect_desktop:
+                archive = package.linux_archive(ROOT, programs, scratch, "a" * 40, "0.1.0")
+            inspect_desktop.assert_called_once_with(built_host.read_bytes())
             extracted = scratch / "extracted"
             with tarfile.open(archive, "r:gz") as tar:
                 tar.extractall(extracted, filter="data")

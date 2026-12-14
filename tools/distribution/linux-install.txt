@@ -1,6 +1,6 @@
 Kareero for Linux
 
-Extract the archive in your own directory. Verify the archive's published SHA-256 against a trusted copy before running the installer. Keep an earlier archive for recovery. The desktop uses the system WebKitGTK 4.1 and GTK3 libraries.
+Extract the archive in your own directory. Verify the archive's published SHA-256 against a trusted copy before running the installer. Keep an earlier archive for recovery. The desktop uses the system WebKitGTK 4.1, GTK3 and D-Bus (libdbus-1.so.3) libraries. If the launcher reports a missing library, install the matching distribution runtime package and open Kareero again.
 
 Run ./linux_install.py install as the ordinary user who will use Kareero. Choose Kareero in the desktop Applications menu. From a terminal use ~/.local/bin/kareero or ~/.local/bin/kareero-cli. Include ~/.local/bin in your PATH to use either name without the directory. Use ~/.local/bin/kareero-distribution status for the installed paths and revision.
 

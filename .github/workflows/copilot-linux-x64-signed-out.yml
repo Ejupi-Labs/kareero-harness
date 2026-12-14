@@ -58,7 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libdbus-1-dev libssl-dev
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           cargo test --manifest-path src-tauri/Cargo.toml --locked -p provider-connections --lib -j 2 --no-run
       - name: Verify the signed-out runtime without network
