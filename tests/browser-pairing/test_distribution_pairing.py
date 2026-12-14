@@ -35,10 +35,28 @@ class InstalledBrowserPairing(unittest.TestCase):
             spec = importlib.util.spec_from_file_location("package_unix", ROOT / "tools/distribution/package_unix.py")
             package = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(package)
-            # The receiver stands in for the unexecuted desktop in this pairing-only fixture.
-            with patch.object(package, "check_linux_desktop_dbus") as inspect_desktop:
+            # The receiver cannot answer desktop or CLI package identity queries.
+            # Inspect both staged copies before the archive builder removes them.
+            checked = []
+            receiver_bytes = built_host.read_bytes()
+
+            def inspect_program(binary, product, rev, enabled):
+                self.assertEqual(product, ROOT)
+                self.assertEqual(rev, "a" * 40)
+                self.assertIs(enabled, False)
+                self.assertTrue(binary.is_file())
+                self.assertFalse(binary.is_symlink())
+                self.assertFalse(binary.samefile(built_host))
+                self.assertEqual(binary.read_bytes(), receiver_bytes)
+                checked.append(binary.name)
+
+            with (
+                patch.object(package, "check_linux_desktop_dbus") as inspect_desktop,
+                patch.object(package, "verify_linux_package_program", side_effect=inspect_program),
+            ):
                 archive = package.linux_archive(ROOT, programs, scratch, "a" * 40, "0.1.0")
-            inspect_desktop.assert_called_once_with(built_host.read_bytes())
+            inspect_desktop.assert_called_once_with(receiver_bytes)
+            self.assertCountEqual(checked, ["kareero", "kareero-cli"])
             extracted = scratch / "extracted"
             with tarfile.open(archive, "r:gz") as tar:
                 tar.extractall(extracted, filter="data")

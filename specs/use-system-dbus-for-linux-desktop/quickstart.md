@@ -30,4 +30,4 @@ Record the archive hash and verify its manifest. Run `readelf --wide --dynamic` 
 
 Run the browser-pairing tests with `KAREERO_TEST_LISTING_HOST` set to the built Linux listing host. The pairing fixture uses that executable as a placeholder for every archive program. Execute the receiver only through its registered browser protocols. Observe both desktop and CLI package checks on the captured files, including their bytes, product, revision and default feature selection, without asking the receiver to answer desktop-only commands. Keep the desktop D-Bus inspection assertion and all registration, transfer, storage and removal checks.
 
-The separate distribution tests and the ordinary package build above must still execute the actual package checks on the desktop and CLI. The focused pairing fixture cannot qualify a release.
+Keep the distribution tests of verifier behavior intact. The ordinary package build must still execute the checks on the actual desktop and CLI. The focused pairing fixture cannot qualify a release.
