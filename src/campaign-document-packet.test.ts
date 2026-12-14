@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCampaignPacket, type CampaignPacketService, type PacketContext, type PacketMember, type PacketReceipt } from './campaign-document-packet';
 import type { SavedDocument } from './career-documents';
@@ -145,5 +147,693 @@ describe('campaign document packet', () => {
     vi.mocked(service.documents).mockImplementation(async before => before === null ? available({ documents: first, nextBefore: first[99].fileVersionId }) : available({ documents: [last], nextBefore: null }));
     await flush(); button('refresh-all').click(); await flush(); button('more-documents').focus(); button('more-documents').click(); await flush();
     expect(service.documents).toHaveBeenLastCalledWith(first[99].fileVersionId); expect(root.textContent).toContain('earlier.pdf'); expect((document.activeElement as HTMLElement).dataset.packetFocus).toBe('library');
+  });
+});
+
+const versions: SavedDocument[] = [51, 52].map(n => ({
+  ...file, fileVersionId: id(n), filename: 'CV variant.docx', format: 'docx',
+  duplicateOf: n === 52 ? id(51) : null,
+}));
+const [first, second] = versions;
+const asMember = (d: SavedDocument, role: PacketMember['role'] = 'cv'): PacketMember =>
+  ({ role, fileVersionId: d.fileVersionId, filename: d.filename, contentDigest: d.contentDigest });
+const page = (documents: SavedDocument[], nextBefore: string | null = null) => available({ documents, nextBefore });
+const rows = (packets: PacketReceipt[], nextBefore: string | null = null) => available({ packets, nextBefore });
+const checkbox = (d: SavedDocument) => root.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${d.fileVersionId}"]`)!;
+const selector = (d: SavedDocument) => root.querySelector<HTMLSelectElement>(`[data-packet-focus="role-${d.fileVersionId}"]`)!;
+const keyOf = (element: Element | null) => element?.getAttribute('data-packet-focus');
+const nameOf = (control: HTMLElement) => control.getAttribute('aria-label') ??
+  control.getAttribute('aria-labelledby')?.split(/\s+/).map(key => document.getElementById(key)?.textContent).join(' ') ??
+  root.querySelector(`label[for="${control.id}"]`)?.textContent ?? '';
+const chooseVersion = (d: SavedDocument, role = 'cv') => {
+  const box = checkbox(d); box.focus(); box.click();
+  const select = selector(d); select.focus(); select.value = role; select.dispatchEvent(new Event('change'));
+};
+const press = async (key: string) => { const action = button(key); action.focus(); action.click(); await flush(); };
+const deferred = <T>() => {
+  let complete!: (result: T) => void;
+  const waiting = new Promise<T>(resolve => { complete = resolve; });
+  return { waiting, complete };
+};
+const rawFirstPage = Array.from({ length: 100 }, (_, i): SavedDocument => ({
+  ...file, fileVersionId: id(300 + i), format: 'text', interpretation: 'narrative', filename: 'Notes.txt',
+}));
+const cursor = rawFirstPage[99].fileVersionId;
+
+describe.each(['Campaign', 'Panta'])('%s packet document identity', entry => {
+  const scope: PacketContext = entry === 'Campaign' ? context : {
+    pantaContextId: id(80), assessmentId: context.assessmentId, selection: context.selection,
+  };
+  function record(n: number, members = [asMember(first)], state: PacketReceipt['state'] = 'saved') {
+    const item = receipt(state);
+    delete item.binding.campaignId;
+    Object.assign(item.binding, scope, { members });
+    item.operation.packetVersionId = id(n);
+    return item;
+  }
+  async function open(packets: PacketReceipt[] = [], handoff?: (packet: PacketReceipt) => void, library = versions) {
+    const service: CampaignPacketService = {
+      documents: vi.fn().mockResolvedValue(page(library)), list: vi.fn().mockResolvedValue(rows(packets)),
+      review: vi.fn().mockImplementation(async (_, members) => available(record(401, members, 'reviewed'))),
+      present: vi.fn().mockResolvedValue(available(packets[0])), save: vi.fn().mockResolvedValue({ outcome: 'unavailable' }),
+      check: vi.fn().mockResolvedValue({ outcome: 'unavailable' }),
+    };
+    const announce = vi.fn();
+    controller = createCampaignPacket({ context: scope, service, announce, onBack: vi.fn(),
+      ...(entry === 'Campaign' ? { onReviewDelivery: handoff } : { onReviewEmail: handoff }) });
+    controller.mount(root); await flush();
+    return { service, announce };
+  }
+
+  it('distinguishes identical files and roles before review and preserves list order', async () => {
+    const { service } = await open();
+    for (const doc of [second, first]) {
+      const box = checkbox(doc);
+      expect(nameOf(box)).toContain(doc.filename);
+      expect(nameOf(box)).toContain('DOCX');
+      expect(nameOf(box)).toContain(doc.fileVersionId);
+      expect(box.closest('label')).toBeNull();
+      box.focus(); box.click();
+      expect(document.activeElement).toBe(checkbox(doc));
+      const role = selector(doc);
+      expect(role.value).toBe('');
+      expect(nameOf(role)).toContain(doc.fileVersionId);
+      expect(nameOf(role)).toContain(doc.filename);
+      expect(button('start').getAttribute('aria-disabled')).toBe('true');
+      role.focus(); role.value = doc === second ? 'cover_letter' : 'cv'; role.dispatchEvent(new Event('change'));
+      expect(document.activeElement).toBe(selector(doc));
+    }
+    await press('refresh-all');
+    expect(service.review).not.toHaveBeenCalled();
+    await press('start');
+    expect(service.review).toHaveBeenCalledExactlyOnceWith(scope, [asMember(first), asMember(second, 'cover_letter')]);
+    expect(service.save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { filename: 'Other.docx' }, { byteLength: 99 }, { contentDigest: 'a'.repeat(64) }, { format: 'pdf' },
+    { format: 'text', interpretation: 'narrative' },
+  ] as const)('does not rebind a selected ID on a conflicting read of %o', async change => {
+    const { service } = await open();
+    chooseVersion(first); chooseVersion(second, 'other');
+    vi.mocked(service.documents).mockResolvedValueOnce(page([{ ...first, ...change }, second]));
+    await press('refresh-all');
+    expect(button('start').getAttribute('aria-disabled')).toBe('true');
+    await press('start'); expect(service.review).not.toHaveBeenCalled();
+    expect(root.textContent).toContain(first.fileVersionId);
+    expect(root.textContent).toMatch(/conflict|disagree|does not match|changed/i);
+    await press('refresh-all');
+    expect(selector(first).value).toBe('cv'); expect(selector(second).value).toBe('other');
+    await press('start');
+    expect(service.review).toHaveBeenCalledExactlyOnceWith(scope, [asMember(first), asMember(second, 'other')]);
+  });
+
+  it.each(['missing', 'unavailable', 'duplicate', 'malformed'])('keeps an actionable choice after a %s library reply', async reason => {
+    const { service } = await open();
+    chooseVersion(first, 'cover_letter');
+    vi.mocked(service.documents).mockResolvedValueOnce(reason === 'unavailable' ? { outcome: 'unavailable' } :
+      page(reason === 'missing' ? [] : reason === 'duplicate' ? [first, first] : [{ ...first, byteLength: 0 }]));
+    await press('refresh-all');
+    expect(button('start').getAttribute('aria-disabled')).toBe('true');
+    expect(root.textContent).toContain(first.fileVersionId);
+    expect(root.textContent).toContain('Cover letter');
+    expect(nameOf(button('remove-' + first.fileVersionId))).toContain(first.fileVersionId);
+    expect(root.textContent?.includes('No saved PDF or Word documents were found.')).toBe(reason === 'missing');
+    await press('refresh-all');
+    expect(selector(first).value).toBe('cover_letter');
+    expect(service.review).not.toHaveBeenCalled();
+  });
+
+  it.each(['recover', 'remove', 'conflict'])('retains the raw cursor, chosen roles and a later valid neighbor through %s', async mode => {
+    const { service } = await open();
+    chooseVersion(first, 'other'); chooseVersion(second);
+    vi.mocked(service.documents)
+      .mockResolvedValueOnce(page(rawFirstPage, cursor))
+      .mockResolvedValueOnce({ outcome: 'unavailable' })
+      .mockResolvedValueOnce(page([rawFirstPage[21]]))
+      .mockResolvedValueOnce(page([]))
+      .mockResolvedValueOnce(page([mode === 'recover' ? first : { ...first, contentDigest: 'c'.repeat(64) }, second]));
+    controller.unmount(); controller.mount(root); await flush();
+    expect(root.textContent).toContain(first.fileVersionId);
+    expect(button('start').getAttribute('aria-disabled')).toBe('true');
+    for (let n = 0; n < 4; n++) {
+      expect(button('more-documents')).toBeTruthy(); await press('more-documents');
+      expect(service.documents).toHaveBeenLastCalledWith(cursor);
+    }
+    expect(selector(second).value).toBe('cv');
+    if (mode === 'recover') expect(selector(first).value).toBe('other');
+    else {
+      expect(button('start').getAttribute('aria-disabled')).toBe('true');
+      await press('remove-' + first.fileVersionId);
+      expect(selector(second).value).toBe('cv');
+      if (mode === 'conflict') {
+        expect(checkbox(first)?.disabled ?? true).toBe(true);
+        await press('refresh-all'); expect(checkbox(first).checked).toBe(false);
+      }
+    }
+    expect(service.review).not.toHaveBeenCalled();
+    await press('start');
+    expect(service.review).toHaveBeenCalledExactlyOnceWith(scope, mode === 'recover' ?
+      [asMember(first, 'other'), asMember(second)] : [asMember(second)]);
+  });
+
+  it('discloses each retained packet and its roles before opening and on a fresh controller', async () => {
+    const members = [asMember(first), asMember(second, 'cover_letter')];
+    const current = record(71, members), peer = record(72, members), earlier = record(73, members);
+    earlier.binding.selection = { ...scope.selection, revision: 'c'.repeat(64) };
+    const { service } = await open([current, peer, earlier]);
+    for (const item of [current, peer, earlier]) {
+      const ref = item.operation.packetVersionId;
+      const action = button((item === earlier ? 'view-' : 'open-') + ref);
+      expect(nameOf(action)).toContain(ref);
+      const row = action.parentElement!;
+      for (const text of [ref, first.fileVersionId, second.fileVersionId, 'Cover letter', 'CV']) expect(row.textContent).toContain(text);
+      expect(action.getAttribute('aria-describedby') ?? action.getAttribute('aria-details')).toBeTruthy();
+    }
+    chooseVersion(second);
+    controller.dispose();
+    controller = createCampaignPacket({ context: scope, service, onBack: vi.fn() });
+    controller.mount(root); await flush();
+    expect(checkbox(second).checked).toBe(false);
+    await press('view-' + id(73));
+    expect(service.present).not.toHaveBeenCalled();
+    expect(button('review').parentElement?.textContent).toContain(id(73));
+    expect(root.querySelector('[data-packet-focus="save"]')).toBeNull();
+    await press('open-' + id(71));
+    expect(service.present).toHaveBeenCalledExactlyOnceWith(current.operation);
+    expect(button('review').parentElement?.textContent).toContain(id(71));
+    expect(service.save).not.toHaveBeenCalled();
+  });
+
+  it('keeps filtered reviews pageable using the raw last packet and restores exact history after failure', async () => {
+    const { service } = await open();
+    const hidden = Array.from({ length: 50 }, (_, i) => {
+      const row = record(700 + i); row.binding.selection = { ...scope.selection, vacancyId: id(53) };
+      row.binding.source.vacancyId = id(53); return row;
+    });
+    const before = hidden[49].operation.packetVersionId;
+    vi.mocked(service.list).mockResolvedValueOnce(rows(hidden, before))
+      .mockResolvedValueOnce(rows([hidden[0]])).mockResolvedValueOnce(rows([record(79)]));
+    await press('refresh-all');
+    expect(root.textContent).not.toContain(before);
+    await press('more-reviews'); await press('more-reviews');
+    expect(service.list).toHaveBeenLastCalledWith(scope.selection.goalId, before);
+    expect(nameOf(button('open-' + id(79)))).toContain(id(79));
+    expect(service.present).not.toHaveBeenCalled();
+  });
+
+  it.each(['digest', 'binding', 'state', 'member', 'role'])('holds conflicting %s on a repeated packet read', async field => {
+    const item = record(710);
+    const { service } = await open([item]);
+    const conflict = structuredClone(item);
+    if (field === 'digest') conflict.operation.reviewDigest = '9'.repeat(64);
+    if (field === 'binding') conflict.binding.source.listingTitle = 'Other title';
+    if (field === 'state') conflict.state = 'reviewed';
+    if (field === 'member') conflict.binding.members = [asMember(second)];
+    if (field === 'role') conflict.binding.members[0].role = 'other';
+    vi.mocked(service.list).mockResolvedValueOnce(rows([conflict]));
+    await press('refresh-all');
+    root.querySelector<HTMLButtonElement>(`[data-packet-focus="open-${id(710)}"]`)?.click(); await flush();
+    expect(service.present).not.toHaveBeenCalled();
+    expect(root.textContent).toContain(id(710));
+    expect(root.querySelector('[data-packet-focus="save"]')).toBeNull();
+    await press('refresh-all'); await press('open-' + id(710));
+    expect(service.present).toHaveBeenCalledExactlyOnceWith(item.operation);
+  });
+
+  it('does not downgrade a saved receipt when an explicit open returns an earlier state', async () => {
+    const { service } = await open([record(781)]);
+    vi.mocked(service.present).mockResolvedValueOnce(available(record(781, undefined, 'reviewed')));
+    await press('open-' + id(781));
+    expect(root.querySelector('[data-packet-focus="save"]')).toBeNull();
+    expect(service.save).not.toHaveBeenCalled();
+  });
+
+  it.each(['documents', 'reviews', 'more-documents', 'more-reviews'])('clears only recovered loading feedback on %s retry', async source => {
+    const item = record(778);
+    const { service } = await open([item]);
+    const more = source.startsWith('more-');
+    const unavailable = { outcome: 'unavailable' as const };
+    if (source.endsWith('documents')) {
+      if (more) vi.mocked(service.documents).mockResolvedValueOnce(page(rawFirstPage, cursor));
+      vi.mocked(service.documents).mockResolvedValueOnce(unavailable);
+    } else {
+      if (more) {
+        const earlier = Array.from({ length: 50 }, (_, index) => record(800 + index));
+        vi.mocked(service.list).mockResolvedValueOnce(rows(earlier, id(849)));
+      }
+      vi.mocked(service.list).mockResolvedValueOnce(unavailable);
+    }
+    await press('refresh-all');
+    if (more) await press(source);
+    expect(root.textContent).toMatch(/unavailable|could not be loaded/i);
+    await press(more ? source : 'refresh-all');
+    expect(root.textContent).not.toMatch(/unavailable|could not be loaded/i);
+    expect(checkbox(first)).toBeTruthy();
+    expect(button('open-' + id(778))).toBeTruthy();
+    expect(service.review).not.toHaveBeenCalled();
+  });
+
+  it.each(['scope', 'vacancy', 'role', 'member', 'operation', 'state', 'duplicate', 'other'])(
+    'compares a known receipt on a rejected or filtered %s row without replacing its binding', async field => {
+      const original = record(771, [asMember(first)], 'reviewed');
+      const adjacent = record(772, [asMember(second)]);
+      const { service } = await open([original, adjacent]);
+      await press('open-' + id(771));
+      const copy = structuredClone(original);
+      if (field === 'scope') {
+        if (scope.campaignId) copy.binding.campaignId = id(43);
+        else copy.binding.pantaContextId = id(43);
+      }
+      if (field === 'vacancy') copy.binding.source.vacancyId = copy.binding.selection.vacancyId = id(45);
+      if (field === 'member') copy.binding.members[0] = asMember(second);
+      if (field === 'role') copy.binding.members[0].role = 'other';
+      if (field === 'operation') copy.operation.reviewDigest = '9'.repeat(64);
+      if (field === 'state') copy.state = 'saved';
+      if (field === 'other') copy.operation.packetVersionId = id(790);
+      if (['scope', 'vacancy'].includes(field)) {
+        vi.mocked(service.list).mockResolvedValueOnce(rows([copy, adjacent]));
+        await press('refresh-all');
+      } else {
+        const head = [original, adjacent, ...Array.from({ length: 48 }, (_, index) => record(800 + index))];
+        vi.mocked(service.list).mockResolvedValueOnce(rows(head, id(847))).mockResolvedValueOnce(rows([copy]));
+        await press('refresh-all'); await press('more-reviews');
+        if (field !== 'other') expect(button('more-reviews').getAttribute('aria-disabled')).not.toBe('true');
+      }
+      const detail = button('review').parentElement!;
+      expect(detail.textContent).toContain(first.fileVersionId);
+      expect(detail.textContent).not.toContain(second.fileVersionId);
+      expect(button('open-' + id(772)).getAttribute('aria-disabled')).not.toBe('true');
+      if (!['duplicate', 'other'].includes(field)) {
+        detail.querySelector<HTMLButtonElement>('[data-packet-focus="save"]')?.click(); await flush();
+        expect(service.save).not.toHaveBeenCalled();
+        expect(detail.textContent).toMatch(/could not be verified/i);
+        await press('refresh-all');
+      }
+      await press('save');
+      expect(service.save).toHaveBeenCalledExactlyOnceWith(original.operation);
+    },
+  );
+
+  it('never clears a pending save through an equal member or another operation', async () => {
+    const { service } = await open([record(411)]);
+    chooseVersion(first); await press('start'); await press('save'); await press('refresh-all');
+    await press('open-' + id(411));
+    expect(service.present).not.toHaveBeenCalled();
+    vi.mocked(service.check).mockResolvedValueOnce({ outcome: 'observed', value: record(411) });
+    await press('check');
+    expect(button('check')).toBeTruthy();
+    expect(service.check).toHaveBeenCalledExactlyOnceWith(record(401).operation);
+    expect(service.save).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['repeated', 'broken neighbor', 'invalid cursor', 'unrelated', 'absent', 'identical'])(
+    'checks a reviewed original even on a rejected %s library page', async reason => {
+      const { service } = await open();
+      chooseVersion(first); await press('start');
+      const changed = { ...first, contentDigest: 'a'.repeat(64), filename: 'Other.docx' };
+      const raw = reason === 'repeated' ? [first, changed]
+        : reason === 'broken neighbor' ? [changed, { ...second, byteLength: 0 }]
+        : reason === 'invalid cursor' ? [changed]
+        : reason === 'unrelated' ? [first, { ...second, byteLength: 0 }]
+        : reason === 'absent' ? [second] : [first, first];
+      vi.mocked(service.documents).mockResolvedValueOnce(page(raw, reason === 'invalid cursor' ? first.fileVersionId : null));
+      await press('refresh-all');
+      expect(button('review').parentElement!.textContent).toContain(first.filename);
+      if (['repeated', 'broken neighbor', 'invalid cursor'].includes(reason)) {
+        root.querySelector<HTMLButtonElement>('[data-packet-focus="save"]')?.click(); await flush();
+        expect(service.save).not.toHaveBeenCalled();
+        expect(root.textContent).toMatch(/does not match/i);
+        await press('refresh-all');
+        expect(selector(first).value).toBe('cv');
+      }
+      await press('save');
+      expect(service.save).toHaveBeenCalledExactlyOnceWith(record(401).operation);
+    },
+  );
+
+  it.each(['save', 'check'])('preserves the original ownership of a late exact %s', async which => {
+    vi.useFakeTimers();
+    const { service, announce } = await open();
+    chooseVersion(first); await press('start');
+    const saving = deferred<Awaited<ReturnType<CampaignPacketService['save']>>>();
+    const checking = deferred<Awaited<ReturnType<CampaignPacketService['check']>>>();
+    if (which === 'save') vi.mocked(service.save).mockReturnValueOnce(saving.waiting);
+    else vi.mocked(service.check).mockReturnValueOnce(checking.waiting);
+    await press('save');
+    if (which === 'check') await press('check');
+    await vi.advanceTimersByTimeAsync(10_000);
+    const recovery = button('check'); announce.mockClear();
+    if (which === 'save') saving.complete(available(record(401)));
+    else checking.complete({ outcome: 'observed', value: record(401) });
+    await flush();
+    if (which === 'check') {
+      expect(recovery.isConnected).toBe(true);
+      expect(announce).not.toHaveBeenCalled();
+      expect(root.textContent).not.toContain('Packet saved on this device');
+      vi.mocked(service.check).mockResolvedValueOnce({ outcome: 'observed', value: record(401) });
+      await press('check');
+    }
+    expect(root.textContent).toContain('Packet saved on this device');
+    expect(service.save).toHaveBeenCalledExactlyOnceWith(record(401).operation);
+    expect(service.check).toHaveBeenCalledTimes(which === 'check' ? 2 : 0);
+  });
+
+  describe.each(['reviewed', 'saved'] as const)('opening a %s packet while the library and reviews settle separately', state => {
+    it.each(['same turn', 'library first', 'packets first'].flatMap(order =>
+      ['different name', 'different digest', 'wrong cursor', 'equal repeat', 'unrelated'].map(detail => ({ order, detail }))))(
+      'compares the first packet and rejected library together on $detail with $order', async ({ order, detail }) => {
+        const files = deferred<ReturnType<typeof page>>(), list = deferred<ReturnType<typeof rows>>();
+        const original = record(820, [asMember(first)], state);
+        const known = rows([original, record(821, [asMember(second)])]);
+        const save = vi.fn().mockResolvedValue({ outcome: 'unavailable' }), handoff = vi.fn();
+        const present = vi.fn().mockResolvedValue(available(original));
+        controller = createCampaignPacket({
+          context: scope, onBack: vi.fn(),
+          ...(entry === 'Campaign' ? { onReviewDelivery: handoff } : { onReviewEmail: handoff }),
+          service: {
+            documents: vi.fn().mockReturnValueOnce(files.waiting).mockResolvedValue(page(versions)),
+            list: vi.fn().mockReturnValueOnce(list.waiting).mockResolvedValue(known),
+            review: vi.fn(), present, save, check: vi.fn(),
+          },
+        });
+        controller.mount(root);
+        const changed = { ...first, contentDigest: 'a'.repeat(64) };
+        const malformed = { ...first, fileVersionId: id(89), byteLength: 0 };
+        const raw = detail === 'different name' ? page([{ ...first, filename: 'Other.docx' }, malformed])
+          : detail === 'different digest' ? page([first, changed])
+          : detail === 'wrong cursor' ? page([changed], first.fileVersionId)
+          : detail === 'equal repeat' ? page([first, first]) : page([malformed]);
+        if (order === 'packets first') { list.complete(known); await flush(); }
+        files.complete(raw);
+        if (order === 'library first') await flush();
+        if (order !== 'packets first') list.complete(known);
+        await flush();
+        expect(button('open-' + id(821)).getAttribute('aria-disabled')).not.toBe('true');
+        expect(root.querySelector('input[type="checkbox"]')).toBeNull();
+        if (detail !== 'equal repeat' && detail !== 'unrelated') {
+          root.querySelector<HTMLButtonElement>(`[data-packet-focus="open-${id(820)}"]`)?.click(); await flush();
+          expect(present).not.toHaveBeenCalled();
+          expect(root.textContent).toContain('Conflicting packet details');
+          await press('refresh-all');
+        }
+        expect(save).not.toHaveBeenCalled();
+        expect(handoff).not.toHaveBeenCalled();
+        await press('open-' + id(820));
+        expect(present).toHaveBeenCalledExactlyOnceWith(original.operation);
+        await press(state === 'reviewed' ? 'save' : entry === 'Campaign' ? 'review-delivery' : 'review-gmail');
+        if (state === 'reviewed') expect(save).toHaveBeenCalledExactlyOnceWith(original.operation);
+        else expect(handoff).toHaveBeenCalledExactlyOnceWith(original);
+      },
+    );
+
+    it.each(['first', 'more'])('retains the packet member itself as evidence on a rejected %s page', async which => {
+      const original = record(820, [asMember(first)], state);
+      const handoff = vi.fn();
+      const { service } = await open([original], handoff, []);
+      await press('open-' + id(820));
+      if (which === 'more') {
+        vi.mocked(service.documents).mockResolvedValueOnce(page(rawFirstPage, cursor));
+        await press('refresh-all');
+      }
+      const changed = { ...first, contentDigest: 'a'.repeat(64) };
+      vi.mocked(service.documents).mockResolvedValueOnce(page([first, changed]));
+      await press(which === 'more' ? 'more-documents' : 'refresh-all');
+      const action = state === 'reviewed' ? 'save' : entry === 'Campaign' ? 'review-delivery' : 'review-gmail';
+      root.querySelector<HTMLButtonElement>(`[data-packet-focus="${action}"]`)?.click(); await flush();
+      expect(service.save).not.toHaveBeenCalled();
+      expect(handoff).not.toHaveBeenCalled();
+      expect(button('review').parentElement!.textContent).toContain(first.contentDigest);
+      vi.mocked(service.documents).mockResolvedValueOnce(page(versions));
+      await press('refresh-all'); await press(action);
+      if (state === 'reviewed') expect(service.save).toHaveBeenCalledExactlyOnceWith(original.operation);
+      else expect(handoff).toHaveBeenCalledExactlyOnceWith(original);
+    });
+
+    it.each(['documents', 'packets', 'unlisted'].flatMap(source =>
+      ['waiting', 'deadline', 'complete', 'outage', 'expired', 'return'].map(timing => ({ source, timing }))))(
+      'rechecks the original on a $source response at $timing', async ({ source, timing }) => {
+        vi.useFakeTimers();
+        const original = record(820, [asMember(first)], state);
+        const handoff = vi.fn();
+        const { service } = await open([original], handoff, source === 'unlisted' ? [second] : versions);
+        await press('open-' + id(820));
+        const action = state === 'reviewed' ? 'save' : entry === 'Campaign' ? 'review-delivery' : 'review-gmail';
+        const stale = button(action);
+        const files = deferred<Awaited<ReturnType<CampaignPacketService['documents']>>>();
+        const packets = deferred<Awaited<ReturnType<CampaignPacketService['list']>>>();
+        vi.mocked(service.documents).mockReturnValueOnce(files.waiting);
+        vi.mocked(service.list).mockReturnValueOnce(packets.waiting);
+        await press('refresh-all');
+        if (timing === 'expired') await vi.advanceTimersByTimeAsync(10_001);
+        if (timing === 'return') {
+          controller.unmount(); controller.mount(root); await flush();
+        }
+        if (source === 'packets') {
+          packets.complete(timing === 'outage' ? { outcome: 'unavailable' } : rows([record(820, [asMember(second)], state)]));
+        } else {
+          files.complete(timing === 'outage' ? { outcome: 'unavailable' } : page([{ ...first, filename: 'Changed.docx' }]));
+        }
+        await flush();
+        stale.click();
+        if (timing === 'deadline' || timing === 'outage') await vi.advanceTimersByTimeAsync(10_001);
+        if (timing !== 'waiting') {
+          files.complete(page(versions)); packets.complete(rows([original])); await flush();
+        }
+        if (['waiting', 'deadline', 'complete'].includes(timing)) {
+          root.querySelector<HTMLButtonElement>(`[data-packet-focus="${action}"]`)?.click(); await flush();
+          expect(service.save).not.toHaveBeenCalled();
+          expect(handoff).not.toHaveBeenCalled();
+          files.complete(page(versions)); packets.complete(rows([original])); await flush();
+          expect(button('review').parentElement!.textContent).toContain('could not be verified');
+          vi.mocked(service.documents).mockResolvedValueOnce(page(versions));
+          await press('refresh-all');
+        }
+        expect(service.save).not.toHaveBeenCalled();
+        expect(handoff).not.toHaveBeenCalled();
+        await press(action);
+        if (state === 'reviewed') expect(service.save).toHaveBeenCalledExactlyOnceWith(original.operation);
+        else expect(handoff).toHaveBeenCalledExactlyOnceWith(original);
+      },
+    );
+  });
+
+  it('needs a deliberate matching Open after a lost review and keeps that receipt distinct', async () => {
+    const { service } = await open([record(751, [asMember(second)]), record(752)]);
+    vi.mocked(service.review).mockResolvedValueOnce({ outcome: 'unavailable' });
+    chooseVersion(first); await press('start'); await press('refresh');
+    expect(button('refresh')).toBeTruthy();
+    await press('open-' + id(751));
+    expect(service.present).not.toHaveBeenCalled();
+    vi.mocked(service.present).mockResolvedValueOnce(available(record(752)));
+    await press('open-' + id(752));
+    expect(button('review').parentElement?.textContent).toContain(id(752));
+    expect(root.textContent).toContain('unconfirmed');
+    expect(service.review).toHaveBeenCalledTimes(1);
+    expect(service.save).not.toHaveBeenCalled();
+  });
+
+  it('keeps an uncertain save pinned through a split read and a new exact Check', async () => {
+    vi.useFakeTimers();
+    const original = record(820, [asMember(first)], 'reviewed');
+    const { service } = await open([original]);
+    await press('open-' + id(820)); await press('save');
+    const delayed = deferred<ReturnType<typeof rows>>();
+    vi.mocked(service.documents).mockResolvedValueOnce(page([{ ...first, filename: 'Other.docx' }]));
+    vi.mocked(service.list).mockReturnValueOnce(delayed.waiting);
+    await press('refresh-all'); await vi.advanceTimersByTimeAsync(10_001);
+    expect(button('check')).toBeTruthy();
+    vi.mocked(service.list).mockResolvedValue(rows([record(820)]));
+    await press('refresh-all');
+    delayed.complete(rows([record(820, [asMember(second)])])); await flush();
+    expect(service.check).not.toHaveBeenCalled();
+    expect(root.textContent).not.toContain('Packet saved on this device');
+    vi.mocked(service.check).mockResolvedValueOnce({ outcome: 'observed', value: record(820) });
+    await press('check');
+    expect(service.save).toHaveBeenCalledExactlyOnceWith(original.operation);
+    expect(service.check).toHaveBeenCalledExactlyOnceWith(original.operation);
+    expect(root.textContent).toContain('Packet saved on this device');
+  });
+
+  it('retires detached commands and ignores detached role changes on the previous render', async () => {
+    const { service } = await open([record(721)]);
+    chooseVersion(first); const stale = selector(first), openOld = button('open-' + id(721));
+    await press('refresh-all');
+    stale.value = 'other'; stale.dispatchEvent(new Event('change'));
+    openOld.click(); await flush();
+    expect(service.present).not.toHaveBeenCalled();
+    expect(selector(first).value).toBe('cv');
+    const start = button('start'); controller.dispose(); start.click();
+    expect(service.review).not.toHaveBeenCalled();
+  });
+
+  it.each(['role', 'doc', 'start', 'open', 'save'])('rejects a retired %s even if returned to the current panel', async key => {
+    const { service } = await open([record(701)]);
+    chooseVersion(first);
+    if (key === 'save') await press('start');
+    const stale = key === 'role' ? selector(first) : key === 'doc' ? checkbox(first) :
+      button(key === 'open' ? 'open-' + id(701) : key);
+    await press('refresh-all');
+    root.querySelector('.campaign-document-packet')!.append(stale);
+    if (key === 'role') {
+      stale.value = 'other';
+      stale.dispatchEvent(new Event('change'));
+    } else stale.click();
+    stale.remove(); await flush();
+    expect(service.review).toHaveBeenCalledTimes(key === 'save' ? 1 : 0);
+    expect(service.present).not.toHaveBeenCalled();
+    expect(service.save).not.toHaveBeenCalled();
+    expect(checkbox(first).checked).toBe(true);
+    expect(selector(first).value).toBe('cv');
+  });
+
+  it('keeps checked members separate at the exact 32-file limit', async () => {
+    const { service } = await open();
+    const docs = Array.from({ length: 33 }, (_, n) => ({ ...first, fileVersionId: id(850 + n) }));
+    vi.mocked(service.documents).mockResolvedValue(page(docs));
+    await press('refresh-all');
+    for (const doc of docs) chooseVersion(doc, 'other');
+    await press('start'); expect(service.review).not.toHaveBeenCalled();
+    checkbox(docs[0]).click(); await press('start');
+    expect(service.review).toHaveBeenCalledExactlyOnceWith(scope, docs.slice(1).map(d => asMember(d, 'other')));
+  });
+
+  it('lets the native role control use readable light and dark surfaces', async () => {
+    await open(); chooseVersion(second);
+    const style = document.createElement('style');
+    style.textContent = readFileSync(join(import.meta.dirname, 'styles.css'), 'utf8');
+    document.head.append(style);
+    try {
+      expect(getComputedStyle(selector(second)).getPropertyValue('color-scheme')).toBe('light dark');
+    } finally { style.remove(); }
+  });
+
+  it.each(['forward', 'reverse', 'webkit', 'expired', 'pointer', 'wheel', 'programmatic', 'already visible'])(
+    'preserves the version with a %s keyboard arrival without fetching later reading', async mode => {
+      await open(); chooseVersion(first);
+      const role = selector(first), box = checkbox(first), other = checkbox(second);
+      const reverse = mode !== 'forward', target = reverse ? role : box, from = reverse ? other : button('back');
+      const identity = document.getElementById(box.getAttribute('aria-labelledby')!)!;
+      const visible = mode === 'already visible';
+      const page = document.documentElement, view = window.innerHeight;
+      const rect = (top: number, height: number) => () => new DOMRect(80, top + 400 - page.scrollTop, 390, height);
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 480 });
+      try {
+        page.scrollTop = 400; page.scrollLeft = 11;
+        box.getBoundingClientRect = rect(reverse ? visible ? 25 : -212 : 430, 32);
+        role.getBoundingClientRect = rect(visible ? 270 : 24, 100);
+        identity.getBoundingClientRect = rect(reverse ? visible ? 25 : -212 : 430, 144);
+        from.focus();
+        const key = { code: 'Tab', key: mode === 'webkit' ? 'Unidentified' : 'Tab', shiftKey: reverse, bubbles: true };
+        if (mode !== 'programmatic') from.dispatchEvent(new KeyboardEvent('keydown', key));
+        if (mode === 'expired') from.dispatchEvent(new KeyboardEvent('keyup', key));
+        if (mode === 'pointer') target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true }));
+        if (mode === 'wheel') document.dispatchEvent(new WheelEvent('wheel'));
+        target.focus();
+        expect(document.activeElement).toBe(target);
+        if (['forward', 'reverse', 'webkit'].includes(mode)) {
+          expect(identity.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+          expect(identity.getBoundingClientRect().bottom).toBeLessThanOrEqual(480);
+          expect(target.getBoundingClientRect().top).toBeGreaterThanOrEqual(6);
+          expect(target.getBoundingClientRect().bottom).toBeLessThanOrEqual(474);
+        } else expect(page.scrollTop).toBe(400);
+        page.scrollTop = 93; await flush();
+        expect([page.scrollTop, page.scrollLeft]).toEqual([93, 11]);
+      } finally {
+        page.scrollTop = page.scrollLeft = 0;
+        Object.defineProperty(window, 'innerHeight', { configurable: true, value: view });
+      }
+    });
+
+  it('reconciles an exact reviewed record advancing to saved on deliberate open', async () => {
+    const { service } = await open([record(851, undefined, 'reviewed')]);
+    vi.mocked(service.present).mockResolvedValueOnce(available(record(851)));
+    await press('open-' + id(851));
+    expect(button('review').textContent).toBe('Saved packet');
+    expect(nameOf(button('open-' + id(851)))).toContain('Saved');
+    expect(root.textContent).not.toContain('Conflicting packet details');
+    expect(service.save).not.toHaveBeenCalled();
+  });
+
+  it('keeps an earlier confirmed binding and withdraws its stale Save when the same open conflicts', async () => {
+    const verified = record(870, undefined, 'reviewed');
+    const { service } = await open([verified]);
+    await press('open-' + id(870)); const oldSave = button('save');
+    vi.mocked(service.present).mockResolvedValueOnce(available(record(870, [asMember(second)], 'reviewed')));
+    await press('open-' + id(870));
+    expect(button('review').parentElement?.textContent).toContain(first.fileVersionId);
+    oldSave.click(); root.querySelector<HTMLButtonElement>('[data-packet-focus="save"]')?.click();
+    expect(service.save).not.toHaveBeenCalled();
+  });
+
+  it.each(['press', 'copy', 'focus', 'wheel', 'scroll'])('does not interrupt a later %s on a rejected review page', async action => {
+    const { service, announce } = await open([record(840)]);
+    const gate = deferred<ReturnType<typeof rows>>();
+    vi.mocked(service.list).mockReturnValueOnce(gate.waiting);
+    await press('refresh-all');
+    const text = root.querySelector('[data-packet-focus="history"]')!;
+    if (action === 'press') text.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, pointerId: 4 }));
+    if (action === 'copy') document.dispatchEvent(new Event('copy'));
+    if (action === 'focus') button('back').focus();
+    if (action === 'wheel') document.dispatchEvent(new WheelEvent('wheel'));
+    if (action === 'scroll') for (const y of [96, 0]) {
+      document.documentElement.scrollTop = y; document.dispatchEvent(new Event('scroll'));
+    }
+    announce.mockClear();
+    gate.complete(rows([record(841), record(841)])); await flush();
+    expect(announce).not.toHaveBeenCalled();
+    if (action === 'press') {
+      expect(text.isConnected).toBe(true);
+      document.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 4 })); await flush();
+    }
+    if (action === 'focus') expect(document.activeElement).toBe(button('back'));
+    expect(root.textContent).toContain('Saved reviews could not be loaded');
+    expect(service.present).not.toHaveBeenCalled();
+  });
+
+  it('requires a new selection after conflicting document evidence for a reviewed packet', async () => {
+    const { service } = await open();
+    chooseVersion(first); await press('start');
+    const stale = button('save');
+    vi.mocked(service.documents).mockResolvedValueOnce(page([{ ...first, contentDigest: 'a'.repeat(64) }]));
+    await press('refresh-all');
+    stale.click();
+    root.querySelector<HTMLButtonElement>('[data-packet-focus="save"]')?.click(); await flush();
+    expect(service.save).not.toHaveBeenCalled();
+    expect(button('start').getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it.each(['focus', 'wheel', 'copy', 'round trip', 'selection', 'press', 'dispose'])('respects later %s during delayed document paging', async action => {
+    const { service, announce } = await open();
+    const gate = deferred<ReturnType<typeof page>>();
+    vi.mocked(service.documents).mockResolvedValueOnce(page([first, ...rawFirstPage.slice(1)], cursor)).mockReturnValueOnce(gate.waiting);
+    await press('refresh-all'); await press('more-documents');
+    const text = root.querySelector('[data-packet-focus="library"]')!.firstChild!;
+    if (action === 'focus') button('back').focus();
+    if (action === 'wheel') document.dispatchEvent(new WheelEvent('wheel'));
+    if (action === 'copy') document.dispatchEvent(new Event('copy'));
+    if (action === 'round trip') for (const y of [81, 0]) {
+      document.documentElement.scrollTop = y; document.dispatchEvent(new Event('scroll'));
+    }
+    if (action === 'selection') document.getSelection()!.setBaseAndExtent(text, 7, text, 1);
+    if (action === 'press') text.parentElement!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 7, isPrimary: true }));
+    if (action === 'dispose') controller.dispose();
+    announce.mockClear();
+    gate.complete(page([second])); await flush();
+    expect(announce).not.toHaveBeenCalled();
+    if (action === 'dispose') { expect(root.childNodes).toHaveLength(0); return; }
+    if (action === 'selection' || action === 'press') {
+      expect(text.isConnected).toBe(true);
+      if (action === 'press') {
+        document.dispatchEvent(new PointerEvent('pointerup', { pointerId: 6 })); await flush();
+        expect(text.isConnected).toBe(true);
+        document.getSelection()!.setBaseAndExtent(text, 7, text, 1);
+        document.dispatchEvent(new PointerEvent('pointerup', { pointerId: 7 })); await flush();
+      }
+      expect(document.getSelection()?.toString()).toBe('aved d');
+      document.getSelection()?.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); await flush();
+    }
+    if (action === 'focus') expect(document.activeElement).toBe(button('back'));
+    expect(checkbox(second)).toBeTruthy();
   });
 });

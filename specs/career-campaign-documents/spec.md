@@ -18,6 +18,12 @@ The first goal can be created with minimal data. The same flow accepts different
 
 When reviewing a campaign packet, identify the selected opportunity with its verified source, tenant and posting reference as well as its title. Present those values as inert text from the bound native review, so similarly titled opportunities remain distinguishable before the person saves a packet.
 
+## Choose the intended saved file when names repeat
+
+In **Prepare documents** from Campaign shortlist or Agent session, let the person recognize the [exact saved version](contracts/packet-document-identity.md) before checking a file or choosing its role. Two versions of **CV variant.docx** can have identical bytes. Each needs its own visible, keyboard-accessible choice. Keep the chosen version and role together when more rows load, the list refreshes or the person returns to the same selection.
+
+Explain any choice that cannot be confirmed and let the person recover or remove that choice deliberately. Review requires every remaining choice to be confirmed and assigned a role. Before opening a retained review or packet, identify its packet version, member versions and roles. Show that same membership on reopen and keep earlier records under their existing restrictions.
+
 ## Campaign action controls
 
 For each supported action, the person can review a mode: act automatically within the approved mandate, ask for confirmation, or prohibit the action. Login, account registration, document sharing and application submission are separate actions with separate authorization. A campaign that needs portal access reports that state and offers a route to the dedicated portal settings and an explicit resume after access is available. The campaign view neither owns nor reads the portal password catalogue. Status remains truthful when an action or integration is unavailable.
@@ -37,6 +43,12 @@ A read-only goal-scoped work projection distinguishes queued, running, waiting f
 7. **Background work.** A compact per-goal work view gives the current stage, what was last saved, whether work is continuing or paused, and the next meaningful action. Clearly distinguish queued, running, waiting for the person, completed, failed and outcome unknown. When a question needs the person's input, show the question, context and which work is blocked, retain the draft, and make the return path discoverable from Today and the goal. After closing or reopening the app, say what was actually persisted and whether the worker is still active; never imply that work continued while it could not. Stale or late results cannot replace edits or change the currently selected goal.
 
 ## Acceptance and verification
+
+- Follow the [packet choice walkthrough](contracts/packet-document-identity.md#verification) on both entries with same-name and identical-byte files. Observe exact member tuples and accessible names, a visible keyboard path, explicit recovery after a failed or conflicting read and an exact retained packet after restart. Selection alone causes no review, save or external action.
+- While checking **Prepare a document from confirmed facts** for a retained Panta opportunity, [stay with the person reading the packet](contracts/packet-document-identity.md#reading-during-the-panta-entry-check). Copying the selected version or moving to Back and returning must prevent an earlier reply from opening preparation or interrupting the reader. A fresh request can still enter the same preparation and return to the exact file and role.
+- [One deliberate press](contracts/packet-document-identity.md#one-press-for-panta-document-entry) of Return or keypad Enter on that Panta action can start at most one lookup. Holding it past a response cannot start another check or activate a subsequent action.
+- [Read the result of opening document preparation](contracts/packet-document-identity.md#read-the-entry-result). The real **Prepare a document** heading and its focus indicator are visible on entry from either packet. When the current Panta check fails, keep the same action focused with its reason and recovery guidance together. A waiting reader hears the result once, including the [first refusal](contracts/packet-document-identity.md#make-the-first-explanation-audible). A later reader keeps their place.
+- From either preparation title, let the person [read Back to packet](contracts/generated-campaign-materials.md#read-back-to-packet) on Tab and return to it on Shift+Tab. Keep the whole focus indicator and neighboring text readable. A later source or draft reply leaves the reader in place.
 
 All fixtures are fictional and small. Verification uses actual native operations and read-only store checks where available; mocked contracts alone do not prove an installed or background runtime.
 

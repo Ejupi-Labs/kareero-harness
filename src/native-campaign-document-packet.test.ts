@@ -90,3 +90,436 @@ describe('native campaign packet adapter', () => {
     expect(root.textContent).toContain(`Version ${doc.fileVersionId}`); expect(root.textContent).toContain(`Version ${created.fileVersionId}`); controller.dispose();
   });
 });
+
+it.each(['Campaign', 'Panta'])('keeps the exact %s file choice across a document preparation return', async entry => {
+  const scope = entry === 'Campaign' ? context : {
+    pantaContextId: id(15), assessmentId: context.assessmentId, selection: context.selection,
+  };
+  const cv = { ...doc, filename: 'CV variant.docx', format: 'docx' };
+  const copy = { ...cv, fileVersionId: id(35), duplicateOf: cv.fileVersionId };
+  let files = [cv, copy];
+  const call = vi.fn(async (command: string, args: Record<string, unknown>) => {
+    if (command === 'list_career_documents') return { documents: files, nextBefore: null };
+    if (command === 'list_campaign_document_packets') return { packets: [], nextBefore: null };
+    if (command === 'list_profile_facts') return { facts: [] };
+    if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+    if (command === 'read_campaign_cv_draft') return null;
+    if (command === 'review_campaign_document_packet') return {
+      ...review, binding: { ...scope, members: (args.input as { members: unknown }).members,
+        source: review.binding.source, eligibility: review.binding.eligibility },
+    };
+    throw new Error('Unexpected command ' + command);
+  });
+  const host = document.createElement('main'); document.body.append(host);
+  const controller = createNativeCampaignPacket({ context: scope, onBack: vi.fn(), call });
+  const control = (key: string) => host.querySelector<HTMLButtonElement>(`[data-packet-focus="${key}"]`)!;
+  try {
+    controller.mount(host); await flush();
+    control('doc-' + copy.fileVersionId).click();
+    const select = () => host.querySelector<HTMLSelectElement>(`[data-packet-focus="role-${copy.fileVersionId}"]`)!;
+    select().value = 'other'; select().dispatchEvent(new Event('change'));
+    control('prepare-material').click(); await flush();
+    files = [copy, cv];
+    host.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
+    expect(document.activeElement).toBe(control('prepare-material'));
+    expect(select().value).toBe('other');
+    expect(host.textContent).toContain(copy.fileVersionId);
+    expect(call.mock.calls.some(([name]) => name.startsWith('review_'))).toBe(false);
+    control('start').click(); await flush();
+    expect(call).toHaveBeenCalledWith('review_campaign_document_packet', { input: { ...scope,
+      members: [{ fileVersionId: copy.fileVersionId, role: 'other', filename: copy.filename, contentDigest: copy.contentDigest }] } });
+    expect(call.mock.calls.every(([name]) => !name.startsWith('save_'))).toBe(true);
+  } finally { controller.dispose(); }
+});
+
+describe('reading the packet during a Panta document entry check', () => {
+  const second = { ...doc, fileVersionId: id(82), duplicateOf: doc.fileVersionId };
+  const entry = 'prepare-material';
+  const page = document.documentElement;
+  let controller: ReturnType<typeof createNativeCampaignPacket>;
+  afterEach(() => {
+    controller.dispose();
+    document.getSelection()?.removeAllRanges();
+    page.scrollTop = page.scrollLeft = 0;
+    vi.restoreAllMocks();
+  });
+
+  async function visit(reviewsUnavailable = false) {
+    const host = document.createElement('main'); document.body.append(host);
+    const calls: string[] = [];
+    const call = async (command: string) => {
+      calls.push(command);
+      if (command === 'list_career_documents') return { documents: [doc, second], nextBefore: null };
+      if (command === 'list_campaign_document_packets') return reviewsUnavailable ? null : { packets: [], nextBefore: null };
+      if (command === 'list_profile_facts') return { facts: [] };
+      if (command === 'list_campaign_materials') return { reviews: [], nextBefore: null };
+      if (command === 'read_campaign_cv_draft') return null;
+      throw new Error('Unexpected command ' + command);
+    };
+    const pending: Array<(outcome: string) => void> = [];
+    const check = vi.fn(() => new Promise<boolean>((resolve, reject) => {
+      pending.push(outcome => outcome === 'error' ? reject(new Error('Unavailable')) : resolve(outcome === 'accepted'));
+    }));
+    const announce = vi.fn();
+    controller = createNativeCampaignPacket({
+      context: { pantaContextId: id(81), assessmentId: context.assessmentId, selection: context.selection },
+      onBack: vi.fn(), checkPrepareMaterial: check, call, announce,
+    });
+    const mount = async () => { controller.mount(host); await flush(); };
+    const control = (key: string) => host.querySelector<HTMLButtonElement>(`[data-packet-focus="${key}"]`)!;
+    const role = () => host.querySelector<HTMLSelectElement>(`[data-packet-focus="role-${second.fileVersionId}"]`)!;
+    const exactChoice = () => {
+      expect(host.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${second.fileVersionId}"]`)?.checked).toBe(true);
+      expect(host.querySelector<HTMLInputElement>(`[data-packet-focus="doc-${doc.fileVersionId}"]`)?.checked).toBe(false);
+      expect(role().value).toBe('cover_letter');
+    };
+    await mount();
+    control('doc-' + second.fileVersionId).click();
+    role().value = 'cover_letter'; role().dispatchEvent(new Event('change'));
+    control(entry).focus();
+    return { host, calls, pending, announce, check, control, mount, exactChoice };
+  }
+
+  const reason = 'This saved Panta vacancy has changed or cannot be checked. Return to the shortlist or open Document review history.';
+  function expectReason(action: HTMLButtonElement, revisit = false) {
+    expect(document.activeElement).toBe(action);
+    expect(action.textContent).toBe('Prepare a document from confirmed facts');
+    const explanation = action.nextElementSibling;
+    expect(explanation?.textContent).toBe(reason);
+    expect(action.hasAttribute('aria-labelledby')).toBe(false);
+    if (revisit) {
+      expect(action.getAttribute('aria-label')).toBeNull();
+      expect(document.getElementById(action.getAttribute('aria-describedby') ?? '')).toBe(explanation);
+    } else {
+      expect(action.getAttribute('aria-label')).toBe(action.textContent + '. ' + reason);
+      expect(action.hasAttribute('aria-describedby')).toBe(false);
+    }
+    expect(explanation?.closest('[hidden], [aria-hidden=true], [role=status], [role=alert], [aria-live]')).toBeNull();
+    expect(action.parentElement?.textContent?.split(reason)).toHaveLength(2);
+  }
+
+  it.each(['refused', 'error'])('identifies only the current %s result through recheck, revisit and successful return', async outcome => {
+    const { control, calls, pending, announce, host, exactChoice } = await visit(true);
+    const first = calls.slice();
+    announce.mockClear();
+    control('back').focus(); // Assistive activation without moving focus first.
+    control(entry).click();
+    pending[0](outcome); await flush();
+    for (let turn = 1; turn <= 2; turn++) {
+      expectReason(control(entry));
+      expect(host.textContent).toContain('Saved reviews are unavailable');
+      control('back').focus();
+      expect(control('back').hasAttribute('aria-describedby')).toBe(false);
+      control(entry).focus(); expectReason(control(entry), true);
+      expect(announce).not.toHaveBeenCalled();
+      expect(calls).toEqual(first);
+      control(entry).click();
+      expect(control(entry).hasAttribute('aria-describedby')).toBe(false);
+      expect(control(entry).hasAttribute('aria-label')).toBe(false);
+      expect(host.textContent).not.toContain(reason);
+      pending[turn](turn === 1 ? outcome : 'accepted'); await flush();
+    }
+    host.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
+    expect(document.activeElement).toBe(control(entry)); exactChoice();
+    expect(control(entry).hasAttribute('aria-describedby')).toBe(false);
+    expect(host.textContent).not.toContain(reason);
+    expect(announce.mock.calls.flat()).not.toContain(reason);
+  });
+
+  it.each(['blur', 'hidden', 'Back', 'new check', 'unmount', 'disposal', 'remount', 'refresh'])(
+    'retires the first audible explanation on %s without another announcement', async leave => {
+      const { control, pending, announce, mount } = await visit();
+      control(entry).click(); pending[0]('refused'); await flush();
+      const answered = control(entry);
+      expectReason(answered);
+      if (leave === 'hidden') {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+        document.dispatchEvent(new Event('visibilitychange')); hidden.mockReturnValue(false);
+      } else if (leave === 'blur') window.dispatchEvent(new Event('blur'));
+      else if (leave === 'Back') control('back').focus();
+      else if (leave === 'new check') answered.click();
+      else if (leave === 'refresh') control('refresh-all').click();
+      else if (leave === 'unmount') controller.unmount();
+      else if (leave === 'remount') await mount();
+      else controller.dispose();
+      await flush();
+      expect(answered.hasAttribute('aria-label')).toBe(false);
+      expect(announce).not.toHaveBeenCalled();
+      if (['Back', 'hidden', 'blur'].includes(leave)) {
+        answered.focus(); expectReason(answered, true);
+      } else if (control(entry)) {
+        expect(control(entry).hasAttribute('aria-label')).toBe(false);
+        expect(control(entry).hasAttribute('aria-describedby')).toBe(false);
+      }
+    },
+  );
+
+  it('keeps only a newer explanation through a stale first reply', async () => {
+    const { control, pending, announce } = await visit();
+    control(entry).click(); control('back').focus(); control(entry).focus();
+    control(entry).click(); pending[1]('error'); await flush();
+    const newer = control(entry);
+    expectReason(newer);
+    pending[0]('refused'); await flush();
+    expect(control(entry)).toBe(newer); expectReason(newer);
+    expect(pending).toHaveLength(2); expect(announce).not.toHaveBeenCalled();
+  });
+
+  it.each(['same', 'upper', 'lower', 'short', 'later'])('keeps the active refusal in view for %s placement', async mode => {
+    const { control, pending, host, announce } = await visit();
+    const buttonTop = mode === 'upper' ? 3 : mode === 'same' ? 21 : 192;
+    const bottom = buttonTop + (mode === 'short' ? 612 : 367);
+    page.scrollLeft = 29; page.scrollTop = 500;
+    vi.spyOn(page, 'clientHeight', 'get').mockReturnValue(480);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const top = buttonTop + 500 - page.scrollTop;
+      if (this.dataset.packetFocus === entry) return new DOMRect(14, top, 590, 96);
+      if (this.textContent === reason) return new DOMRect(14, top + 120, 590, bottom - buttonTop - 120);
+      return new DOMRect();
+    });
+    if (mode === 'later') host.addEventListener('focusin', () => {
+      control('back').focus(); page.scrollTop = 631;
+    }, { once: true });
+    control(entry).click(); pending[0]('refused'); await flush();
+    expect(page.scrollLeft).toBe(29);
+    if (mode === 'later') {
+      expect(document.activeElement).toBe(control('back'));
+      expect(page.scrollTop).toBe(631);
+      expect(announce).not.toHaveBeenCalled();
+      return;
+    }
+    const now = control(entry).getBoundingClientRect();
+    expect(now.top).toBeGreaterThanOrEqual(6);
+    if (mode === 'same') expect(page.scrollTop).toBe(500);
+    if (mode === 'short') expect(now.top).toBeLessThan(30);
+    else expect(bottom + 500 - page.scrollTop).toBeLessThanOrEqual(480);
+    expectReason(control(entry));
+    expect(announce).not.toHaveBeenCalled();
+  });
+
+  const waiting = ['waiting', 'duplicate', 'initiating keyup', 'initiating release', 'unchanged scroll'];
+  const interrupted = ['later focus', 'focus return', 'wheel', 'touchstart', 'touchmove', 'horizontal return',
+    'vertical return', 'displaced', 'copy', 'range', 'range cleared', 'copy and clear', 'press', 'release',
+    'cancel', 'second press', 'hidden', 'window blur', 'detached button', 'remount', 'unmount', 'disposal'];
+
+  describe.each(['Enter', 'NumpadEnter'])('one Panta entry for held %s', code => {
+    const other = code === 'Enter' ? 'NumpadEnter' : 'Enter';
+    const event = (type: string, physical = code, extra: KeyboardEventInit = {}) => new KeyboardEvent(type, {
+      bubbles: true, cancelable: true, key: 'Enter', code: physical, location: physical === 'NumpadEnter' ? 3 : 0, ...extra,
+    });
+    const down = (button: HTMLButtonElement, extra: KeyboardEventInit = {}, physical = code) => {
+      const key = event('keydown', physical, extra);
+      button.dispatchEvent(key);
+      if (!key.defaultPrevented) button.click(); // Simulate ordinary button activation after all handlers.
+      return key;
+    };
+    const up = (physical = code) => document.dispatchEvent(event('keyup', physical));
+    const modifier = (phase: 'down' | 'up', key: string) => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent('key' + phase, { key, bubbles: true }));
+    };
+
+    it.each(['pending', 'refused', 'error', 'accepted'])('covers %s when the first reply precedes release', async phase => {
+      const { control, pending, announce, calls, host } = await visit();
+      down(control(entry));
+      if (phase !== 'pending') { pending[0](phase); await flush(); }
+      const target = phase === 'accepted'
+        ? host.querySelector<HTMLButtonElement>('[data-material-focus="back"]')! : control(entry);
+      target.focus();
+      for (let i = 0; i < 3; i++) down(target, { repeat: true });
+      expect(pending).toHaveLength(1);
+      expect(document.activeElement).toBe(target);
+      up();
+      if (phase === 'pending') { pending[0]('accepted'); await flush(); }
+      if (phase === 'accepted' || phase === 'pending') {
+        expect(calls.filter(name => name === 'list_profile_facts')).toHaveLength(1);
+        expect(host.querySelector('h1')!.textContent).toBe('Prepare a document');
+        expect(announce).not.toHaveBeenCalled();
+      } else {
+        expectReason(control(entry));
+        expect(announce).not.toHaveBeenCalled();
+        expect(calls).not.toContain('list_profile_facts');
+        expect(down(control(entry)).defaultPrevented).toBe(false); up();
+        expect(pending).toHaveLength(2);
+      }
+    });
+
+    it.each(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'NumLock'])('survives %s resets in both directions', async key => {
+      const { control, pending, host } = await visit();
+      down(control(entry));
+      modifier('down', key);
+      down(control(entry), { repeat: false, shiftKey: key === 'Shift' });
+      modifier('up', key);
+      down(control(entry), { repeat: false });
+      down(control(entry), { repeat: true });
+      up();
+      expect(pending).toHaveLength(1);
+      pending[0]('accepted'); await flush();
+      expect(host.querySelector('h1')!.textContent).toBe('Prepare a document');
+    });
+
+    it.each(['capture', 'target', 'bubble', 'orphan'])('does not turn a %s cancellation or repeat into a lookup', async phase => {
+      const { control, pending } = await visit();
+      const start = control(entry);
+      if (phase !== 'orphan') {
+        const cancel = (key: Event) => key.preventDefault();
+        const target = phase === 'target' ? start : window;
+        target.addEventListener('keydown', cancel, { capture: phase === 'capture', once: true });
+        expect(down(start).defaultPrevented).toBe(true);
+        modifier('down', 'Shift'); modifier('up', 'Shift');
+        down(start, { repeat: false });
+      }
+      down(start, { repeat: true }); up();
+      expect(pending).toHaveLength(0);
+      start.click(); expect(pending).toHaveLength(1);
+    });
+
+    it.each(['copy', 'wheel', 'focus', 'selection', 'hidden', 'blur'])('keeps %s in charge after a repeat', async action => {
+      const { control, pending, announce, host } = await visit();
+      const start = control(entry);
+      down(start);
+      if (action === 'focus') { control('back').focus(); start.focus(); }
+      if (action === 'copy' || action === 'wheel') start.dispatchEvent(new Event(action, { bubbles: true }));
+      if (action === 'selection') {
+        const text = host.querySelector('.packet-file p')!.firstChild!;
+        document.getSelection()!.setBaseAndExtent(text, 6, text, 0);
+        document.dispatchEvent(new Event('selectionchange'));
+      }
+      if (action === 'hidden') {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+        document.dispatchEvent(new Event('visibilitychange')); hidden.mockReturnValue(false);
+        document.dispatchEvent(new Event('visibilitychange'));
+      }
+      if (action === 'blur') { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); }
+      down(start, { repeat: true }); up();
+      expect(pending).toHaveLength(1);
+      pending[0]('refused'); await flush();
+      expect(announce).not.toHaveBeenCalled();
+      expect(start.isConnected).toBe(true);
+    });
+
+    it('never borrows the opposite release or a previous visit', async () => {
+      const { control, pending, mount } = await visit();
+      down(control(entry), { code: '' }); up(other);
+      down(control(entry), { repeat: true, code: '' });
+      expect(pending).toHaveLength(1);
+      down(control(entry), {}, other);
+      expect(pending).toHaveLength(2);
+      up(); down(control(entry), { repeat: true }, other);
+      expect(pending).toHaveLength(2);
+      up(other); down(control(entry)); expect(pending).toHaveLength(3);
+      modifier('down', 'Shift');
+      controller.unmount(); await mount(); control(entry).focus();
+      down(control(entry)); up(); expect(pending).toHaveLength(4);
+    });
+
+    it('permits a fresh press after a lost release with no witnessed reset', async () => {
+      const { control, pending } = await visit();
+      down(control(entry)); pending[0]('error'); await flush();
+      down(control(entry), { repeat: false }); up();
+      expect(pending).toHaveLength(2);
+    });
+
+    it('preserves ordinary fields and composition in preparation', async () => {
+      const { control, pending, host } = await visit();
+      down(control(entry)); pending[0]('accepted'); await flush();
+      const input = host.querySelector<HTMLInputElement>('input')!; input.focus();
+      for (const isComposing of [true, false]) {
+        expect(input.dispatchEvent(event('keydown', code, { isComposing, repeat: true }))).toBe(true);
+      }
+      up();
+    });
+  });
+  describe.each(['accepted', 'refused', 'error'])('%s response', outcome => {
+    it.each([...waiting, ...interrupted])('respects %s without changing another visit', async mode => {
+      const { control, calls, check, announce, host, pending, mount, exactChoice } = await visit();
+      const start = control(entry), line = host.querySelector('.packet-file p')!, text = line.firstChild!;
+      const selection = document.getSelection()!;
+      const point = (node: Element, action: string, pointerId = 1) => node.dispatchEvent(new PointerEvent(
+        action, { button: 0, pointerId, isPrimary: true, bubbles: true },
+      ));
+      const scroll = (x: number, y: number) => {
+        page.scrollTop = y; page.scrollLeft = x; document.dispatchEvent(new Event('scroll'));
+      };
+      if (mode === 'initiating release') point(start, 'pointerdown');
+      if (mode === 'initiating keyup') start.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      start.click(); await flush();
+      if (mode === 'duplicate') start.click();
+      if (mode === 'initiating keyup') start.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+      if (mode === 'initiating release') point(start, 'pointerup');
+      if (mode === 'unchanged scroll') scroll(0, 0);
+      if (mode === 'later focus' || mode === 'focus return') control('back').focus();
+      if (mode === 'focus return') start.focus();
+      if (mode === 'horizontal return') { scroll(48, 0); scroll(0, 0); }
+      if (mode === 'vertical return') { scroll(0, 183); scroll(0, 0); }
+      if (mode === 'displaced') scroll(0, 183);
+      if (['copy', 'wheel', 'touchstart', 'touchmove'].includes(mode)) line.dispatchEvent(new Event(mode, { bubbles: true }));
+      if (['range', 'range cleared', 'copy and clear'].includes(mode)) {
+        selection.setBaseAndExtent(text, 8, text, 1);
+        document.dispatchEvent(new Event('selectionchange'));
+        if (mode === 'copy and clear') line.dispatchEvent(new Event('copy', { bubbles: true }));
+        if (mode !== 'range') { selection.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); }
+      }
+      if (['press', 'release', 'cancel', 'second press'].includes(mode)) {
+        point(line, 'pointerdown');
+        if (mode === 'release' || mode === 'second press') point(line, 'pointerup');
+        if (mode === 'cancel') point(line, 'pointercancel');
+        if (mode === 'second press') point(line, 'pointerdown', 2);
+      }
+      if (mode === 'hidden') {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+        document.dispatchEvent(new Event('visibilitychange')); hidden.mockReturnValue(false);
+        document.dispatchEvent(new Event('visibilitychange'));
+      }
+      if (mode === 'window blur') { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); }
+      if (mode === 'detached button') start.replaceWith(start.cloneNode(true));
+      if (mode === 'unmount' || mode === 'remount') controller.unmount();
+      if (mode === 'remount') await mount();
+      if (mode === 'disposal') controller.dispose();
+      const prior = host.firstChild, current = document.activeElement, top = page.scrollTop, left = page.scrollLeft;
+      const previousCalls = [...calls];
+      announce.mockClear();
+      pending[0](outcome); await flush(); await flush();
+      expect(check).toHaveBeenCalledTimes(1);
+      if (!waiting.includes(mode)) {
+        expect(calls).toEqual(previousCalls);
+        expect(announce).not.toHaveBeenCalled();
+        expect(host.firstChild).toBe(prior);
+        expect(document.activeElement).toBe(current);
+        expect([page.scrollLeft, page.scrollTop]).toEqual([left, top]);
+        if (mode === 'range') {
+          expect(selection.anchorNode).toBe(text); expect(selection.focusNode).toBe(text);
+          expect([selection.anchorOffset, selection.focusOffset]).toEqual([8, 1]);
+        }
+        if (!['unmount', 'disposal'].includes(mode)) exactChoice();
+      } else if (outcome === 'accepted') {
+        expect(calls.filter(name => name === 'list_profile_facts')).toHaveLength(1);
+        expect(host.querySelector('h1')!.textContent).toBe('Prepare a document');
+        host.querySelector<HTMLButtonElement>('[data-material-focus="back"]')!.click(); await flush();
+        expect(document.activeElement).toBe(control(entry)); exactChoice();
+      } else {
+        expect(calls).toEqual(previousCalls);
+        expectReason(control(entry));
+        expect(announce).not.toHaveBeenCalled();
+        expect(host.textContent).toContain('Document review history');
+        expect(document.activeElement).toBe(control(entry)); exactChoice();
+      }
+    });
+
+    it.each(['copy', 'remount'])('cannot retire or replace a new check after %s', async mode => {
+      const { control, mount, pending, announce, calls, host } = await visit();
+      control(entry).click();
+      if (mode === 'remount') { controller.unmount(); await mount(); }
+      else control(entry).dispatchEvent(new Event('copy', { bubbles: true }));
+      const fresh = control(entry); fresh.focus(); fresh.click(); await flush();
+      expect(pending).toHaveLength(2);
+      pending[0](outcome); await flush();
+      expect(announce).not.toHaveBeenCalled();
+      expect(calls).not.toContain('list_profile_facts');
+      expect(document.activeElement).toBe(fresh);
+      fresh.click(); expect(pending).toHaveLength(2);
+      pending[1]('accepted'); await flush(); await flush();
+      expect(host.querySelector('h1')!.textContent).toBe('Prepare a document');
+      expect(calls.filter(name => name === 'list_profile_facts')).toHaveLength(1);
+    });
+  });
+});

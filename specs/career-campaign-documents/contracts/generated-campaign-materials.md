@@ -36,6 +36,10 @@ Use only synthetic sources. One scenario keeps an original CV byte-identical and
 
 ### Preparing materials for a verified Panta publication
 
+Before entering preparation, honor the [packet reader's current request](packet-document-identity.md#reading-during-the-panta-entry-check). Passing that entry check does not replace verification at draft entry, review, save or claim.
+
+Show the [first heading and its complete focus indicator](packet-document-identity.md#read-the-entry-result) on direct Campaign and accepted Panta entry. Preserve a later move to **Back to packet** through startup reads. This presentation rule ends at entry and grants no new permission.
+
 The document review and saved packet share the native eligibility scope that adopted the publication. A material request carries exactly one of the existing packet identifiers, `campaignId` or `pantaContextId`, plus the unchanged assessment and selection. Existing campaign records retain their serialized names and digest. For Panta, resolve the exact goal, saved context, assessment and current official publication through the Panta eligibility gate at review and save. At packet review and delivery claim, compare each generated member with its stored material review, current facts, narrative and exact verified bytes under that same scope. An original continues to use its original custody checks. The user can select an original CV and a letter prepared locally. Changing scope, facts or file bytes invalidates reuse.
 
 Verify that the packet and material review reject a reply for the other scope even when the identifiers are equal, and that old campaign requests round-trip unchanged. Exercise a synthetic adopted Panta publication with an original and a reviewed document in the normal packet review and approval path.
@@ -59,3 +63,17 @@ From the goal detail, the user can open document review history using only that 
 An unavailable document store does not erase the recorded review text or its sources. Until custody confirms the exact saved version, a previously attempted save is shown as unconfirmed and its document field remains empty. Reading history does not relax validation of the stored review or DOCX digest.
 
 If refreshing the confirmed facts shows that a fact in the open editable review has changed or disappeared, close that review and allow a fresh preparation with the current choices. Save waits for the refresh to finish. A change to an unrelated fact leaves the editable review open. Saved documents, read-only history and checks of already attempted saves remain accessible.
+
+### Read Back to packet
+
+In a 600 × 480 desktop comparison with doubled text, Tab from the correctly visible title left the lower edge of **Back to packet** at y480.34 on both routes. The upper focus stroke also covered part of the preceding line. Repeating the comparison after startup confirmed both effects.
+
+1. On Campaign and retained Panta preparation, keep the real [entry heading](packet-document-identity.md#read-the-entry-result), guide, action name and keyboard order. Leave at least 8 CSS pixels between the Back border box and adjacent content for the unchanged 3 px outline and 3 px offset. Allow wrapping. Include the next control when a draft becomes available or needs rechecking.
+2. On direct Tab from the title or Shift+Tab from the next available control, reveal the complete outline of that exact Back button if needed. Use only the smallest possible vertical correction within the page. A fully visible outline needs no correction. Preserve the horizontal offset. Include reverse Tab reported as Shift with key `Unidentified` and code `Tab`. Do not guess from an unknown key alone.
+3. Require an uncanceled key and the intended immediate arrival in the same live view. A canceled or expired key, unrelated shortcut, composition, pointer or programmatic focus, later movement or another owner cannot authorize a reveal. Do not select or activate Back for the person. A later scroll or deliberate clip, press, selection, copy, blur, departure or replacement keeps priority. No adjustment may be queued for a later reply.
+4. Either startup read may finish first. Keep the focused action and reading position through both. Preserve [one deliberate press](packet-document-identity.md#one-press-for-panta-document-entry), current speech and all eligibility checks. Only a fresh activation returns to the packet, once, retaining exact versions and roles.
+
+#### Verify Back on initial preparation
+
+- Reproduce ordinary and reverse keyboard arrival before, between and after startup answers in both orders. Include a saved draft, an unavailable draft and no draft. Check both edges, a partly visible action, a visible control, clamping, a horizontal offset, canceled and modified keys, a stale owner and intentional movement away and back. Compare immediate focus and viewport to the final state. A later answer cannot move the reader, repeat an outcome or perform an action.
+- Use real keys on both routes at 600 × 480 and 960 × 480 with normal and doubled text in both themes. Record the input, unassisted first position, all four painted strokes, spacing, and same-position adjacent ink without the focus stroke. Verify pointer and copy behavior, Back identification, no extra checks or speech, and one deliberate return with the exact selected files and roles. Distinguish renderer fixtures, isolated desktop observations and installed verification.

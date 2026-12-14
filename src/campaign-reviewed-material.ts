@@ -168,7 +168,52 @@ export function createCampaignReviewedMaterial(options: Options) {
     options.announce?.(text);
   }
 
-  function render(focus?: string, force = false, recoveryFocus?: 'preserve' | 'reveal') {
+  function revealPreparationFocus(node: HTMLElement) {
+    const doc = node.ownerDocument;
+    // Keep the 3 px outline and its 3 px offset inside the viewport.
+    const height = doc.documentElement.clientHeight || doc.defaultView?.innerHeight || 0;
+    const rect = node.getBoundingClientRect();
+    if (!height || !rect.height) return;
+    const delta = Math.min(Math.floor(rect.top - 6), Math.max(0, Math.ceil(rect.bottom + 6 - height)));
+    if (delta) (doc.scrollingElement ?? doc.documentElement).scrollTop += delta;
+  }
+
+  function watchBackArrival(frame: HTMLElement, title: HTMLElement, back: HTMLButtonElement) {
+    const doc = frame.ownerDocument;
+    frame.addEventListener('keydown', key => {
+      if (key.defaultPrevented || key.isComposing || key.altKey || key.metaKey || key.ctrlKey) return;
+      if (key.key !== 'Tab' && !(key.shiftKey && key.key === 'Unidentified' && key.code === 'Tab')) return;
+      const from = key.shiftKey
+        ? Array.from(frame.querySelectorAll<HTMLElement>('button, input, textarea, select')).find(node =>
+          node !== back && node.tabIndex >= 0 && !node.matches(':disabled') && !node.closest('[hidden], [inert]'))
+        : title;
+      if (!from || key.target !== from || doc.activeElement !== from || doc.hidden) return;
+      const owner = new AbortController(), options = { signal: owner.signal, capture: true };
+      const stop = () => owner.abort();
+      const position = captureDocumentScroll(doc);
+      for (const event of ['keyup', 'keydown', 'pointerdown', 'copy', 'wheel', 'touchstart', 'touchmove', 'visibilitychange']) {
+        doc.addEventListener(event, stop, options);
+      }
+      doc.addEventListener('scroll', () => { if (!position.unchanged()) stop(); }, options);
+      doc.addEventListener('selectionchange', () => { if (doc.getSelection()?.isCollapsed === false) stop(); }, options);
+      doc.defaultView?.addEventListener('blur', stop, { signal: owner.signal });
+      // Only the default movement from this key can request a reveal.
+      // Expiry removes the listeners and never moves the viewport.
+      setTimeout(stop, 0);
+      doc.addEventListener('focusin', event => {
+        stop();
+        if (key.defaultPrevented || key.eventPhase !== Event.NONE || event.relatedTarget !== from ||
+          event.target !== back || doc.activeElement !== back || frame.parentElement !== host ||
+          !doc.hasFocus() || doc.hidden || !position.unchanged() || doc.getSelection()?.isCollapsed === false) return;
+        revealPreparationFocus(back);
+      }, { signal: owner.signal });
+    });
+  }
+
+  // Keep the title, introduction and Back connected while the initial
+  // source and draft reads fill the rest of the view in either order.
+  let initialBody: HTMLElement | undefined;
+  function render(focus?: string, force = false, recoveryFocus?: 'preserve' | 'reveal', initial = false) {
     if (!host || disposed || draftEditor) return; const root = host, doc = root.ownerDocument;
     const scroll = recoveryFocus === 'preserve' ? captureDocumentScroll(doc) : undefined;
     const activeDocument = root.isConnected && doc.hasFocus();
@@ -177,10 +222,17 @@ export function createCampaignReviewedMaterial(options: Options) {
     const caret = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement && active.type === 'text' ? { start: active.selectionStart, end: active.selectionEnd } : null;
     const button = (label: string, key: string, action: () => void, disabled = false) =>
       materialButton(doc, label, key, action, disabled);
-    const section = doc.createElement('section'); section.className = 'profile';
-    const heading = doc.createElement('h1'); heading.textContent = 'Prepare a document'; heading.tabIndex = -1; heading.dataset.materialFocus = 'heading'; section.append(heading);
-    const intro = doc.createElement('p'); intro.textContent = 'Kareero assembles this starting draft on this device from the facts and narrative you choose. It does not use a model or send a document. The draft can be incomplete.'; section.append(intro);
-    section.append(button('Back to packet', 'back', options.onBack, busy || checking || !!pending));
+    const keep = initial && !force && initialBody && root.contains(initialBody) ? initialBody : undefined;
+    const frame = doc.createElement('section'); frame.className = 'profile';
+    const section = initial ? doc.createElement('div') : frame;
+    if (!keep) {
+      const heading = doc.createElement('h1'); heading.textContent = 'Prepare a document'; heading.tabIndex = -1; heading.dataset.materialFocus = 'heading';
+      const intro = doc.createElement('p'); intro.textContent = 'Kareero assembles this starting draft on this device from the facts and narrative you choose. It does not use a model or send a document. The draft can be incomplete.';
+      const back = button('Back to packet', 'back', options.onBack, busy || checking || !!pending);
+      frame.append(heading, intro, back);
+      watchBackArrival(frame, heading, back);
+      if (initial) frame.append(section);
+    }
     const entry = doc.createElement('div'); entry.dataset.materialDraftEntry = '';
     if (!savedDraft && draftReadUnavailable) entry.append(button('Check for saved CV draft', 'read-cv-draft', () => void probeDraft(true), draftBusy));
     section.append(entry);
@@ -239,17 +291,27 @@ export function createCampaignReviewedMaterial(options: Options) {
     for (const item of reviews) { const row = doc.createElement('p'); const label = item.document ? `${item.document.filename} · ${item.draft.request.kind === 'letter' ? 'Cover letter' : 'CV'} · Version ${item.document.fileVersionId}` : `${item.draft.request.kind === 'letter' ? 'Cover letter' : 'CV variant'} · Review`; row.append(doc.createTextNode(`${label} `), button('Open', `open-${item.operation.operationId}`, () => void open(item), busy || checking || !!pending)); history.append(row); }
     if (reviewCursor) history.append(button('Load more saved drafts', 'more-reviews', () => void moreReviews(), busy || checking || !!pending || loading));
     history.append(button('Refresh saved drafts', 'refresh', () => void load(), busy || checking || !!pending || loading));
-    section.append(history); root.replaceChildren(section); draftEntry(root);
+    section.append(history);
+    if (keep) keep.replaceWith(section);
+    else root.replaceChildren(frame);
+    initialBody = initial ? section : undefined;
+    draftEntry(root);
     const target = activeDocument && (old || force) ? focus ?? old : undefined;
     if (target) {
       const node = Array.from(root.querySelectorAll<HTMLElement>('[data-material-focus]')).find(el => el.dataset.materialFocus === target);
-      if (node && recoveryFocus) focusDocumentRecovery(node, recoveryFocus === 'reveal' && target === 'check-review');
+      if (initial && force && node) {
+        const position = captureDocumentScroll(doc);
+        node.focus({ preventScroll: true });
+        if (doc.activeElement !== node || !position.unchanged()) return;
+        revealPreparationFocus(node);
+      } else if (node && recoveryFocus) focusDocumentRecovery(node, recoveryFocus === 'reveal' && target === 'check-review');
+      else if (initial) { if (node && doc.activeElement !== node) node.focus({ preventScroll: true }); }
       else node?.focus();
       if ((node instanceof HTMLTextAreaElement || node instanceof HTMLInputElement && node.type === 'text') && caret && target === old) node.setSelectionRange(caret.start, caret.end);
     }
     scroll?.restore();
   }
-  async function probeDraft(explicit = false) {
+  async function probeDraft(explicit = false, initial = false) {
     const drafts = options.cvDrafts;
     if (!drafts || disposed || draftEditor || draftBusy) return;
     const ticket = ++draftTicket;
@@ -264,7 +326,7 @@ export function createCampaignReviewedMaterial(options: Options) {
       : savedDraft ? 'The saved CV draft is available.' : 'There is no saved CV draft for this selection.');
     const origin = host?.ownerDocument.activeElement as HTMLElement | null;
     const focused = explicit && host?.ownerDocument.hasFocus() && origin?.dataset.materialFocus === 'read-cv-draft' && host.contains(origin);
-    render(focused && !draftReadUnavailable ? savedDraft ? 'open-cv-draft' : 'heading' : undefined);
+    render(focused && !draftReadUnavailable ? savedDraft ? 'open-cv-draft' : 'heading' : undefined, false, undefined, initial);
   }
 
   async function openDraft(selectedReview?: MaterialReview) {
@@ -330,20 +392,21 @@ export function createCampaignReviewedMaterial(options: Options) {
       },
     });
   }
-  async function load() {
-    const ticket = ++epoch; loading = true; sourcesAvailable = false; render();
+  async function load(initial = false) {
+    const publish = () => render(undefined, false, undefined, initial);
+    const ticket = ++epoch; loading = true; sourcesAvailable = false; publish();
     let f: Awaited<ReturnType<MaterialService['facts']>>, d: Awaited<ReturnType<MaterialService['documents']>>, h: Awaited<ReturnType<MaterialService['list']>>;
     try { [f, d, h] = await bounded(Promise.all([service.facts(), service.documents(null), service.list(context.selection.goalId, null)]), options.deadlineMs ?? 10_000); } catch { f = d = h = { outcome: 'unavailable' }; }
     if (disposed || ticket !== epoch) return; loading = false;
-    if (f.outcome !== 'available' || !Array.isArray(f.value) || f.value.some(item => !parseFact(item)) || new Set(f.value.map(item => item.id)).size !== f.value.length) { say('Confirmed facts or saved sources could not be loaded. Refresh and try again.'); render(); return; }
+    if (f.outcome !== 'available' || !Array.isArray(f.value) || f.value.some(item => !parseFact(item)) || new Set(f.value.map(item => item.id)).size !== f.value.length) { say('Confirmed facts or saved sources could not be loaded. Refresh and try again.'); publish(); return; }
     facts = structuredClone(f.value);
     if (!pending && !passiveReview && review?.state === 'reviewed' && !validCurrentReview(review, facts)) {
       review = null;
       say('A fact in this draft has changed. Choose the current facts and review the draft again.');
     }
-    if (d.outcome !== 'available' || !d.value || !Array.isArray(d.value.documents) || d.value.documents.length > 100 || d.value.documents.some(item => !item || !uuid(item.fileVersionId)) || (d.value.nextBefore !== null && (!uuid(d.value.nextBefore) || d.value.documents.length !== 100 || d.value.documents.at(-1)?.fileVersionId !== d.value.nextBefore)) || h.outcome !== 'available' || !h.value || !Array.isArray(h.value.reviews) || h.value.reviews.length > 20 || (h.value.nextBefore !== null && (!uuid(h.value.nextBefore) || h.value.reviews.length !== 20 || h.value.reviews.at(-1)?.operation?.operationId !== h.value.nextBefore))) { say('Confirmed facts or saved sources could not be loaded. Refresh and try again.'); render(); return; }
+    if (d.outcome !== 'available' || !d.value || !Array.isArray(d.value.documents) || d.value.documents.length > 100 || d.value.documents.some(item => !item || !uuid(item.fileVersionId)) || (d.value.nextBefore !== null && (!uuid(d.value.nextBefore) || d.value.documents.length !== 100 || d.value.documents.at(-1)?.fileVersionId !== d.value.nextBefore)) || h.outcome !== 'available' || !h.value || !Array.isArray(h.value.reviews) || h.value.reviews.length > 20 || (h.value.nextBefore !== null && (!uuid(h.value.nextBefore) || h.value.reviews.length !== 20 || h.value.reviews.at(-1)?.operation?.operationId !== h.value.nextBefore))) { say('Confirmed facts or saved sources could not be loaded. Refresh and try again.'); publish(); return; }
     for (const [id, choice] of selected) { const latest = facts.find(fact => fact.id === id); if (!latest || latest.revision !== choice.revision || latest.contribution !== choice.wording) selected.delete(id); } narratives = structuredClone(d.value.documents.filter(item => ['text', 'markdown'].includes(item.format) && item.interpretation === 'narrative' && uuid(item.fileVersionId) && hash(item.contentDigest))); cursor = d.value.nextBefore;
-    reviews = structuredClone(h.value.reviews.filter(item => validCurrentReview(item, facts))); reviewCursor = h.value.nextBefore; sourcesAvailable = true; render();
+    reviews = structuredClone(h.value.reviews.filter(item => validCurrentReview(item, facts))); reviewCursor = h.value.nextBefore; sourcesAvailable = true; publish();
   }
   async function moreReviews() { if (!reviewCursor || busy || pending) return; const before = reviewCursor, ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['list']>>; try { r = await bounded(service.list(context.selection.goalId, before), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && r.value && Array.isArray(r.value.reviews) && r.value.reviews.length <= 20 && r.value.nextBefore !== before && (r.value.nextBefore === null || (uuid(r.value.nextBefore) && r.value.reviews.length === 20 && r.value.reviews.at(-1)?.operation?.operationId === r.value.nextBefore))) { for (const item of r.value.reviews) if (validCurrentReview(item, facts) && !reviews.some(old => old.operation.operationId === item.operation.operationId)) reviews.push(structuredClone(item)); reviewCursor = r.value.nextBefore; } else say('More saved drafts are unavailable.'); render(reviewCursor ? 'more-reviews' : 'history-heading'); }
   async function more() { if (!cursor || busy) return; const before = cursor, ticket = ++epoch; busy = true; render(); let r: Awaited<ReturnType<MaterialService['documents']>>; try { r = await bounded(service.documents(before), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch) return; busy = false; if (r.outcome === 'available' && r.value && Array.isArray(r.value.documents) && r.value.documents.length <= 100 && r.value.documents.every(item => !!item && uuid(item.fileVersionId)) && r.value.nextBefore !== before && (r.value.nextBefore === null || (uuid(r.value.nextBefore) && r.value.documents.length === 100 && r.value.documents.at(-1)?.fileVersionId === r.value.nextBefore))) { narratives.push(...structuredClone(r.value.documents.filter(item => ['text', 'markdown'].includes(item.format) && item.interpretation === 'narrative' && hash(item.contentDigest) && !narratives.some(old => old.fileVersionId === item.fileVersionId)))); cursor = r.value.nextBefore; } else say('More sources are unavailable.'); render(cursor ? 'more' : 'sources-heading'); }
@@ -488,8 +551,8 @@ export function createCampaignReviewedMaterial(options: Options) {
   }
   async function check() { if (!pending || busy || checking) return; const item = pending, ticket = ++epoch; checking = true; render(); let r: Awaited<ReturnType<MaterialService['check']>>; try { r = await bounded(service.check(item.operation), options.deadlineMs ?? 10_000); } catch { r = { outcome: 'unavailable' }; } if (disposed || ticket !== epoch || pending !== item) return; checking = false; if (r.outcome === 'saved' && sameOperation(r.operation, item.operation) && validDocument(r.document, item)) { pending = null; review = { ...item, state: 'saved', document: structuredClone(r.document) }; say('Document saved on this device. Nothing was sent.'); render('review-heading'); } else { say('The save is not confirmed. Check again before starting another.'); render('check'); } }
   return {
-    mount(target: HTMLElement) { if (disposed) return; textInteraction?.dispose(); host = target; textInteraction = observeReviewText(target); render('heading', true); if (!pending && !busy && !checking) void load(); void probeDraft(); },
-    unmount() { draftTicket++; draftBusy = false; textInteraction?.dispose(); textInteraction = undefined; draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null; },
-    dispose() { disposed = true; epoch++; draftTicket++; textInteraction?.dispose(); textInteraction = undefined; draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null; },
+    mount(target: HTMLElement) { if (disposed) return; textInteraction?.dispose(); host = target; textInteraction = observeReviewText(target); render('heading', true, undefined, true); if (!pending && !busy && !checking) void load(true); void probeDraft(false, true); },
+    unmount() { initialBody = undefined; draftTicket++; draftBusy = false; textInteraction?.dispose(); textInteraction = undefined; draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null; },
+    dispose() { initialBody = undefined; disposed = true; epoch++; draftTicket++; textInteraction?.dispose(); textInteraction = undefined; draftEditor?.dispose(); draftEditor = null; host?.replaceChildren(); host = null; },
   };
 }

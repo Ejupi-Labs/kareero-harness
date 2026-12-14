@@ -3,7 +3,7 @@ import { createCampaignPacket, type CampaignPacketService, type PacketContext, t
 import type { SavedDocument } from './career-documents';
 import { createNativeCampaignReviewedMaterial } from './native-campaign-reviewed-material';
 import type { PacketPublication } from './campaign-packet-row';
-import { observeReviewText } from './review-text-interaction';
+import { watchPantaEntryPress } from './panta-document-entry-press';
 
 type Call = (command: string, args: Record<string, unknown>) => Promise<unknown>;
 type Options = { context: PacketContext; onBack: () => void; onReviewEmail?: (packet: PacketReceipt) => void; onReviewDelivery?: (packet: PacketReceipt) => void; announce?: (message: string) => void; call?: Call; publication?: PacketPublication; checkPrepareMaterial?: () => Promise<boolean> };
@@ -51,46 +51,53 @@ export function createNativeCampaignPacket(options: Options) {
     },
   };
   let host: HTMLElement | null = null, disposed = false;
-  let preparing = false, mounted = 0;
-  let packetText: ReturnType<typeof observeReviewText> | undefined;
+  let preparing: (() => boolean) | undefined;
+  let press: ReturnType<typeof watchPantaEntryPress> | undefined;
   let material: ReturnType<typeof createNativeCampaignReviewedMaterial> | null = null;
-  function showPacket(target: HTMLElement, focus?: string) {
-    packetText?.dispose();
-    packetText = options.checkPrepareMaterial ? observeReviewText(target) : undefined;
-    packet.mount(target, focus);
-  }
   const packet = createCampaignPacket({ context: options.context, service, onBack: options.onBack,
-    async onPrepareMaterial(refuse) {
-      if (!host || disposed || material || preparing) return;
+    async onPrepareMaterial(refuse, currentEntry) {
+      if (!host || disposed || material || preparing?.()) return;
       if (options.checkPrepareMaterial) {
-        const origin = mounted;
-        const document = host.ownerDocument;
-        const initialFocus = document.activeElement;
-        const entry = host.querySelector('[data-packet-focus="prepare-material"]');
-        const laterTextInteraction = packetText?.checkpoint();
-        preparing = true;
-        const current = await options.checkPrepareMaterial().catch(() => false);
-        preparing = false;
-        if (!host || disposed || mounted !== origin || !entry?.isConnected ||
-            !document.hasFocus() || document.activeElement !== initialFocus || laterTextInteraction?.()) return;
+        preparing = currentEntry;
+        let current: boolean;
+        try { current = await options.checkPrepareMaterial() === true; }
+        catch { current = false; }
+        // A retired lookup may finish during a new visit's check.
+        if (preparing !== currentEntry) return;
+        preparing = undefined;
+        if (!currentEntry()) return;
         if (!current) {
           refuse('This saved Panta vacancy has changed or cannot be checked. Return to the shortlist or open Document review history.');
           return;
         }
       }
-      packetText?.dispose();
-      packetText = undefined;
       packet.unmount();
       material = createNativeCampaignReviewedMaterial({ context: options.context, publication: options.publication,
         checkDraftEntry: options.checkPrepareMaterial, call: (command, args) => call(command, args ?? {}), announce: options.announce, onBack() {
-        material?.dispose(); material = null; if (host && !disposed) showPacket(host, 'prepare-material');
+        material?.dispose(); material = null; if (host && !disposed) packet.mount(host, 'prepare-material', press?.continues);
       } });
       material.mount(host);
     },
     onReviewEmail: options.onReviewEmail, onReviewDelivery: options.onReviewDelivery, announce: options.announce });
   return {
-    mount(target: HTMLElement) { if (disposed) return; mounted++; host = target; if (material) material.mount(target); else showPacket(target); },
-    unmount() { mounted++; packetText?.dispose(); packetText = undefined; if (material) material.unmount(); else packet.unmount(); host = null; },
-    dispose() { if (disposed) return; disposed = true; packetText?.dispose(); material?.dispose(); packet.dispose(); host = null; },
+    mount(target: HTMLElement) {
+      if (disposed) return;
+      preparing = undefined; host = target;
+      press?.dispose();
+      press = options.checkPrepareMaterial && options.context.pantaContextId ? watchPantaEntryPress(target) : undefined;
+      if (material) material.mount(target); else packet.mount(target, 'heading', press?.continues);
+    },
+    unmount() {
+      preparing = undefined;
+      press?.dispose(); press = undefined;
+      if (material) material.unmount(); else packet.unmount();
+      host = null;
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true; preparing = undefined;
+      press?.dispose(); press = undefined;
+      material?.dispose(); packet.dispose(); host = null;
+    },
   };
 }
