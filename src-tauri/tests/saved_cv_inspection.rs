@@ -50,3 +50,35 @@ fn inspection_store_accepts_only_the_existing_rollback_header_without_sidecars()
     assert_eq!(fs::read(&database).unwrap(), original);
     held.rollback_header(false).unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn materials_rechecks_the_original_profile_even_when_a_second_profile_has_identical_bytes() {
+    use std::fs;
+    use store_file::{ProfileLifecycle, StoreFile};
+
+    let original = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let leaf = "inspection.sqlite3";
+    let path = original.path().join(leaf);
+    let same_name = other.path().join(leaf);
+    let database = rusqlite::Connection::open(&path).unwrap();
+    database
+        .execute_batch("PRAGMA journal_mode=DELETE; CREATE TABLE reading (value INTEGER);")
+        .unwrap();
+    drop(database);
+    let bytes = fs::read(&path).unwrap();
+    fs::write(&same_name, &bytes).unwrap();
+
+    let first = StoreFile::bind(original.path(), leaf, false).unwrap();
+    let second = StoreFile::bind(other.path(), leaf, false).unwrap();
+    let held = ProfileLifecycle::for_materials(original.path()).unwrap();
+    let expected = first.witness().unwrap().0;
+    let unrelated = second.witness().unwrap().0;
+    assert_ne!(expected, unrelated);
+    held.recheck(expected).unwrap();
+    assert!(held.recheck(unrelated).is_err());
+    held.recheck(first.witness().unwrap().0).unwrap();
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    assert_eq!(fs::read(same_name).unwrap(), bytes);
+}

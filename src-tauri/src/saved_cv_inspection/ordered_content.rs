@@ -1943,6 +1943,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn equal_paragraphs_split_across_different_pages_keep_their_own_references() {
+        let saved = custody(original_bytes());
+        let (document, decoded, comparison, _) = position_pages(&saved, ATTEMPT);
+        assert_eq!(decoded.actual_page_count, 3);
+        assert_eq!(comparison.occurrences.len(), LINES.len());
+        assert_eq!(
+            document.occurrences()[3].text,
+            document.occurrences()[4].text
+        );
+        let ordinals = |index: usize| {
+            comparison.occurrences[index]
+                .pages
+                .iter()
+                .map(|page| page.ordinal)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ordinals(3), [1, 2]);
+        assert_eq!(ordinals(4), [2, 3]);
+        assert_eq!(ordinals(5), [3]);
+    }
+
+    #[test]
     fn decodes_canonical_accents_wrapped_words_and_page_transitions_with_an_exact_account() {
         let decoded = wrapped_pages();
         let compared =
