@@ -37,6 +37,10 @@ pub(super) struct Attempt {
     snapshot: Option<AttemptSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     employer_destination: Option<LegacyEmployerDestination>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    document_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    document_origin: Option<OriginalOrigin>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -82,6 +86,7 @@ struct Payload {
     destination_digest: String,
     verification_id: Uuid,
     snapshot: AttemptSnapshot,
+    document_origin: OriginalOrigin,
     recipient: String,
     files: Vec<MailAttachment>,
 }
@@ -240,11 +245,9 @@ impl Ready {
             &member,
         )
         .map_err(|_| AgentError::new("stale_packet"))?;
-        let material_claim = MaterialClaim::from_files(root, &files)?;
-        let file = files
-            .pop()
-            .filter(|file| file.bytes.len() == review.document_bytes)
-            .ok_or_else(|| AgentError::new("stale_packet"))?;
+        let file = files.pop().ok_or_else(|| AgentError::new("stale_packet"))?;
+        let document_origin = require_original(&file, Some(review.document_bytes))?;
+        let material_claim = MaterialClaim::from_files(root, std::slice::from_ref(&file))?;
         let content_type = draft.document.content_type()?;
         if !provider_connections::gmail::supports_attachments(
             draft.body.len(),
@@ -270,6 +273,7 @@ impl Ready {
                 recipient: recipient.clone(),
                 document: draft.document.clone(),
             },
+            document_origin,
             recipient,
             files: vec![MailAttachment {
                 name: file.member.filename,
@@ -361,6 +365,8 @@ impl Ready {
                     provider_reference: None,
                     snapshot: Some(payload.snapshot),
                     employer_destination: None,
+                    document_bytes: Some(active.review.document_bytes),
+                    document_origin: Some(payload.document_origin),
                 };
                 match history::claim_application(
                     root,
@@ -530,6 +536,7 @@ async fn poll_using(
                     | "campaign_changed"
                     | "mandate_expired"
                     | "stale_packet"
+                    | "original_required"
                     | "unsupported_mail_attachments"
             ) =>
         {
@@ -628,6 +635,506 @@ pub(crate) mod tests {
         }
     }
 
+    fn import_cv(root: &Path, bytes: &[u8]) -> career_documents::StoredDocument {
+        let inspected = career_documents::inspect("synthetic-cv.pdf", bytes.to_vec()).unwrap();
+        DocumentStore::new(root)
+            .import(
+                &inspected,
+                &inspected.metadata().token,
+                &inspected.metadata().content_digest,
+                "document",
+                None,
+                &new_id(),
+            )
+            .unwrap()
+    }
+
+    fn document_counts(root: &Path, mail: &SyntheticMail) -> (i64, i64, i64, usize) {
+        let (grants, attempts, reservations) = Store::new(root)
+            .read_history(|db| {
+                Ok(db.query_row(
+                    "SELECT (SELECT count(*) FROM gmail_mandates),
+                        (SELECT count(*) FROM gmail_mandate_attempts),
+                        (SELECT count(*) FROM submission_sources)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?)
+            })
+            .unwrap()
+            .unwrap();
+        (
+            grants,
+            attempts,
+            reservations,
+            mail.messages.lock().unwrap().len(),
+        )
+    }
+
+    fn check_readable_changed_original(
+        root: &Path,
+        goal: Uuid,
+        at: i64,
+        mail: &SyntheticMail,
+        review: &Value,
+    ) {
+        let document = &review["review"]["draft"]["document"];
+        let version = document["fileVersionId"].as_str().unwrap();
+        let length = &review["review"]["documentBytes"];
+        let db = Connection::open(root.join("career-documents.sqlite3")).unwrap();
+        let original: Vec<u8> = db
+            .query_row(
+                "SELECT bytes FROM document_versions WHERE version_id=?1",
+                [version],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut changed = original.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        assert_eq!(changed.len(), original.len());
+        assert_ne!(store::sha_hex(&changed), store::sha_hex(&original));
+        let library = DocumentStore::new(root);
+        for number in 0..99 {
+            let note = career_documents::inspect(
+                "synthetic-notes.txt",
+                format!("Synthetic notes {number}").into_bytes(),
+            )
+            .unwrap();
+            library
+                .import(
+                    &note,
+                    &note.metadata().token,
+                    &note.metadata().content_digest,
+                    "narrative",
+                    None,
+                    &new_id(),
+                )
+                .unwrap();
+        }
+        let mut other = import_cv(root, b"%PDF-1.7\nSynthetic same-name replacement");
+        assert_eq!(document["filename"], other.filename);
+        assert_ne!(version, other.file_version_id);
+        let shared_prefix_version = format!("{}{}", &version[..8], &other.file_version_id[8..]);
+        assert_ne!(shared_prefix_version, version);
+        assert_eq!(
+            db.execute(
+                "UPDATE document_versions SET version_id=?2 WHERE version_id=?1",
+                params![other.file_version_id, shared_prefix_version]
+            )
+            .unwrap(),
+            1
+        );
+        other.file_version_id = shared_prefix_version;
+        let readable = || {
+            let first = library.list_documents(None).unwrap();
+            let later = library
+                .list_documents(first.next_before.as_deref())
+                .unwrap();
+            assert_eq!(first.documents.len(), 100);
+            assert_eq!(later.documents.len(), 1);
+            assert!(later.next_before.is_none());
+            (json!(first), json!(later))
+        };
+        let pages = readable();
+        let alternative_row = &pages.0["documents"][0];
+        let selected_row = &pages.1["documents"][0];
+        assert_eq!(alternative_row["fileVersionId"], other.file_version_id);
+        assert_eq!(selected_row["fileVersionId"], version);
+        assert_eq!(selected_row["byteLength"], *length);
+        assert_eq!(selected_row["contentDigest"], document["contentDigest"]);
+        for row in [alternative_row, selected_row] {
+            assert_eq!(row["origin"], "provided");
+            assert_eq!(row["filename"], document["filename"]);
+        }
+        let baseline = document_counts(root, mail);
+        let invoke = |input: Value| execute(root, serde_json::from_value(input).unwrap(), mail, at);
+        let verify = || {
+            invoke(json!({"version":1,"goalId":goal,"action":"verify_original",
+            "document":document,"byteLength":length}))
+        };
+        let expected = verify().unwrap();
+        assert_eq!(
+            expected,
+            json!({"version":1,"status":"original_verified","document":{
+                "fileVersionId":version,"filename":document["filename"],
+                "contentDigest":document["contentDigest"],"byteLength":length,"origin":"provided",
+            }})
+        );
+        let authorize = || {
+            invoke(
+                json!({"version":1,"goalId":goal,"action":"authorize","requestId":new_id(),
+            "reviewId":review["review"]["id"],"reviewDigest":review["reviewDigest"]}),
+            )
+        };
+        db.execute(
+            "UPDATE document_versions SET bytes=?2 WHERE version_id=?1",
+            params![version, changed],
+        )
+        .unwrap();
+        assert_eq!(readable(), pages);
+        for _ in 0..2 {
+            assert_eq!(verify().unwrap_err().code, "stale_packet");
+        }
+        assert_eq!(authorize().unwrap_err().code, "stale_packet");
+        let mut draft = review["review"]["draft"].clone();
+        assert_eq!(
+            invoke(
+                json!({"version":1,"goalId":goal,"action":"review","requestId":new_id(),
+            "draft":draft})
+            )
+            .unwrap_err()
+            .code,
+            "stale_packet"
+        );
+        assert_eq!(document_counts(root, mail), baseline);
+        db.execute(
+            "UPDATE document_versions SET bytes=?2 WHERE version_id=?1",
+            params![version, original],
+        )
+        .unwrap();
+        assert_eq!(verify().unwrap(), expected);
+        for (field, wrong) in [
+            ("filename", json!("different.pdf")),
+            ("fileVersionId", json!(new_id())),
+            ("contentDigest", json!("f".repeat(64))),
+        ] {
+            draft["document"] = document.clone();
+            draft["document"][field] = wrong;
+            assert_eq!(
+                invoke(
+                    json!({"version":1,"goalId":goal,"action":"review","requestId":new_id(),
+                "draft":draft})
+                )
+                .unwrap_err()
+                .code,
+                "stale_packet"
+            );
+        }
+        assert_eq!(
+            invoke(
+                json!({"version":1,"goalId":goal,"action":"verify_original","document":document,
+            "byteLength":original.len() + 1})
+            )
+            .unwrap_err()
+            .code,
+            "stale_packet"
+        );
+        assert_eq!(document_counts(root, mail), baseline);
+    }
+
+    fn remove_retained_original(root: &Path, document: &Value) {
+        let version = document["fileVersionId"].as_str().unwrap();
+        let db = Connection::open(root.join("career-documents.sqlite3")).unwrap();
+        assert_eq!(
+            db.execute(
+                "DELETE FROM document_versions WHERE version_id=?1",
+                [version]
+            )
+            .unwrap(),
+            1
+        );
+        let has_origins: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='document_origins')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if has_origins {
+            assert_eq!(
+                db.execute(
+                    "DELETE FROM document_origins WHERE version_id=?1",
+                    [version]
+                )
+                .unwrap(),
+                1
+            );
+        }
+    }
+
+    fn review_replacement_after_original_is_unavailable(
+        root: &Path,
+        goal: Uuid,
+        at: i64,
+        mail: &SyntheticMail,
+        approval: &Value,
+    ) -> String {
+        let id = approval["id"].as_str().unwrap();
+        let baseline = document_counts(root, mail);
+        let invoke = |input: Value| execute(root, serde_json::from_value(input).unwrap(), mail, at);
+        let mut draft = approval["review"]["draft"].clone();
+        let review = |draft: &Value| {
+            invoke(json!({"version":1,"goalId":goal,"action":"review",
+            "requestId":new_id(),"draft":draft}))
+        };
+        assert_eq!(review(&draft).unwrap_err().code, "stale_packet");
+        let alternative = DocumentStore::new(root)
+            .list_documents(None)
+            .unwrap()
+            .documents
+            .into_iter()
+            .map(|entry| entry.document)
+            .find(|entry| entry.filename == draft["document"]["filename"].as_str().unwrap())
+            .unwrap();
+        assert_ne!(
+            draft["document"]["fileVersionId"],
+            alternative.file_version_id
+        );
+        draft["document"] = json!({"fileVersionId":alternative.file_version_id,"filename":alternative.filename,
+            "contentDigest":alternative.content_digest});
+        let replacement = review(&draft).unwrap();
+        assert_eq!(
+            replacement["review"]["draft"]["document"],
+            draft["document"]
+        );
+        assert_eq!(replacement["review"]["documentOrigin"], "provided");
+        assert_eq!(document_counts(root, mail), baseline);
+        let authorized = invoke(
+            json!({"version":1,"goalId":goal,"action":"authorize","requestId":new_id(),
+            "reviewId":replacement["review"]["id"],"reviewDigest":replacement["reviewDigest"]}),
+        )
+        .unwrap();
+        assert_eq!(authorized["mandate"]["used"], 0);
+        let after = list(root, goal, at).unwrap();
+        let historical = after["mandates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        assert_eq!(historical, approval);
+        assert_eq!(
+            document_counts(root, mail),
+            (baseline.0 + 1, baseline.1, baseline.2, baseline.3)
+        );
+        authorized["mandate"]["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn check_original_at_claim(root: &Path, ready: &Ready, mail: &SyntheticMail, at: i64) {
+        use crate::{
+            campaign_materials::{FactChoice, Kind, Request, Reviews},
+            profile_fact_store::ProfileFactStore,
+            profile_facts::{ConfirmationInput, ConfirmationResult, normalize},
+        };
+        let class = &ready.mandate.review.class;
+        let original = &ready.mandate.review.draft.document;
+        let adopted =
+            matching::adopt_for_packet(root, class.campaign_id, ready.assessment_id).unwrap();
+        let input = normalize(ConfirmationInput {
+            request_id: new_id(),
+            fact_id: None,
+            expected_revision: None,
+            kind: "employment".into(),
+            contribution: "I prepared dough.".into(),
+            source: "Synthetic work notes".into(),
+        })
+        .unwrap();
+        let ConfirmationResult::Committed {
+            current_fact: fact, ..
+        } = ProfileFactStore::new(root).confirm(input).unwrap()
+        else {
+            panic!("expected a confirmed fact")
+        };
+        let reviews = Reviews::default();
+        let review = reviews
+            .review(
+                root,
+                Request {
+                    operation_id: None,
+                    campaign_id: Some(class.campaign_id),
+                    panta_context_id: None,
+                    assessment_id: ready.assessment_id,
+                    selection: adopted.selection.clone(),
+                    kind: Kind::Cv,
+                    language: "en".into(),
+                    facts: vec![FactChoice {
+                        id: fact.id,
+                        revision: fact.revision,
+                        wording: fact.contribution,
+                    }],
+                    narrative: None,
+                },
+            )
+            .unwrap();
+        let generated = reviews.save(root, &review.operation).unwrap();
+        let member = Member {
+            role: Role::Cv,
+            file_version_id: generated.file_version_id.clone(),
+            filename: generated.filename.clone(),
+            content_digest: generated.content_digest.clone(),
+        };
+        let individual = campaign_document_packet::Reviews::default();
+        let packet = individual
+            .review(
+                root,
+                class.campaign_id,
+                ready.assessment_id,
+                &adopted.selection,
+                &[member],
+            )
+            .unwrap();
+        let packet = individual.save(root, &packet.operation).unwrap();
+        let (eligible, source) = ready.source(root, at).unwrap();
+        assert_eq!(
+            packet.members()[0].file_version_id,
+            generated.file_version_id
+        );
+        let (_, verified) = campaign_document_packet::verify_for_claim(
+            root,
+            class.campaign_id,
+            &packet.operation,
+            &eligible,
+            &source,
+        )
+        .unwrap();
+        assert_eq!(verified[0].bytes.len(), generated.byte_length as usize);
+        assert_eq!(store::sha_hex(&verified[0].bytes), generated.content_digest);
+        assert_eq!(verified[0].member.filename, generated.filename);
+        assert!(matches!(
+            &verified[0].origin,
+            DocumentOrigin::Generated { .. }
+        ));
+
+        let baseline = document_counts(root, mail);
+        let invoke = |input: Value| execute(root, serde_json::from_value(input).unwrap(), mail, at);
+        let review_input = |draft: &Draft| {
+            invoke(json!({"version":1,"goalId":class.goal_id,
+            "action":"review","requestId":new_id(),"draft":draft}))
+        };
+        let mut legacy = ready.mandate.clone();
+        legacy.review.id = new_id();
+        legacy.review.draft.document = Original {
+            file_version_id: generated.file_version_id,
+            filename: generated.filename,
+            content_digest: generated.content_digest,
+        };
+        legacy.review.document_bytes = generated.byte_length as usize;
+        legacy.review.document_origin = None;
+        legacy.review_digest = digest(&legacy.review).unwrap();
+        assert_eq!(
+            review_input(&legacy.review.draft).unwrap_err().code,
+            "original_required"
+        );
+        assert_eq!(
+            invoke(
+                json!({"version":1,"goalId":class.goal_id,"action":"verify_original",
+                "document":legacy.review.draft.document,"byteLength":legacy.review.document_bytes})
+            )
+            .unwrap_err()
+            .code,
+            "original_required"
+        );
+        Store::new(root)
+            .write_history(|tx| {
+                tx.execute("INSERT INTO gmail_mandate_requests VALUES(?1,?2,?3)",
+                params![legacy.review.id, "synthetic-legacy", encode(&json!({
+                    "status":"review","review":legacy.review,"reviewDigest":legacy.review_digest,
+                }))?])?;
+                save(tx, &legacy)
+            })
+            .unwrap();
+        assert_eq!(
+            invoke(json!({"version":1,"goalId":class.goal_id,
+            "action":"authorize","requestId":new_id(),"reviewId":legacy.review.id,
+            "reviewDigest":legacy.review_digest}))
+            .unwrap_err()
+            .code,
+            "original_required"
+        );
+        let legacy_ready = Ready {
+            mandate: legacy,
+            cursor: ready.cursor,
+            assessment_id: ready.assessment_id,
+        };
+        let held = poll_using(root, at, async |candidate, _| {
+            assert_eq!(candidate.assessment_id, legacy_ready.assessment_id);
+            run(root, &legacy_ready, mail, || at, |claim| Some(claim())).await
+        })
+        .await
+        .unwrap();
+        assert_eq!(held["reason"], "original_required");
+        assert_eq!(document_counts(root, mail), baseline);
+        assert_eq!(
+            list(root, class.goal_id, at).unwrap()["mandates"][0]["used"],
+            ready.mandate.used
+        );
+        Store::new(root)
+            .write_history(|tx| save(tx, &ready.mandate))
+            .unwrap();
+
+        let db = Connection::open(root.join("career-documents.sqlite3")).unwrap();
+        let id = &original.file_version_id;
+        let saved: Vec<u8> = db
+            .query_row(
+                "SELECT bytes FROM document_versions WHERE version_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut changed = saved.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        enum OriginalChange {
+            DifferentBytes,
+            MissingVersion,
+            UnknownOrigin,
+        }
+        let hidden_version = new_id();
+        let change_bytes = "UPDATE document_versions SET bytes=?2 WHERE version_id=?1";
+        let change_version = "UPDATE document_versions SET version_id=?2 WHERE version_id=?1";
+        for change in [
+            OriginalChange::DifferentBytes,
+            OriginalChange::MissingVersion,
+            OriginalChange::UnknownOrigin,
+        ] {
+            let affected = match change {
+                OriginalChange::DifferentBytes => db.execute(change_bytes, params![id, changed]),
+                OriginalChange::MissingVersion => {
+                    db.execute(change_version, params![id, hidden_version])
+                }
+                OriginalChange::UnknownOrigin => {
+                    db.execute("DELETE FROM document_origins WHERE version_id=?1", [id])
+                }
+            };
+            assert_eq!(affected.unwrap(), 1);
+            assert_eq!(
+                review_input(&ready.mandate.review.draft).unwrap_err().code,
+                "stale_packet"
+            );
+            assert_eq!(
+                invoke(json!({"version":1,"goalId":class.goal_id,"action":"authorize","requestId":new_id(),
+                    "reviewId":ready.mandate.review.id,"reviewDigest":ready.mandate.review_digest}))
+                    .unwrap_err().code,
+                "stale_packet"
+            );
+            let held = poll_using(root, at, async |candidate, _| {
+                run(root, candidate, mail, || at, |claim| Some(claim())).await
+            })
+            .await
+            .unwrap();
+            assert_eq!(held["reason"], "stale_packet");
+            assert_eq!(document_counts(root, mail), baseline);
+            let current = Store::new(root)
+                .read_history(|conn| load(conn, &ready.mandate.id))
+                .unwrap()
+                .unwrap();
+            assert_eq!(current.used, ready.mandate.used);
+            assert_eq!(current.review, ready.mandate.review);
+            let restored = match change {
+                OriginalChange::DifferentBytes => db.execute(change_bytes, params![id, saved]),
+                OriginalChange::MissingVersion => {
+                    db.execute(change_version, params![hidden_version, id])
+                }
+                OriginalChange::UnknownOrigin => db.execute(
+                    "INSERT INTO document_origins(version_id,kind) VALUES(?1,'provided')",
+                    [id],
+                ),
+            };
+            assert_eq!(restored.unwrap(), 1);
+            Store::new(root)
+                .write_history(|tx| save(tx, &ready.mandate))
+                .unwrap();
+        }
+    }
+
     pub(crate) async fn exercise_future_employers<F: Future<Output = Vec<Uuid>>>(
         root: &Path,
         goal: Uuid,
@@ -691,8 +1198,9 @@ pub(crate) mod tests {
             json!({"domains":["first.example.invalid","second.example.invalid"]});
         let staged = review(future.clone());
         assert!(next_ready(root, at).unwrap().is_none());
+        check_readable_changed_original(root, goal, at, &mail, &staged);
         let id = new_id();
-        authorize(&staged, &id).unwrap();
+        let original_authorization = authorize(&staged, &id).unwrap();
         assert_eq!(
             authorize(&review(future), &new_id()).unwrap_err().code,
             "mandate_already_configured"
@@ -744,6 +1252,7 @@ pub(crate) mod tests {
         );
         let first = next_ready(root, now()).unwrap().unwrap();
         assert_eq!(first.assessment_id, ids[8]);
+        check_original_at_claim(root, &first, &mail, now()).await;
         let control = |change: &str, revision: u64| {
             invoke(json!({
                 "version":1,"action":"control","goalId":goal,"requestId":new_id(),
@@ -782,12 +1291,27 @@ pub(crate) mod tests {
         control("resume", 4);
         let second = next_ready(root, at + 910).unwrap().unwrap();
         assert_eq!(second.assessment_id, ids[9]);
-        assert_eq!(
-            run(root, &second, &mail, || at + 910, |claim| Some(claim()))
-                .await
-                .unwrap()["status"],
-            "connector_accepted"
-        );
+        let accepted = run(
+            root,
+            &second,
+            &mail,
+            || at + 910,
+            |claim| {
+                let admitted = claim().unwrap();
+                let committed = &admitted.delivery.as_ref().unwrap().0;
+                let saved = list(root, goal, at + 910).unwrap();
+                assert_eq!(
+                    saved["mandates"][0]["attempts"][0]["attemptId"],
+                    committed.attempt_id
+                );
+                assert_eq!(saved["mandates"][0]["attempts"][0]["status"], "uncertain");
+                control("pause", 5);
+                Some(Ok(admitted))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(accepted["status"], "connector_accepted");
         assert!(next_ready(root, at + 1900).unwrap().is_none());
         let admitted = Store::new(root)
             .read_history(|db| load(db, &id))
@@ -810,7 +1334,24 @@ pub(crate) mod tests {
             assert!(messages.iter().all(|message| message.attachments.len() == 1
                 && message.attachments[0].bytes.as_slice() == b"%PDF-1.7\nSynthetic bakery CV"));
         }
-        control("revoke", 5);
+        control("revoke", 6);
+        let baseline = document_counts(root, &mail);
+        assert_eq!(
+            run(root, &second, &mail, || at + 910, |claim| Some(claim()))
+                .await
+                .unwrap()["status"],
+            "mandate_changed"
+        );
+        assert_eq!(document_counts(root, &mail), baseline);
+        let approval = list(root, goal, now()).unwrap()["mandates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()
+            .clone();
+        remove_retained_original(root, &approval["review"]["draft"]["document"]);
+        assert_eq!(authorize(&staged, &id).unwrap(), original_authorization);
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -818,7 +1359,11 @@ pub(crate) mod tests {
             ])
             .env("KAREERO_SYNTHETIC_GMAIL_FUTURE_ROOT", root)
             .env("KAREERO_SYNTHETIC_GMAIL_FUTURE_GOAL", goal.to_string())
-            .env("KAREERO_SYNTHETIC_GMAIL_FUTURE_MANDATE", id)
+            .env("KAREERO_SYNTHETIC_GMAIL_FUTURE_MANDATE", &id)
+            .env(
+                "KAREERO_SYNTHETIC_GMAIL_FUTURE_APPROVAL",
+                approval.to_string(),
+            )
             .output()
             .unwrap();
         let output = String::from_utf8_lossy(&child.stdout);
@@ -826,6 +1371,8 @@ pub(crate) mod tests {
             child.status.success() && output.contains("1 passed; 0 failed"),
             "{output}"
         );
+        assert_eq!(document_counts(root, &mail), baseline);
+        review_replacement_after_original_is_unavailable(root, goal, at + 2000, &mail, &approval);
     }
 
     #[test]
@@ -843,6 +1390,11 @@ pub(crate) mod tests {
             .iter()
             .find(|row| row["id"] == id)
             .unwrap();
+        let expected: Value = serde_json::from_str(
+            &std::env::var("KAREERO_SYNTHETIC_GMAIL_FUTURE_APPROVAL").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(row, &expected);
         assert_eq!(row["used"], 2);
         assert_eq!(row["status"], "revoked");
         let attempts = row["attempts"].as_array().unwrap();
@@ -867,7 +1419,14 @@ pub(crate) mod tests {
                 json!({"authority":"greenhouse","tenant":tenant,"postingId":posting})
             );
             assert_eq!(snapshot["document"], row["review"]["draft"]["document"]);
+            assert_eq!(
+                attempts[index]["documentBytes"],
+                row["review"]["documentBytes"]
+            );
+            assert_eq!(attempts[index]["documentOrigin"], "provided");
         }
+        assert_eq!(attempts[0]["providerReference"], "synthetic-gmail-receipt");
+        assert!(attempts[1]["providerReference"].is_null());
     }
 
     #[test]
@@ -880,6 +1439,7 @@ pub(crate) mod tests {
         });
         let old: Attempt = serde_json::from_value(data.clone()).unwrap();
         assert!(old.snapshot.is_none() && old.employer_destination.is_none());
+        assert!(old.document_origin.is_none() && old.document_bytes.is_none());
         data["employerDestination"] = json!({
             "board":"test-board","postingId":"101","publicationUrl":"https://boards.greenhouse.io/test-board/jobs/101",
             "recipient":"cv@example.invalid",
@@ -1086,17 +1646,17 @@ pub(crate) mod tests {
             serde_json::from_str(&std::env::var("KAREERO_GMAIL_ATTEMPTS_TEST_EXPECTED").unwrap())
                 .unwrap();
         let reopened = list(Path::new(&root), goal, at).unwrap();
-        assert_eq!(reopened["mandates"][0]["used"], 2);
-        assert_eq!(reopened["mandates"][0]["attempts"], expected);
+        assert_eq!(reopened["mandates"][0], expected);
     }
 
-    pub(crate) async fn exercise<F: Future<Output = ()>>(
+    pub(crate) async fn exercise<F: Future<Output = ()>, G: Future<Output = Uuid>>(
         root: &Path,
         goal: Uuid,
         campaign: Uuid,
         at: i64,
         instruction: Option<&ObservedInstruction>,
         retain_candidates: impl FnOnce() -> F,
+        retain_replacement_candidate: impl FnOnce() -> G,
     ) {
         let mail = SyntheticMail {
             id: new_id(),
@@ -1141,16 +1701,35 @@ pub(crate) mod tests {
             wrong["draft"]["mailbox"] = json!("other@example.invalid");
             assert_eq!(invoke(wrong, at).unwrap_err().code, "instruction_changed");
         }
-        let review = invoke(input, at).unwrap();
+        let mut review = invoke(input, at).unwrap();
+        if instruction.is_some() {
+            // Keep the original request hash and give these profiles a pre-origin review receipt.
+            let mut legacy: ClassReview = serde_json::from_value(review["review"].clone()).unwrap();
+            legacy.document_origin = None;
+            review["reviewDigest"] = json!(digest(&legacy).unwrap());
+            review["review"] = json!(legacy);
+            Store::new(root)
+                .write_history(|tx| {
+                    tx.execute(
+                        "UPDATE gmail_mandate_requests SET receipt=?2 WHERE id=?1",
+                        params![review_id, encode(&review)?],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+        }
         if let Some(selected) = instruction {
             assert_eq!(review["review"]["instruction"], json!(selected));
         }
         assert!(next_ready(root, at).unwrap().is_none());
+        if instruction.is_none() {
+            check_readable_changed_original(root, goal, at, &mail, &review);
+        }
         let id = new_id();
         let authorization = json!({"version":1,"action":"authorize","goalId":goal,"requestId":id,
             "reviewId":review_id,"reviewDigest":review["reviewDigest"]});
         let authorized = invoke(authorization.clone(), at).unwrap();
-        assert_eq!(invoke(authorization, at).unwrap(), authorized);
+        assert_eq!(invoke(authorization.clone(), at).unwrap(), authorized);
         assert_eq!(mail.messages.lock().unwrap().len(), 0);
         retain_candidates().await;
         let clock = || at + 10;
@@ -1169,6 +1748,9 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(held["reason"], "candidate_outside_class");
         let second = next_ready(root, clock()).unwrap().unwrap();
+        if instruction.is_none() {
+            check_original_at_claim(root, &second, &mail, clock()).await;
+        }
         let control = |change, revision| {
             json!({"version":1,"action":"control","goalId":goal,"requestId":new_id(),
             "mandateId":id,"expectedRevision":revision,"change":change})
@@ -1258,29 +1840,46 @@ pub(crate) mod tests {
                     "document":review["review"]["draft"]["document"],
                 })
             );
+            assert_eq!(
+                expected[index]["documentBytes"],
+                review["review"]["documentBytes"]
+            );
+            assert_eq!(expected[index]["documentOrigin"], "provided");
         }
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                concat!(module_path!(), "::reads_attempts_in_fresh_process")
-                    .split_once("::")
-                    .unwrap()
-                    .1,
-            ])
-            .env("KAREERO_GMAIL_ATTEMPTS_TEST_ROOT", root)
-            .env("KAREERO_GMAIL_ATTEMPTS_TEST_GOAL", goal.to_string())
-            .env("KAREERO_GMAIL_ATTEMPTS_TEST_AT", (at + 2000).to_string())
-            .env("KAREERO_GMAIL_ATTEMPTS_TEST_EXPECTED", expected.to_string())
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&child.stdout);
-        assert!(
-            child.status.success() && stdout.contains("1 passed"),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&child.stderr)
-        );
+        if instruction.is_some() {
+            import_cv(root, b"%PDF-1.7\nSynthetic same-name replacement");
+        }
+        remove_retained_original(root, &review["review"]["draft"]["document"]);
+        let baseline = document_counts(root, &mail);
+        assert_eq!(invoke(authorization, at).unwrap(), authorized);
+        let cold_read = |expected: &Value| {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    concat!(module_path!(), "::reads_attempts_in_fresh_process")
+                        .split_once("::")
+                        .unwrap()
+                        .1,
+                ])
+                .env("KAREERO_GMAIL_ATTEMPTS_TEST_ROOT", root)
+                .env("KAREERO_GMAIL_ATTEMPTS_TEST_GOAL", goal.to_string())
+                .env("KAREERO_GMAIL_ATTEMPTS_TEST_AT", (at + 2000).to_string())
+                .env("KAREERO_GMAIL_ATTEMPTS_TEST_EXPECTED", expected.to_string())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+        };
+        cold_read(&recovered["mandates"][0]);
         let mut legacy = expected[0].clone();
-        legacy.as_object_mut().unwrap().remove("snapshot");
+        let old_fields = legacy.as_object_mut().unwrap();
+        for field in ["snapshot", "documentBytes", "documentOrigin"] {
+            old_fields.remove(field);
+        }
         Store::new(root)
             .write_history(|tx| {
                 tx.execute(
@@ -1294,6 +1893,10 @@ pub(crate) mod tests {
             list(root, goal, at + 2000).unwrap()["mandates"][0]["attempts"][0],
             legacy
         );
+        let mut legacy_readback = recovered["mandates"][0].clone();
+        legacy_readback["attempts"][0] = legacy;
+        cold_read(&legacy_readback);
+        assert_eq!(document_counts(root, &mail), baseline);
         let selection = serde_json::from_value::<crate::vacancy_assessment::Selection>(
             unknown["attempt"]["selection"].clone(),
         )
@@ -1317,9 +1920,60 @@ pub(crate) mod tests {
             "duplicate_application"
         );
         invoke(control("revoke", 3), at + 2001).unwrap();
-        assert_eq!(
-            list(root, goal, at + 2002).unwrap()["mandates"][0]["status"],
-            "revoked"
-        );
+        let revoked = &list(root, goal, at + 2002).unwrap()["mandates"][0];
+        assert_eq!(revoked["status"], "revoked");
+        if instruction.is_none() {
+            let replacement = review_replacement_after_original_is_unavailable(
+                root,
+                goal,
+                at + 2002,
+                &mail,
+                revoked,
+            );
+            let new_assessment = retain_replacement_candidate().await;
+            let clock = || at + 2004;
+            let baseline = document_counts(root, &mail);
+            let ready = loop {
+                let ready = next_ready(root, clock()).unwrap().unwrap();
+                assert_eq!(ready.mandate.id, replacement);
+                if ready.assessment_id == new_assessment {
+                    break ready;
+                }
+                assert_eq!(
+                    run(root, &ready, &mail, clock, |claim| Some(claim()))
+                        .await
+                        .unwrap()["reason"],
+                    "candidate_outside_class"
+                );
+            };
+            assert_eq!(document_counts(root, &mail), baseline);
+            let refused = run(root, &ready, &mail, clock, |claim| {
+                let mut admitted = claim().unwrap();
+                let (_, envelope) = admitted.delivery.as_mut().unwrap();
+                let reserved = document_counts(root, &mail);
+                assert_eq!(
+                    reserved,
+                    (baseline.0, baseline.1 + 1, baseline.2 + 1, baseline.3)
+                );
+                assert_eq!(
+                    envelope.attachments[0].bytes,
+                    b"%PDF-1.7\nSynthetic same-name replacement"
+                );
+                // Simulate expiry at the transport boundary after the claim commits.
+                envelope.expires_at = Some(OffsetDateTime::UNIX_EPOCH);
+                Some(Ok(admitted))
+            })
+            .await
+            .unwrap();
+            assert_eq!(refused["status"], "not_sent");
+            assert_eq!(
+                document_counts(root, &mail),
+                (baseline.0, baseline.1 + 1, baseline.2, baseline.3)
+            );
+            let listed = list(root, goal, clock()).unwrap();
+            assert_eq!(listed["mandates"][0]["used"], 1);
+            assert_eq!(listed["mandates"][0]["attempts"][0], refused["attempt"]);
+            assert_eq!(&listed["mandates"][1], revoked);
+        }
     }
 }

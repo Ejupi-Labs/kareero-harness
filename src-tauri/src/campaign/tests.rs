@@ -310,7 +310,7 @@ fn delegated_gmail_worker_uses_one_review_and_never_resends_uncertain() {
                 "boards.greenhouse.io",
                 at - 30,
             );
-            plan.max_candidates = 6;
+            plan.max_candidates = 7;
             plan.matching = Some(stored(&json!({
             "criteria":[{"key":"hours","label":"Weekly hours","mode":"required","rule":{"kind":"offer",
                 "phrases":[{"kind":"capture","prefix":"Weekly hours: ","suffix":""}],"accepted":"20 hours",
@@ -331,7 +331,7 @@ fn delegated_gmail_worker_uses_one_review_and_never_resends_uncertain() {
                 accept,
                 |_| async {
                     completed(
-                        ["40", "41", "42", "43", "44", "45"]
+                        ["40", "41", "42", "43", "44", "45", "46"]
                             .into_iter()
                             .map(|posting| Lead {
                                 source_url: format!("{origin}{posting}"),
@@ -412,6 +412,7 @@ fn delegated_gmail_worker_uses_one_review_and_never_resends_uncertain() {
                         );
                     }
                 },
+                || retain("46", at + 2003),
             )
             .await;
         });

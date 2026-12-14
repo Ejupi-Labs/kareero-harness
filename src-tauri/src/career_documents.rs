@@ -305,9 +305,23 @@ pub struct DuplicateMatch {
     pub filename: String,
 }
 #[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListedDocumentOrigin {
+    Provided,
+    Generated,
+}
+
+#[derive(Serialize)]
+pub struct ListedDocument {
+    #[serde(flatten)]
+    pub document: StoredDocument,
+    pub origin: ListedDocumentOrigin,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentList {
-    pub documents: Vec<StoredDocument>,
+    pub documents: Vec<ListedDocument>,
     pub next_before: Option<String>,
 }
 #[derive(Clone)]
@@ -707,7 +721,10 @@ impl DocumentStore {
             {
                 return Err(conflict());
             }
-            origin(&bound.db, &entry.file_version_id, &operation)?;
+            let origin = match origin(&bound.db, &entry.file_version_id, &operation)? {
+                DocumentOrigin::Provided => ListedDocumentOrigin::Provided,
+                DocumentOrigin::Generated { .. } => ListedDocumentOrigin::Generated,
+            };
             if let Some(duplicate) = &entry.duplicate_of {
                 let equal = duplicate_matches(&bound.db, &entry.file_version_id, duplicate)?;
                 if !equal {
@@ -720,12 +737,17 @@ impl DocumentStore {
                     return Err(conflict());
                 }
             }
-            documents.push(entry);
+            documents.push(ListedDocument {
+                document: entry,
+                origin,
+            });
         }
         let has_more = documents.len() > 100;
         documents.truncate(100);
         let next_before = if has_more {
-            documents.last().map(|item| item.file_version_id.clone())
+            documents
+                .last()
+                .map(|item| item.document.file_version_id.clone())
         } else {
             None
         };
@@ -1284,7 +1306,19 @@ mod tests {
             Some(first.file_version_id.as_str())
         );
         let list = store.list_documents(None).unwrap();
-        assert_eq!(list.documents, vec![second.clone(), first.clone()]);
+        assert_eq!(list.documents.len(), 2);
+        let listed_fact_candidate = &list.documents[0];
+        let listed_narrative = &list.documents[1];
+        assert_eq!(listed_fact_candidate.document, second);
+        assert_eq!(listed_narrative.document, first);
+        assert!(matches!(
+            listed_fact_candidate.origin,
+            ListedDocumentOrigin::Provided
+        ));
+        assert!(matches!(
+            listed_narrative.origin,
+            ListedDocumentOrigin::Provided
+        ));
         assert!(list.next_before.is_none());
         assert!(store.read_verified_members(&[member(&first)]).is_err());
         assert_eq!(
@@ -1377,7 +1411,10 @@ mod tests {
             .unwrap();
         assert_eq!(saved.content_digest, digest(&raw));
         assert!(store.read_verified_members(&[member(&saved)]).is_err());
-        assert_eq!(store.list_documents(None).unwrap().documents[0], saved);
+        assert_eq!(
+            store.list_documents(None).unwrap().documents[0].document,
+            saved
+        );
     }
     #[test]
     fn library_pages_do_not_hide_older_versions_or_accept_foreign_cursor() {

@@ -1,10 +1,11 @@
 //! Read-only desktop bodies. Registration and capability belong to the app owner.
 use crate::{
-    career_documents::{DocumentList, DocumentStore, StoredDocument},
+    career_documents::{DocumentStore, ListedDocument, ListedDocumentOrigin, StoredDocument},
     career_history::{HistoryBatch, HistoryKindOverride, HistoryMapping, map_saved_history},
     career_history_drafts::{
         HistoryDraftPage, HistoryDraftReceipt, HistoryDraftStore, HistoryKindPreview,
     },
+    goal_agent::gmail_mandate::original_content_type,
     vacancies::VacancyError,
     vacancy_commands::local,
 };
@@ -20,6 +21,19 @@ fn root(app: &AppHandle) -> Result<std::path::PathBuf, VacancyError> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocumentListInput {
     pub before: Option<String>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CareerDocumentPage {
+    documents: Vec<CareerDocumentChoice>,
+    next_before: Option<String>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CareerDocumentChoice {
+    #[serde(flatten)]
+    entry: ListedDocument,
+    gmail_original_eligible: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -83,9 +97,40 @@ pub struct DocumentCheck {
 pub async fn list_career_documents(
     app: AppHandle,
     input: DocumentListInput,
-) -> Result<DocumentList, VacancyError> {
+) -> Result<CareerDocumentPage, VacancyError> {
     let path = root(&app)?;
-    local(move || DocumentStore::new(&path).list_documents(input.before.as_deref())).await
+    local(move || {
+        let page = DocumentStore::new(&path).list_documents(input.before.as_deref())?;
+        Ok(CareerDocumentPage {
+            documents: page
+                .documents
+                .into_iter()
+                .map(|entry| {
+                    let file = &entry.document;
+                    let gmail_original_eligible =
+                        matches!(entry.origin, ListedDocumentOrigin::Provided)
+                            && file.interpretation == "document"
+                            && matches!(file.format.as_str(), "pdf" | "docx")
+                            && original_content_type(&file.filename).is_ok_and(|content_type| {
+                                provider_connections::gmail::supports_attachments(
+                                    0,
+                                    std::iter::once((
+                                        file.filename.as_str(),
+                                        content_type,
+                                        file.byte_length as usize,
+                                    )),
+                                )
+                            });
+                    CareerDocumentChoice {
+                        entry,
+                        gmail_original_eligible,
+                    }
+                })
+                .collect(),
+            next_before: page.next_before,
+        })
+    })
+    .await
 }
 #[tauri::command]
 pub async fn check_career_document_import(

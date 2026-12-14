@@ -24,14 +24,27 @@ function deviceState(value: PromiseSettledResult<WorkerState | null>, campaign?:
 }
 
 export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, goalId: string,
-  service: CampaignSettingsService, makeId: () => string, returned: () => Promise<void>, fallbackFocus: () => void) {
+  service: CampaignSettingsService, makeId: () => string, returned: (captureFocus?: () => void) => Promise<boolean | undefined>,
+  focusVersion: () => number | null) {
   const doc = host.ownerDocument;
   let controls = new Map<string, Promise<RunSettings>>();
   let worker: Promise<WorkerState | null> | undefined;
   let closeSettings: (() => void) | undefined;
-  let focusKey: string | undefined;
+  const runButtons = new Map<string, HTMLButtonElement>();
+  let returnFocus: { key: string; version: number } | undefined;
   let live = true;
-  function reset() { controls = new Map(); worker = undefined; }
+  let busy = false;
+  function reset() { controls = new Map(); worker = undefined; runButtons.clear(); returnFocus = undefined; }
+  function setBusy(value: boolean) {
+    busy = value;
+    for (const button of runButtons.values()) button.disabled = value;
+  }
+  function focusRunSettings(key: string) {
+    const target = runButtons.get(key);
+    if (!live || returnFocus?.key !== key || !target || target.disabled || !shell.contains(target)) return;
+    if (focusVersion() === returnFocus.version && !shell.hidden) target.focus();
+    returnFocus = undefined;
+  }
   function deviceSection() {
     const status = doc.createElement('p');
     status.setAttribute('role', 'status');
@@ -57,6 +70,7 @@ export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, 
     }
     const scope = { goalId, campaignId: campaign.campaignId, revision: campaign.revision };
     const cacheKey = scope.campaignId + '/' + scope.revision;
+    const controlKey = key + '/' + cacheKey;
     const generation = controls;
     const local = controls.get(cacheKey) ?? service.read(scope);
     controls.set(cacheKey, local);
@@ -67,14 +81,13 @@ export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, 
       const text = present ? campaignState(campaignRead.value, campaign.expiresAt) : 'The current settings for this campaign revision could not be verified.';
       const authorized = present && campaign.expiresAt > Math.floor(Date.now() / 1000) ? campaignRead.value : undefined;
       status.textContent = text + ' ' + deviceState(workerRead, authorized);
-      if (!present) {
-        if (focusKey === key) { focusKey = undefined; fallbackFocus(); }
-        return;
-      }
+      if (!present) return;
       const open = doc.createElement('button');
       open.type = 'button'; open.className = 'button button-secondary'; open.textContent = 'Run settings';
+      open.disabled = busy;
       open.addEventListener('click', () => {
-        if (!live || closeSettings || generation !== controls || !shell.contains(open)) return;
+        if (!live || busy || closeSettings || generation !== controls || !shell.contains(open) || open.closest('[hidden]')) return;
+        returnFocus = undefined;
         shell.hidden = true;
         const settings = doc.createElement('div');
         host.append(settings);
@@ -82,18 +95,24 @@ export function createGmailExecutionView(host: HTMLElement, shell: HTMLElement, 
           campaign: { campaignId: scope.campaignId, revision: scope.revision, plan: campaign }, service, makeId,
           backLabel: 'Back to Gmail approvals',
           back: () => {
+            const startedWithFocus = focusVersion() !== null;
             closeSettings?.(); closeSettings = undefined; shell.hidden = false;
-            focusKey = key;
-            fallbackFocus();
-            void returned();
+            let version: number | null = null;
+            const captureFocus = startedWithFocus ? () => { version = focusVersion(); } : undefined;
+            void returned(captureFocus).then(restore => {
+              if (!live || !restore || version === null || focusVersion() !== version) return;
+              returnFocus = { key: controlKey, version };
+              focusRunSettings(controlKey);
+            });
           },
         });
         closeSettings = () => { dispose(); settings.remove(); };
       });
       panel.append(open);
-      if (focusKey === key) { focusKey = undefined; open.focus(); }
+      runButtons.set(controlKey, open);
+      focusRunSettings(controlKey);
     });
     return panel;
   }
-  return { section, deviceSection, reset, dispose() { live = false; closeSettings?.(); } };
+  return { section, deviceSection, reset, setBusy, dispose() { live = false; closeSettings?.(); } };
 }
