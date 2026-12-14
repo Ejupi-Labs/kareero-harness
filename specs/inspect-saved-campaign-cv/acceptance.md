@@ -272,3 +272,11 @@ Run the standalone saved-CV inspection tests with the locked workspace and Clipp
 2. On Windows, hold the Materials profile for one temporary directory. Give a second directory the same leaf name and bytes. Check the original directory identity, refuse the other identity and then verify the original again. Leave both files unchanged.
 
 These controls cover synthetic page attribution and the Windows Materials directory check. A rendered CV, native inspection start and installed recovery each require separate evidence.
+
+### Native file checks on both desktop families
+
+Preserve the checks on the complete native bytes, original profile and the exact operation. Run the saved section history, retained letter and reservation cases, the standalone inspection suite and the ordinary locked workspace on both systems.
+
+1. For the historical CV controls, pin the complete original and edited DOCX digests for the native ZIP creator on each system. Require the exact historical receipt, review and occurrence identities. In a separate test copy, changing only the five creator identifiers at the parsed central headers must reproduce the complete other-platform digest. Do not rewrite an existing export or relax validation of a saved version.
+2. Keep the original letter review open. A different physical profile containing identical store bytes must qualify when read in its own right and must refuse the earlier review. Compare both directory and leaf identities. Preserve the same-name directory replacement wherever a held child permits it. Keep the individual file replacements and the same no-write checks.
+3. For the controlled inspection targets, retain exclusive writer ordering over the same physical lock file. A passive contender must return promptly. The provider must be able to read and compare the exact original 16-byte nonce through the named file while the lock is held. An initialized nonce must remain protected from a competing write on Windows, where byte locks are mandatory. Never drop the writer lock to perform the comparison. Check that release admits a new owner and that a changed identity or nonce still fails. Preserve the full reservation, fence and retry assertions. These checks do not activate an installed inspection provider.
