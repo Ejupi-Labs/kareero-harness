@@ -35,7 +35,14 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --locked --all-targets -- -D warnings
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
+      - name: Run native tests with an owner-only fixture directory
+        run: |
+          # A hosted home can have a group-writable ancestor. Keep the tests unprivileged.
+          fixture_root="$(sudo mktemp -d /run/kareero-tests.XXXXXXXX)"
+          trap 'sudo rmdir -- "$fixture_root"' EXIT
+          sudo chown "$(id -u):$(id -g)" "$fixture_root"
+          export KAREERO_TEST_OWNER_DIRECTORY="$fixture_root"
+          cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked
       - run: cargo clippy --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features --all-targets -- -D warnings
       - run: cargo test --manifest-path src-tauri/crates/panta-source/Cargo.toml --locked --all-features
       - run: python3 -B -m unittest discover -s tests/desktop-distribution -p 'test_*.py' -v

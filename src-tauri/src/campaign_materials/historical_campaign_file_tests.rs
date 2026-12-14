@@ -1,7 +1,7 @@
 use super::*;
 use crate::saved_cv_inspection::contract::{OpportunityContext, SavedBinding};
 use rusqlite::Connection;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, io::Write};
 
 fn stores(root: &Path) -> BTreeMap<std::ffi::OsString, Vec<u8>> {
     fs::read_dir(root)
@@ -175,7 +175,15 @@ fn direct_campaign_history_requires_the_original_assessment_authorization_and_pu
         fs::remove_file(&file).unwrap();
         both(root, &receipt, false);
         assert!(!file.exists());
-        fs::write(&file, &original).unwrap();
+        // A recreated fixture needs the same private mode regardless of the runner's umask.
+        let mut restore = fs::OpenOptions::new();
+        restore.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            restore.mode(0o600);
+        }
+        restore.open(&file).unwrap().write_all(&original).unwrap();
         both(root, &receipt, true);
     });
 }

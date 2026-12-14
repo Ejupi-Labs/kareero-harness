@@ -215,7 +215,7 @@ fn run_batch_comparison(
     parent: &Path,
     comparison: BoundaryComparison,
 ) -> (Fixture, Session, Vec<String>, OffsetDateTime) {
-    let fixture = Fixture::with_root(tempfile::tempdir_in(parent).unwrap());
+    let fixture = Fixture::with_root(private_fixture_dir(parent));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let receiver = Receiver::configure(
         &fixture
@@ -283,11 +283,20 @@ fn run_batch_comparison(
     (fixture, state, observed, cutoff)
 }
 
+fn private_fixture_dir(parent: impl AsRef<Path>) -> tempfile::TempDir {
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+
+    tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in(parent)
+        .unwrap()
+}
+
 fn owner_only_fixture_parent() -> tempfile::TempDir {
     let ambient = std::env::var_os("KAREERO_TEST_OWNER_DIRECTORY")
         .or_else(|| std::env::var_os("HOME"))
         .expect("a supported fixture parent");
-    tempfile::tempdir_in(ambient).unwrap()
+    private_fixture_dir(ambient)
 }
 
 #[test]
@@ -418,7 +427,7 @@ fn check_finite_batch_is_held(change_permissions: bool) {
     use std::{fs, os::unix::fs::PermissionsExt};
 
     let parent = owner_only_fixture_parent();
-    let fixture = Fixture::with_root(tempfile::tempdir_in(parent.path()).unwrap());
+    let fixture = Fixture::with_root(private_fixture_dir(parent.path()));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let catalog = fixture
@@ -487,7 +496,7 @@ fn check_finite_batch_is_held(change_permissions: bool) {
 #[test]
 fn legacy_pager_direct_admission_refuses_an_equal_catalogue_replaced_during_account_preflight() {
     let parent = owner_only_fixture_parent();
-    let fixture = Fixture::with_root(tempfile::tempdir_in(parent.path()).unwrap());
+    let fixture = Fixture::with_root(private_fixture_dir(parent.path()));
     let root = fixture.root();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let receiver = Receiver::configure(
@@ -552,7 +561,7 @@ fn legacy_pager_direct_admission_distinguishes_reversible_cutoff_from_actual_unl
 
     let parent = owner_only_fixture_parent();
     for phase in [BeforeFinalization, AfterJournalUnlink] {
-        let fixture = Fixture::with_root(tempfile::tempdir_in(parent.path()).unwrap());
+        let fixture = Fixture::with_root(private_fixture_dir(parent.path()));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let receiver = Receiver::configure(
