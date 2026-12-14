@@ -1,0 +1,21 @@
+# Data Model — Employer exclusions and original operations
+
+| Record | Owner | Required associations |
+| --- | --- | --- |
+| Applicant and saved goal | Enrollment and saved-goal entry | Native workspace, stable applicant, applicable enrollment binding, current selection and goal entry. Live selection and entry generations fence current actions. They have a separate purpose from cold-stable ownership of saved records. |
+| Verified employer reference | Company identity | Stable employer and original verification reference with a distinguishing public cue. Supported positive alias evidence may match the reference. The exclusion retains the original reference even when later evidence changes. |
+| Employer exclusion | Employer exclusion | Original decision reference, owning applicant, stable employer, original evidence reference, exact scope, committed decision date and originating operation. Active until one attributable closure commits. |
+| Reinstatement | Employer exclusion | Exact original decision, closing operation and attributable closure. A later exclusion creates a successor decision with its own original identity. |
+| Private experience | Employer exclusion | Optional, separately versioned text for the owning applicant and verified employer. Own edit and delete state. No foreign applicant, decision, external projection or proposal reads the text. |
+| Operation outcome | Employer exclusion | Exact request, frozen intent, original authority binding, target and expected state, durable disposition, and associated decision or closure where proved. |
+| Proposal, original attempt and receipt | Delivery and History | Exact applicant and contact scope, verified employer, authorization and current proposal identity. A durable claim retains the exact original attempt and use of authority, including approval consumption or mandate debit as applicable. Existing owners retain the original authority, packet and outcome and correlate actual handoff or attributable prevention, receiver evidence and disposition to that attempt. |
+
+## Invariants
+
+- One active decision per owning applicant, stable employer and exact scope. A goal scope carries an exact saved-goal reference. Applicant-wide scope carries no goal selector. Its originating goal may identify the original interaction while all current and future goals for that applicant are covered.
+- A closure compares the live exact decision under the write guard. Duplicate/replay recovery returns the attributable original outcome. A superseded or closed decision cannot close a successor or the other scope. Independent note changes compare and affect only the note's own state.
+- Current applicability takes the union of active matching scopes. Preserve closed intervals, or equivalent authoritative evidence of an intervening applicable exclusion, for the delivery owner's stale-proposal decision. Recovery of a stored original identifies who decided what and when, independently of whether that decision is still effective.
+- The native feature holds a stable reference and sufficient attributable presentation evidence to identify the original after cold reopen. It references the owner of the source and retained observation. A missing current source can hold new proof without erasing positively recoverable historical attribution.
+- The shelf resolves the current private note and exact earlier application reference through their respective owners under current verified ownership. The original decision keeps its own date and evidence. History remains the source of the original application, including its authority, packet and outcome.
+- A denial before claim adds zero attempts or authority use. A denial after claim retains the exact attempt and original use of authority. The delivery owner's evidence of prevented handoff or actual entry is distinct from receiver evidence. Cold reconciliation reads or settles the same attempt and adds zero attempts, charges or handoffs.
+- No schema or identity conversion is inferred from a company label, a path, an account label or an older posting. A genuinely fresh owned feature store can be initialized on a deliberate authorized write. A compatible build reads committed decision records and original outcomes without rewriting other owners' data.
