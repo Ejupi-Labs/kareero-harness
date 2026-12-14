@@ -453,7 +453,19 @@ fn passive_file_eligibility_recognizes_each_owning_catalogue_and_preserves_every
 #[test]
 fn passive_file_eligibility_rejects_replaced_materials_documents_and_profile_even_with_identical_rows()
  {
-    for fault in ["materials", "documents", "profile", "head", "source"] {
+    use crate::{campaign_materials::FILE, store_file::StoreFile};
+
+    let faults = [
+        "materials",
+        "documents",
+        "distinct profile",
+        "head",
+        "source",
+    ];
+    // Windows can refuse an ancestor rename while the original child file is held.
+    #[cfg(not(windows))]
+    let faults = faults.into_iter().chain(["same-path profile"]);
+    for fault in faults {
         let data = tempfile::tempdir().unwrap();
         let root = data.path().join("profile");
         fs::create_dir(&root).unwrap();
@@ -466,22 +478,52 @@ fn passive_file_eligibility_rejects_replaced_materials_documents_and_profile_eve
             )
             .unwrap(),
         );
-        let input =
-            serde_json::from_value(json!({ "anchor": anchor, "revisionId": revision.id })).unwrap();
-        let prepared = file::RetainedReview::read(&root, input).unwrap();
+        let input = || {
+            serde_json::from_value(json!({ "anchor": anchor, "revisionId": revision.id })).unwrap()
+        };
+        let prepared = file::RetainedReview::read(&root, input()).unwrap();
         let held = data.path().join("held");
+        let mut current_root = root.as_path();
         match fault {
-            "profile" => {
-                fs::rename(&root, &held).unwrap();
-                fs::create_dir(&root).unwrap();
-                for entry in fs::read_dir(&held).unwrap() {
+            "distinct profile" | "same-path profile" => {
+                let (original, replacement) = if fault == "same-path profile" {
+                    fs::rename(&root, &held).unwrap();
+                    (&held, &root)
+                } else {
+                    (&root, &held)
+                };
+                fs::create_dir(replacement).unwrap();
+                for entry in fs::read_dir(original).unwrap() {
                     let entry = entry.unwrap();
-                    fs::copy(entry.path(), root.join(entry.file_name())).unwrap();
+                    fs::copy(entry.path(), replacement.join(entry.file_name())).unwrap();
                 }
+                let copied = store_bytes(original);
+                assert_eq!(store_bytes(replacement), copied);
+                for leaf in [FILE, "career-documents.sqlite3"] {
+                    let witness = |profile: &Path| {
+                        StoreFile::bind(profile, leaf, true)
+                            .unwrap()
+                            .witness()
+                            .unwrap()
+                    };
+                    let original_witness = witness(original);
+                    let replacement_witness = witness(replacement);
+                    assert_ne!(original_witness.0, replacement_witness.0);
+                    assert_ne!(original_witness.1, replacement_witness.1);
+                }
+                let fresh = file::RetainedReview::read(replacement, input())
+                    .unwrap()
+                    .qualify(replacement);
+                let fresh = serde_json::to_value(fresh).unwrap();
+                assert_eq!(fresh["status"], "current");
+                assert_eq!(fresh["canSave"], true);
+                assert_eq!(fresh["file"]["contents"]["revision"], json!(revision));
+                assert_eq!(store_bytes(replacement), copied);
+                current_root = replacement;
             }
             "materials" | "documents" => {
                 let leaf = root.join(if fault == "materials" {
-                    crate::campaign_materials::FILE
+                    FILE
                 } else {
                     "career-documents.sqlite3"
                 });
@@ -504,8 +546,8 @@ fn passive_file_eligibility_rejects_replaced_materials_documents_and_profile_eve
             "source" => fs::rename(root.join("goal-vacancies.sqlite3"), &held).unwrap(),
             _ => unreachable!(),
         }
-        let before = store_bytes(&root);
-        let result = serde_json::to_value(prepared.qualify(&root)).unwrap();
+        let before = store_bytes(current_root);
+        let result = serde_json::to_value(prepared.qualify(current_root)).unwrap();
         assert_eq!(result["file"]["contents"]["revision"], json!(revision));
         match fault {
             "head" => assert_eq!(result["status"], "earlier"),
@@ -516,7 +558,7 @@ fn passive_file_eligibility_rejects_replaced_materials_documents_and_profile_eve
             _ => assert_eq!(result["status"], "held"),
         }
         assert!(
-            before == store_bytes(&root),
+            before == store_bytes(current_root),
             "{fault} changed a store during review"
         );
     }
