@@ -1,14 +1,16 @@
 import { mountApplicationPacket } from './application-packet';
-import { browserAssessmentId, sameListing, type BrowserInbox, type BrowserListing } from './browser-listings';
+import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
+import { browserAssessmentId, sameListing, validBrowserListing, type BrowserInbox, type BrowserListing } from './browser-listings';
 import { mountVacancyAssessment } from './vacancy-assessment';
-import type { GoalAdapter, GoalSummary } from './local-goals';
+import type { GoalSummary } from './local-goals';
+import { listingDecision, listingGoalChoice, type ListingGoals } from './listing-decision';
 
 function control(doc: Document, label: string, action: () => void, primary = false) {
   const button = doc.createElement('button');
   button.type = 'button';
   button.className = 'button ' + (primary ? 'button-primary' : 'button-secondary');
   button.textContent = label;
-  button.addEventListener('click', action);
+  button.addEventListener('click', () => { if (button.isConnected && !button.disabled) action(); });
   return button;
 }
 
@@ -38,235 +40,245 @@ function evidence(doc: Document, item: BrowserListing) {
   return article;
 }
 
-export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: Pick<GoalAdapter, 'listSavedGoals'>, back: () => void) {
-  const doc = host.ownerDocument;
-  const heading = doc.createElement('h1');
-  heading.textContent = 'Browser inbox';
-  heading.tabIndex = -1;
-  const status = doc.createElement('p');
-  status.setAttribute('role', 'status');
-  const body = doc.createElement('div');
-  body.className = 'browser-inbox';
-  const exit = control(doc, 'Back', back);
-  host.replaceChildren(heading, status, body, exit);
-  heading.focus();
-  let active = true;
-  let revision = 0;
-  let pages: GoalSummary[] = [];
-  let cursor: string | null = null;
-  let selected = '';
-  let submitPending = false;
-  let focusChanges = 0;
-  const countFocus = () => { focusChanges++; };
-  doc.addEventListener('focusin', countFocus, true);
+export { evidence as browserListingEvidence, consistentListings as consistentBrowserListings };
 
-  function focusAfterAction() {
-    const original = doc.activeElement;
-    const wasInside = host.contains(original);
-    const count = focusChanges;
-    return (destination: HTMLElement) => {
-      if (wasInside && count === focusChanges
-          && (doc.activeElement === original || doc.activeElement === doc.body)) destination.focus();
-    };
-  }
-
-  function current(token: number) { return active && revision === token; }
-  function show(text: string, ...nodes: Node[]) {
-    status.textContent = text;
-    body.replaceChildren(...nodes);
-  }
-
-  function goalLabel(goal: GoalSummary) {
-    const peers = pages.filter(other => other.title === goal.title);
-    if (peers.length < 2) return goal.title;
-    const ordinal = peers.findIndex(other => other.id === goal.id) + 1;
-    return goal.title + ' · saved ' + goal.createdAt + ' · ' + ordinal + ' of ' + peers.length;
-  }
-
-  function showLinked(item: BrowserListing, goal: GoalSummary, focus: (node: HTMLElement) => void) {
-    show('Linked to ' + goalLabel(goal) + ' on this device.', evidence(doc, item));
-    focus(exit);
-  }
-
-  async function check(item: BrowserListing, goal: GoalSummary) {
-    const token = ++revision;
-    const focus = focusAfterAction();
-    show('Checking the selected goal…', evidence(doc, item));
-    try {
-      const retained = await api.forGoal(goal.id);
-      if (!current(token)) return;
-      if (retained.some(value => sameListing(item, value))) { showLinked(item, goal, focus); return; }
-      const waiting = await api.pending();
-      if (!current(token)) return;
-      if (waiting && sameListing(waiting, item)) {
-        const retry = control(doc, 'Retry linking to ' + goalLabel(goal), () => void assign(item, goal), true);
-        show('This listing is still waiting. You can retry the same choice.', evidence(doc, item), retry);
-        focus(retry);
-        return;
-      }
-    } catch { /* The same read-only check can be repeated after the store recovers. */ }
-    if (current(token)) uncertain(item, goal, focus);
-  }
-
-  function uncertain(item: BrowserListing, goal: GoalSummary, focus: (node: HTMLElement) => void) {
-    const verify = control(doc, 'Check assignment', () => void check(item, goal), true);
-    show('Kareero could not confirm whether this listing was linked to ' + goalLabel(goal) + '.', evidence(doc, item), verify);
-    focus(verify);
-  }
-
-  async function assign(item: BrowserListing, goal: GoalSummary) {
-    if (submitPending) return;
-    submitPending = true;
-    const token = ++revision;
-    const focus = focusAfterAction();
-    show('Linking to ' + goalLabel(goal) + '…', evidence(doc, item));
-    try {
-      await api.assign(item, goal.id);
-      if (current(token)) showLinked(item, goal, focus);
-    } catch {
-      if (current(token)) uncertain(item, goal, focus);
-    } finally { submitPending = false; }
-  }
-
-  function choose(item: BrowserListing, focus: (node: HTMLElement) => void) {
-    show('Choose the goal this listing belongs to.', evidence(doc, item));
-    const label = doc.createElement('label');
-    const selector = doc.createElement('select');
-    selector.id = 'browser-listing-goal';
-    label.htmlFor = selector.id;
-    label.textContent = 'Saved goal';
-    const initial = doc.createElement('option');
-    initial.value = '';
-    initial.textContent = 'Choose a saved goal';
-    selector.append(initial);
-    for (const goal of pages) {
-      const option = doc.createElement('option');
-      option.value = goal.id;
-      option.textContent = goalLabel(goal);
-      selector.append(option);
-    }
-    selector.value = selected;
-    const save = control(doc, 'Link to selected goal', () => {
-      const choice = pages.find(goal => goal.id === selected);
-      if (choice) void assign(item, choice);
-    }, true);
-    save.disabled = !selected;
-    selector.addEventListener('change', () => { selected = selector.value; save.disabled = !selected; });
-    const field = doc.createElement('div');
-    field.className = 'field';
-    field.append(label, selector);
-    body.append(field, save);
-    if (cursor) body.append(control(doc, 'Show more goals', () => void loadGoals(item, cursor)));
-    focus(selector);
-  }
-
-  async function loadGoals(item: BrowserListing, after: string | null = null) {
-    const token = ++revision;
-    const focus = focusAfterAction();
-    show('Checking saved goals…', evidence(doc, item));
-    try {
-      const page = await goals.listSavedGoals(after ?? undefined);
-      if (!current(token)) return;
-      if (!page.ok || (after && page.value.goals.some(goal => pages.some(old => old.id === goal.id)))) throw new Error('Goal page unavailable');
-      pages = after ? [...pages, ...page.value.goals] : page.value.goals;
-      cursor = page.value.nextGoalId;
-      if (!pages.length) {
-        show('Create a goal in Today, then return here. Your listing will wait in the inbox.', evidence(doc, item));
-        focus(exit);
-      } else choose(item, focus);
-    } catch {
-      if (!current(token)) return;
-      const retry = control(doc, 'Check goals again', () => void loadGoals(item, after));
-      show('Kareero could not read your saved goals.', evidence(doc, item), retry);
-      focus(retry);
-    }
-  }
-
-  async function load() {
-    const token = ++revision;
-    const trigger = body.contains(doc.activeElement) ? doc.activeElement : null;
-    status.textContent = 'Checking this device…';
-    body.setAttribute('aria-busy', 'true');
-    function present(message: string, ...nodes: Node[]) {
-      const restore = trigger !== null && doc.activeElement === trigger;
-      show(message, ...nodes);
-      body.removeAttribute('aria-busy');
-      if (restore) body.querySelector('button')?.focus();
-    }
-    try {
-      const item = await api.pending();
-      if (!current(token)) return;
-      if (!item) { present('No browser listing is waiting for review.', control(doc, 'Check again', () => void load())); return; }
-      present('This listing reached Kareero on this device. Choose a goal when you are ready.',
-        evidence(doc, item), control(doc, 'Choose a goal', () => void loadGoals(item), true), control(doc, 'Review later', back));
-    } catch {
-      if (current(token)) present('Kareero could not read the inbox.', control(doc, 'Check again', () => void load()));
-    }
-  }
-
-  void load();
-  return { dispose() { active = false; revision++; doc.removeEventListener('focusin', countFocus, true); } };
+function exactCapture(a: BrowserListing, b: BrowserListing) {
+  const left = a.payload, right = b.payload;
+  return sameListing(a, b) && left.observedAt === right.observedAt && left.title === right.title
+    && left.employer === right.employer && left.excerpt === right.excerpt
+    && left.source.kind === right.source.kind && left.source.origin === right.source.origin
+    && left.source.originalUrl === right.source.originalUrl && left.source.listingId === right.source.listingId;
 }
 
-export function mountGoalBrowserListings(host: HTMLElement, goalId: string, api: BrowserInbox, openInbox: () => void) {
+function consistentListings(items: BrowserListing[]) {
+  return items.every(validBrowserListing) && new Set(items.map(item => item.operationId)).size === items.length
+    && new Set(items.map(item => item.commitReceiptId)).size === items.length;
+}
+
+export function mountBrowserInbox(host: HTMLElement, api: BrowserInbox, goals: ListingGoals, back: () => void) {
   const doc = host.ownerDocument;
-  const group = doc.createElement('details');
-  const summary = doc.createElement('summary');
-  summary.textContent = 'Listings from your browser';
-  const data = doc.createElement('div');
-  group.append(summary, data, control(doc, 'Review browser inbox', openInbox));
-  host.replaceChildren(group);
+  const exit = control(doc, 'Back', () => { if (available(exit)) back(); });
+  if ('sessionGoalId' in goals) exit.setAttribute('aria-label', 'Back to agent session');
+  const screen = listingDecision(host, 'browser-inbox', exit);
+  const title = 'Browser inbox';
   let live = true;
-  let version = 0;
+  let busy = false;
+  let continuation: HTMLButtonElement | undefined;
+
+  function available(button: HTMLButtonElement) {
+    return live && host.contains(screen.controls) && screen.controls.contains(button)
+      && !button.closest('[hidden], [inert], [aria-hidden="true"], [aria-disabled="true"]');
+  }
+
+  // A later review can reuse the same controls container. Only the current
+  // invitation to continue may load, choose, check or retry for this inbox.
+  function nextAction(name: string, run: () => void) {
+    const button = control(doc, name, () => {
+      if (busy || continuation !== button || !available(button)) return;
+      continuation = undefined;
+      run();
+    }, true);
+    continuation = button;
+    return button;
+  }
+
+  function review(item: BrowserListing) {
+    const article = evidence(doc, item);
+    const payload = item.payload;
+    const origin = payload.source.kind === 'odoo-recruitment' ? 'Odoo recruitment' : payload.source.kind;
+    article.querySelector('h3')!.textContent = 'Listing details';
+    const observation = {
+      title: payload.title, evidence: article,
+      source: [payload.employer, origin, 'Job ' + payload.source.listingId].filter(Boolean).join(' · '),
+    };
+    function present(message: string, controls: HTMLElement[] = []) {
+      screen.show(title, message, { item: observation, controls });
+    }
+
+    function link(goal: GoalSummary, label: string) {
+      type Finish = ReturnType<typeof screen.afterAssignment>;
+      const done = (finish: Finish) => finish(exit, 'Linked to ' + label + ' on this device.');
+      function uncertain(finish: Finish) {
+        const verify = nextAction('Check assignment', check);
+        finish(verify, 'Kareero could not confirm whether this listing was linked to ' + label + '.');
+      }
+
+      async function check() {
+        if (!live || busy) return;
+        busy = true;
+        const finish = screen.afterAssignment();
+        present('Checking the selected goal…');
+        try {
+          const retained = await api.forGoal(goal.id);
+          if (!live) return;
+          if (!consistentListings(retained)) throw new Error('Inconsistent linked listings');
+          const matches = retained.filter(other => other.commitReceiptId === item.commitReceiptId
+            || other.operationId === item.operationId);
+          if (matches.length) {
+            if (matches.length === 1 && exactCapture(matches[0], item)) done(finish);
+            else uncertain(finish);
+            return;
+          }
+          const waiting = await api.pending();
+          if (!live) return;
+          if (waiting && validBrowserListing(waiting) && exactCapture(waiting, item)) {
+            const retry = nextAction('Retry linking to ' + label, assign);
+            finish(retry, 'This listing is still waiting. You can retry the same choice.');
+          } else uncertain(finish);
+        } catch { if (live) uncertain(finish); }
+        finally { busy = false; }
+      }
+      async function assign() {
+        if (!live || busy) return;
+        busy = true;
+        const finish = screen.afterAssignment();
+        present('Linking to ' + label + '…');
+        try {
+          await api.assign(item, goal.id);
+          if (live) done(finish);
+        } catch { if (live) uncertain(finish); }
+        finally { busy = false; }
+      }
+      void assign();
+    }
+
+    const choose = nextAction('Choose a goal', () => {
+      const focus = screen.afterAction(true);
+      const chooser = listingGoalChoice({ kind: 'browser', goals, screen, onLink: link });
+      present('', chooser.controls);
+      void chooser.load(focus);
+    });
+    screen.show(title, 'Received on this device. This listing is waiting for a goal.', {
+      item: observation, controls: [choose], exit: { label: 'Review later' },
+    });
+    return choose;
+  }
+
+  async function load(action?: HTMLButtonElement) {
+    if (!live || busy) return;
+    busy = true;
+    const show = screen.afterRead(action);
+    const empty = (message: string) => show(() => {
+      const retry = nextAction('Check again', () => void load(retry));
+      screen.show(title, message, { controls: [retry] });
+      return retry;
+    });
+    screen.report('Checking the browser inbox on this device…');
+    try {
+      const item = await api.pending();
+      if (!live) return;
+      if (!item) { empty('No browser listing is waiting for review.'); return; }
+      if (!validBrowserListing(item)) throw new Error('Inconsistent listing');
+      show(() => review(item));
+    } catch {
+      if (live) empty('Kareero could not read the inbox.');
+    } finally { busy = false; }
+  }
+  screen.show(title, '', {});
+  screen.focus(screen.heading);
+  void load();
+  return { dispose() { live = false; screen.dispose(); } };
+}
+
+export function mountGoalBrowserListings(
+  host: HTMLElement, goalId: string, api: BrowserInbox, openInbox: () => void, entry: HTMLElement = host,
+) {
+  const doc = host.ownerDocument;
+  const { group, summary, body, report } = savedGroup(doc, 'From your browser');
+  const reads = savedSourceReads(group);
+  const inbox = control(doc, 'Review browser inbox', openInbox);
+  inbox.dataset.focus = 'review-inbox';
+  host.replaceChildren(group);
+  entry.append(inbox);
+
+  let live = true;
+  let busy = false;
   let assessment: ReturnType<typeof mountVacancyAssessment> | null = null;
-  let returnAction = "assessment";
-  let returnTo: BrowserListing | null = null;
-  async function refresh() {
-    const token = ++version;
-    data.textContent = 'Checking linked listings…';
+  let returnTo: { item: BrowserListing; kind: 'assessment' | 'packet' } | null = null;
+
+  function renderRow(item: BrowserListing, label: string) {
+    const article = evidence(doc, item);
+    const caption = doc.createElement('p');
+    caption.className = 'saved-caption';
+    caption.textContent = label;
+    const actions = doc.createElement('div');
+    actions.className = 'actions saved-actions';
+    const open = (kind: 'assessment' | 'packet') => {
+      if (!live || busy || assessment || !group.open || !body.contains(article)) return;
+      returnTo = { item, kind };
+      const review = doc.createElement('section');
+      review.className = 'vacancy-search';
+      body.replaceChildren(review);
+      const mount = kind === 'packet' ? mountApplicationPacket : mountVacancyAssessment;
+      assessment = mount(review, { goalId, vacancyId: browserAssessmentId(item) }, () => {
+        if (!live) return;
+        const owner = doc.activeElement;
+        void refresh(owner instanceof HTMLElement && review.contains(owner) ? owner : undefined);
+      });
+    };
+    const assess = control(doc, 'Assess for this goal', () => open('assessment'));
+    const packet = control(doc, 'Prepare application packet', () => open('packet'));
+    for (const button of [assess, packet]) {
+      button.setAttribute('aria-label', `${button.textContent} for ${item.payload.title}, from your browser, ${label}`);
+    }
+    actions.append(assess, packet);
+    const decision = doc.createElement('div');
+    decision.dataset.focusContext = '';
+    const identity = doc.createElement('div');
+    identity.dataset.focusIdentity = '';
+    identity.append(article.querySelector('h3')!, caption);
+    decision.append(identity, actions);
+    article.prepend(decision);
+    body.append(article);
+    return returnTo && sameListing(returnTo.item, item) ? (returnTo.kind === 'packet' ? packet : assess) : null;
+  }
+
+  async function refresh(owner?: HTMLElement) {
+    if (!live || busy) return;
+    busy = true;
+    const read = reads.begin(owner);
+    read.update(() => {
+      if (assessment) {
+        assessment.dispose();
+        assessment = null;
+        body.replaceChildren();
+      }
+      report('Checking linked listings…', 'checking');
+    });
+    let target: HTMLElement = summary;
     try {
       const items = await api.forGoal(goalId);
-      if (!live || version !== token || !group.open) return;
-      data.replaceChildren();
-      for (const item of items) {
-        const article = evidence(doc, item);
-        const open = (kind:'assessment'|'packet') => {
-          returnAction=kind;
-          if (!live || !group.open || !data.contains(article)) return;
-          version++;
-          returnTo = item;
-          const review = doc.createElement('section');
-          review.className = 'vacancy-search';
-          data.replaceChildren(review);
-          const mount=kind==='packet'?mountApplicationPacket:mountVacancyAssessment;
-          assessment = mount(review, { goalId, vacancyId: browserAssessmentId(item) }, () => {
-            assessment?.dispose();
-            assessment = null;
-            void refresh();
-          });
-        };
-        const assess=control(doc,'Assess for this goal',()=>open('assessment'));
-        const packet=control(doc,'Prepare application packet',()=>open('packet'));
-        article.append(assess,packet);
-        data.append(article);
-        if (returnTo && sameListing(returnTo, item)) {
-          (returnAction==='packet'?packet:assess).focus();
-          returnTo = null;
-        }
-      }
-      if (!items.length) data.textContent = 'No browser listings linked to this goal.';
+      if (!live) return;
+      if (!consistentListings(items)) throw new Error('Inconsistent browser listing');
+      const labels = savedLabels(items.map(({ payload, commitReceiptId }) => ({
+        title: payload.title, employer: payload.employer, time: payload.observedAt, id: commitReceiptId,
+      })));
+      read.update(() => {
+        body.replaceChildren();
+        for (const [i, item] of items.entries()) target = renderRow(item, labels[i]) ?? target;
+        returnTo = null;
+        report(items.length ? `${items.length} linked` : 'No browser listings linked to this goal.');
+        if (!items.length) body.append('Review the browser inbox to link a listing to this goal.');
+      });
     } catch {
-      if (live && version === token && group.open) data.replaceChildren('Kareero could not read the linked listings. ', control(doc, 'Check again', () => void refresh()));
+      if (!live) return;
+      read.update(() => {
+        report('Linked listings unavailable', 'failed');
+        const retry = control(doc, 'Check again', () => {
+          if (!live || busy || !body.contains(retry)) return;
+          retry.setAttribute('aria-disabled', 'true');
+          void refresh(retry);
+        });
+        retry.setAttribute('aria-label', 'Check again for linked browser listings');
+        body.replaceChildren('Kareero could not read the linked browser listings. ', retry);
+        target = retry;
+      });
+    } finally {
+      busy = false;
+      read.finish(live ? (group.open ? target : summary) : undefined);
     }
   }
-  group.addEventListener('toggle', () => {
-    if (group.open) void refresh();
-    else {
-      version++;
-      assessment?.dispose();
-      assessment = null;
-      returnTo = null;
-    }
-  });
-  return { dispose() { live = false; version++; assessment?.dispose(); assessment = null; } };
+
+  void refresh();
+  return { dispose() { live = false; reads.dispose(); assessment?.dispose(); assessment = null; } };
 }

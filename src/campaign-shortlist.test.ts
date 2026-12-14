@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { mountCampaignShortlist, type CampaignShortlist } from './campaign-shortlist';
 import { mountApp } from './main';
+import { createVacancyAdapter } from './vacancy-reads';
 import type { Goal, GoalAdapter } from './local-goals';
 
 type Entry = CampaignShortlist['eligible'][number];
@@ -120,7 +121,7 @@ it('reopens the ranked bakery and operations views with requirements, rationale 
 it('ignores a late response from a closed goal and retries the local read for the active goal', async () => {
   let resolveFirst!: (result: CampaignShortlist) => void;
   const late = new Promise<CampaignShortlist>(resolve => { resolveFirst = resolve; });
-  const host = document.createElement('main');
+  const host = document.body.appendChild(document.createElement('main'));
   const previous = mountCampaignShortlist(host, bakeryId, () => late);
   previous.dispose();
   const read = vi.fn(async (): Promise<CampaignShortlist> => {
@@ -139,16 +140,20 @@ it('ignores a late response from a closed goal and retries the local read for th
   current.dispose();
 });
 
-it('opens and reopens the shortlist from the saved goal workspace', async () => {
+function savedBakeryGoal(): GoalAdapter {
   const goal: Goal = {
     id: bakeryId, title: 'Part-time bakery', aim: null, createdAt: '2026-12-01T10:20:30Z',
   };
-  const adapter: GoalAdapter = {
+  return {
     today: async () => ({ ok: true, value: goal }),
     get: async () => ({ ok: true, value: goal }),
     listSavedGoals: async () => ({ ok: true, value: { goals: [], nextGoalId: null } }),
     create: async () => { throw new Error('Unexpected save'); },
   };
+}
+
+it('opens and reopens the shortlist from the saved goal workspace', async () => {
+  const adapter = savedBakeryGoal();
   const saved = JSON.stringify(records[bakeryId]);
   const read = vi.fn(async (): Promise<CampaignShortlist> => JSON.parse(saved));
   const host = document.createElement('div');
@@ -167,16 +172,122 @@ it('opens and reopens the shortlist from the saved goal workspace', async () => 
   cold.dispose();
 });
 
-it('keeps later shell focus when the returned Panta row is revalidated', async () => {
-  const saved: CampaignShortlist = {
-    goalId: bakeryId, eligible: [], otherDecisions: [], retainedPanta: { unavailable: false, rows: [{
-      contextId: operationsId, assessmentId: '306ea06d-57f1-4f2e-b6e8-a678d0381512', eligible: true,
+function assessedPantaVacancy(eligible = true, unavailable = false): CampaignShortlist {
+  return {
+    goalId: bakeryId, eligible: [], otherDecisions: [], retainedPanta: { unavailable, rows: [{
+      contextId: operationsId, assessmentId: '306ea06d-57f1-4f2e-b6e8-a678d0381512', eligible,
       selection: { goalId: bakeryId, vacancyId: 'panta-example', postingIndex: 0, revision: 'd'.repeat(64) },
       observation: { identity: { authority: 'lever', tenant: 'sample', postingId: 'posting-1' },
         verificationId: 'e521c7f1-ab15-4f28-a448-f3be203fc223', responseSha256: 'a'.repeat(64),
         contentSha256: 'b'.repeat(64), textSha256: 'c'.repeat(64), title: 'Baker', organization: null, location: null },
     }] },
   };
+}
+
+it.each(['references', 'assessment'])('keeps Panta records separate when the first reply is %s', async first => {
+  const host = document.body.appendChild(document.createElement('main'));
+  let returnDecision!: (value: CampaignShortlist) => void;
+  let returnSearch!: (value: { vacancies: [] }) => void;
+  const read = vi.fn(() => new Promise<CampaignShortlist>(resolve => { returnDecision = resolve; }));
+  const search = vi.fn(() => new Promise<{ vacancies: [] }>(resolve => { returnSearch = resolve; }));
+  const app = mountApp(host, {
+    adapter: savedBakeryGoal(), readCampaignShortlist: read, vacancyAdapter: createVacancyAdapter(search), entrance: false,
+  });
+  try {
+    await vi.waitFor(() => expect(host.querySelector('[data-action="open-recent"]')).toBeTruthy());
+    host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
+    await vi.waitFor(() => expect(search).toHaveBeenCalledOnce());
+    const summary = host.querySelector<HTMLElement>('.panta-shelf summary')!;
+    const shelf = summary.closest('details')!;
+    const shortlist = host.querySelector('.goal-shortlist')!;
+    summary.focus();
+    shelf.open = true;
+    const finishSearch = () => returnSearch({ vacancies: [] });
+    const finishDecision = () => returnDecision(assessedPantaVacancy());
+    if (first === 'references') {
+      finishSearch();
+      await vi.waitFor(() => expect(summary.textContent).toContain('None saved'));
+      expect(shortlist.textContent).toContain('Opening');
+      finishDecision();
+    } else {
+      finishDecision();
+      await vi.waitFor(() => expect(shortlist.querySelector('h4')?.textContent).toBe('Baker'));
+      expect(summary.textContent).toContain('Checking');
+      finishSearch();
+    }
+    await vi.waitFor(() => {
+      expect(summary.getAttribute('aria-label')).toBe('Panta search references, None saved');
+      expect(shortlist.querySelector('h3')?.textContent).toBe('Assessed vacancies from Panta');
+    });
+    expect(shelf.textContent).toContain('For assessed vacancies, see Campaign shortlist.');
+    expect(shelf.querySelector('button')).toBeNull();
+    expect(shortlist.querySelector('button[aria-label*="Baker"]')).toBeTruthy();
+    expect(document.activeElement).toBe(summary);
+    expect(shelf.open).toBe(true);
+    expect(read.mock.calls).toEqual([[bakeryId, true]]);
+    expect(search.mock.calls).toEqual([['list_goal_vacancies', { input: { goalId: bakeryId } }]]);
+  } finally { app.dispose(); }
+});
+
+it('names unavailable assessments without qualifying an ineligible Panta vacancy or hiding its review', async () => {
+  const host = document.body.appendChild(document.createElement('main'));
+  const read = vi.fn(async () => assessedPantaVacancy(false)).mockResolvedValueOnce(assessedPantaVacancy(false, true));
+  const view = mountCampaignShortlist(host, bakeryId, read, undefined, true);
+  await loadView();
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('Some vacancy assessments from Panta');
+  expect(host.querySelector('h3')?.textContent).toBe('Assessed vacancies from Panta');
+  expect(host.textContent).toContain('Document review history');
+  expect(host.textContent).not.toContain('Prepare application');
+  host.querySelector<HTMLButtonElement>('button')!.click();
+  await loadView();
+  expect(read.mock.calls).toEqual([[bakeryId, true], [bakeryId, true]]);
+  expect(host.textContent).not.toContain('Some vacancy assessments');
+  expect(host.querySelector('h4')?.textContent).toBe('Baker');
+  expect(host.textContent).not.toContain('Prepare application');
+  view.dispose();
+});
+
+it('ignores a retry that still belongs to a detached shortlist', async () => {
+  const host = document.body.appendChild(document.createElement('main'));
+  const read = vi.fn(async () => assessedPantaVacancy(false, true));
+  const view = mountCampaignShortlist(host, bakeryId, read, undefined, true);
+  await loadView();
+  const retry = host.querySelector('button')!;
+  host.remove();
+  retry.click(); await loadView();
+  expect(read).toHaveBeenCalledTimes(1);
+  view.dispose();
+});
+
+it.each(['partial', 'failed'] as const)('leaves a %s retry on the shortlist heading through settlement', async first => {
+  const host = document.body.appendChild(document.createElement('main'));
+  let release!: () => void;
+  const read = vi.fn(async () => assessedPantaVacancy(false, true));
+  if (first === 'failed') read.mockRejectedValueOnce(new Error('Unavailable'));
+  else read.mockResolvedValueOnce(assessedPantaVacancy(false, true));
+  read.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(assessedPantaVacancy()); }));
+  const view = mountCampaignShortlist(host, bakeryId, read, undefined, true);
+  await loadView();
+  const heading = host.querySelector('h2')!;
+  const check = host.querySelector('button')!;
+  const arrived = vi.fn();
+  heading.addEventListener('focus', arrived);
+  check.focus(); check.click();
+  expect(document.activeElement).toBe(heading);
+  release(); await loadView();
+  expect(document.activeElement).toBe(heading);
+  expect(arrived).toHaveBeenCalledTimes(1);
+  check.click();
+  const removed = host.querySelector('button')!;
+  removed.remove(); removed.click();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(host.querySelector('h4')?.textContent).toBe('Baker');
+  view.dispose();
+});
+
+it.each(['uninterrupted', 'focus', 'focus round trip', 'wheel', 'touch', 'press', 'selection', 'blur'] as const)(
+  'respects the current reader after returning to a Panta assessment with %s', async interaction => {
+  const saved = assessedPantaVacancy();
   let release!: () => void;
   const read = vi.fn(async () => saved).mockImplementationOnce(async () => saved)
     .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(saved); }));
@@ -192,9 +303,83 @@ it('keeps later shell focus when the returned Panta row is revalidated', async (
   host.querySelector<HTMLButtonElement>('button[aria-label*="Panta"]')!.click();
   host.querySelector<HTMLButtonElement>('button')!.click();
   expect(document.activeElement).toBe(host.querySelector('h2'));
-  other.focus();
+  const heading = host.querySelector('h2')!;
+  const selection = document.getSelection()!;
+  if (interaction === 'focus' || interaction === 'focus round trip') other.focus();
+  if (interaction === 'focus round trip') heading.focus();
+  if (interaction === 'wheel') window.dispatchEvent(new WheelEvent('wheel', { deltaY: 10 }));
+  if (interaction === 'touch') window.dispatchEvent(new Event('touchmove'));
+  if (interaction === 'blur') window.dispatchEvent(new Event('blur'));
+  if (interaction === 'press') other.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+  if (interaction === 'selection') selection.setBaseAndExtent(other.firstChild!, 7, other.firstChild!, 1);
   release(); await loadView();
-  expect(host.querySelector('button[aria-label*="Panta"]')).toBeTruthy();
-  expect(document.activeElement).toBe(other);
+  const exactRow = host.querySelector('button[aria-label*="Panta"]');
+  expect(exactRow).toBeTruthy();
+  expect(document.activeElement).toBe(interaction === 'focus' ? other : interaction === 'uninterrupted' ? exactRow : heading);
+  if (interaction === 'selection') {
+    expect(selection.toString()).toBe('ack to');
+    expect([selection.anchorOffset, selection.focusOffset]).toEqual([7, 1]);
+  }
   view.dispose();
+});
+
+it.each([
+  { headingTop: -606, move: false }, { headingTop: 540, move: false },
+  { headingTop: -606, move: true }, { headingTop: 540, move: true },
+])('distinguishes revealing the shortlist heading at $headingTop from a later scroll ($move)', async ({ headingTop, move }) => {
+  const saved = assessedPantaVacancy();
+  let release!: () => void;
+  const read = vi.fn(async () => saved).mockResolvedValueOnce(saved)
+    .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(saved); }));
+  const host = document.body.appendChild(document.createElement('main'));
+  const app = mountApp(host, {
+    adapter: savedBakeryGoal(), entrance: false, readCampaignShortlist: read,
+    careerDocumentsInvoke: vi.fn(async () => { throw new Error('Document unavailable'); }),
+  });
+  try {
+    await vi.waitFor(() => expect(host.querySelector('[data-action="open-recent"]')).toBeTruthy());
+    host.querySelector<HTMLButtonElement>('[data-action="open-recent"]')!.click();
+    const action = () => host.querySelector<HTMLButtonElement>('.campaign-shortlist button[aria-label*="Panta"]');
+    await vi.waitFor(() => expect(action()).toBeTruthy());
+    action()!.focus();
+    action()!.click();
+    const back = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Back to candidates');
+    await vi.waitFor(() => expect(back()).toBeTruthy());
+    back()!.focus();
+    await loadView();
+
+    const initial = 2942;
+    vi.stubGlobal('scrollY', initial);
+    vi.stubGlobal('innerHeight', 480);
+    vi.stubGlobal('scrollTo', ({ top }: ScrollToOptions) => vi.stubGlobal('scrollY', top));
+    const bounds = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const y = headingTop + initial - window.scrollY;
+      if (this.matches('.campaign-shortlist > h2')) return new DOMRect(30, y, 440, 64);
+      if (this.matches('.campaign-shortlist')) return new DOMRect(30, y - 49, 440, this.hasAttribute('aria-busy') ? 370 : 1810);
+      if (this.matches('.campaign-shortlist button')) return new DOMRect(30, y + 782, 440, 96);
+      return bounds.call(this);
+    });
+    back()!.click();
+    await loadView();
+    const heading = host.querySelector('.campaign-shortlist > h2')!;
+    expect(document.activeElement).toBe(heading);
+    expect(heading.getBoundingClientRect().top).toBeGreaterThanOrEqual(10);
+    expect(heading.getBoundingClientRect().bottom).toBeLessThanOrEqual(470);
+    window.dispatchEvent(new Event('scroll'));
+    if (move) {
+      window.scrollTo({ top: window.scrollY + 45 });
+      window.dispatchEvent(new Event('scroll'));
+    }
+    const position = window.scrollY;
+    release();
+    await loadView();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(action()).toBeTruthy();
+    expect(document.activeElement).toBe(move ? heading : action());
+    if (move) expect(window.scrollY).toBe(position);
+  } finally {
+    app.dispose();
+    vi.unstubAllGlobals();
+  }
 });

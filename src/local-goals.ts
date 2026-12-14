@@ -48,17 +48,30 @@ function isScalarText(value: string): boolean {
   return true;
 }
 
+type FieldValidation = { ok: true; value: string } | Extract<Validation, { ok: false }>;
+
+export function validateGoalField(field: 'title' | 'aim', raw: string): FieldValidation {
+  if (field === 'title') {
+    const title = trimUnicodeWhitespace(raw);
+    if (!isScalarText(title)) return { ok: false, field, message: 'Use valid text for the goal title.' };
+    if (!title) return { ok: false, field, message: 'Enter a goal title.' };
+    if ([...title].length > 200) return { ok: false, field, message: 'Use 200 characters or fewer for the goal title.' };
+    if (/[\0\r\n\u0085\u2028\u2029]/u.test(title)) return { ok: false, field, message: 'Keep the goal title on one line without null characters.' };
+    return { ok: true, value: title };
+  }
+  const aim = trimUnicodeWhitespace(raw.replace(/\r\n?/g, '\n'));
+  if (!isScalarText(aim)) return { ok: false, field, message: 'Use valid text for the aim.' };
+  if (aim.includes('\0')) return { ok: false, field, message: 'Remove null characters from the aim.' };
+  if ([...aim].length > 2000) return { ok: false, field, message: 'Use 2,000 characters or fewer for the aim.' };
+  return { ok: true, value: aim };
+}
+
 export function validateDraft(rawTitle: string, rawAim: string): Validation {
-  const title = trimUnicodeWhitespace(rawTitle);
-  const aim = trimUnicodeWhitespace(rawAim.replace(/\r\n?/g, '\n'));
-  if (!isScalarText(title)) return { ok: false, field: 'title', message: 'Use valid text for the goal title.' };
-  if (!title) return { ok: false, field: 'title', message: 'Enter a goal title.' };
-  if ([...title].length > 200) return { ok: false, field: 'title', message: 'Use 200 characters or fewer for the goal title.' };
-  if (/[\0\r\n\u0085\u2028\u2029]/u.test(title)) return { ok: false, field: 'title', message: 'Keep the goal title on one line without null characters.' };
-  if (!isScalarText(aim)) return { ok: false, field: 'aim', message: 'Use valid text for the aim.' };
-  if (aim.includes('\0')) return { ok: false, field: 'aim', message: 'Remove null characters from the aim.' };
-  if ([...aim].length > 2000) return { ok: false, field: 'aim', message: 'Use 2,000 characters or fewer for the aim.' };
-  return { ok: true, title, aim: aim || null };
+  const title = validateGoalField('title', rawTitle);
+  if (!title.ok) return title;
+  const aim = validateGoalField('aim', rawAim);
+  if (!aim.ok) return aim;
+  return { ok: true, title: title.value, aim: aim.value || null };
 }
 
 export function isGoalId(id: unknown): id is string {

@@ -127,3 +127,19 @@ describe('typed native adapter', () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+it('distinguishes an identical replay from a conflict without accepting another saved identity', async () => {
+  const input = { id, title: saved.title, aim: null };
+  const call = vi.fn()
+    .mockRejectedValueOnce(new Error('reply unavailable'))
+    .mockResolvedValueOnce({ ...input, createdAt: saved.createdAt })
+    .mockRejectedValueOnce({ code: 'request_conflict' })
+    .mockResolvedValueOnce({ ...saved, id: otherId });
+  const api = createGoalAdapter(call);
+  expect(await api.create(input)).toEqual({ ok: false, code: 'save_outcome_unknown' });
+  expect(await api.create(input)).toMatchObject({ ok: true, value: input });
+  expect(call.mock.calls[1]).toEqual(call.mock.calls[0]);
+  expect(await api.create({ ...input, title: 'Another role' })).toEqual({ ok: false, code: 'request_conflict' });
+  expect(await api.get(id)).toEqual({ ok: false, code: 'store_unavailable' });
+  expect(call).toHaveBeenCalledTimes(4);
+});

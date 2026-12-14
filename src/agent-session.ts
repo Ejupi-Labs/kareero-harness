@@ -1,11 +1,15 @@
 import './agent-session.css';
+import { visibleResultText } from './visible-result-text';
 import {
-  agentToolOutcome, manualListingId, type AgentAction, type AgentAdapter, type AgentApplication, type AgentChoices, type AgentContextScope,
+  agentToolOutcome, manualListingId, validSearchTerms, type AgentAction, type AgentAdapter, type AgentApplication, type AgentChoices, type AgentContextScope,
   type AgentModelChoice, type AgentMutation, type AgentResult, type AgentSnapshot, type AgentTurn,
   type AgentVacancy, type CampaignMailPacket, type ReadAgentChoices, type SavedVacancySearch,
 } from './local-agent-session';
 import type { Goal } from './local-goals';
-import type { ManualListing } from './local-manual-listings';
+import { browserAssessmentId, type BrowserInbox } from './browser-listings';
+import { browserListingEvidence, consistentBrowserListings } from './browser-inbox';
+import { savedTime } from './saved-opportunities';
+import { focusWithoutMovingReadingPosition, focusWorkspaceControl, revealWorkspaceControl, watchReadingPosition } from './workspace-focus';
 import { manualListingEvidence } from './manual-listings';
 import { trimUnicodeWhitespace } from './unicode-whitespace';
 
@@ -13,12 +17,16 @@ export type AgentView = {
   instruction?: string; terms?: string; returnFocus?: string; handback?: AgentAction;
   searchSavedVacanciesFirst?: boolean; savedVacancySearchTerms?: string;
   choosingSource?: boolean;
+  // Source tools can temporarily unmount this view. Await the same attempt on
+  // return without sending it again or persisting any inspection evidence.
+  pendingSearch?: SavedSearchAttempt;
   campaignMail?: { packet: CampaignMailPacket; title: string };
 };
 type Options = {
   goal: Goal;
   adapter: AgentAdapter;
   readChoices: ReadAgentChoices;
+  readBrowserListings: BrowserInbox['forGoal'];
   makeId: () => string;
   view: AgentView;
   back: () => void;
@@ -41,16 +49,39 @@ type ModelReview = {
   savedVacancySearch: SavedVacancySearch | null;
 };
 type Request = { requestId: string; expectedRevision: number; mutation: AgentMutation };
+type SavedSearchRequest = Request & { mutation: {
+  command: 'update_goal_agent_session';
+  action: { kind: 'search_saved_vacancies'; terms: string };
+} };
+type SavedSearchAttempt = { request: SavedSearchRequest; response: Promise<AgentResult> };
+type SearchFeedback =
+  | { kind: 'loading'; terms: string; retrying: boolean; replaying: boolean }
+  | { kind: 'complete'; terms: string; revision: number }
+  | { kind: 'advanced'; terms?: never; revision: number }
+  | { kind: 'failed'; terms: string; message: string; checkFirst: boolean }
+  | { kind: 'unconfirmed'; terms: string; message: string; checked: boolean };
 type ListingInspection = {
   item: AgentVacancy;
-  result: { state: 'loading' | 'missing' | 'unavailable' } | { state: 'ready'; listing: ManualListing };
-  content?: { heading: HTMLHeadingElement; body: HTMLElement };
+  control: HTMLButtonElement;
+  top: number;
+  message: HTMLElement;
+  body: HTMLElement;
 };
+
+function isLocalSearch(request: Request): request is SavedSearchRequest {
+  return request.mutation.command === 'update_goal_agent_session' && request.mutation.action.kind === 'search_saved_vacancies';
+}
+
+function sameSummary(left: AgentVacancy, right: AgentVacancy) {
+  return left.id === right.id && left.provider === right.provider && left.observedAt === right.observedAt
+    && left.title === right.title && left.employer === right.employer;
+}
 
 const planState = { ready: 'Ready', pending: 'Pending', complete: 'Complete', blocked: 'Blocked' };
 const recentSavedVacancies = 'Recent saved vacancies';
 const savedSearchFailure = 'Could not read saved vacancies for this goal.';
 const searchingSavedVacancies = 'Searching saved vacancies…';
+const laterSessionResults = 'The session changed. Showing the latest saved results.';
 
 function savedMatchCount(count: number) {
   if (count === 0) return 'No saved vacancies match this search.';
@@ -59,7 +90,7 @@ function savedMatchCount(count: number) {
 }
 const planLinks = {
   search: ['agent-opportunities', 'Go to opportunities'],
-  assessment: ['agent-opportunities', 'Go to assessment'],
+  assessment: ['agent-assessment', 'Go to assessment'],
   materials: ['agent-materials', 'Go to materials'],
   mandate: ['agent-applications', 'Go to application review'],
   delivery: ['agent-applications', 'Go to delivery'],
@@ -106,8 +137,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   let checkingChoices = false;
   let choices: AgentChoices = { models: [], accounts: [] };
   let snapshot: AgentSnapshot | null = null;
-  let savedSearchFeedback: { kind: 'loading'; retryTerms?: string } | { kind: 'complete' } |
-    { kind: 'failed'; terms: string; message: string } | null = null;
+  let savedSearchFeedback: SearchFeedback | null = null;
   let listingInspection: ListingInspection | null = null;
   let retryLocal: Request | null = null;
   let review: ModelReview | null = null;
@@ -125,13 +155,51 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (style) node.className = style;
     return node;
   }
+  // Keep surviving nodes in place. Replacing a parent would clear browser
+  // selections, collapse disclosures and reset textarea scroll positions.
+  function reconcileChildren(parent: HTMLElement, nodes: HTMLElement[]) {
+    const wanted = new Set(nodes);
+    for (const old of Array.from(parent.children)) {
+      if (!wanted.has(old as HTMLElement)) old.remove();
+    }
+    for (const [index, node] of nodes.entries()) {
+      const here = parent.children[index];
+      if (here !== node) parent.insertBefore(node, here ?? null);
+    }
+  }
+  // Each list owns only its current rows. Match by displayed data so that a
+  // changed neighbour alone does not destroy selection in a stable item.
+  function listRows<T>(
+    list: HTMLElement, key: (value: T) => unknown, render: (value: T) => HTMLElement,
+    update?: (row: HTMLElement, value: T) => void,
+  ) {
+    let previous = new Map<string, HTMLElement[]>();
+    return (items: T[]) => {
+      const current = new Map<string, HTMLElement[]>();
+      const nodes = items.map(item => {
+        const id = JSON.stringify(key(item));
+        const row = previous.get(id)?.shift() ?? render(item);
+        update?.(row, item);
+        const bucket = current.get(id) ?? [];
+        bucket.push(row);
+        current.set(id, bucket);
+        return row;
+      });
+      reconcileChildren(list, nodes);
+      previous = current;
+    };
+  }
+  function acceptsInput(control: HTMLElement) {
+    return alive && control.isConnected && panel.contains(control) &&
+      !control.closest('[hidden], [inert]') && control.getAttribute('aria-disabled') !== 'true';
+  }
   function button(label: string, key: string, run: () => void, primary = false, disabled = false) {
     const control = el('button', label, 'button ' + (primary ? 'button-primary' : 'button-secondary'));
     control.type = 'button';
     control.dataset.agentFocus = key;
     if (disabled) control.setAttribute('aria-disabled', 'true');
     control.addEventListener('click', () => {
-      if (alive && control.isConnected && control.getAttribute('aria-disabled') !== 'true') run();
+      if (acceptsInput(control)) run();
     });
     return control;
   }
@@ -173,8 +241,115 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const panel = el('section', undefined, 'detail agent-session');
   const title = el('h1', 'Agent session');
   title.tabIndex = -1;
-  panel.append(title, el('p', goal.title, 'intro'));
-  panel.append(actions(button('Back to goal', 'back', options.back)));
+  const sessionHeader = el('header', undefined, 'agent-heading');
+  sessionHeader.dataset.focusContext = '';
+  const identification = el('div');
+  identification.append(title, el('p', goal.title, 'intro'));
+  sessionHeader.append(identification, actions(
+    button('Back to goal', 'back', options.back),
+    button('Go to conversation', 'conversation', () => doc.getElementById('agent-instruction-heading')?.focus()),
+  ));
+  panel.append(sessionHeader);
+  const saved = section('Opportunities', 'agent-opportunities');
+  saved.classList.add('agent-saved');
+  const position = watchReadingPosition(doc);
+  const searchArea = el('div', undefined, 'agent-local-search');
+  searchArea.dataset.focusContext = '';
+  const terms = el('input');
+  terms.id = 'agent-saved-terms';
+  terms.value = view.terms ?? '';
+  const localSearchHint = 'Title or employer, up to 150 characters. Leave blank for recent listings.';
+  const searchProblem = 'Enter search terms of up to 150 characters without control characters.';
+  const searchGuide = el('p', localSearchHint, 'hint');
+  searchGuide.id = 'agent-saved-hint';
+  terms.setAttribute('aria-describedby', searchGuide.id);
+  terms.addEventListener('input', () => {
+    view.terms = terms.value;
+    if (terms.hasAttribute('aria-invalid') && validSearchTerms(trimUnicodeWhitespace(terms.value))) {
+      terms.removeAttribute('aria-invalid');
+      searchGuide.textContent = localSearchHint;
+      if (status.textContent === searchProblem) setStatus('', true);
+    }
+  });
+  terms.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing && acceptsInput(terms) && usable()) {
+      event.preventDefault();
+      runSavedSearch(terms);
+    }
+  });
+  function runSavedSearch(initiator: HTMLElement) {
+    if (!usable()) return;
+    // The native limit counts Unicode characters after trimming. An HTML
+    // maxlength would silently truncate pasted terms at a UTF-16 boundary.
+    const query = trimUnicodeWhitespace(terms.value);
+    if (!validSearchTerms(query)) {
+      terms.setAttribute('aria-invalid', 'true');
+      searchGuide.textContent = searchProblem;
+      setStatus(searchProblem, true);
+      focusWorkspaceControl(terms, searchArea);
+      return;
+    }
+    start({ command: 'update_goal_agent_session', action: { kind: 'search_saved_vacancies', terms: query } }, initiator);
+  }
+  const searchButton = button('Search saved vacancies', 'search-saved', () => runSavedSearch(searchButton), true, true);
+  const sourceOptions = el('div');
+  sourceOptions.id = 'agent-search-sources';
+  const chooseSource = button('Choose a source', 'choose-source', () => {
+    view.choosingSource = !view.choosingSource;
+    showSources();
+    focusKey(view.choosingSource ? 'source-saved' : 'choose-source');
+  });
+  chooseSource.setAttribute('aria-controls', sourceOptions.id);
+  function showSources() {
+    chooseSource.setAttribute('aria-expanded', String(!!view.choosingSource));
+    sourceOptions.hidden = !view.choosingSource;
+    if (view.choosingSource) sourceOptions.replaceChildren(actions(
+      button('Use saved vacancies', 'source-saved', () => focusWorkspaceControl(terms, searchArea)),
+      button('Search online', 'source-online', options.online),
+      button('Open Browser Inbox', 'source-inbox', options.inbox),
+      button('Open Panta search', 'search-panta', options.panta),
+    ));
+    else sourceOptions.replaceChildren();
+  }
+  showSources();
+
+  const savedHeading = el('h3', 'Saved results');
+  savedHeading.tabIndex = -1;
+  savedHeading.dataset.agentFocus = 'saved-results';
+  savedHeading.id = 'agent-saved-results';
+  const response = el('div', undefined, 'agent-search-response');
+  function resultMessage() {
+    const paragraph = el('p', undefined, 'agent-search-count');
+    paragraph.tabIndex = -1;
+    return paragraph;
+  }
+  let outcome = resultMessage();
+  const editSearch = button('Edit search terms', 'edit-saved-search', () => focusWorkspaceControl(terms, searchArea));
+  let prior = el('p', undefined, 'agent-search-prior');
+  const recoveryActions = el('div', undefined, 'actions');
+  const retrySearch = button('Try again', 'retry-saved-search', () => {
+    if (savedSearchFeedback?.kind === 'failed' && usable()) {
+      change({ kind: 'search_saved_vacancies', terms: savedSearchFeedback.terms });
+    }
+  });
+  const checkSearch = button('Check saved search', 'check-search', () => { void refresh(true); });
+  const retrySearchRequest = button('Retry the same local action', 'retry-local', () => {
+    if (view.pendingSearch && canRetrySearch()) void performSearch(view.pendingSearch.request);
+  });
+  let resultTerm = el('p', undefined, 'agent-search-description');
+  response.dataset.focusContext = '';
+  response.append(savedHeading, outcome, prior, recoveryActions, resultTerm);
+  searchArea.append(field('Search terms for saved vacancies', terms), searchGuide, actions(searchButton, chooseSource), sourceOptions, response);
+  const savedItems = el('div', undefined, 'agent-saved-results');
+  const matches = el('ol');
+  matches.setAttribute('aria-labelledby', savedHeading.id);
+  const retained = el('div', undefined, 'agent-retained-vacancy');
+  savedItems.append(matches, retained);
+  const detail = el('div', undefined, 'agent-listing-detail');
+  detail.hidden = true;
+  const selectedWork = el('div');
+  saved.append(searchArea, savedItems, detail, selectedWork);
+
   const conversation = section('Instruction and conversation', 'agent-instruction-heading');
   const instruction = el('textarea');
   instruction.id = 'agent-instruction';
@@ -183,6 +358,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   instruction.value = view.instruction ?? '';
   const modelInput = el('select');
   modelInput.id = 'agent-model';
+  // Mount the real empty selection before focusing the session. Adding or
+  // replacing the selected option later interrupts the title in Orca.
+  const noModel = el('option', 'No model selected');
+  noModel.value = '';
+  modelInput.append(noModel);
   const searchFirst = checkbox('Search saved vacancies before asking the model');
   searchFirst.input.checked = view.searchSavedVacanciesFirst ?? false;
   searchFirst.input.dataset.agentFocus = 'agent-search-first';
@@ -215,7 +395,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   const recovery = el('div');
   conversation.append(modelReview, actions(check), status, recovery, history);
   const work = el('div');
-  panel.append(conversation, work);
+  panel.append(saved, conversation, work);
   host.replaceChildren(panel);
   title.focus();
 
@@ -245,30 +425,40 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     modelReview.replaceChildren();
     setStatus('Model request changed. Review it again before asking.');
   }
-  function setStatus(message: string) {
+  function setStatus(message: string, besideSearch = false) {
+    // Search feedback is visible beside the query. This single live region
+    // announces it in the same sequence as the rest of the session.
+    status.classList.toggle('visually-hidden', besideSearch);
     if (status.textContent !== message) status.textContent = message;
   }
   function block(control: HTMLElement, disabled: boolean) {
     if (disabled) control.setAttribute('aria-disabled', 'true');
     else control.removeAttribute('aria-disabled');
   }
-  function usable() { return current && snapshot !== null && !mutating && retryLocal === null; }
+  function usable() {
+    return alive && current && snapshot !== null && !mutating && retryLocal === null && !view.pendingSearch;
+  }
+  function canRetrySearch() {
+    return current && !mutating && !reading && savedSearchFeedback?.kind === 'unconfirmed'
+      && savedSearchFeedback.checked && view.pendingSearch?.request.expectedRevision === snapshot?.revision;
+  }
   function selected(state = snapshot) { return state?.context.selectedVacancy ?? null; }
   function hasRunningTurn() { return snapshot?.turns.some(turn => turn.status === 'running') === true; }
+  function canResumeTurn() { return usable() && !startingTurn && uncertainTurn === null && !hasRunningTurn(); }
   function preserveFocus(place: HTMLElement, draw: () => void, fallback?: HTMLElement) {
     const active = doc.activeElement;
     const key = active instanceof HTMLElement && place.contains(active) ? active.dataset.agentFocus : undefined;
     const fallbackKey = active instanceof HTMLElement ? active.dataset.agentFallback : undefined;
     const caret = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
-      ? [active.selectionStart, active.selectionEnd] : null;
+      ? [active.selectionStart, active.selectionEnd, active.selectionDirection] as const : null;
     draw();
-    if (!key) return;
+    if (!key || (active && place.contains(active) && doc.activeElement === active)) return;
     const choices = Array.from(place.querySelectorAll<HTMLElement>('[data-agent-focus]'));
     const next = choices.find(node => node.dataset.agentFocus === key)
       ?? (fallbackKey ? choices.find(node => node.dataset.agentFocus === fallbackKey) : undefined);
     (next ?? fallback)?.focus();
     if (caret?.[0] != null && caret[1] !== null && (next instanceof HTMLInputElement || next instanceof HTMLTextAreaElement)) {
-      next.setSelectionRange(caret[0], caret[1]);
+      next.setSelectionRange(caret[0], caret[1], caret[2] ?? undefined);
     }
   }
   function modelSelection() { return choices.models.find(model => model.generation === modelInput.value) ?? null; }
@@ -276,6 +466,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     block(save, !usable());
     block(ask, !usable() || startingTurn || uncertainTurn !== null || hasRunningTurn() || !modelSelection());
     block(check, reading);
+    block(checkSearch, reading || mutating);
+    block(retrySearchRequest, !canRetrySearch());
     searchDetails.hidden = !searchFirst.input.checked;
     optionalContext.hidden = searchFirst.input.checked;
     includeNote.input.disabled = searchFirst.input.checked || !snapshot?.context.note;
@@ -291,8 +483,12 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     snapshot = next;
     current = true;
     if (!changed) return false;
+    if (savedSearchFeedback && 'revision' in savedSearchFeedback && next.revision !== savedSearchFeedback.revision) {
+      // Neither a model search nor another writer supplies our submitted query.
+      savedSearchFeedback = null;
+    }
     invalidateReview();
-    if (!instructionEdited) instruction.value = next.context.note;
+    if (!instructionEdited && instruction.value !== next.context.note) instruction.value = next.context.note;
     if (uncertainTurn && next.revision > uncertainTurn.expectedRevision) {
       const turn = next.turns.find(item => item.id === uncertainTurn?.id);
       if (turn && (!uncertainTurn.resumed || turn.status === 'running')) uncertainTurn = null;
@@ -338,17 +534,18 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (!alive) return;
     const previous = modelSelection();
     choices = next ?? { models: [], accounts: [] };
-    const placeholder = el('option', choices.models.length ? 'Choose a model' : 'No model selected');
-    placeholder.value = '';
-    modelInput.replaceChildren(placeholder);
-    for (const model of choices.models) {
-      const entry = el('option', model.label + ' · ' + model.destination);
-      entry.value = model.generation;
-      modelInput.append(entry);
-    }
-    if (previous && choices.models.some(model => model.generation === previous.generation && model.id === previous.id)) {
-      modelInput.value = previous.generation;
-    }
+    const keep = previous && choices.models.some(model => model.generation === previous.generation && model.id === previous.id);
+    if (!keep && modelInput.value !== '') modelInput.value = '';
+    const entries = new Map(Array.from(modelInput.options, entry => [entry.value, entry]));
+    const modelOptions = choices.models.map(model => {
+      const label = model.label + ' · ' + model.destination;
+      const entry = entries.get(model.generation) ?? el('option');
+      if (entry.textContent !== label) entry.textContent = label;
+      if (entry.value !== model.generation) entry.value = model.generation;
+      return entry;
+    });
+    reconcileChildren(modelInput, [noModel, ...modelOptions]);
+    if (keep && modelInput.value !== previous.generation) modelInput.value = previous.generation;
     if (previous && !modelSelection()) invalidateReview();
     modelHelp.textContent = next === null
       ? 'Kareero could not check Connections. Manual tools are available.'
@@ -357,31 +554,64 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   }
   async function refresh(interactive: boolean) {
     if (reading || !alive) return;
+    const waiting = view.pendingSearch;
+    // A passive poll or a check already in progress cannot clear a later loss.
+    const checkingSearch = interactive && !mutating && waiting && savedSearchFeedback?.kind === 'unconfirmed'
+      ? savedSearchFeedback : null;
+    if (checkingSearch) {
+      const message = 'Checking the saved search…';
+      savedSearchFeedback = { ...checkingSearch, message, checked: false };
+      setStatus(message, true);
+    }
     reading = true;
+    if (checkingSearch) {
+      const restore = rememberVisiblePassage();
+      drawSavedResults();
+      restore?.();
+    }
     refreshControls();
     let result: AgentResult;
     try { result = await adapter.read(goal.id); } catch { result = { ok: false, code: 'unavailable' }; }
     reading = false;
     if (!alive) return;
     const wasCurrent = current;
-    if (result.ok && result.value.goalId === goal.id) {
-      const initial = snapshot === null;
-      const changed = apply(result.value);
+    const initial = snapshot === null;
+    const recovery = savedSearchFeedback?.kind === 'unconfirmed' ? savedSearchFeedback : null;
+    const sameCheck = checkingSearch && waiting === view.pendingSearch && recovery;
+    const received = result.ok && result.value.goalId === goal.id ? result.value : null;
+    const outdated = received && received.revision < Math.max(snapshot?.revision ?? 0,
+      view.pendingSearch?.request.expectedRevision ?? 0);
+    if (received && !outdated) {
+      const changed = apply(received);
+      const newer = view.pendingSearch && received.revision > view.pendingSearch.request.expectedRevision;
       if (current && snapshot) settleFences(snapshot);
-      if (interactive || initial) setStatus(retryLocal ? 'Saved session checked. You can retry the same local action.' : 'Saved session checked.');
-      if (changed || interactive || !wasCurrent) draw();
-      if (initial && view.returnFocus) {
-        if (doc.activeElement === title) focusKey(view.returnFocus);
-        delete view.returnFocus;
+      if (recovery && newer) {
+        delete view.pendingSearch;
+        savedSearchFeedback = null;
+        setStatus('The session changed. Review the current results before searching again.');
+      } else if (sameCheck) {
+        const message = 'Saved session checked. You can retry the same local action.';
+        savedSearchFeedback = { ...sameCheck, message, checked: true };
+        setStatus(message, true);
+      } else if (savedSearchFeedback?.kind === 'failed' && savedSearchFeedback.checkFirst && interactive) {
+        savedSearchFeedback = null;
+        setStatus('Saved session checked. Review the current results before searching again.');
+      } else if (!recovery && (interactive || initial)) {
+        setStatus(retryLocal ? 'Saved session checked. You can retry the same local action.' : 'Saved session checked.');
       }
+      if (changed || interactive || !wasCurrent || newer) draw();
       if (view.handback && usable()) {
         const action = view.handback;
         delete view.handback;
         change(action);
       }
-    } else {
-      current = false;
-      if (interactive || !snapshot || wasCurrent) setStatus(failure.unavailable);
+    } else if (sameCheck || (!outdated && (!recovery || initial))) {
+      if (!outdated) current = false;
+      if (sameCheck) {
+        const message = 'Could not check the saved search. Check again before retrying.';
+        savedSearchFeedback = { ...sameCheck, message, checked: false };
+        setStatus(message, true);
+      } else if (interactive || !snapshot || wasCurrent) setStatus(failure.unavailable);
       draw();
     }
     refreshControls();
@@ -391,16 +621,142 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
   function change(action: AgentAction) {
     start({ command: 'update_goal_agent_session', action });
   }
-  function start(mutation: AgentMutation) {
+  function start(mutation: AgentMutation, directSearch?: HTMLElement) {
     if (!snapshot || !usable()) return;
     const request = { requestId: options.makeId(), expectedRevision: snapshot.revision, mutation };
-    void perform(request);
+    if (isLocalSearch(request)) void performSearch(request, undefined, directSearch);
+    else void perform(request);
   }
+  async function updateSession(request: Request): Promise<AgentResult> {
+    try {
+      return await adapter.mutate({
+        goalId: goal.id, requestId: request.requestId, expectedRevision: request.expectedRevision,
+      }, request.mutation);
+    } catch { return { ok: false, code: 'unconfirmed' }; }
+  }
+
+  let cancelSearchFocus: (() => void) | null = null;
+  function followDirectSearch(origin: HTMLElement, request: SavedSearchRequest) {
+    const controller = new AbortController();
+    const options = { capture: true, signal: controller.signal };
+    const query = terms.value;
+    let owner = origin;
+    let transferring = false;
+    let stayedHere = position.capture();
+    const waiting = () => alive && view.pendingSearch?.request === request &&
+      doc.activeElement === owner && !controller.signal.aborted && stayedHere() &&
+      terms.value === query && doc.getSelection()?.isCollapsed !== false &&
+      (owner !== terms || terms.selectionStart === terms.selectionEnd);
+
+    // Most local reads settle immediately. A slow read has its own visible
+    // destination. Never interrupt later input or navigation, even a return
+    // to the original field with the original value.
+    const timer = setTimeout(() => {
+      if (!alive || view.pendingSearch?.request !== request || savedSearchFeedback?.kind !== 'loading'
+        || snapshot?.revision !== request.expectedRevision) return;
+      if (!waiting()) {
+        setStatus(searchingSavedVacancies, true);
+        return;
+      }
+      transferring = true;
+      focusWorkspaceControl(outcome, searchArea);
+      transferring = false;
+      owner = outcome;
+      stayedHere = position.capture();
+    }, 1000);
+    function cancel() {
+      clearTimeout(timer);
+      controller.abort();
+      if (cancelSearchFocus === cancel) cancelSearchFocus = null;
+    }
+    cancelSearchFocus = cancel;
+    for (const kind of ['keydown', 'input', 'pointerdown', 'compositionstart', 'visibilitychange']) {
+      doc.addEventListener(kind, cancel, options);
+    }
+    doc.addEventListener('focusout', () => { if (!transferring) cancel(); }, options);
+    doc.addEventListener('selectionchange', () => {
+      if (!transferring && (doc.getSelection()?.isCollapsed === false ||
+        (owner === terms && terms.selectionStart !== terms.selectionEnd))) cancel();
+    }, options);
+    return { waiting, cancel };
+  }
+
+  async function performSearch(request: SavedSearchRequest, returning?: SavedSearchAttempt, direct?: HTMLElement) {
+    const query = request.mutation.action.terms;
+    const initiating = doc.activeElement;
+    const origin = !returning && initiating instanceof HTMLElement && searchArea.contains(initiating) ? initiating : null;
+    if (listingInspection) closeInspection();
+    mutating = true;
+    savedSearchFeedback = {
+      kind: 'loading', terms: query, retrying: origin === retrySearch,
+      replaying: !returning && request === view.pendingSearch?.request,
+    };
+    draw();
+    if (origin && (origin === direct || origin === retrySearch || origin === retrySearchRequest)) {
+      revealWorkspaceControl(origin, searchArea);
+    }
+    const attempt = returning ?? { request, response: updateSession(request) };
+    view.pendingSearch = attempt;
+    const follow = direct && origin === direct ? followDirectSearch(origin, request) : null;
+    setStatus(follow?.waiting() ? '' : searchingSavedVacancies, true);
+    scheduleRead();
+    const result = await attempt.response;
+    const stayed = follow?.waiting();
+    follow?.cancel();
+    if (!alive || view.pendingSearch !== attempt) return;
+    mutating = false;
+    delete view.pendingSearch;
+    // A replay returns today's session, including changes committed after
+    // this operation. Only the immediate successor can carry its search terms.
+    const accepted = result.ok && result.value.goalId === goal.id && result.value.revision > request.expectedRevision;
+    const revision = accepted ? result.value.revision : request.expectedRevision;
+    const advanced = accepted && revision !== request.expectedRevision + 1;
+    const superseded = snapshot && snapshot.revision > revision ? snapshot : null;
+    if (superseded) {
+      // A separate check or model turn advanced the session. This also applies
+      // to failed receipts, including a second loss after a deliberate retry.
+      savedSearchFeedback = null;
+      if (!status.textContent || status.textContent === searchingSavedVacancies) {
+        setStatus(savedMatchCount(Math.min(20, superseded.vacancies.length)), true);
+      }
+    } else if (accepted) {
+      apply(result.value);
+      if (snapshot) settleFences(snapshot);
+      savedSearchFeedback = advanced ? { kind: 'advanced', revision } : { kind: 'complete', terms: query, revision };
+    } else {
+      const code = result.ok ? 'unconfirmed' : result.code;
+      const message = code === 'unavailable' ? savedSearchFailure : failure[code];
+      const checkFirst = code === 'stale_revision' || code === 'request_conflict';
+      if (code === 'unconfirmed') {
+        view.pendingSearch = attempt;
+        savedSearchFeedback = { kind: 'unconfirmed', terms: query, message, checked: false };
+      } else {
+        if (checkFirst) current = false;
+        savedSearchFeedback = { kind: 'failed', terms: query, message, checkFirst };
+      }
+    }
+    // Keep the loading node focused until the final paragraph can take over.
+    // The one polite fallback serves interrupted reads and recovery actions.
+    const focusResult = stayed && !superseded && !advanced;
+    const loading = focusResult && doc.activeElement === outcome ? outcome : null;
+    if (loading) {
+      outcome = resultMessage();
+      loading.after(outcome);
+    }
+    draw();
+    if (focusResult) {
+      const next = recoveryActions.querySelector('button') ?? matches.querySelector('button');
+      focusWorkspaceControl(outcome, next ?? response);
+    }
+    loading?.remove();
+    if (!superseded && (!focusResult || doc.activeElement !== outcome)) {
+      setStatus(advanced ? laterSessionResults : outcome.textContent || '', true);
+    }
+    scheduleRead();
+  }
+
   async function perform(request: Request) {
     const { mutation } = request;
-    const savedSearch = mutation.command === 'update_goal_agent_session' && mutation.action.kind === 'search_saved_vacancies'
-      ? mutation.action : null;
-    const replayingSavedSearch = savedSearch !== null && retryLocal === request;
     const initiating = doc.activeElement instanceof HTMLElement ? doc.activeElement.dataset.agentFocus : undefined;
     const model = mutation.command === 'run_goal_agent_turn' ||
       (mutation.command === 'control_goal_agent_turn' && mutation.action === 'resume');
@@ -416,48 +772,20 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (sending) submittingApplication = sending;
     if (model) startingTurn = true;
     else mutating = true;
-    if (!replayingSavedSearch) retryLocal = null;
-    if (savedSearch) {
-      savedSearchFeedback = {
-        kind: 'loading',
-        retryTerms: initiating === 'retry-saved-search' ? savedSearch.terms : undefined,
-      };
-      listingInspection = null;
-    }
+    retryLocal = null;
     draw();
-    setStatus(savedSearch ? searchingSavedVacancies :
-      model ? 'Waiting for the selected model…' : sending ? 'Waiting for the original send attempt…' : 'Working on this session…');
+    setStatus(model ? 'Waiting for the selected model…' : sending ? 'Waiting for the original send attempt…' : 'Working on this session…');
     scheduleRead();
-    let result: AgentResult;
-    try {
-      result = await adapter.mutate({ goalId: goal.id, requestId: request.requestId, expectedRevision: request.expectedRevision }, mutation);
-    } catch { result = { ok: false, code: 'unconfirmed' }; }
+    const result = await updateSession(request);
     if (!alive) return;
     if (sending) submittingApplication = null;
     if (model) startingTurn = false;
     else mutating = false;
-    if (replayingSavedSearch) {
-      retryLocal = null;
-      const acknowledged = result.ok
-        ? result.value.goalId === goal.id && result.value.revision >= request.expectedRevision
-        : result.code !== 'unconfirmed';
-      if (acknowledged && recovery.contains(doc.activeElement)) focusKey('search-saved');
-    }
-    if (savedSearch && result.ok && snapshot && result.value.revision < snapshot.revision) {
-      savedSearchFeedback = null;
-      if (status.textContent === searchingSavedVacancies) setStatus(savedMatchCount(snapshot.vacancies.length));
-      draw();
-      scheduleRead();
-      return;
-    }
     if (result.ok && result.value.goalId === goal.id && result.value.revision >= request.expectedRevision) {
       apply(result.value);
       if (snapshot) settleFences(snapshot);
       if (model) uncertainTurn = null;
-      if (savedSearch) {
-        savedSearchFeedback = { kind: 'complete' };
-        setStatus(savedMatchCount(result.value.vacancies.length));
-      } else setStatus(sending ? 'Application outcome checked.' : 'Session updated.');
+      setStatus(sending ? 'Application outcome checked.' : 'Session updated.');
     } else {
       const code = result.ok ? 'unconfirmed' : result.code;
       if (code === 'unconfirmed' || code === 'stale_revision' || code === 'request_conflict') current = false;
@@ -472,11 +800,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       if (sending && ['stale_revision', 'validation', 'application_not_found'].includes(code)) {
         writeFence(sending, null);
       }
-      if (savedSearch) {
-        const message = code === 'unavailable' ? savedSearchFailure : failure[code];
-        savedSearchFeedback = { kind: 'failed', terms: savedSearch.terms, message };
-        setStatus(message);
-      } else setStatus(failure[code]);
+      setStatus(failure[code]);
     }
     const active = doc.activeElement;
     const stillOwnsFocus = initiating && active instanceof HTMLElement && active.dataset.agentFocus === initiating;
@@ -484,11 +808,16 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (sending && stillOwnsFocus && doc.activeElement === check) {
       focusKey('application-' + sending);
     }
+    if (result.ok && stillOwnsFocus && mutation.command === 'update_goal_agent_session' &&
+      mutation.action.kind === 'record_vacancy_search' && mutation.action.vacancyId === selected()?.id &&
+      (doc.activeElement === savedHeading || doc.activeElement === check)) {
+      const assessment = selectedWork.querySelector<HTMLButtonElement>('[data-agent-focus="check-assessment"]');
+      if (assessment) focusWorkspaceControl(assessment, assessment.closest('header'));
+    }
     if (result.ok && stillOwnsFocus && doc.activeElement === check && mutation.command === 'update_goal_agent_session') {
       const action = mutation.action;
       if (action.kind === 'approve_application') focusKey('send-' + action.applicationId);
       else if (action.kind === 'revoke_application') focusKey('application-' + action.applicationId);
-      else if (action.kind === 'record_vacancy_search') focusKey('check-assessment');
     }
     scheduleRead();
   }
@@ -499,8 +828,8 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (!snapshot || !choice || !usable() || startingTurn || uncertainTurn !== null || hasRunningTurn()) return;
     if (!command) { setStatus('Enter an instruction before asking the agent.'); instruction.focus(); return; }
     const savedVacancySearch = searchFirst.input.checked ? { terms: trimUnicodeWhitespace(searchTerms.value) } : null;
-    if (savedVacancySearch && ([...savedVacancySearch.terms].length > 150 || /\p{Cc}/u.test(savedVacancySearch.terms))) {
-      setStatus('Enter search terms of up to 150 characters without control characters.');
+    if (savedVacancySearch && !validSearchTerms(savedVacancySearch.terms)) {
+      setStatus(searchProblem);
       searchTerms.focus();
       return;
     }
@@ -563,7 +892,21 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (focus) heading.focus();
   }
 
+  let conversationContent = '';
   function drawHistory() {
+    // A new list of matches can arrive while a reply is selected. Keep its
+    // text nodes, but re-evaluate which turn controls can still be used.
+    const content = JSON.stringify(snapshot?.turns ?? []);
+    if (content === conversationContent) {
+      for (const control of history.querySelectorAll<HTMLButtonElement>('[data-agent-focus^="stop-"]')) {
+        block(control, !usable());
+      }
+      for (const control of history.querySelectorAll<HTMLButtonElement>('[data-agent-focus^="resume-"]')) {
+        block(control, !canResumeTurn());
+      }
+      return;
+    }
+    conversationContent = content;
     preserveFocus(history, () => {
       history.replaceChildren();
       if (!snapshot?.turns.length) return;
@@ -597,180 +940,435 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         } else if (['stopped', 'interrupted', 'disconnected'].includes(turn.status)) {
           item.append(actions(button('Resume this turn', 'resume-' + turn.id,
             () => start({ command: 'control_goal_agent_turn', turnId: turn.id, action: 'resume' }),
-            false, !usable() || startingTurn || uncertainTurn !== null || hasRunningTurn())));
+            false, !canResumeTurn())));
         }
         history.append(item);
       }
     }, check);
   }
 
-  async function inspectListing(item: AgentVacancy, listingId: string) {
-    const inspection: ListingInspection = { item, result: { state: 'loading' } };
-    listingInspection = inspection;
-    draw();
-    focusKey('manual-listing-detail');
-    setStatus('Reading the saved listing…');
-    try {
-      const listing = await adapter.readManualListing(goal.id, listingId);
-      if (!alive || listingInspection !== inspection) return;
-      if (listing) {
-        inspection.result = { state: 'ready', listing };
-        setStatus('Saved listing loaded.');
-      } else {
-        inspection.result = { state: 'missing' };
-        setStatus('Listing unavailable in this goal.');
-      }
-    } catch {
-      if (!alive || listingInspection !== inspection) return;
-      inspection.result = { state: 'unavailable' };
-      setStatus('Could not read the saved listing.');
-    }
-    updateListingInspection(inspection);
+  function closeInspection() {
+    listingInspection = null;
+    savedItems.hidden = false;
+    response.hidden = false;
+    detail.hidden = true;
+    detail.replaceChildren();
   }
 
-  function updateListingInspection({ item, result, content }: ListingInspection) {
-    if (!content) return;
-    const { heading, body } = content;
-    const title = result.state === 'ready' ? result.listing.title : item.title;
-    if (heading.textContent !== title) heading.textContent = title;
-    if (result.state === 'ready') {
-      body.replaceChildren(manualListingEvidence(doc, result.listing, result.listing.enteredAt, goal.title));
-    } else {
-      const summary = {
-        loading: 'Reading the saved listing…',
-        missing: 'Listing unavailable in this goal.',
-        unavailable: 'Could not read the saved listing.',
-      };
-      body.replaceChildren(el('p', summary[result.state], 'supporting'));
+  function backToResults(inspection: ListingInspection) {
+    if (listingInspection !== inspection) return;
+    closeInspection();
+    const { control, top, item } = inspection;
+    const original = control.isConnected ? control :
+      Array.from(savedItems.querySelectorAll<HTMLButtonElement>('[data-agent-focus]'))
+        .find(button => button.dataset.agentFocus === control.dataset.agentFocus);
+    const currentRow = shownVacancies().find(row => row.id === item.id);
+    if (!original || !currentRow || !sameSummary(item, currentRow)) {
+      focusWorkspaceControl(savedHeading, response);
+      return;
     }
+    // Preserve the visible line even if the evidence changed the page height.
+    const view = doc.defaultView!;
+    const shift = original.getBoundingClientRect().top - top;
+    if (Math.abs(shift) > 1) view.scrollTo({ top: view.scrollY + shift, behavior: 'instant' });
+    focusWithoutMovingReadingPosition(original);
+    revealWorkspaceControl(original);
   }
 
-  function drawListingInspection(inspection: ListingInspection) {
-    const detail = el('div', undefined, 'agent-record');
-    const heading = el('h3');
+  function shownVacancies() {
+    const chosen = selected();
+    const rows = snapshot?.vacancies.slice(0, 20) ?? [];
+    return chosen && !rows.some(row => row.id === chosen.id) ? [...rows, chosen] : rows;
+  }
+
+  function presentEvidence(inspection: ListingInspection, evidence?: HTMLElement, unavailable = false) {
+    if (!alive || listingInspection !== inspection) return;
+    const same = shownVacancies().filter(row => row.id === inspection.item.id);
+    if (same.length !== 1 || !sameSummary(inspection.item, same[0])) evidence = undefined;
+    const message = evidence ? 'Saved listing loaded.' : unavailable ? 'Could not read the saved listing.'
+      : 'Listing unavailable in this goal.';
+    inspection.message.textContent = message;
+    if (evidence) inspection.body.append(evidence);
+    setStatus(message, true);
+  }
+
+  async function inspectListing(item: AgentVacancy, control: HTMLButtonElement) {
+    if (!alive || !savedItems.contains(control) || listingInspection) return;
+    clearEarlierSelection();
+    const listingId = manualListingId(item.id);
+    const heading = el('h3', item.title);
     heading.tabIndex = -1;
-    heading.dataset.agentFocus = 'manual-listing-detail';
+    heading.dataset.agentFocus = listingId ? 'manual-listing-detail' : 'browser-listing-detail';
+    const message = el('p', 'Reading the saved listing…', 'supporting');
     const body = el('div');
-    inspection.content = { heading, body };
-    updateListingInspection(inspection);
-    const back = button('Back to saved results', 'manual-listing-back', () => {
-      listingInspection = null;
-      draw();
-      if (!focusKey('saved-listing-' + inspection.item.id)) focusKey('saved-results');
-    });
-    detail.append(heading, body, actions(back));
-    return detail;
-  }
-
-  function retrySavedSearch(terms: string, disabled: boolean) {
-    const retry = button('Try again', 'retry-saved-search',
-      () => change({ kind: 'search_saved_vacancies', terms }), false, disabled);
-    retry.dataset.agentFallback = 'search-saved';
-    return actions(retry);
-  }
-
-  function drawSavedResults(state: AgentSnapshot) {
-    if (listingInspection) return drawListingInspection(listingInspection);
-    const results = el('div');
-    const heading = el('h3', 'Saved results');
-    heading.tabIndex = -1;
-    heading.dataset.agentFocus = 'saved-results';
-    results.append(heading);
-    if (savedSearchFeedback?.kind === 'failed') {
-      const { terms, message } = savedSearchFeedback;
-      results.append(el('p', message, 'supporting'));
-      if (state.vacancies.length) results.append(el('p', 'Previous search results', 'supporting'));
-      if (retryLocal) {
-        results.append(el('p', 'Check the saved session before retrying the same search.', 'supporting'));
-      } else {
-        results.append(retrySavedSearch(terms, !usable()));
+    const inspection = { item, control, top: control.getBoundingClientRect().top, message, body };
+    listingInspection = inspection;
+    const header = el('div', undefined, 'agent-detail-heading');
+    header.dataset.focusContext = '';
+    const source = vacancySource(item);
+    const summary = el('p', [source, item.employer, savedTime(item.observedAt)].filter(Boolean).join(' · '), 'saved-caption');
+    const back = button('Back to saved results', 'back-saved-results', () => backToResults(inspection), true);
+    header.append(heading, summary, message, actions(back));
+    detail.replaceChildren(header, body);
+    savedItems.hidden = response.hidden = true;
+    detail.hidden = false;
+    focusWorkspaceControl(heading, header);
+    setStatus('Reading the saved listing…', true);
+    try {
+      if (listingId && item.provider === 'Manual') {
+        const result = await adapter.readManualListing(goal.id, listingId);
+        if (!alive || listingInspection !== inspection) return;
+        if (!result) { presentEvidence(inspection); return; }
+        if (result.goalId !== goal.id || result.listingId !== listingId || result.title !== item.title
+          || result.enteredAt !== item.observedAt || result.employer !== item.employer) {
+          presentEvidence(inspection, undefined, true);
+          return;
+        }
+        presentEvidence(inspection, manualListingEvidence(doc, result, result.enteredAt, goal.title));
+        return;
       }
-    } else if (savedSearchFeedback?.kind === 'loading') {
-      results.append(el('p', searchingSavedVacancies, 'supporting'));
-      if (state.vacancies.length) results.append(el('p', 'Previous search results', 'supporting'));
-      const { retryTerms } = savedSearchFeedback;
-      if (retryTerms !== undefined) results.append(retrySavedSearch(retryTerms, true));
-    } else {
-      const hasSearch = savedSearchFeedback?.kind === 'complete' || state.vacancies.length > 0 ||
-        state.events.some(event => event.kind === 'vacancies_searched') ||
-        state.turns.some(turn => turn.entries.some(entry => entry.kind === 'tool_result' &&
-          typeof entry.result === 'object' && entry.result !== null && 'kind' in entry.result &&
-          entry.result.kind === 'search_saved_vacancies'));
-      results.append(el('p', hasSearch ? savedMatchCount(state.vacancies.length) :
-        'Search by title or employer, or leave the terms blank for recent saved vacancies.', 'supporting'));
+      if (item.provider !== 'Browser' || !item.id.startsWith('browser:')) {
+        presentEvidence(inspection, undefined, true);
+        return;
+      }
+      const listings = await options.readBrowserListings(goal.id);
+      if (!alive || listingInspection !== inspection) return;
+      if (!consistentBrowserListings(listings)) { presentEvidence(inspection, undefined, true); return; }
+      const found = listings.find(row => browserAssessmentId(row) === item.id);
+      if (!found) { presentEvidence(inspection); return; }
+      const original = found.payload;
+      if (item.title !== original.title || item.employer !== original.employer || item.observedAt !== original.observedAt) {
+        presentEvidence(inspection, undefined, true);
+        return;
+      }
+      const article = browserListingEvidence(doc, found);
+      article.querySelector('h3')!.textContent = 'Listing details';
+      const facts = article.querySelector('dl')!;
+      facts.prepend(el('dt', 'Goal'), el('dd', goal.title));
+      facts.append(el('dt', 'Listing ID'), el('dd', original.source.listingId));
+      presentEvidence(inspection, article);
+    } catch {
+      presentEvidence(inspection, undefined, true);
     }
+  }
+
+  function vacancySource(item: AgentVacancy) {
+    if (manualListingId(item.id)) return 'Entered manually';
+    return item.provider === 'Browser' || item.id.startsWith('browser:') ? 'From your browser' : item.provider;
+  }
+
+  function savedResult(item: AgentVacancy, selected: boolean) {
+    const record = el('article', undefined, 'agent-vacancy');
+    record.dataset.focusContext = '';
+    const listingId = manualListingId(item.id);
+    const browser = item.provider === 'Browser' || item.id.startsWith('browser:');
+    const source = vacancySource(item);
+    const reference = listingId ?? (browser ? item.id.split(':')[1] : item.id);
+    const heading = el('div', undefined, 'agent-vacancy-identity');
+    const when = el('time', listingId || browser ? savedTime(item.observedAt) : item.observedAt);
+    when.title = item.observedAt;
+    when.dateTime = item.observedAt;
+    const caption = el('p', source + ' · ', 'saved-caption');
+    caption.append(when);
+    heading.append(el('h4', item.title), el('p', item.employer ?? (listingId ? 'Employer not entered.' : 'Employer unknown')), caption);
+    const identifier = el('p', 'Reference ' + reference, 'saved-caption');
+    record.append(heading);
+    const options: HTMLButtonElement[] = [];
+    if (listingId || browser) {
+      const label = listingId ? 'View saved listing' : 'View browser listing';
+      const inspect = button(label, 'saved-listing-' + item.id, () => { void inspectListing(item, inspect); });
+      options.push(inspect);
+    }
+    if (selected) heading.append(el('p', 'Selected for this session', 'agent-state'));
+    else if (!listingId) {
+      options.push(button('Use ' + item.title, 'vacancy-' + item.id,
+        () => change({ kind: 'record_vacancy_search', vacancyId: item.id }), false, !usable()));
+    }
+    if (options.length) record.append(actions(...options));
+
+    function distinguish(peers: AgentVacancy[]) {
+      const duplicate = peers.some(other => other.id !== item.id && other.title === item.title && other.provider === item.provider);
+      if (duplicate && !identifier.parentNode) caption.after(identifier);
+      else if (!duplicate) identifier.remove();
+      for (const control of options) {
+        const inspect = control.dataset.agentFocus === 'saved-listing-' + item.id;
+        const description = inspect ? ' for ' + item.title + ', ' + source.toLowerCase() : ', ' + source;
+        const suffix = duplicate ? (inspect ? ', listing ' : ', reference ') + reference : '';
+        const name = control.textContent + description + suffix;
+        if (control.getAttribute('aria-label') !== name) control.setAttribute('aria-label', name);
+      }
+    }
+    return { item, selected, record, distinguish, row: el('li') };
+  }
+
+  const retainedHeading = el('h3', 'Selected outside these results');
+  let displayed: ReturnType<typeof savedResult>[] = [];
+  let lastRows = '';
+  let earlierSelection: HTMLParagraphElement | null = null;
+  function clearEarlierSelection() {
+    earlierSelection?.remove();
+    earlierSelection = null;
+  }
+
+  function showEarlierSelection(selection: Selection, words: string, backward: boolean) {
+    clearEarlierSelection();
+    const text = el('span', words);
+    text.dir = 'auto';
+    earlierSelection = el('p', undefined, 'agent-earlier-selection');
+    earlierSelection.append(el('strong', 'Selected from earlier results'), text);
+    savedItems.before(earlierSelection);
+    const passage = text.firstChild!;
+    selection.setBaseAndExtent(passage, backward ? words.length : 0, passage, backward ? 0 : words.length);
+  }
+
+  // Measure just before drawing, after any reading or scrolling while the
+  // request was pending. A removed row can reappear as a shorter quotation.
+  function rememberVisiblePassage() {
+    const viewport = doc.defaultView;
+    const selection = doc.getSelection();
+    if (!viewport || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return;
+    function lines() {
+      if (selection?.rangeCount !== 1 || selection.isCollapsed) return [];
+      const range = selection.getRangeAt(0);
+      if (!savedItems.contains(range.commonAncestorContainer) &&
+        !earlierSelection?.contains(range.commonAncestorContainer)) return [];
+      return Array.from(range.getClientRects?.() ?? []).filter(rect => rect.width > 0 && rect.height > 0);
+    }
+    const before = lines();
+    const top = viewport.visualViewport?.offsetTop ?? 0;
+    const bottom = top + (viewport.visualViewport?.height ?? viewport.innerHeight);
+    const visible = before.findIndex(line => line.bottom > top && line.top < bottom);
+    if (visible < 0) return;
+    const owner = doc.activeElement;
+    const action = owner instanceof HTMLElement && savedItems.contains(owner) ? owner.dataset.agentFocus : undefined;
+    const priorPassage = earlierSelection;
+    const words = selection.toString();
+    const locate = before[0].top < top && before[before.length - 1].bottom > bottom
+      ? visibleResultText(selection.getRangeAt(0), words, top, bottom) : undefined;
+    return () => {
+      const active = doc.activeElement;
+      const fallback = action && !owner?.isConnected && (active === savedHeading ||
+        active instanceof HTMLElement && savedItems.contains(active) && active.dataset.agentFocus === action);
+      if (!words || (owner !== active && !fallback) || selection.toString() !== words) return;
+      const after = lines();
+      if (!after.length) return;
+      const line = after[Math.min(visible, after.length - 1)];
+      const anchored = locate?.(selection.getRangeAt(0));
+      let shift = anchored ?? line.top - before[visible].top;
+      // Show a new quotation with its source. For long passages keep the
+      // visible line, without recentering on a later refresh.
+      if (earlierSelection && earlierSelection !== priorPassage) {
+        const box = earlierSelection.getBoundingClientRect();
+        const clearance = 10;
+        if (box.height > 0 && box.height + 2 * clearance <= bottom - top) {
+          shift = Math.min(box.top - top - clearance, Math.max(box.bottom - bottom + clearance, shift));
+        } else if (anchored === undefined) {
+          // Wrapping and row controls can change the number of rectangles.
+          // Preserve the last visible words when the start is above the window.
+          const end = before[before.length - 1].bottom;
+          shift = before[0].top < top && end > top && end <= bottom
+            ? after[after.length - 1].bottom - end
+            : line.top - Math.min(bottom - line.height, Math.max(top, before[visible].top));
+        }
+      }
+      if (Math.abs(shift) > 1) viewport.scrollTo({ top: viewport.scrollY + shift, behavior: 'instant' });
+    };
+  }
+
+  function selectedRecords(range: Range) {
+    return displayed.filter(({ record }) => range.intersectsNode(record)).map(({ record }) => record);
+  }
+
+  // Selection offsets on a list describe positions between its old children.
+  // Carry a boundary with the article it encloses when that article moves.
+  function rememberResultSelection() {
+    const selection = doc.getSelection();
+    if (!selection || selection.rangeCount !== 1 || selection.isCollapsed ||
+      !selection.anchorNode || !selection.focusNode ||
+      !(savedItems.contains(selection.anchorNode) || savedItems.contains(selection.focusNode))) return;
+    const range = selection.getRangeAt(0);
+    const backward = selection.focusNode === range.startContainer && selection.focusOffset === range.startOffset;
+    const words = savedItems.contains(selection.anchorNode) && savedItems.contains(selection.focusNode)
+      ? selection.toString() : '';
+    const original = selectedRecords(range);
+    function endpoint(node: Node, offset: number) {
+      const start = node === range.startContainer && offset === range.startOffset;
+      let child: Node | null = node.childNodes[offset - (start ? 0 : 1)];
+      if (child === matches) child = start ? matches.firstChild : matches.lastChild;
+      if (child === retained) child = retained.lastChild;
+      const item = displayed.find(({ record, row }) => child === row || child === record);
+      if (item) return { node: item.record, offset: start ? 0 : item.record.childNodes.length };
+      return { node, offset };
+    }
+    function valid({ node, offset }: ReturnType<typeof endpoint>) {
+      return node.isConnected && offset <= (node instanceof CharacterData ? node.length : node.childNodes.length);
+    }
+    const anchor = endpoint(selection.anchorNode, selection.anchorOffset);
+    const focus = endpoint(selection.focusNode, selection.focusOffset);
+    // Equal text on a replacement listing is not the person's original range.
+    const stillSelected = () => {
+      if (!selection.rangeCount || selection.toString() !== words) return false;
+      const current = selection.getRangeAt(0);
+      if (backward !== (selection.focusNode === current.startContainer && selection.focusOffset === current.startOffset)) return false;
+      const records = selectedRecords(current);
+      return original.length === records.length && original.every((record, i) => record === records[i]);
+    };
+    return () => {
+      if (words && stillSelected()) return;
+      if (valid(anchor) && valid(focus) &&
+        (selection.anchorNode !== anchor.node || selection.anchorOffset !== anchor.offset ||
+          selection.focusNode !== focus.node || selection.focusOffset !== focus.offset)) {
+        selection.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+      }
+      if (words && !stillSelected()) showEarlierSelection(selection, words, backward);
+    };
+  }
+
+  function showSavedRows(state: AgentSnapshot) {
     const choice = selected(state);
-    const matches = choice && !state.vacancies.some(item => item.id === choice.id) ? [choice, ...state.vacancies] : state.vacancies;
-    for (const item of matches) {
-      const record = el('article', undefined, 'agent-record');
-      const listingId = manualListingId(item.id);
-      record.append(el('h4', item.title), facts([
-        ['Employer', item.employer ?? (listingId ? 'Employer not entered.' : 'Unknown')],
-        ['Source', listingId ? 'Entered manually' : item.provider],
-        [listingId ? 'Entered in Kareero' : 'Observed', item.observedAt],
-      ]));
-      if (listingId) {
-        const viewListing = button('View saved listing', 'saved-listing-' + item.id,
-          () => { void inspectListing(item, listingId); });
-        const duplicate = matches.some(other => other.id !== item.id && other.title === item.title && manualListingId(other.id));
-        viewListing.setAttribute('aria-label', 'View saved listing for ' + item.title + ', entered manually'
-          + (duplicate ? ', listing ' + listingId : ''));
-        record.append(actions(viewListing));
-      } else if (item.id === choice?.id) record.append(el('p', 'Selected for this session', 'agent-state'));
-      else record.append(actions(button('Use ' + item.title, 'vacancy-' + item.id,
-        () => change({ kind: 'record_vacancy_search', vacancyId: item.id }), false, !usable())));
-      results.append(record);
+    const rows = state.vacancies.slice(0, 20);
+    const rowKey = JSON.stringify([rows, choice]);
+    if (lastRows !== rowKey) {
+      lastRows = rowKey;
+      const all = shownVacancies();
+      const active = doc.activeElement;
+      const keep = active instanceof HTMLElement && savedItems.contains(active) ? active.dataset.agentFocus : undefined;
+      if (displayed.find(entry => entry.selected)?.item.id !== choice?.id) clearEarlierSelection();
+      const restoreSelection = rememberResultSelection();
+      const previous = displayed.slice();
+      displayed = all.map(item => {
+        const chosen = item.id === choice?.id;
+        const index = previous.findIndex(entry => sameSummary(entry.item, item) && entry.selected === chosen);
+        const entry = index < 0 ? savedResult(item, chosen) : previous.splice(index, 1)[0];
+        entry.distinguish(all);
+        return entry;
+      });
+      const matching = displayed.slice(0, rows.length).map(({ row, record }) => {
+        if (record.parentNode !== row) row.append(record);
+        return row;
+      });
+      const outside = displayed[rows.length];
+      reconcileChildren(matches, matching);
+      reconcileChildren(retained, outside ? [retainedHeading, outside.record] : []);
+      matches.hidden = rows.length === 0;
+      retained.hidden = !outside;
+      if (keep && !listingInspection && active !== doc.activeElement) {
+        const next = Array.from(savedItems.querySelectorAll<HTMLElement>('[data-agent-focus]'))
+          .find(node => node.dataset.agentFocus === keep);
+        focusWithoutMovingReadingPosition(next ?? savedHeading);
+      }
+      restoreSelection?.();
     }
-    return results;
+    for (const use of savedItems.querySelectorAll<HTMLButtonElement>('[data-agent-focus^="vacancy-"]')) block(use, !usable());
   }
 
-  function drawResearch(state: AgentSnapshot) {
-    const research = section('Opportunities', 'agent-opportunities');
-    const terms = el('input');
-    terms.id = 'agent-saved-terms';
-    terms.value = view.terms ?? '';
-    terms.maxLength = 150;
-    terms.addEventListener('input', () => { view.terms = terms.value; });
-    terms.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && !event.isComposing && usable()) {
-        event.preventDefault();
-        change({ kind: 'search_saved_vacancies', terms: terms.value });
-      }
-    });
-    const chooseSource = button('Choose a source', 'choose-source', () => {
-      view.choosingSource = !view.choosingSource;
-      draw();
-      focusKey(view.choosingSource ? 'source-saved' : 'choose-source');
-    });
-    chooseSource.setAttribute('aria-expanded', String(!!view.choosingSource));
-    chooseSource.setAttribute('aria-controls', 'agent-search-sources');
-    research.append(field('Search terms for saved vacancies', terms), actions(
-      button('Search saved vacancies', 'search-saved', () => change({ kind: 'search_saved_vacancies', terms: terms.value }), false, !usable()),
-      chooseSource,
-    ));
-    const sources = el('div');
-    sources.id = 'agent-search-sources';
-    sources.hidden = !view.choosingSource;
-    if (view.choosingSource) {
-      sources.append(actions(
-        button('Use saved vacancies', 'source-saved', () => terms.focus()),
-        button('Search online', 'source-online', options.online),
-        button('Open Browser Inbox', 'source-inbox', options.inbox),
-        button('Open Panta search', 'search-panta', options.panta),
-      ));
+  // A slow search can finish while someone is copying its visible status.
+  // Keep the selected text node, including the direction of the selection.
+  // Its replacement carries the current message and any new focus.
+  const earlierMessages = new Set<HTMLElement>();
+  function readingMessage(node: HTMLElement) {
+    const selection = doc.getSelection();
+    if (!selection || selection.isCollapsed) return false;
+    for (let i = 0; i < selection.rangeCount; i++) {
+      if (selection.getRangeAt(i).intersectsNode(node)) return true;
     }
-    research.append(sources, drawSavedResults(state));
+    return false;
+  }
+  function releaseEarlierMessages() {
+    if (earlierSelection && !readingMessage(earlierSelection)) clearEarlierSelection();
+    for (const item of earlierMessages) {
+      if (readingMessage(item)) continue;
+      const wasFocused = doc.activeElement === item;
+      earlierMessages.delete(item);
+      item.remove();
+      if (wasFocused && alive) focusWithoutMovingReadingPosition(outcome.hidden ? searchButton : outcome);
+    }
+  }
+  doc.addEventListener('selectionchange', releaseEarlierMessages);
+  function showMessage(node: HTMLParagraphElement, message: string) {
+    if (node.textContent !== message && readingMessage(node)) {
+      const next = node.cloneNode(false) as HTMLParagraphElement;
+      node.before(next);
+      node.className = 'agent-earlier-status';
+      node.prepend(el('strong', 'Earlier status · '));
+      earlierMessages.add(node);
+      node = next;
+    }
+    if (node.textContent !== message) node.textContent = message;
+    node.hidden = !message;
+    return node;
+  }
+
+  function drawSavedResults() {
+    const state = snapshot;
+    block(searchButton, !usable());
+    saved.hidden = !state;
+    if (!state) return;
+    const feedback = savedSearchFeedback;
+    const pending = feedback?.kind === 'loading';
+    const failed = feedback?.kind === 'failed' || feedback?.kind === 'unconfirmed';
+    const searched = feedback?.kind === 'complete' || feedback?.kind === 'advanced' || state.vacancies.length > 0 ||
+      state.events.some(event => event.kind === 'vacancies_searched') ||
+      state.turns.some(turn => turn.entries.some(entry => entry.kind === 'tool_result' &&
+        typeof entry.result === 'object' && entry.result !== null && 'kind' in entry.result &&
+        entry.result.kind === 'search_saved_vacancies'));
+    const confirm = feedback?.kind === 'unconfirmed' || (pending && feedback.replaying);
+    const retry = confirm ? [checkSearch, retrySearchRequest]
+      : failed && (!current || (feedback.kind === 'failed' && feedback.checkFirst)) ? [checkSearch]
+      : failed || (pending && feedback.retrying) ? [retrySearch]
+      : !pending && searched && !state.vacancies.length ? [editSearch] : [];
+    const active = doc.activeElement;
+    const held = active && recoveryActions.contains(active);
+    if (retry.length !== recoveryActions.childElementCount || retry.some((node, i) => recoveryActions.children[i] !== node)) {
+      recoveryActions.replaceChildren(...retry);
+    }
+    block(retrySearch, !usable() || pending);
+    block(retrySearchRequest, !canRetrySearch());
+    block(checkSearch, reading || mutating);
+    recoveryActions.hidden = !retry.length;
+    savedHeading.hidden = !searched && !failed && !pending;
+    outcome = showMessage(outcome, failed ? feedback.message : pending ? searchingSavedVacancies
+      : searched ? savedMatchCount(Math.min(20, state.vacancies.length)) : '');
+    prior = showMessage(prior, (failed || pending) && state.vacancies.length ? 'Previous search results' : '');
+    resultTerm = showMessage(resultTerm, feedback?.kind === 'advanced' ? laterSessionResults
+      : feedback?.kind === 'unconfirmed' && !feedback.checked ? 'Check the saved session before retrying the same search.'
+      : feedback && feedback.terms ? (failed ? 'Search attempted · ' : pending ? 'Searching for · ' : 'Results for · ') + feedback.terms
+      : searched && feedback?.kind === 'complete' ? recentSavedVacancies : '');
+    response.dataset.state = failed ? 'failed' : pending ? 'checking' : 'ready';
+    savedItems.setAttribute('aria-busy', String(pending));
+    showSavedRows(state);
+    if (held && active !== doc.activeElement && doc.activeElement === doc.body) {
+      focusWithoutMovingReadingPosition(retry[0] ?? searchButton);
+    }
+  }
+
+  function drawAssessment(state: AgentSnapshot) {
+    const research = el('section', undefined, 'agent-selected-work');
     const choice = selected(state);
     if (!choice) return research;
     const assessment = state.assessment?.vacancyId === choice.id ? state.assessment : null;
-    research.append(actions(button('Check saved assessment', 'check-assessment',
-      () => change({ kind: 'assess_vacancy', vacancyId: choice.id }), false, !usable()),
-    button('Open listing assessment', 'open-assessment', () => options.assess(choice.id))));
+    const header = el('header');
+    header.dataset.focusContext = '';
+    const heading = el('h3', 'Assessment for the selected vacancy');
+    heading.id = 'agent-assessment';
+    heading.dataset.agentFocus = 'chosen-assessment';
+    heading.tabIndex = -1;
+    research.setAttribute('aria-labelledby', heading.id);
+    const identity = el('div', undefined, 'agent-assessment-identity');
+    identity.id = 'agent-assessment-identity';
+    identity.append(el('strong', choice.title), el('p',
+      [choice.employer, vacancySource(choice), savedTime(choice.observedAt)].filter(Boolean).join(' · '), 'saved-caption'));
+    const assess = button('Check saved assessment', 'check-assessment',
+      () => change({ kind: 'assess_vacancy', vacancyId: choice.id }), false, !usable());
+    const open = button('Open listing assessment', 'open-assessment', () => options.assess(choice.id));
+    for (const control of [heading, assess, open]) control.setAttribute('aria-describedby', identity.id);
+    header.append(heading, identity, actions(assess, open));
+    research.append(header);
     if (assessment?.needsReview) research.append(el('p', 'The selected vacancy needs an assessment review.', 'supporting'));
     for (const item of assessment?.findings ?? []) {
       const finding = el('article', undefined, 'agent-record');
       const outcome = { match: 'Match', gap: 'Gap', unknown: 'Unknown' };
-      finding.append(el('h3', item.criterion + ' · ' + outcome[item.outcome]), facts([
+      finding.append(el('h4', item.criterion + ' · ' + outcome[item.outcome]), facts([
         ['Expected', item.expected], ['Observed', item.observed ?? 'Unknown'],
         ['Evidence source', item.origin], ['Reason', item.reason],
         ...(item.quote ? [['Evidence quote', item.quote] as [string, string]] : []),
@@ -779,6 +1377,23 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       research.append(finding);
     }
     return research;
+  }
+
+  let assessmentContent = '';
+  function updateAssessment() {
+    const choice = selected();
+    const content = JSON.stringify([choice, snapshot?.assessment]);
+    // A search can finish while the reader is selecting evidence on this page.
+    // Reuse the actual findings and controls as long as their source is unchanged.
+    if (content !== assessmentContent) {
+      assessmentContent = content;
+      preserveFocus(selectedWork, () => {
+        if (snapshot && choice) selectedWork.replaceChildren(drawAssessment(snapshot));
+        else selectedWork.replaceChildren();
+      }, savedHeading.hidden ? searchButton : savedHeading);
+    }
+    const assess = selectedWork.querySelector<HTMLButtonElement>('[data-agent-focus="check-assessment"]');
+    if (assess) block(assess, !usable());
   }
 
   function drawPacket(state: AgentSnapshot) {
@@ -797,6 +1412,13 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     return parent;
   }
 
+  function applicationAction(label: string, key: string, run: () => void, primary = false, eligible = true) {
+    const action = button(label, key, () => { if (eligible && usable()) run(); }, primary, !eligible || !usable());
+    // Temporary session locks can change independently of the reviewed
+    // evidence. Never lift an account, packet or delivery restriction here.
+    if (eligible) action.dataset.requiresSession = '';
+    return action;
+  }
   function drawReviewForm(parent: HTMLElement) {
     const account = el('select');
     account.id = 'agent-account';
@@ -827,7 +1449,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     body.addEventListener('input', () => { mailDraft.body = body.value; });
     const campaign = options.view.campaignMail;
     parent.append(field('Gmail account', account), field(campaign ? 'Application email published on the vacancy' : 'Recipient email', recipient), field('Subject', subject),
-      field('Message', body), actions(button('Review application', 'review-application', () => {
+      field('Message', body), actions(applicationAction('Review application', 'review-application', () => {
         const selectedAccount = choices.accounts.find(choice => choice.generation === account.value);
         if (!selectedAccount) { setStatus('Choose the Gmail account for this application.'); account.focus(); return; }
         if (!recipient.value.trim() || !recipient.validity.valid) { setStatus('Enter one recipient email address.'); recipient.focus(); return; }
@@ -836,7 +1458,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         change({ kind: 'review_application', accountId: selectedAccount.id,
           accountGeneration: selectedAccount.generation, recipient: recipient.value.trim(), subject: subject.value,
           body: body.value, ...(campaign && ('campaignId' in campaign.packet ? { campaignPacket: campaign.packet } : { pantaPacket: campaign.packet })) });
-      }, true, !usable())));
+      }, true)));
   }
   function drawFollowup(parent: HTMLElement, item: AgentApplication) {
     const note = el('textarea');
@@ -851,11 +1473,11 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     note.addEventListener('input', edit);
     reminder.addEventListener('input', edit);
     parent.append(field('Follow-up note', note), field('Local reminder date', reminder),
-      actions(button('Save follow-up', 'save-followup-' + item.id, () => change({
+      actions(applicationAction('Save follow-up', 'save-followup-' + item.id, () => change({
         kind: 'save_followup', applicationId: item.id, note: note.value, reminderOn: reminder.value || null,
-      }), false, !usable())));
+      }))));
   }
-  function drawApplications(state: AgentSnapshot) {
+  function applicationForm(state: AgentSnapshot) {
     const parent = section('Applications', 'agent-applications');
     if (options.gmailApprovals) {
       parent.append(actions(button('Manage Gmail approvals', 'open-gmail-approvals', options.gmailApprovals)));
@@ -875,8 +1497,21 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     if (packetSelected && choices.accounts.length) drawReviewForm(parent);
     else parent.append(el('p', packetSelected ? 'Connect a Gmail account to review an application.' :
       'Choose a reviewed packet version to prepare an application.', 'supporting'));
-    if (sendStorageUnavailable) parent.append(el('p', 'Kareero could not check the send-attempt record on this device.', 'supporting'));
-    for (const item of state.applications) {
+    parent.append(applicationList);
+    return parent;
+  }
+
+  const applicationList = el('div');
+  const storageNotice = el('p', 'Kareero could not check the send-attempt record on this device.', 'supporting');
+  type ApplicationRow = {
+    item: AgentApplication;
+    held: boolean;
+    packetOperation: string | null;
+    connected: boolean;
+  };
+  const updateApplications = listRows<ApplicationRow>(applicationList,
+    row => [row, revokeId === row.item.id, submittingApplication === row.item.id, sendStorageUnavailable],
+    ({ item, held, packetOperation, connected }) => {
       const reviewed = item.review;
       const record = el('article', undefined, 'agent-record');
       const applicationHeading = el('h3', reviewed.vacancyTitle);
@@ -884,7 +1519,7 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
       applicationHeading.dataset.agentFocus = 'application-' + item.id;
       let status = deliveryState[item.status];
       if (item.status === 'approved' && submittingApplication === item.id) status = 'Submitting the approved application…';
-      else if (item.status === 'approved' && fenced(item.id)) status = 'Submission unconfirmed. Check the saved session before continuing.';
+      else if (item.status === 'approved' && held) status = 'Submission unconfirmed. Check the saved session before continuing.';
       const stateLabel = el('p', status, 'agent-state');
       stateLabel.id = 'agent-application-status-' + item.id;
       applicationHeading.setAttribute('aria-describedby', stateLabel.id);
@@ -907,41 +1542,38 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
           el('p', 'Recipient delivery remains unknown.', 'supporting'));
         drawFollowup(record, item);
       } else if (item.status === 'review') {
-        const exact = (!!reviewed.campaignMail || reviewed.packetOperationId === packet?.operationId)
-          && choices.accounts.some(account => account.id === reviewed.accountId && account.generation === reviewed.accountGeneration);
-        record.append(actions(button('Approve this application', 'approve-' + item.id,
-          () => change({ kind: 'approve_application', applicationId: item.id, reviewDigest: item.reviewDigest }), false, !usable() || !exact)));
+        const exact = (!!reviewed.campaignMail || reviewed.packetOperationId === packetOperation) && connected;
+        record.append(actions(applicationAction('Approve this application', 'approve-' + item.id,
+          () => change({ kind: 'approve_application', applicationId: item.id, reviewDigest: item.reviewDigest }), false, exact)));
       } else if (item.status === 'approved' && item.mandateId) {
-        drawApproval(record, item, item.mandateId);
+        drawApproval(record, item, item.mandateId, held, connected);
       } else if (item.status === 'sending' || item.status === 'uncertain') {
-        record.append(actions(button('Check this attempt', 'check-attempt-' + item.id,
-          () => start({ command: 'reconcile_goal_agent_application', applicationId: item.id }), false, !usable())),
+        record.append(actions(applicationAction('Check this attempt', 'check-attempt-' + item.id,
+          () => start({ command: 'reconcile_goal_agent_application', applicationId: item.id }))),
         el('p', 'Checking keeps the original attempt. With Gmail send-only access, the outcome can remain unconfirmed.', 'supporting'));
       }
-      parent.append(record);
-    }
-    return parent;
-  }
-  function drawApproval(record: HTMLElement, item: AgentApplication, mandateId: string) {
+      return record;
+    });
+
+  function drawApproval(record: HTMLElement, item: AgentApplication, mandateId: string, held: boolean, accountReady: boolean) {
     if (revokeId === item.id) {
-      const confirm = button('Confirm revocation', 'confirm-revoke-' + item.id, () => {
+      const confirm = applicationAction('Confirm revocation', 'confirm-revoke-' + item.id, () => {
         revokeId = null;
         change({ kind: 'revoke_application', applicationId: item.id, mandateId });
-      }, true, !usable());
+      }, true);
       record.append(el('p', 'Revocation prevents a send that has not been claimed.', 'supporting'), actions(confirm,
         button('Keep approval', 'keep-approval-' + item.id, () => { revokeId = null; draw(); focusKey('revoke-' + item.id); })));
       return;
     }
-    const accountReady = choices.accounts.some(account => account.id === item.review.accountId && account.generation === item.review.accountGeneration);
     const submitting = submittingApplication === item.id;
-    const send = fenced(item.id) && !submitting
+    const send = held && !submitting
       ? button('Check saved application state', 'check-fenced-' + item.id, () => void refresh(true))
-      : button(submitting ? 'Submitting application…' : 'Send approved application', 'send-' + item.id,
+      : applicationAction(submitting ? 'Submitting application…' : 'Send approved application', 'send-' + item.id,
         () => start({ command: 'send_goal_agent_application', applicationId: item.id, mandateId }), true,
-        !usable() || submitting || sendStorageUnavailable || !accountReady);
-    record.append(actions(send, button('Revoke approval', 'revoke-' + item.id, () => {
+        !submitting && !sendStorageUnavailable && accountReady);
+    record.append(actions(send, applicationAction('Revoke approval', 'revoke-' + item.id, () => {
       revokeId = item.id; draw(); focusKey('confirm-revoke-' + item.id);
-    }, false, !usable())));
+    })));
   }
 
   function focusKey(key: string) {
@@ -949,10 +1581,82 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
     target?.focus();
     return !!target;
   }
+  const plan = section('Plan', 'agent-plan');
+  const planList = el('ol', undefined, 'agent-plan');
+  const emptyPlan = el('p', 'No plan steps have been recorded for this goal.', 'supporting');
+  plan.append(planList, emptyPlan);
+  type PlanStep = AgentSnapshot['plan'][number];
+  function destination(step: PlanStep) {
+    return step.id === 'assessment' && !selected() ? planLinks.search : planLinks[step.id];
+  }
+  function updateText(node: Element, value: string) {
+    if (node.textContent !== value) node.textContent = value;
+  }
+  const updatePlan = listRows<PlanStep>(planList, step => step.id, step => {
+    const item = el('li');
+    const link = el('a');
+    link.dataset.agentFocus = 'plan-' + step.id;
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      doc.getElementById(link.hash.slice(1))?.focus();
+    });
+    item.append(el('strong'), el('span', undefined, 'agent-state'), el('p'), link);
+    return item;
+  }, (item, step) => {
+    updateText(item.querySelector('strong')!, step.label);
+    updateText(item.querySelector('span')!, ' · ' + planState[step.status]);
+    updateText(item.querySelector('p')!, step.detail);
+    const link = item.querySelector('a')!;
+    const [target, label] = destination(step);
+    updateText(link, label);
+    if (link.getAttribute('href') !== '#' + target) link.href = '#' + target;
+  });
+  const activity = el('details', undefined, 'agent-section');
+  const events = el('ol');
+  activity.append(el('summary', 'Activity on this goal'), events);
+  const updateEvents = listRows<AgentSnapshot['events'][number]>(events, item => item,
+    item => el('li', item.detail + ' · ' + item.createdAt));
+  let materials: { key: string; node: HTMLElement } | undefined;
+  let applications: { key: string; node: HTMLElement } | undefined;
+
+  function drawWork(state: AgentSnapshot) {
+    updatePlan(state.plan);
+    planList.hidden = !state.plan.length;
+    emptyPlan.hidden = !!state.plan.length;
+    updateEvents(state.events);
+    const choice = selected(state);
+    const packet = state.packet?.vacancyId === choice?.id ? state.packet : null;
+    const packetKey = JSON.stringify([choice?.id, choice?.title, packet]);
+    if (materials?.key !== packetKey) materials = { key: packetKey, node: drawPacket(state) };
+
+    // A change to a previous attempt can block Send without invalidating
+    // a later draft or follow-up on a different application.
+    const applicationKey = JSON.stringify([choice?.id, packet?.operationId, options.view.campaignMail, choices.accounts]);
+    if (applications?.key !== applicationKey) {
+      applications = { key: applicationKey, node: applicationForm(state) };
+    }
+    updateApplications(state.applications.map(item => ({
+      item, held: item.status === 'approved' && fenced(item.id),
+      packetOperation: item.status === 'review' ? packet?.operationId ?? null : null,
+      connected: (item.status === 'review' || item.status === 'approved') && choices.accounts.some(account =>
+        account.id === item.review.accountId && account.generation === item.review.accountGeneration),
+    })));
+    if (sendStorageUnavailable && storageNotice.parentNode !== applicationList.parentNode) applicationList.before(storageNotice);
+    for (const action of applications.node.querySelectorAll<HTMLElement>('[data-requires-session]')) {
+      block(action, !usable());
+    }
+    const sections = [plan, materials.node, applications.node];
+    if (state.events.length) sections.push(activity);
+    reconcileChildren(work, sections);
+  }
+
   function draw() {
     if (!alive) return;
+    const restorePassage = rememberVisiblePassage();
     refreshControls();
     drawHistory();
+    drawSavedResults();
+    updateAssessment();
     preserveFocus(recovery, () => {
       recovery.replaceChildren();
       const request = retryLocal;
@@ -960,45 +1664,29 @@ export function mountAgentSession(host: HTMLElement, options: Options) {
         () => { if (current && !mutating && retryLocal === request) void perform(request); }, false, !current || mutating)));
     }, check);
     preserveFocus(work, () => {
-      work.replaceChildren();
-      const state = snapshot;
-      if (!state) return;
-      const plan = section('Plan', 'agent-plan');
-      const list = el('ol', undefined, 'agent-plan');
-      for (const step of state.plan) {
-        const item = el('li');
-        item.append(el('strong', step.label), el('span', ' · ' + planState[step.status], 'agent-state'), el('p', step.detail));
-        const [target, label] = planLinks[step.id];
-        const link = el('a', label);
-        link.href = '#' + target;
-        link.dataset.agentFocus = 'plan-' + step.id;
-        link.addEventListener('click', event => {
-          event.preventDefault();
-          doc.getElementById(target)?.focus();
-        });
-        item.append(link);
-        list.append(item);
-      }
-      if (state.plan.length) plan.append(list);
-      else plan.append(el('p', 'No plan steps have been recorded for this goal.', 'supporting'));
-      work.append(plan, drawResearch(state), drawPacket(state), drawApplications(state));
-      if (state.events.length) {
-        const activity = el('details', undefined, 'agent-section');
-        activity.append(el('summary', 'Activity on this goal'));
-        const events = el('ol');
-        for (const item of state.events) events.append(el('li', item.detail + ' · ' + item.createdAt));
-        activity.append(events);
-        work.append(activity);
-      }
+      if (snapshot) drawWork(snapshot);
+      else work.replaceChildren();
     }, check);
+    // A pending request may be the first successful read on returning from
+    // an inbox. The slower passive read must not restore the action twice.
+    if (snapshot && view.returnFocus) {
+      if (doc.activeElement === title) focusKey(view.returnFocus);
+      delete view.returnFocus;
+    }
+    restorePassage?.();
   }
 
+  if (view.pendingSearch) void performSearch(view.pendingSearch.request, view.pendingSearch);
   draw();
   if (view.returnFocus === 'connections') { focusKey('connections'); delete view.returnFocus; }
   void refresh(false);
   void loadChoices();
   return { dispose() {
     alive = false;
+    cancelSearchFocus?.();
+    doc.removeEventListener('selectionchange', releaseEarlierMessages);
+    clearEarlierSelection();
+    position.dispose();
     if (poll !== null) clearTimeout(poll);
     host.replaceChildren();
   } };

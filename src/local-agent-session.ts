@@ -144,7 +144,7 @@ function application(v: unknown): v is AgentApplication {
 function entry(v: unknown): v is AgentTurn['entries'][number] {
   return object(v) && key(v.id) && key(v.kind) && text(v.text) && timestamp(v.createdAt);
 }
-function validSearchTerms(v: unknown): v is string {
+export function validSearchTerms(v: unknown): v is string {
   return text(v) && [...v].length <= 150 && !/\p{Cc}/u.test(v);
 }
 function turn(v: unknown): v is AgentTurn {

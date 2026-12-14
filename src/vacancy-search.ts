@@ -1,3 +1,5 @@
+import { savedGroup, savedLabels, savedSourceReads } from './saved-opportunities';
+import { focusWorkspaceControl } from './workspace-focus';
 import { mountApplicationPacket } from './application-packet';
 import './vacancy-search.css';
 import { mountVacancyAssessment } from './vacancy-assessment';
@@ -65,6 +67,7 @@ type AgentVacancyNavigation = { initial: 'brief'; onUseSaved: (item: SavedVacanc
 
 export function mountVacancySearch(
   host: HTMLElement, goalId: string, api: VacancyAdapter = createVacancyAdapter(), agent?: AgentVacancyNavigation,
+  references?: HTMLElement,
 ) {
   const doc = host.ownerDocument;
   let alive = true;
@@ -85,7 +88,9 @@ export function mountVacancySearch(
   const pendingKey = (readId: string, listingId: string) => JSON.stringify([readId, listingId]);
   const keptFromRead = new Map<string, SavedVacancy>();
   let stored: SavedVacancy[] = [];
-  let shelfState: 'loading' | 'ready' | 'failed' = 'loading';
+  const shelf = savedGroup(doc, 'Panta search references');
+  const reads = savedSourceReads(shelf.group);
+  let loading = false;
   let busy = '';
   let note = '';
   let assessment: ReturnType<typeof mountVacancyAssessment> | null = null;
@@ -145,19 +150,33 @@ export function mountVacancySearch(
     draw(true);
   }
   function localHome(message = '') { go('home', message); void refreshShelf(); }
-  async function refreshShelf() {
+  async function refreshShelf(owner?: HTMLButtonElement) {
+    if (!alive || (owner && (loading || !shelf.body.contains(owner)))) return;
     const seq = ++listVersion;
+    const read = reads.begin(owner);
+    owner?.setAttribute('aria-disabled', 'true');
+    loading = true;
+    read.update(() => shelf.report('Checking saved references…', 'checking'));
+    let target: HTMLElement | undefined;
     try {
       const rows = await api.list(goalId);
       if (!alive || seq !== listVersion) return;
       stored = rows;
-      shelfState = 'ready';
+      read.update(drawShelf);
+      target = shelf.body.querySelector('button') ?? shelf.summary;
     } catch {
       if (!alive || seq !== listVersion) return;
-      shelfState = 'failed';
+      read.update(() => {
+        shelf.report('Saved references unavailable', 'failed');
+        const retry = action('Check references again', () => void refreshShelf(retry));
+        retry.setAttribute('aria-label', 'Check references again for Panta search');
+        shelf.body.replaceChildren(el('p', 'Kareero could not check the Panta search references for this goal.'), retry);
+        target = retry;
+      });
+    } finally {
+      if (seq === listVersion) loading = false;
+      read.finish(target && shelf.group.isConnected ? (shelf.group.open ? target : shelf.summary) : undefined);
     }
-    const shelf = body.querySelector<HTMLElement>('.vacancy-shelf');
-    if (screen === 'home' && shelf) drawShelf(shelf);
   }
   function failed(e: unknown) {
     return e instanceof VacancyError ? errorCopy(e.code, e.retryAfterMs) : 'Kareero could not confirm this operation.';
@@ -302,30 +321,39 @@ export function mountVacancySearch(
     busy = ''; drawOwned();
   }
 
-  function drawShelf(shelf: HTMLElement) {
-    shelf.replaceChildren(el('h3', 'Saved vacancies'));
-    if (shelfState === 'loading') { shelf.append(el('p', 'Checking this device…')); return; }
-    if (shelfState === 'failed') {
-      shelf.append(el('p', 'Kareero could not check the saved references for this goal.'),
-        action('Check saved vacancies', () => void refreshShelf()));
+  function drawShelf() {
+    shelf.body.replaceChildren();
+    shelf.report(stored.length ? `${stored.length} saved` : 'None saved');
+    if (!stored.length) {
+      shelf.body.append('Save a reference from Panta search to return to it here.');
+      if (references) shelf.body.append(' For assessed vacancies, see Campaign shortlist.');
       return;
     }
-    if (!stored.length) { shelf.append(el('p', 'No vacancies saved with this goal yet.', 'supporting')); return; }
-    for (const item of stored) {
-      const line = el('div', undefined, 'vacancy-saved-row');
-      line.append(el('span', item.lead.title), action('Open ' + item.lead.title, () => void openSaved(item.vacancyId)));
-      shelf.append(line);
+    const labels = savedLabels(stored.map(({ lead, observedAt, vacancyId }) => ({
+      title: lead.title, employer: lead.employer, time: observedAt, id: vacancyId,
+    })));
+    for (const [i, item] of stored.entries()) {
+      const line = el('article', undefined, 'vacancy-saved-row');
+      line.dataset.focusContext = '';
+      const open = action('Open ' + item.lead.title, () => {
+        if (alive && !loading && shelf.group.isConnected && shelf.body.contains(line)) void openSaved(item.vacancyId);
+      });
+      open.setAttribute('aria-label', `${open.textContent}, Panta search reference, ${labels[i]}`);
+      line.append(open, el('p', labels[i], 'saved-caption'));
+      shelf.body.append(line);
     }
   }
   function drawBrief(parent: HTMLElement) {
-    const form = el('form');
+    const form = el('form', undefined, 'panta-fields');
     const terms = el('input');
     terms.type = 'text'; terms.required = true; terms.maxLength = 200; terms.value = brief.terms;
     terms.autocomplete = 'off'; terms.name = 'terms'; terms.id = 'vacancy-terms';
     const termLabel = el('label', 'Role terms'); termLabel.htmlFor = terms.id;
     const hint = el('p', 'For example, research coordinator. Leave names, contact details and personal notes out.', 'hint');
     hint.id = 'vacancy-term-hint'; terms.setAttribute('aria-describedby', hint.id);
-    const field = el('div', undefined, 'field'); field.append(termLabel, hint, terms);
+    const field = el('div', undefined, 'field');
+    field.dataset.focusContext = '';
+    field.append(termLabel, hint, terms);
     function select(name: string, label: string, all: string, values: Record<string, string>, selected: string | null) {
       const wrap = el('div', undefined, 'field');
       const control = el('select'); control.id = 'vacancy-' + name; control.name = name;
@@ -334,7 +362,16 @@ export function mountVacancySearch(
         const option = el('option', display); option.value = value; option.selected = value === (selected ?? '');
         control.append(option);
       }
-      wrap.append(title, control);
+      const value = el('p', undefined, 'hint selected-filter');
+      value.setAttribute('aria-hidden', 'true');
+      wrap.dataset.focusContext = '';
+      const display = () => {
+        value.hidden = !control.value;
+        value.textContent = values[control.value] ?? '';
+      };
+      control.addEventListener('change', display);
+      display();
+      wrap.append(title, control, value);
       return { wrap, control };
     }
     const region = select('canton', 'Canton', 'All cantons', cantons, brief.canton);
@@ -361,6 +398,8 @@ export function mountVacancySearch(
     parent.append(form, suggestions);
   }
   function drawReview(parent: HTMLElement, current: VacancyReview) {
+    parent.className = 'panta-review';
+    parent.dataset.focusContext = '';
     parent.append(el('p', 'Only the fields below will go to Panta. Your goal and career profile stay on this device. Panta can see ordinary connection details such as your IP address.'));
     parent.append(facts(current.fields.map(({ name, value }) => {
       const display = name === 'region' ? cantons[value] : undefined;
@@ -528,6 +567,9 @@ export function mountVacancySearch(
     if (waitTimer !== null) clearTimeout(waitTimer);
     waitTimer = null;
     const panel = el('section');
+    const home = screen === 'home' && !busy;
+    if (!home) shelf.group.remove();
+    if (references) references.hidden = !home;
     let title: HTMLHeadingElement;
     if (busy) {
       title = heading(panel, busy);
@@ -587,16 +629,18 @@ export function mountVacancySearch(
         assessment=mountApplicationPacket(place,{goalId,vacancyId:saved.vacancyId},()=>go('saved'));
       }),action('Back to saved vacancies', () => localHome())));
     } else {
-      title = heading(panel, 'Opportunities');
-      panel.append(actions(action('Open Panta search', () => go('brief'), true), action('Sources to verify', () => void showPending())));
-      const shelf = el('section', undefined, 'vacancy-shelf'); drawShelf(shelf); panel.append(shelf);
+      title = heading(panel, 'Search with Panta');
+      panel.className = 'panta-start';
+      panel.append(el('p', 'Review the terms and filters before sending them to Panta. Kareero applies the Swiss workplace filter locally.', 'supporting'),
+        actions(action('Open Panta search', () => go('brief')), action('Sources to verify', () => void showPending())));
+      (references ?? panel).append(shelf.group);
     }
     body.replaceChildren(panel); status.textContent = note;
-    if (focus) title.focus();
+    if (focus) focusWorkspaceControl(title);
   }
   draw(!!agent);
   void refreshShelf();
-  return { dispose() { alive = false; invalidate(); host.replaceChildren(); } };
+  return { dispose() { alive = false; reads.dispose(); invalidate(); shelf.group.remove(); host.replaceChildren(); } };
 }
 
 function safeLink(value: string) {

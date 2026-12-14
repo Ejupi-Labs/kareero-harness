@@ -22,6 +22,7 @@
 .vacancy-assessment [hidden] { display: none; }
 .campaign-shortlist .shortlist-postings, .campaign-shortlist .shortlist-findings { list-style: none; padding-inline-start: 0; }
 .campaign-shortlist .shortlist-findings > li { margin-block: 1rem; }
+.campaign-shortlist .vacancy-item > .supporting + .button { margin-block-start: .75rem; }
 .campaign-shortlist .shortlist-citation p { margin-block: .4rem; }
 .campaign-shortlist [role=status]:empty { margin: 0; }
 @media (max-width: 30rem) {
@@ -41,3 +42,27 @@
 .packet-editor .button { margin: .25rem .4rem .5rem 0; }
 .packet-editor :is(input,textarea,summary):focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .packet-editor [role=status]:empty { display: none; }
+
+.panta-start .actions { margin-block-start: 1rem; }
+.saved-group .vacancy-saved-row {
+  gap: .8rem 1.2rem;
+  padding-block: 1rem;
+  margin: 0;
+  border-block-start: 1px solid var(--border);
+}
+.vacancy-saved-row .button { white-space: normal; text-align: start; }
+.vacancy-saved-row .saved-caption { margin: 0; }
+.vacancy-search > div > section > .saved-group { margin-block-start: 1rem; }
+
+.panta-fields .selected-filter { margin-block: .5rem 0; overflow-wrap: anywhere; }
+.panta-fields .field { min-width: 0; }
+.panta-fields .vacancy-filters .field { container-type: inline-size; }
+.panta-fields .vacancy-filters label { margin-bottom: .6rem; }
+@container (min-width: 25rem) {
+  .panta-fields .selected-filter { display: none; }
+}
+.panta-fields + div, .panta-review > .actions, .panta-fields > .actions { margin-block-start: 1.25rem; }
+.panta-review > p { max-width: 70ch; }
+@media (max-width: 44rem) {
+  .goal-panta .vacancy-filters { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}

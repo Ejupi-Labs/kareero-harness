@@ -45,3 +45,18 @@ describe('decorative entrance', () => {
     stop();
   });
 });
+
+it('keeps one decorative still after a keyboard action and a later resize', () => {
+  const { host, size, motion, stop } = setup(false, false, true);
+  const still = host.querySelector('.entrance-static');
+  const firstKey = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+  document.body.dispatchEvent(firstKey);
+  expect(firstKey.defaultPrevented).toBe(false);
+  size.change(true); motion.change(true); size.change(false); motion.change(false);
+  expect(host.getAttribute('aria-hidden')).toBe('true');
+  expect(host.querySelectorAll('img')).toHaveLength(1);
+  expect(host.firstElementChild).toBe(still);
+  expect(still?.getAttribute('alt')).toBe('');
+  expect(host.querySelector('[tabindex]')).toBeNull();
+  stop();
+});
