@@ -143,6 +143,15 @@ fn direct_campaign_history_retains_the_original_after_the_head_and_publication_c
 #[test]
 fn direct_campaign_history_requires_the_original_assessment_authorization_and_publication() {
     tauri::async_runtime::block_on(async {
+        #[cfg(unix)]
+        let directory = {
+            use std::os::unix::fs::PermissionsExt;
+            tempfile::Builder::new()
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap()
+        };
+        #[cfg(not(unix))]
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let view = section_revisions::reviewed_sections(root, false).await;
