@@ -2,6 +2,13 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+// Both controlled targets must take the same physical inspection lock.
+#[cfg(test)]
+#[path = "contract/inspection_lock.rs"]
+mod inspection_lock;
+#[cfg(test)]
+pub(crate) use inspection_lock::InspectionFileLock;
+
 // The custody supplier and the reader-state tests share these admission identities.
 #[cfg(test)]
 #[path = "contract/operations.rs"]

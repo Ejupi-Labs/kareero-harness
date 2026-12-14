@@ -88,17 +88,9 @@ impl SnapshotReadback {
 }
 
 struct InspectionLock {
-    file: File,
+    held: InspectionFileLock,
     owner: StoreFile,
     nonce: Option<Uuid>,
-}
-
-impl Drop for InspectionLock {
-    fn drop(&mut self) {
-        // A child between fork and exec can briefly retain this open file description.
-        // Release the OS lock at the end of the critical section even while that handle exists.
-        let _ = self.file.unlock();
-    }
 }
 
 impl InspectionLock {
@@ -113,9 +105,8 @@ impl InspectionLock {
     fn initialize(&mut self) -> Result<AdmissionLockWitness> {
         if self.nonce.is_none() {
             let nonce = Uuid::new_v4();
-            self.file
-                .write_all(nonce.as_bytes())
-                .and_then(|_| self.file.sync_all())
+            self.held
+                .initialize(nonce.as_bytes())
                 .map_err(|_| Failure::InspectionStateUnreadable)?;
             self.nonce = Some(nonce);
         }
@@ -983,21 +974,13 @@ impl InspectionStore {
         if !owner.matches_handle(&file).map_err(|_| unavailable)? {
             return Err(unavailable);
         }
-        if passive {
-            file.try_lock().map_err(|_| unavailable)?;
-        } else {
-            file.lock().map_err(|_| unavailable)?;
-        }
+        let held = InspectionFileLock::acquire(file, passive).map_err(|_| unavailable)?;
         let mut lock = InspectionLock {
-            file,
+            held,
             owner,
             nonce: None,
         };
-        let mut bytes = Vec::new();
-        (&lock.file)
-            .take(17)
-            .read_to_end(&mut bytes)
-            .map_err(|_| unavailable)?;
+        let bytes = lock.held.nonce_bytes().map_err(|_| unavailable)?;
         lock.owner.recheck().map_err(|_| unavailable)?;
         if !bytes.is_empty() {
             lock.nonce = Some(
@@ -4249,7 +4232,7 @@ mod tests {
         let before = snapshot(profile.path());
         let lock = store.bind_lock(None, false).unwrap().unwrap();
         // A fork before exec inherits the open file description, just as this duplicate does.
-        let inherited = lock.file.try_clone().unwrap();
+        let inherited = lock.held.file.try_clone().unwrap();
         assert_eq!(store.check(saved, query, &ARTIFACTS), busy);
         let other_profile = Profile::new();
         assert_ne!(other_profile.path(), profile.path());

@@ -533,7 +533,7 @@ fn proof_matches(
 
 fn new_private_file(path: &Path) -> Result<File> {
     let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
+    options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -962,12 +962,11 @@ mod tests {
         )
     }
 
-    fn lock(root: &Path) -> (File, AdmissionLockWitness) {
-        let mut file = new_private_file(&root.join(INSPECTION_LOCK_FILE)).unwrap();
-        file.lock().unwrap();
+    fn lock(root: &Path) -> (InspectionFileLock, AdmissionLockWitness) {
+        let file = new_private_file(&root.join(INSPECTION_LOCK_FILE)).unwrap();
+        let mut file = InspectionFileLock::acquire(file, false).unwrap();
         let nonce = Uuid::new_v4();
-        file.write_all(nonce.as_bytes()).unwrap();
-        file.sync_all().unwrap();
+        file.initialize(nonce.as_bytes()).unwrap();
         let file_id = StoreFile::bind(root, INSPECTION_LOCK_FILE, true)
             .unwrap()
             .witness()
@@ -1054,6 +1053,16 @@ mod tests {
         let (_lock, lock) = lock(&root);
         let witness = Uuid::new_v4();
         let original = reserve_for(&saved, "first-start", lock, witness);
+        let mut changed = original.clone();
+        changed.lock.nonce = Uuid::new_v4();
+        assert_eq!(provider.reserve(&changed), ReservationResult::Refused);
+        changed = original.clone();
+        changed.lock.file.1.1 ^= 1;
+        assert_eq!(provider.reserve(&changed), ReservationResult::Refused);
+        assert_eq!(
+            provider.history(saved.binding()),
+            AdmissionHistory::VerifiedUnusedStore
+        );
         assert_eq!(provider.reserve(&original), ReservationResult::Confirmed);
         assert_eq!(provider.reserve(&original), ReservationResult::Refused);
         assert_eq!(
