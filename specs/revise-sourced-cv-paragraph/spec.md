@@ -1,0 +1,55 @@
+# Feature Specification: Revise one sourced paragraph in a saved campaign CV
+
+**Feature branch** `revise-sourced-cv-paragraph`
+**Created** 2026-12-12
+**Input** [Revise one sourced paragraph in a saved campaign CV](https://github.com/Ejupi-Labs/kareero-harness/issues/61)
+
+## User scenarios and testing
+
+### Edit and save one paragraph (P1)
+
+An applicant working on a vacancy can improve the wording of one factual paragraph in their saved CV. The editor identifies the paragraph and shows its original confirmed contribution alongside the proposed wording. The applicant can review the new wording for accuracy, undo the unsaved change or cancel, and deliberately save one new draft revision. Correcting a factual error opens the separate profile correction workflow.
+
+1. With several identical paragraphs, the applicant can distinguish both the source group and paragraph occurrence by keyboard and open the intended paragraph even after the group moves or text wraps.
+2. With a reviewed wording change, Save creates exactly one native CV draft revision under the current head. Earlier revisions, confirmed facts and their original source, unedited paragraphs and existing files remain available. No file is saved by this action.
+3. Changing the proposal resets the accuracy confirmation. Cancel and unsaved Undo leave native revision and file counts unchanged. Restoring original wording after Save deliberately creates a later revision.
+
+**Independent test** Edit one paragraph in a real typed synthetic vacancy containing two entire fact groups with the same two identical paragraphs. Compare complete before/after paragraphs, source facts and native receipts.
+
+### Recover from direct shortlist or Agent (P1)
+
+The applicant can take over the same saved CV from either route. They see the last deliberate revision, current paragraph order and original source after a normal cold restart. A stale or unresolved Save offers exact readback and retains unsaved wording where it remains in the current view.
+
+1. Direct shortlist **Prepare application** and Agent **Review campaign documents** reach the same **Campaign CV draft**. The first deliberate **Take over editing** may create one initial draft. **Open saved CV draft**, cold return and passive Check of an already-bound draft leave storage unchanged.
+2. With the same positively current typed draft, source and paragraph, a newer head offers **Current saved wording**, **Your unsaved wording** and the frozen source, followed by deliberate reapply. A changed fact revision even with equal text, a same-title foreign selection or unavailable proof gives a specific held reason and retains entered text in its owning view. Delayed results respect later focus, scroll and selection.
+3. In both competing order/wording Save orders, only the first valid commit from the same head wins. An identical retry resolves its own outcome even after a later head. Changed intent under that ID refuses.
+
+**Independent test** Exercise Direct Campaign → cold Agent and Agent retained Panta → cold direct through normal typed entry, and control both native winner orders and a lost reply.
+
+### Save and recover the exact CV file separately (P1)
+
+The applicant can review the exact saved revision and explicitly save its CV file. The file records that revision as its origin and can be found after the editable draft advances again.
+
+1. **Review CV file** and **Save this document** bind the exact effective order and wording of an eligible revision. The first claim produces one Generated file with the exact native revision, operation and digest.
+2. Cold History and passive file Check resolve the original older file and content without creating a claim or file or changing the draft. Earlier files, letters, packet and approval records still resolve under their existing contracts.
+
+**Independent test** Compare actual extracted DOCX paragraph text and order, native lineage, physical bytes and retained History. Test both first-claim orders against a competing head change.
+
+## Functional requirements
+
+- **FR-001** Expose one keyboard-accessible edit for a factual paragraph in the saved CV. Anchor it to the typed draft and immutable root material operation/digest, fact ID and revision, its emitted nonblank occurrence, and original line bytes or digest. Use a distinct visible and accessible source-group label plus a paragraph occurrence and show current order independently. Visible text, title, display index and wrapping carry no native authority.
+- **FR-002** Show complete **Confirmed source**, original paragraph, last saved wording and one bounded plain text proposal in logical reading order. Bind an explicit accuracy review to that exact proposal before **Save CV wording**. Reset confirmation on text change. Keep source fact, revision and provenance intact. **Correct source in Career profile** uses its own approval and revalidates the old source on return. Opportunity and Provided narrative text are outside this editor.
+- **FR-003** **Undo wording change**, **Cancel edit**, and dirty leave offer an operable way to keep or discard the unsaved wording without a native write. Discard preserves any separate order intent. Refuse a fresh current-parent no-op before recording a new request, revision or file. Invalid wording yields zero revisions and files. **Restore original wording** is a deliberate later revision.
+- **FR-004** Resolve both entry paths to the same eligible typed draft and app-owned root. Save under the exact expected parent, request ID and reviewed intent. Revalidate assessment/publication, adopted Selection and confirmed source revision. Native commits one successor and one head transition. Word edits retain order. Reorder and order restoration retain wording.
+- **FR-005** Stale or refused actions create zero revision, file or other protected effects. Recover an admitted pending or lost Save only through exact **Check this save**. Offer deliberate **Continue this save** only with positive current eligibility. A changed intent under the same ID refuses. A different stale ID never assumes earlier success. Exact repeated request recovers only its original outcome.
+- **FR-006** Preserve historical order-only parsing and digest, ancestry, prior receipts and file claim guards. An exact older version remains readable in History even when its source or active head has changed. Passive opening and Check create no authority.
+- **FR-007** Keep revision Save and file Save distinct. Bind first file claim to the exact eligible native revision and frozen bytes. A newer head that wins first holds the old first claim with zero imports. When the claim wins, its original owner may finish only that revision. Join exact Generated version, bytes and native claim, including after a later head.
+- **FR-008** Preserve earlier letters, files, packets and approvals. An authored CV stays unavailable for new packet approval in this slice. No model, mail, submission, employer action, letter editing or CV layout redesign is part of this flow.
+- **FR-009** Associate the target, original and proposed wording, accuracy prompt, save result and recovery status programmatically. **Edit paragraph** moves focus to the labelled **Your CV wording** field. Retain visible focus and readable wrapping at supported narrow widths. In both cold directions, Tab from the draft heading reaches the same distinct group-and-occurrence action. After Save, restore focus to that action only while the original interaction still owns focus. Each async result makes one attributable announcement and respects later focus, on-screen position and selection.
+
+## Success criteria
+
+- **SC-001** In a fixture with byte-identical paragraphs from the same and a second fact, only the selected native occurrence changes. Unedited text, source snapshots and their exact confirmed revisions compare equal.
+- **SC-002** Both ordinary entry directions recover the same native revision, wording, source and order after normal cold restart. The exact action name, outcome and visible focus are fully readable through the keyboard journey.
+- **SC-003** A successful revision Save creates one attributed successor and zero imports. Both competing commit orders, the exact lost or repeated reply, same-ID changed intent, and cold History establish their individual outcomes.
+- **SC-004** Separate file Save yields exactly one claim and one Generated file bound to its reviewed revision. Actual extracted DOCX text matches the complete expected sequence. Later passive History and Check rejoin its original bytes and leave earlier files, facts, letters, packets and approvals unchanged.

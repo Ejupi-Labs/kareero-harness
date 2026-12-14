@@ -1,0 +1,12 @@
+# Retained CV wording data
+
+| Record | Exact fields and authority |
+| --- | --- |
+| Paragraph anchor | Typed draft and immutable root material operation/digest, confirmed fact and revision, native emitted nonblank occurrence, and original line bytes or digest. |
+| Confirmed source | Original fact, version, contribution, provenance and confirmation. A wording edit keeps this record immutable. |
+| Draft revision | Native actor and time, exact immutable parent and operation, and one review digest binding the versioned authored state, rooted occurrence and source proof, effective order, wording and frozen DOCX content digest. |
+| Reviewed Save intent | Native actor and exact typed binding, expected parent, paragraph anchor, proposed plain text, explicit accuracy confirmation of those exact words, and one request identity. |
+| Revision receipt | Exact original request and committed successor or attributable held outcome. Passive readback reuses the original identity. |
+| Generated CV | Exact reviewed operation/digest, separate first Save claim, original execution owner, imported native version and frozen DOCX bytes/digest. |
+
+A record written before authored wording retains the same serialized shape, historical review digest and original effective text. Versioned new records validate their immutable source and native anchor before applying the overlay. Earlier ancestors and exact prior file claims remain accessible. New authored files stay outside new packet approval.
